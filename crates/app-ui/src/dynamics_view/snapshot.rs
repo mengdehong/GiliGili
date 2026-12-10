@@ -39,10 +39,7 @@ pub(super) struct PostSnapshot {
 
 impl From<Post> for PostSnapshot {
     fn from(post: Post) -> Self {
-        Self {
-            post: Rc::new(post),
-            prepared: OnceCell::new(),
-        }
+        Self { post: Rc::new(post), prepared: OnceCell::new() }
     }
 }
 
@@ -76,17 +73,13 @@ impl PostSnapshot {
     }
 
     pub(super) fn content(&self) -> CardContent<'_> {
-        CardContent {
-            post: self,
-            prepared: &self.prepared().main,
-        }
+        CardContent { post: self, prepared: &self.prepared().main }
     }
 
     pub(super) fn quoted_content(&self) -> Option<CardContent<'_>> {
-        self.original.as_deref().map(|post| CardContent {
-            post,
-            prepared: &self.prepared().quoted,
-        })
+        self.original
+            .as_deref()
+            .map(|post| CardContent { post, prepared: &self.prepared().quoted })
     }
 
     pub(super) fn stats_mut(&mut self) -> &mut Stats {
@@ -158,9 +151,7 @@ impl CardContent<'_> {
     }
 
     pub(super) fn pictures(&self) -> &Arc<[Picture]> {
-        self.prepared
-            .pictures
-            .get_or_init(|| self.post.pictures.clone().into())
+        self.prepared.pictures.get_or_init(|| self.post.pictures.clone().into())
     }
 }
 
@@ -205,29 +196,21 @@ impl BodyPlan {
             text.push_str(&segment_text(segment));
             let kind = match segment {
                 Segment::Text(plain) => {
-                    spans.extend(
-                        plain_actions(plain, topic)
-                            .into_iter()
-                            .map(|(range, action)| Span {
-                                range: start + range.start..start + range.end,
-                                kind: SpanKind::Accent(Some(action)),
-                            }),
-                    );
+                    spans.extend(plain_actions(plain, topic).into_iter().map(|(range, action)| Span {
+                        range: start + range.start..start + range.end,
+                        kind: SpanKind::Accent(Some(action)),
+                    }));
                     continue;
                 }
                 Segment::Mention(person) => SpanKind::Accent(Some(TextAction::User(person.id))),
                 Segment::Topic(topic) => SpanKind::Accent(Some(TextAction::Topic(topic.clone()))),
                 Segment::Link { url, .. } => SpanKind::Accent(Some(TextAction::Link(url.clone()))),
                 Segment::Lottery { url, .. } => SpanKind::Accent(url.clone().map(TextAction::Link)),
-                Segment::Emoji { token, url } => SpanKind::Emoji {
-                    token: token.clone(),
-                    url: url.clone(),
-                },
+                Segment::Emoji { token, url } => {
+                    SpanKind::Emoji { token: token.clone(), url: url.clone() }
+                }
             };
-            spans.push(Span {
-                range: start..text.len(),
-                kind,
-            });
+            spans.push(Span { range: start..text.len(), kind });
         }
         Self {
             text: text.into(),
@@ -237,9 +220,8 @@ impl BodyPlan {
     }
 }
 
-static TOPICS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#[\p{L}\p{N}_·]+(?:\.[\p{L}\p{N}_·]+)*#?").expect("dynamic topic")
-});
+static TOPICS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"#[\p{L}\p{N}_·]+(?:\.[\p{L}\p{N}_·]+)*#?").expect("dynamic topic"));
 
 fn plain_actions(plain: &str, topic: Option<&Topic>) -> Vec<(Range<usize>, TextAction)> {
     let topics = |range: Range<usize>| {
@@ -349,17 +331,7 @@ mod tests {
                 .total,
             Some(10)
         );
-        assert_eq!(
-            clicked
-                .original
-                .as_ref()
-                .unwrap()
-                .reservation
-                .as_ref()
-                .unwrap()
-                .total,
-            None
-        );
+        assert_eq!(clicked.original.as_ref().unwrap().reservation.as_ref().unwrap().total, None);
         summary.stats_mut().comments = 5;
         assert_eq!(clicked.stats.comments, 0);
         assert!(Rc::ptr_eq(&plan, summary.content().body()));

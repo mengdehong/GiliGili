@@ -4,12 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app_core::danmaku::{
-    Danmaku, Draft, Mode, SendColor, SendMode, SendSize, UserHash, segment_index,
-};
+use app_core::danmaku::{Danmaku, Draft, Mode, SendColor, SendMode, SendSize, UserHash, segment_index};
 use gpui_kit::{
-    Anchor, Context, Div, Entity, FocusHandle, Focusable, IntoElement, Pixels, Stateful,
-    Subscription, Window,
+    Anchor, Context, Div, Entity, FocusHandle, Focusable, IntoElement, Pixels, Stateful, Subscription,
+    Window,
     base::{
         Popup,
         input::{InputEvent, InputState},
@@ -80,8 +78,7 @@ pub(super) struct Composer {
 impl Composer {
     fn new(window: &mut Window, cx: &mut Context<DetailView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入弹幕…"));
-        let color =
-            cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(DEFAULT_COLOR)));
+        let color = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(DEFAULT_COLOR)));
         let input_changed = cx.subscribe(&input, |_, _, event, cx| match event {
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
             InputEvent::PressEnter { .. } => {}
@@ -120,9 +117,9 @@ impl Composer {
         }
         let color = self.color.read(cx).value().map_or(DEFAULT_COLOR, |value| {
             let rgb = value.to_rgb();
-            [rgb.r, rgb.g, rgb.b].into_iter().fold(0, |color, channel| {
-                (color << 8) | (channel * 255.).round() as u32
-            })
+            [rgb.r, rgb.g, rgb.b]
+                .into_iter()
+                .fold(0, |color, channel| (color << 8) | (channel * 255.).round() as u32)
         });
         SendColor::Rgb(color)
     }
@@ -224,10 +221,7 @@ impl DetailView {
     }
 
     pub(in crate::detail) fn danmaku_compose_trigger(&self) -> Option<&FocusHandle> {
-        self.danmaku
-            .composer
-            .as_ref()
-            .map(|composer| &composer.trigger_focus)
+        self.danmaku.composer.as_ref().map(|composer| &composer.trigger_focus)
     }
 
     pub(super) fn danmaku_compose_button(&self, cx: &Context<Self>) -> Option<Button> {
@@ -314,9 +308,7 @@ impl DetailView {
         self.prepare_inline_danmaku(window, cx);
         if let Some(composer) = &self.danmaku.composer {
             if self.danmaku_unavailable().is_none() {
-                composer
-                    .input
-                    .update(cx, |input, cx| input.focus(window, cx));
+                composer.input.update(cx, |input, cx| input.focus(window, cx));
             } else {
                 window.focus(&composer.editor_focus, cx);
             }
@@ -372,10 +364,7 @@ impl DetailView {
         let Some(composer) = &self.danmaku.composer else {
             return;
         };
-        let index = MODES
-            .iter()
-            .position(|(mode, _)| *mode == composer.mode)
-            .unwrap_or(0);
+        let index = MODES.iter().position(|(mode, _)| *mode == composer.mode).unwrap_or(0);
         let origin = composer.input.read(cx).focus_handle(cx);
         window.focus(&origin, cx);
         self.load_danmaku_membership(cx);
@@ -427,10 +416,7 @@ impl DetailView {
         if state.membership_request.is_some() || matches!(state.membership, Some(Load::Ready(_))) {
             return;
         }
-        let Some(Account {
-            session: Some(session),
-            buvid,
-        }) = state.account.as_ref().ok().cloned()
+        let Some(Account { session: Some(session), buvid }) = state.account.as_ref().ok().cloned()
         else {
             return;
         };
@@ -475,18 +461,11 @@ impl DetailView {
             .map(|key| display_key(key, cx.platform_info().os));
         Button::new("send-danmaku")
             .label(if busy { "发送中…" } else { "发送" })
-            .when_some(shortcut, |button, key| {
-                button.tooltip(format!("发送  [{key}]"))
-            })
+            .when_some(shortcut, |button, key| button.tooltip(format!("发送  [{key}]")))
             .when_else(
                 can_send,
                 |button| button.primary(),
-                |button| {
-                    button
-                        .ghost()
-                        .bg(rgb(palette.hover))
-                        .text_color(rgb(palette.muted))
-                },
+                |button| button.ghost().bg(rgb(palette.hover)).text_color(rgb(palette.muted)),
             )
             .disabled(!can_send)
             .small()
@@ -561,31 +540,31 @@ impl DetailView {
                 .items_center()
                 .gap_2()
                 .children(MODES.map(|(mode, label)| {
-                    crate::ui::chip(label, label, composer.mode == mode, self.palette.player())
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                    crate::ui::chip(label, label, composer.mode == mode, self.palette.player()).on_click(
+                        cx.listener(move |view, _, _, cx| {
                             if let Some(composer) = &mut view.danmaku.composer {
                                 composer.mode = mode;
                             }
                             cx.notify();
-                        }))
+                        }),
+                    )
                 }))
                 .children(SIZES.map(|(size, label)| {
-                    crate::ui::chip(label, label, composer.size == size, self.palette.player())
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                    crate::ui::chip(label, label, composer.size == size, self.palette.player()).on_click(
+                        cx.listener(move |view, _, _, cx| {
                             if let Some(composer) = &mut view.danmaku.composer {
                                 composer.size = size;
                             }
                             cx.notify();
-                        }))
+                        }),
+                    )
                 }))
                 .child(
                     ColorSelect::new(&composer.color)
                         .accessibility_label("弹幕颜色")
                         .small()
                         .w(px(125.))
-                        .featured_colors(
-                            COLORS.iter().map(|&(color, _)| rgb(color).into()).collect(),
-                        ),
+                        .featured_colors(COLORS.iter().map(|&(color, _)| rgb(color).into()).collect()),
                 )
                 .children(membership),
         )
@@ -603,10 +582,7 @@ impl DetailView {
         } else {
             match &self.danmaku.account {
                 Ok(account)
-                    if account
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.csrf().is_some()) =>
+                    if account.session.as_ref().is_some_and(|session| session.csrf().is_some()) =>
                 {
                     return Some(account.clone());
                 }

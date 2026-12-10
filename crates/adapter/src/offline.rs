@@ -39,17 +39,12 @@ impl Transport {
         if let Some(proxy) = environment_proxy() {
             builder = builder.proxy(proxy);
         }
-        Self {
-            client: builder.build(),
-        }
+        Self { client: builder.build() }
     }
 
     fn fetch(&self, url: &str, referer: &str, range: &str) -> Result<Response, String> {
         let client = self.client.as_ref().map_err(|_| "无法初始化媒体客户端。")?;
-        let mut url = Url::parse(url)
-            .ok()
-            .and_then(media_url)
-            .ok_or("媒体地址无效。")?;
+        let mut url = Url::parse(url).ok().and_then(media_url).ok_or("媒体地址无效。")?;
         for hop in 0..=MAX_REDIRECTS {
             let response = client
                 .get(url)
@@ -109,20 +104,12 @@ impl MediaTransport for Transport {
             .and_then(|value| value.to_str().ok())
             .filter(|value| value.starts_with('"') && value.ends_with('"'))
             .map(str::to_owned);
-        Ok(MediaResponse {
-            content,
-            etag,
-            body: Box::new(response),
-        })
+        Ok(MediaResponse { content, etag, body: Box::new(response) })
     }
 }
 
 fn parse_range(value: &HeaderValue) -> Option<MediaContent> {
-    let (range, total) = value
-        .to_str()
-        .ok()?
-        .strip_prefix("bytes ")?
-        .split_once('/')?;
+    let (range, total) = value.to_str().ok()?.strip_prefix("bytes ")?.split_once('/')?;
     let (start, end) = range.split_once('-')?;
     let (start, end, total) = (start.parse().ok()?, end.parse().ok()?, total.parse().ok()?);
     (start <= end && end < total).then_some(MediaContent::Partial { start, end, total })
@@ -168,11 +155,7 @@ mod tests {
             }
         });
         let transport = Transport {
-            client: Client::builder()
-                .no_proxy()
-                .no_gzip()
-                .timeout(TIMEOUT)
-                .build(),
+            client: Client::builder().no_proxy().no_gzip().timeout(TIMEOUT).build(),
         };
         let referer = "https://www.bilibili.com/";
         let mut response = transport
@@ -180,11 +163,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             response.content,
-            MediaContent::Partial {
-                start: 1,
-                end: 3,
-                total: 5
-            }
+            MediaContent::Partial { start: 1, end: 3, total: 5 }
         ));
         assert_eq!(response.etag.as_deref(), Some("\"stable\""));
         let mut bytes = Vec::new();

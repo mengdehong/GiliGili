@@ -135,11 +135,7 @@ impl Sidebar {
         let rail = Self::rail_width(scale);
         let Some(expanded) = Self::expanded_width_range(viewport, scale) else {
             self.motion = SidebarMotion::Idle;
-            return SidebarLayout {
-                width: rail,
-                label_reveal: 0.,
-                resizable: false,
-            };
+            return SidebarLayout { width: rail, label_reveal: 0., resizable: false };
         };
         let (minimum, maximum) = expanded.into_inner();
         let target = match self.requested_mode {
@@ -147,15 +143,12 @@ impl Sidebar {
             SidebarMode::Expanded => (self.expanded_width * scale).clamp(minimum, maximum),
         };
         let width = match &self.motion {
-            SidebarMotion::Dragging(drag) => {
-                drag.width.unwrap_or(drag.start_width).clamp(rail, maximum)
-            }
+            SidebarMotion::Dragging(drag) => drag.width.unwrap_or(drag.start_width).clamp(rail, maximum),
             SidebarMotion::Snapping { from, started_at }
                 if started_at.elapsed() < SIDEBAR_SNAP_DURATION && !cx.reduce_motion() =>
             {
                 let from = from.clamp(rail, maximum);
-                let progress =
-                    started_at.elapsed().as_secs_f32() / SIDEBAR_SNAP_DURATION.as_secs_f32();
+                let progress = started_at.elapsed().as_secs_f32() / SIDEBAR_SNAP_DURATION.as_secs_f32();
                 window.request_animation_frame();
                 from + (target - from) * ease_out_cubic(progress)
             }
@@ -171,21 +164,14 @@ impl Sidebar {
         }
     }
 
-    fn finish_drag(
-        &mut self,
-        event: &MouseUpEvent,
-        viewport: f32,
-        scale: f32,
-        animate: bool,
-    ) -> bool {
+    fn finish_drag(&mut self, event: &MouseUpEvent, viewport: f32, scale: f32, animate: bool) -> bool {
         let SidebarMotion::Dragging(drag) = &self.motion else {
             return false;
         };
         let SidebarDrag { origin, width, .. } = *drag;
         self.motion = SidebarMotion::Idle;
         let Some(width) = width else {
-            if event.click_count == 2
-                && (event.position - origin).magnitude() <= SIDEBAR_DRAG_THRESHOLD
+            if event.click_count == 2 && (event.position - origin).magnitude() <= SIDEBAR_DRAG_THRESHOLD
             {
                 *self = Self::default();
             }
@@ -207,10 +193,7 @@ impl Sidebar {
             expanded_width
         };
         if animate && width != target {
-            self.motion = SidebarMotion::Snapping {
-                from: width,
-                started_at: Instant::now(),
-            };
+            self.motion = SidebarMotion::Snapping { from: width, started_at: Instant::now() };
         }
         true
     }
@@ -225,10 +208,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Option<SidebarLayout> {
         if visible && self.settings.navigation.layout == NavigationLayout::Sidebar {
-            Some(
-                self.sidebar
-                    .layout(viewport, self.settings.scale(), window, cx),
-            )
+            Some(self.sidebar.layout(viewport, self.settings.scale(), window, cx))
         } else {
             self.sidebar.motion = SidebarMotion::Idle;
             None
@@ -293,11 +273,7 @@ impl MainView {
     ) -> Div {
         let scale = self.settings.scale();
         let horizontal_inset = (Sidebar::rail_width(scale) - SIDEBAR_BUTTON_SIZE * scale) / 2.;
-        let SidebarLayout {
-            width,
-            label_reveal,
-            resizable,
-        } = layout;
+        let SidebarLayout { width, label_reveal, resizable } = layout;
         let destinations = self
             .settings
             .navigation
@@ -310,33 +286,28 @@ impl MainView {
             .clone()
             .filter(|destination| destination.sidebar_slot() == SidebarSlot::Utilities)
             .chain(
-                destinations
-                    .filter(|destination| destination.sidebar_slot() == SidebarSlot::Profile),
+                destinations.filter(|destination| destination.sidebar_slot() == SidebarSlot::Profile),
             );
-        let sidebar = div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .min_h_0()
-            .w(px(width))
-            .relative()
-            .bg(rgb(palette.chrome))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .py(px(SIDEBAR_VERTICAL_INSET * scale))
-                    .px(px(horizontal_inset))
-                    .child(
-                        div()
-                            .id("sidebar-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(div().flex().flex_col().gap(px(15. * scale)).children(
-                                main.map(|destination| {
+        let sidebar =
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .min_h_0()
+                .w(px(width))
+                .relative()
+                .bg(rgb(palette.chrome))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .py(px(SIDEBAR_VERTICAL_INSET * scale))
+                        .px(px(horizontal_inset))
+                        .child(div().id("sidebar-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                            div().flex().flex_col().gap(px(15. * scale)).children(main.map(
+                                |destination| {
                                     self.navigation_item(
                                         destination,
                                         active,
@@ -344,30 +315,30 @@ impl MainView {
                                         palette,
                                         cx,
                                     )
-                                }),
+                                },
                             )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .flex_col()
-                            .mt(px(10. * scale))
-                            .pt(px(10. * scale))
-                            .gap(px(10. * scale))
-                            .border_t_1()
-                            .border_color(rgb(palette.border))
-                            .children(tools.map(|destination| {
-                                self.navigation_item(
-                                    destination,
-                                    active,
-                                    Some(label_reveal),
-                                    palette,
-                                    cx,
-                                )
-                            })),
-                    ),
-            );
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .flex_col()
+                                .mt(px(10. * scale))
+                                .pt(px(10. * scale))
+                                .gap(px(10. * scale))
+                                .border_t_1()
+                                .border_color(rgb(palette.border))
+                                .children(tools.map(|destination| {
+                                    self.navigation_item(
+                                        destination,
+                                        active,
+                                        Some(label_reveal),
+                                        palette,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                );
         if !resizable {
             return sidebar.children(resize_rail(
                 Axis::Horizontal,
@@ -404,8 +375,7 @@ impl MainView {
                         self.sidebar.motion,
                         SidebarMotion::Dragging(SidebarDrag { width: Some(_), .. })
                     );
-                    let move_drag =
-                        cx.listener(|view, event, _, cx| view.move_sidebar_drag(event, cx));
+                    let move_drag = cx.listener(|view, event, _, cx| view.move_sidebar_drag(event, cx));
                     move |_, (), window, _| {
                         if dragging {
                             window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
@@ -454,9 +424,9 @@ impl MainView {
             .border_t_1()
             .track_focus(&self.bottom_navigation_focus)
             .children(
-                destinations.into_iter().map(|destination| {
-                    self.navigation_item(destination, active, None, palette, cx)
-                }),
+                destinations
+                    .into_iter()
+                    .map(|destination| self.navigation_item(destination, active, None, palette, cx)),
             )
             .when(!overflow.is_empty(), |bar| {
                 bar.child(
@@ -485,11 +455,7 @@ impl MainView {
                                                 .icon(destination.icon())
                                                 .on_click(move |_, window, cx| {
                                                     let _ = weak.update(cx, |view, cx| {
-                                                        view.navigate_sidebar(
-                                                            destination,
-                                                            window,
-                                                            cx,
-                                                        )
+                                                        view.navigate_sidebar(destination, window, cx)
                                                     });
                                                 }),
                                         );
@@ -576,14 +542,8 @@ impl MainView {
             } else {
                 Anchor::LeftCenter
             };
-            self.account_popover(
-                "navigation-accounts",
-                button,
-                anchor,
-                MouseButton::Right,
-                palette,
-            )
-            .into_any_element()
+            self.account_popover("navigation-accounts", button, anchor, MouseButton::Right, palette)
+                .into_any_element()
         } else {
             button.into_any_element()
         };
@@ -594,12 +554,7 @@ impl MainView {
             .child(button)
             .children((selected && bottom).then(|| bottom_marker(scale, palette)))
             .children((unread > 0).then(|| {
-                Self::message_badge(
-                    unread,
-                    compact_badge,
-                    if bottom { 1. } else { scale },
-                    palette,
-                )
+                Self::message_badge(unread, compact_badge, if bottom { 1. } else { scale }, palette)
             }))
     }
 
@@ -637,9 +592,7 @@ impl MainView {
                     refresh.update(cx, AccountView::refresh_memberships);
                 }
             })
-            .content(move |_, window, cx| {
-                account_menu(accounts.read(cx), scale, palette, window, cx)
-            })
+            .content(move |_, window, cx| account_menu(accounts.read(cx), scale, palette, window, cx))
     }
 
     pub(crate) fn icon_button(
@@ -737,70 +690,65 @@ fn account_menu(
                 account.name.as_str(),
             )
         });
-        let rows =
-            choices
-                .chain([(Identity::Guest, "switch-guest".into(), "匿名 / 游客模式")])
-                .map(|(identity, id, name)| {
-                    let selected = !is_split && identity == main;
-                    let profile = accounts.summary(identity);
-                    let avatar = profile.and_then(|profile| profile.avatar.as_ref());
-                    let membership = matches!(identity, Identity::Saved(_)).then(|| {
-                        account_view::membership_label(account_view::membership_status(profile))
-                    });
-                    button(id)
-                        .accessibility_label(
-                            if selected {
-                                format!("{name}，当前全部用途")
-                            } else {
-                                name.to_owned()
-                            } + &membership
-                                .as_ref()
-                                .map_or_else(String::new, |label| format!("，{label}")),
-                        )
-                        .on_click(cx.listener(move |state, _, window, cx| {
-                            state.dismiss(window, cx);
-                            let result = application(cx).accounts().and_then(|store| {
-                                AccountChanges::switch(store.as_ref(), None, identity, cx)
-                            });
-                            if let Err(error) = result {
-                                window.push_notification(format!("无法切换账号：{error}"), cx);
-                            }
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .w_full()
-                                .min_w_0()
-                                .child(div().flex_none().w(px(14. * scale)).when(
-                                    selected,
-                                    |check| {
-                                        check.child(
-                                            Icon::new(IconName::Check)
-                                                .size(px(14. * scale))
-                                                .text_color(rgb(palette.accent)),
-                                        )
-                                    },
-                                ))
-                                .child(account_view::avatar(avatar, px(24. * scale), palette))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().truncate().child(name.to_owned()))
-                                        .children(membership.map(|membership| {
-                                            div()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(rgb(palette.muted))
-                                                .child(membership)
-                                        })),
-                                ),
-                        )
-                });
+        let rows = choices
+            .chain([(Identity::Guest, "switch-guest".into(), "匿名 / 游客模式")])
+            .map(|(identity, id, name)| {
+                let selected = !is_split && identity == main;
+                let profile = accounts.summary(identity);
+                let avatar = profile.and_then(|profile| profile.avatar.as_ref());
+                let membership = matches!(identity, Identity::Saved(_))
+                    .then(|| account_view::membership_label(account_view::membership_status(profile)));
+                button(id)
+                    .accessibility_label(
+                        if selected {
+                            format!("{name}，当前全部用途")
+                        } else {
+                            name.to_owned()
+                        } + &membership
+                            .as_ref()
+                            .map_or_else(String::new, |label| format!("，{label}")),
+                    )
+                    .on_click(cx.listener(move |state, _, window, cx| {
+                        state.dismiss(window, cx);
+                        let result = application(cx).accounts().and_then(|store| {
+                            AccountChanges::switch(store.as_ref(), None, identity, cx)
+                        });
+                        if let Err(error) = result {
+                            window.push_notification(format!("无法切换账号：{error}"), cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .min_w_0()
+                            .child(div().flex_none().w(px(14. * scale)).when(selected, |check| {
+                                check.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(14. * scale))
+                                        .text_color(rgb(palette.accent)),
+                                )
+                            }))
+                            .child(account_view::avatar(avatar, px(24. * scale), palette))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(name.to_owned()))
+                                    .children(membership.map(|membership| {
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgb(palette.muted))
+                                            .child(membership)
+                                    })),
+                            ),
+                    )
+            });
         menu = menu
             .child(
                 div()
@@ -848,25 +796,18 @@ fn account_menu(
             .pt_1()
             .border_t_1()
             .border_color(rgb(palette.border))
-            .child(
-                action("add-account", IconName::Plus, "添加新账号…").on_click(cx.listener(
-                    |state, _, window, cx| {
-                        state.dismiss(window, cx);
-                        account_view::open_add_account(window, cx);
-                    },
-                )),
-            )
-            .child(
-                action("manage-accounts", IconName::Settings, "管理账号与用途").on_click(
-                    cx.listener(|state, _, window, cx| {
-                        state.dismiss(window, cx);
-                        window.dispatch_action(
-                            Box::new(OpenSettings::Section(Section::Accounts)),
-                            cx,
-                        );
-                    }),
-                ),
-            ),
+            .child(action("add-account", IconName::Plus, "添加新账号…").on_click(cx.listener(
+                |state, _, window, cx| {
+                    state.dismiss(window, cx);
+                    account_view::open_add_account(window, cx);
+                },
+            )))
+            .child(action("manage-accounts", IconName::Settings, "管理账号与用途").on_click(
+                cx.listener(|state, _, window, cx| {
+                    state.dismiss(window, cx);
+                    window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx);
+                }),
+            )),
     )
 }
 
@@ -917,9 +858,7 @@ fn nav_button(
         .px(px(if bottom { 0. } else { SIDEBAR_BUTTON_INSET } * scale))
         .rounded(px(if bottom { 0. } else { 4. }))
         .when(selected, |button| {
-            button
-                .bg(rgb(palette.selection))
-                .text_color(rgb(palette.accent))
+            button.bg(rgb(palette.selection)).text_color(rgb(palette.accent))
         })
         .tooltip_show_delay(std::time::Duration::from_millis(400))
         .tooltip(label)

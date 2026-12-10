@@ -18,11 +18,7 @@ use super::super::{chrome::ControlPanel, options::row};
 use super::{DetailView, Playback, Selection, TrackSource};
 
 impl DetailView {
-    pub(in crate::detail) fn subtitle_menu(
-        &self,
-        width: f32,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    pub(in crate::detail) fn subtitle_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let trigger = self.control_icon("subtitles", "closed-captions-tag", "字幕 (CC)", None, cx);
         self.control_popover(
             "player-subtitle-popover",
@@ -71,21 +67,15 @@ impl DetailView {
                         self.subtitles.selection == Selection::Off,
                         cx,
                     ))
-                    .children(
-                        self.subtitles
-                            .tracks
-                            .iter()
-                            .enumerate()
-                            .map(|(index, track)| {
-                                self.subtitle_choice(
-                                    ("subtitle-track", index),
-                                    &track.label,
-                                    Selection::Track(index),
-                                    self.subtitles.selection == Selection::Track(index),
-                                    cx,
-                                )
-                            }),
-                    )
+                    .children(self.subtitles.tracks.iter().enumerate().map(|(index, track)| {
+                        self.subtitle_choice(
+                            ("subtitle-track", index),
+                            &track.label,
+                            Selection::Track(index),
+                            self.subtitles.selection == Selection::Track(index),
+                            cx,
+                        )
+                    }))
             })
             .child(
                 ui::chip("load-subtitle", "载入本地字幕", false, self.palette)
@@ -104,12 +94,7 @@ impl DetailView {
                     .and_then(|status| status.subtitle_error.as_ref())
                     .map(|error| format!("字幕加载失败。{error}"))
             })
-            .or_else(|| {
-                self.subtitles
-                    .catalog_error
-                    .is_some()
-                    .then(|| "在线字幕不可用".into())
-            })
+            .or_else(|| self.subtitles.catalog_error.is_some().then(|| "在线字幕不可用".into()))
             .or_else(|| {
                 (self.subtitles.catalog.is_some()
                     || self.subtitles.pending.is_some()
@@ -117,12 +102,10 @@ impl DetailView {
                 .then(|| "正在处理字幕…".into())
             });
         panel
-            .children(message.map(|message| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.muted))
-                    .child(message)
-            }))
+            .children(
+                message
+                    .map(|message| div().text_sm().text_color(rgb(self.palette.muted)).child(message)),
+            )
             .child(crate::settings_view::more_settings(
                 crate::settings_view::Section::Subtitles,
                 self.palette,
@@ -136,16 +119,16 @@ impl DetailView {
             .iter()
             .enumerate()
             .filter_map(|(index, track)| {
-                matches!(&track.source, TrackSource::Online(_))
-                    .then(|| (index, track.label.clone()))
+                matches!(&track.source, TrackSource::Online(_)).then(|| (index, track.label.clone()))
             })
             .collect();
         if tracks.is_empty() {
             return None;
         }
-        let label = self.subtitles.export.map_or("选择语言", |index| {
-            self.subtitles.tracks[index].label.as_str()
-        });
+        let label = self
+            .subtitles
+            .export
+            .map_or("选择语言", |index| self.subtitles.tracks[index].label.as_str());
         let video = self.subtitles.video.clone();
         let view = cx.weak_entity();
         let dropdown = Button::new("export-subtitle-language")
@@ -155,16 +138,15 @@ impl DetailView {
             .dropdown_menu(move |mut menu, _, _| {
                 for (index, label) in &tracks {
                     let (index, view, video) = (*index, view.clone(), video.clone());
-                    menu =
-                        menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                if view.subtitles.video == video {
-                                    view.subtitles.export = Some(index);
-                                    view.subtitles.notice = None;
-                                    cx.notify();
-                                }
-                            });
-                        }));
+                    menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if view.subtitles.video == video {
+                                view.subtitles.export = Some(index);
+                                view.subtitles.notice = None;
+                                cx.notify();
+                            }
+                        });
+                    }));
                 }
                 menu.max_h(px(280.)).scrollable(true)
             });

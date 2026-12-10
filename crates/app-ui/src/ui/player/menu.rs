@@ -37,10 +37,7 @@ pub(crate) struct ControlMenu<P> {
 
 impl<P> Default for ControlMenu<P> {
     fn default() -> Self {
-        Self {
-            active: None,
-            hover: None,
-        }
+        Self { active: None, hover: None }
     }
 }
 
@@ -102,9 +99,7 @@ impl<P: MenuPanel> ControlMenu<P> {
             && (self.active.is_some() || !super::input::editing_input(window))
         {
             let previous = self.active.replace(target.panel);
-            self.hover = Some(MenuHover {
-                pointer: MenuPointer::Inside(MenuRegion::Trigger),
-            });
+            self.hover = Some(MenuHover { pointer: MenuPointer::Inside(MenuRegion::Trigger) });
             return Some(MenuOpened { previous });
         }
         if self.matches(target.panel, target.scope) {
@@ -189,9 +184,10 @@ pub(crate) fn render_popover<T: 'static>(
         .key_context(super::input::CONTROL_POPOVER);
     let on_event = match activation {
         MenuActivation::Click => {
-            return container.child(popover.children(
-                content.map(|content| div().id("control-popover-content").child(content)),
-            ));
+            return container
+                .child(popover.children(
+                    content.map(|content| div().id("control-popover-content").child(content)),
+                ));
         }
         MenuActivation::Hover(on_event) => Rc::new(cx.listener(on_event)),
     };

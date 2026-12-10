@@ -6,8 +6,7 @@ use super::{Api, RequestError, http_error};
 
 impl LinkResolver for Api {
     fn resolve_short_link(&self, input: &Url) -> Result<LinkTarget, RequestError> {
-        let unavailable =
-            || RequestError::Unavailable("短链接没有指向可识别的哔哩哔哩内容。".into());
+        let unavailable = || RequestError::Unavailable("短链接没有指向可识别的哔哩哔哩内容。".into());
         let Some(LinkTarget::Short(mut short)) = LinkTarget::from_web(input.as_str()) else {
             return Err(unavailable());
         };

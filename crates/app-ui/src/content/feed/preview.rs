@@ -61,9 +61,7 @@ impl MainView {
         let request = (!cx.reduce_motion()).then(|| {
             let card = card.clone();
             cx.spawn_in(window, async move |view, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(400))
-                    .await;
+                cx.background_executor().timer(Duration::from_millis(400)).await;
                 let hovered = view
                     .update_in(cx, |_, window, _| window.is_window_hovered())
                     .unwrap_or(false);
@@ -142,15 +140,9 @@ impl MainView {
         self.clear_feed_preview(Some(window), cx);
     }
 
-    pub(crate) fn clear_feed_preview(
-        &mut self,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn clear_feed_preview(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(preview) = self.home_feeds.preview.take() {
-            preview
-                .frame
-                .update(cx, |frame, cx| frame.clear(window, cx));
+            preview.frame.update(cx, |frame, cx| frame.clear(window, cx));
             cx.notify();
         }
     }
@@ -188,7 +180,5 @@ fn preview_source(api: &Application, card: &Card) -> Result<Source, RequestError
         &[Codec::Avc],
     );
     selection.audio = None;
-    Ok(Source::Online(
-        api.vod_media(&catalog, selection, None, false),
-    ))
+    Ok(Source::Online(api.vod_media(&catalog, selection, None, false)))
 }

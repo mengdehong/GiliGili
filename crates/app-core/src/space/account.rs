@@ -38,10 +38,7 @@ pub enum MembershipTier {
 impl Membership {
     pub fn at(self, now: chrono::DateTime<chrono::Utc>) -> Self {
         match self {
-            Self::Active {
-                expires_at: Some(expires_at),
-                ..
-            } if expires_at <= now => Self::Expired,
+            Self::Active { expires_at: Some(expires_at), .. } if expires_at <= now => Self::Expired,
             membership => membership,
         }
     }

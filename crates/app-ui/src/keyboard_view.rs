@@ -17,8 +17,8 @@ use crate::{
     preferences::{AppearanceMode, NavigationLayout},
     settings_view::{render_caps, shortcut_keycaps},
     shortcuts::{
-        self, COMMENT_REPLIES_CONTEXT, FIXED, FixedScope, Shortcut, TabCommand,
-        application_shortcuts, player_shortcuts,
+        self, COMMENT_REPLIES_CONTEXT, FIXED, FixedScope, Shortcut, TabCommand, application_shortcuts,
+        player_shortcuts,
     },
 };
 
@@ -36,10 +36,7 @@ impl MainView {
         route.pgc_kind().is_some()
             || matches!(
                 route,
-                Route::List(
-                    Page::Home(_) | Page::Section(Destination::Live | Destination::Search),
-                    _
-                )
+                Route::List(Page::Home(_) | Page::Section(Destination::Live | Destination::Search), _)
             )
     }
 
@@ -122,7 +119,9 @@ impl MainView {
             },
             Route::Favorites { view, .. } => view.read(cx).can_refresh(),
             Route::Dynamics { view, .. } => view.read(cx).can_refresh(),
-            Route::Detail { .. } | Route::Live { .. } | Route::Comments { .. }
+            Route::Detail { .. }
+            | Route::Live { .. }
+            | Route::Comments { .. }
             | Route::PgcReviews(_) => true,
             _ => false,
         }
@@ -164,12 +163,12 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         match self.history.current() {
-            Route::Detail { view, .. } => view.update(cx, |view, cx| {
-                view.cycle_keyboard_region(backwards, window, cx)
-            }),
-            Route::Live { view, .. } => view.update(cx, |view, cx| {
-                view.cycle_keyboard_region(backwards, window, cx)
-            }),
+            Route::Detail { view, .. } => {
+                view.update(cx, |view, cx| view.cycle_keyboard_region(backwards, window, cx))
+            }
+            Route::Live { view, .. } => {
+                view.update(cx, |view, cx| view.cycle_keyboard_region(backwards, window, cx))
+            }
             _ => cx.propagate(),
         }
     }
@@ -194,9 +193,7 @@ impl MainView {
             match action {
                 Shortcut::Back => self.history.route_at_offset(-1).is_some(),
                 Shortcut::Forward => self.history.route_at_offset(1).is_some(),
-                Shortcut::ToggleSidebar => {
-                    self.settings.navigation.layout == NavigationLayout::Sidebar
-                }
+                Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
                 Shortcut::RefreshPage => self.page_can_refresh(cx),
                 _ => true,
             }
@@ -294,24 +291,20 @@ impl MainView {
                     .id("shortcut-help-list")
                     .max_h((viewport.height - px(132.)).max(px(108.)))
                     .overflow_y_scroll()
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(columns)
-                            .gap_x_4()
-                            .children(rows.iter().map(|(label, keys)| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .border_b_1()
-                                    .border_color(rgb(palette.border))
-                                    .py_1p5()
-                                    .child(div().text_sm().child(*label))
-                                    .child(render_caps(keys, cx))
-                            })),
-                    ),
+                    .child(div().grid().grid_cols(columns).gap_x_4().children(rows.iter().map(
+                        |(label, keys)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .border_b_1()
+                                .border_color(rgb(palette.border))
+                                .py_1p5()
+                                .child(div().text_sm().child(*label))
+                                .child(render_caps(keys, cx))
+                        },
+                    ))),
             )
         });
     }
@@ -330,17 +323,9 @@ impl MainView {
         };
         let owner = cx.weak_entity();
         let state = cx.new(|cx| CommandState::new(window, cx));
-        let palette = cx.new(|_| CommandPalette {
-            state,
-            owner,
-            video,
-            quality,
-        });
+        let palette = cx.new(|_| CommandPalette { state, owner, video, quality });
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("命令面板")
-                .width(px(520.))
-                .child(palette.clone())
+            dialog.title("命令面板").width(px(520.)).child(palette.clone())
         });
     }
 }
@@ -375,12 +360,12 @@ impl PaletteCommand {
                 }
             }
             Self::Quality(quality) => match view.history.current() {
-                Route::Detail { view, .. } => view.update(cx, |view, cx| {
-                    view.select_keyboard_quality(*quality, window, cx)
-                }),
-                Route::Live { view, .. } => view.update(cx, |view, cx| {
-                    view.select_keyboard_quality(*quality, window, cx)
-                }),
+                Route::Detail { view, .. } => {
+                    view.update(cx, |view, cx| view.select_keyboard_quality(*quality, window, cx))
+                }
+                Route::Live { view, .. } => {
+                    view.update(cx, |view, cx| view.select_keyboard_quality(*quality, window, cx))
+                }
                 _ => {}
             },
         }
@@ -402,23 +387,13 @@ impl Render for CommandPalette {
         let mut entries: Vec<_> = self
             .video
             .iter()
-            .map(|&action| {
-                (
-                    CommandItem::new().label(action.label()),
-                    PaletteCommand::Video(action),
-                )
-            })
+            .map(|&action| (CommandItem::new().label(action.label()), PaletteCommand::Video(action)))
             .collect();
         if term.is_empty() {
-            entries.push((
-                CommandItem::new().label("搜索视频"),
-                PaletteCommand::Search("".into()),
-            ));
+            entries.push((CommandItem::new().label("搜索视频"), PaletteCommand::Search("".into())));
         } else if let Some(target) = target {
             entries.push((
-                CommandItem::new()
-                    .label("打开链接或视频")
-                    .keywords([query.clone()]),
+                CommandItem::new().label("打开链接或视频").keywords([query.clone()]),
                 PaletteCommand::Open(target),
             ));
         }

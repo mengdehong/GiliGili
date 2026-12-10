@@ -208,12 +208,10 @@ impl Tracks {
 
 impl Tracks {
     fn menu_track(&self) -> Option<&Active> {
-        self.by_focus.iter().rev().find(|track| {
-            track
-                .snapshot
-                .as_ref()
-                .is_some_and(|state| state.controllable)
-        })
+        self.by_focus
+            .iter()
+            .rev()
+            .find(|track| track.snapshot.as_ref().is_some_and(|state| state.controllable))
     }
 
     fn menu_playback(&self) -> Option<MenuPlayback> {
@@ -221,17 +219,14 @@ impl Tracks {
     }
 
     fn menu_track_for(&self, id: u64, action: MenuAction) -> Option<&Active> {
-        self.menu_track().filter(|track| {
-            track.id == id && track.controls.item(action) != MenuItemState::Unavailable
-        })
+        self.menu_track()
+            .filter(|track| track.id == id && track.controls.item(action) != MenuItemState::Unavailable)
     }
 
     fn sync_audio(&self) {
         if let Some((active, others)) = self.by_focus.split_last() {
             for track in others {
-                track
-                    .audio
-                    .set_muted(self.window_audio == WindowAudio::Foreground);
+                track.audio.set_muted(self.window_audio == WindowAudio::Foreground);
             }
             active.audio.set_muted(false);
         }
@@ -413,11 +408,7 @@ fn sync_output_monitor(enabled: bool, cx: &mut App) {
 fn ensure_backend(window: &Window, cx: &mut App) {
     let scope = cfg!(target_os = "windows").then(|| window.window_handle());
     let session = cx.global_mut::<Session>();
-    if session
-        .backend
-        .as_ref()
-        .is_none_or(|(window, _)| *window != scope)
-    {
+    if session.backend.as_ref().is_none_or(|(window, _)| *window != scope) {
         session.backend = None;
         let shared = session.shared.clone();
         let changes = session.changes.clone();
@@ -462,10 +453,7 @@ impl IdleSleepInhibition {
             };
             pending::<()>().await;
         });
-        Self {
-            target,
-            _task: task,
-        }
+        Self { target, _task: task }
     }
 }
 
@@ -482,11 +470,7 @@ impl Track {
     pub(crate) fn update_menu_controls(&self, update: impl FnOnce(&mut MenuControls)) {
         let mut tracks = self.shared.tracks.lock().unwrap();
         let before = tracks.menu_playback();
-        if let Some(active) = tracks
-            .by_focus
-            .iter_mut()
-            .find(|active| active.id == self.id)
-        {
+        if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) {
             let was_muted = active.controls.muted;
             update(&mut active.controls);
             if was_muted != active.controls.muted {
@@ -500,11 +484,7 @@ impl Track {
 
     pub(crate) fn set_on_playback_page(&self, visible: bool) {
         let mut tracks = self.shared.tracks.lock().unwrap();
-        if let Some(active) = tracks
-            .by_focus
-            .iter_mut()
-            .find(|active| active.id == self.id)
-        {
+        if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) {
             active.on_playback_page = visible;
             let _ = self.shared.changed.try_send(());
         }
@@ -512,10 +492,7 @@ impl Track {
 
     pub(crate) fn update_neighbors(&self, neighbors: Option<EpisodeNeighbors>) {
         let mut tracks = self.shared.tracks.lock().unwrap();
-        if let Some(active) = tracks
-            .by_focus
-            .iter_mut()
-            .find(|active| active.id == self.id)
+        if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id)
             && active.neighbors != neighbors
         {
             active.neighbors = neighbors;
@@ -525,11 +502,7 @@ impl Track {
 
     pub(crate) fn update_artist(&self, artist: Arc<str>) {
         let mut tracks = self.shared.tracks.lock().unwrap();
-        if let Some(active) = tracks
-            .by_focus
-            .iter_mut()
-            .find(|active| active.id == self.id)
-        {
+        if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) {
             active.metadata.artist = Some(artist.clone());
             if let Some(snapshot) = &mut active.snapshot {
                 snapshot.metadata.artist = Some(artist);
@@ -569,9 +542,9 @@ impl Track {
                 let selected = {
                     let tracks = tracks.lock().unwrap();
                     match command {
-                        TrackCommand::System(_) => tracks
-                            .system_track()
-                            .is_some_and(|(track, _)| track.id == id),
+                        TrackCommand::System(_) => {
+                            tracks.system_track().is_some_and(|(track, _)| track.id == id)
+                        }
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
                         TrackCommand::OutputDisconnected => {
                             tracks.preferences.pause_on_disconnect
@@ -611,28 +584,21 @@ impl Track {
         video_window: Option<AnyWindowHandle>,
         cx: &App,
     ) {
-        let target = if self.suspended.is_some()
-            || !matches!(status.phase, Phase::Playing | Phase::Buffering)
-        {
-            None
-        } else if is_wayland(cx) {
-            video_window
-                .filter(|_| {
-                    matches!(self.mode, Mode::Video | Mode::Live { audio_only: false })
-                        && status.display_size.is_some()
-                })
-                .map(IdleSleepTarget::Window)
-        } else {
-            Some(IdleSleepTarget::System)
-        };
-        if self
-            .idle_sleep_inhibition
-            .as_ref()
-            .map(|active| active.target)
-            != target
-        {
-            self.idle_sleep_inhibition =
-                target.map(|target| IdleSleepInhibition::start(target, cx));
+        let target =
+            if self.suspended.is_some() || !matches!(status.phase, Phase::Playing | Phase::Buffering) {
+                None
+            } else if is_wayland(cx) {
+                video_window
+                    .filter(|_| {
+                        matches!(self.mode, Mode::Video | Mode::Live { audio_only: false })
+                            && status.display_size.is_some()
+                    })
+                    .map(IdleSleepTarget::Window)
+            } else {
+                Some(IdleSleepTarget::System)
+            };
+        if self.idle_sleep_inhibition.as_ref().map(|active| active.target) != target {
+            self.idle_sleep_inhibition = target.map(|target| IdleSleepInhibition::start(target, cx));
         }
     }
 
@@ -685,16 +651,9 @@ impl Track {
             Phase::Loading | Phase::Failed(_) => return,
         };
         let mut tracks = self.shared.tracks.lock().unwrap();
-        let focused = tracks
-            .by_focus
-            .last()
-            .is_some_and(|track| track.id == self.id);
+        let focused = tracks.by_focus.last().is_some_and(|track| track.id == self.id);
         let before = tracks.menu_playback();
-        let Some(active) = tracks
-            .by_focus
-            .iter_mut()
-            .find(|active| active.id == self.id)
-        else {
+        let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) else {
             return;
         };
         let (duration, position, seek_revision) = match self.mode {
@@ -753,18 +712,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn live_theater_is_available_without_enabling_vod_commands() {
-        let controls = MenuControls {
-            theater: Some(true),
-            ..Default::default()
-        };
-        assert!(matches!(
-            controls.item(MenuAction::Theater),
-            MenuItemState::Toggle(true)
-        ));
-        assert!(matches!(
-            controls.item(MenuAction::Rotate),
-            MenuItemState::Unavailable
-        ));
+        let controls = MenuControls { theater: Some(true), ..Default::default() };
+        assert!(matches!(controls.item(MenuAction::Theater), MenuItemState::Toggle(true)));
+        assert!(matches!(controls.item(MenuAction::Rotate), MenuItemState::Unavailable));
     }
 
     fn track(id: u64, controllable: Option<bool>) -> Active {
@@ -830,10 +780,7 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn output_pause_is_independent_and_only_targets_ungated_tracks() {
-        let mut tracks = Tracks {
-            by_focus: Vec::new(),
-            ..Tracks::default()
-        };
+        let mut tracks = Tracks { by_focus: Vec::new(), ..Tracks::default() };
         let mut first = track(1, Some(true));
         let mut second = track(2, Some(true));
         let (first_tx, first_rx) = async_channel::unbounded();
@@ -845,10 +792,7 @@ mod tests {
         tracks.preferences.enabled = false;
         tracks.output_disconnected();
         assert!(first_rx.try_recv().is_err());
-        assert!(matches!(
-            second_rx.try_recv(),
-            Ok(TrackCommand::OutputDisconnected)
-        ));
+        assert!(matches!(second_rx.try_recv(), Ok(TrackCommand::OutputDisconnected)));
         tracks.preferences.pause_on_disconnect = false;
         tracks.output_disconnected();
         assert!(second_rx.try_recv().is_err());
@@ -862,11 +806,7 @@ mod tests {
         };
         assert_eq!(tracks.menu_playback().map(|state| state.id), Some(1));
         assert!(tracks.menu_track_for(1, MenuAction::Mute).is_some());
-        assert!(
-            tracks
-                .menu_track_for(1, MenuAction::PictureInPicture)
-                .is_none()
-        );
+        assert!(tracks.menu_track_for(1, MenuAction::PictureInPicture).is_none());
 
         tracks.by_focus.push(track(4, Some(true)));
         assert_eq!(tracks.menu_playback().map(|state| state.id), Some(4));

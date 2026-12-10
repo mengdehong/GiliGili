@@ -1,9 +1,7 @@
 use async_channel::{Receiver, RecvError};
 use block2::RcBlock;
 use dispatch2::dispatch_source_memorypressure_flags_t as Flags;
-use dispatch2::{
-    _dispatch_source_type_memorypressure, DispatchObject, DispatchRetained, DispatchSource,
-};
+use dispatch2::{_dispatch_source_type_memorypressure, DispatchObject, DispatchRetained, DispatchSource};
 
 const NORMAL: usize = Flags::DISPATCH_MEMORYPRESSURE_NORMAL.0 as usize;
 const ELEVATED: usize =
@@ -86,10 +84,7 @@ mod tests {
 
     #[test]
     fn elevated_pressure_wins_for_combined_flags() {
-        assert_eq!(
-            Pressure::from_flags(NORMAL | ELEVATED),
-            Some(Pressure::Elevated)
-        );
+        assert_eq!(Pressure::from_flags(NORMAL | ELEVATED), Some(Pressure::Elevated));
     }
 
     #[test]

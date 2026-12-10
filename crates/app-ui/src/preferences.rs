@@ -43,22 +43,13 @@ impl<T: Copy + PartialEq> Placement<T> {
         });
         for &item in defaults {
             if !seen.contains(&item) {
-                items.push(Self {
-                    item,
-                    visible: true,
-                });
+                items.push(Self { item, visible: true });
             }
         }
     }
 
     fn defaults(items: &[T]) -> Vec<Self> {
-        items
-            .iter()
-            .map(|&item| Self {
-                item,
-                visible: true,
-            })
-            .collect()
+        items.iter().map(|&item| Self { item, visible: true }).collect()
     }
 }
 
@@ -157,10 +148,7 @@ impl NavigationPrefs {
     }
 
     fn normalize_placements(&mut self, film_visible: bool) {
-        let missing_film = !self
-            .destinations
-            .iter()
-            .any(|entry| entry.item == Destination::Film);
+        let missing_film = !self.destinations.iter().any(|entry| entry.item == Destination::Film);
         Placement::normalize(&mut self.destinations, &Destination::ALL);
         if missing_film
             && let Some(film) = self
@@ -208,11 +196,8 @@ pub(crate) enum AppearanceMode {
 }
 
 impl AppearanceMode {
-    pub(crate) const ALL: [(Self, &'static str); 3] = [
-        (Self::System, "跟随系统"),
-        (Self::Light, "浅色"),
-        (Self::Dark, "深色"),
-    ];
+    pub(crate) const ALL: [(Self, &'static str); 3] =
+        [(Self::System, "跟随系统"), (Self::Light, "浅色"), (Self::Dark, "深色")];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -484,10 +469,7 @@ impl FeedWidth {
     const DEFAULT_WIDTH: f32 = 1100.;
 
     pub(crate) fn fixed(width: f32) -> Self {
-        let mut preference = Self {
-            auto: false,
-            custom_width: width,
-        };
+        let mut preference = Self { auto: false, custom_width: width };
         preference.normalize();
         preference
     }
@@ -517,9 +499,7 @@ impl Default for FeedWidth {
     }
 }
 
-fn deserialize_feed_width<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<FeedWidth, D::Error> {
+fn deserialize_feed_width<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FeedWidth, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum SavedWidth {
@@ -642,16 +622,11 @@ impl Settings {
         self.navigation.normalize();
         self.shortcuts.normalize();
         Placement::normalize(&mut self.library, &Library::ALL);
-        self.scale = self
-            .scale
-            .clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
+        self.scale = self.scale.clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
         self.feed_max_width.normalize();
-        for width in [
-            &mut self.dynamics.feed_width,
-            &mut self.dynamics.detail_width,
-        ]
-        .into_iter()
-        .flatten()
+        for width in [&mut self.dynamics.feed_width, &mut self.dynamics.detail_width]
+            .into_iter()
+            .flatten()
         {
             width.normalize();
         }
@@ -664,14 +639,8 @@ impl Settings {
         self.feed.filters.min_like_percent = self.feed.filters.min_like_percent.min(100);
         self.media.normalize();
         self.network.retry_count = self.network.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT);
-        self.network.retry_delay_ms = self
-            .network
-            .retry_delay_ms
-            .min(NetworkPrefs::MAX_RETRY_DELAY_MS);
-        self.network.cache_max_bytes = self
-            .network
-            .cache_max_bytes
-            .min(NetworkPrefs::MAX_CACHE_BYTES);
+        self.network.retry_delay_ms = self.network.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS);
+        self.network.cache_max_bytes = self.network.cache_max_bytes.min(NetworkPrefs::MAX_CACHE_BYTES);
     }
 
     pub fn scale(&self) -> f32 {
@@ -698,9 +667,7 @@ impl BackupSettings for Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, NavigationPrefs, Settings,
-    };
+    use super::{AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, NavigationPrefs, Settings};
 
     #[test]
     fn legacy_ranking_keeps_its_placement_and_film_moves_to_destinations() {
@@ -729,10 +696,7 @@ mod tests {
                 (HomeTab::Classics, true),
             ],
         );
-        assert_eq!(
-            navigation.primary_destinations().last(),
-            Some(Destination::Film),
-        );
+        assert_eq!(navigation.primary_destinations().last(), Some(Destination::Film),);
     }
 
     #[test]
@@ -790,10 +754,7 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(
-            navigation.primary_destinations().next(),
-            Some(Destination::Film),
-        );
+        assert_eq!(navigation.primary_destinations().next(), Some(Destination::Film),);
     }
 
     #[test]
@@ -826,10 +787,7 @@ mod tests {
 
     #[test]
     fn startup_prefers_recommend_then_the_first_visible_tab_then_recommend_as_fallback() {
-        assert_eq!(
-            NavigationPrefs::default().first_home_tab(),
-            HomeTab::Recommend
-        );
+        assert_eq!(NavigationPrefs::default().first_home_tab(), HomeTab::Recommend);
         let mut navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
             "home_views": [
                 { "item": "classics", "visible": false },
@@ -872,15 +830,9 @@ mod tests {
         assert!(!legacy.watch_sync_enabled());
 
         for choice in [None, Some(false), Some(true)] {
-            let settings = Settings {
-                watch_sync_enabled: choice,
-                ..Settings::default()
-            };
+            let settings = Settings { watch_sync_enabled: choice, ..Settings::default() };
             let saved = serde_json::to_value(settings).unwrap();
-            assert_eq!(
-                saved.get("watch_sync_enabled"),
-                Some(&serde_json::json!(choice))
-            );
+            assert_eq!(saved.get("watch_sync_enabled"), Some(&serde_json::json!(choice)));
             let restored: Settings = serde_json::from_value(saved).unwrap();
             assert_eq!(restored.watch_sync_enabled, choice);
             assert_eq!(restored.watch_sync_enabled(), choice == Some(true));
@@ -913,10 +865,7 @@ mod tests {
         let restored: Settings = serde_json::from_value(saved).unwrap();
         assert!(restored.feed_max_width.is_auto());
         assert_eq!(restored.feed_max_width.custom_width(), 1360.);
-        assert_eq!(
-            restored.feed_max_width.with_auto(false),
-            FeedWidth::fixed(1360.)
-        );
+        assert_eq!(restored.feed_max_width.with_auto(false), FeedWidth::fixed(1360.));
     }
 
     #[test]
@@ -926,8 +875,7 @@ mod tests {
 
         for (browse_width, auto) in [(7000, false), (10_000, true)] {
             let settings: Settings =
-                serde_json::from_value(serde_json::json!({ "browse_width": browse_width }))
-                    .unwrap();
+                serde_json::from_value(serde_json::json!({ "browse_width": browse_width })).unwrap();
             assert_eq!(settings.feed_max_width.is_auto(), auto);
             assert_eq!(settings.feed_max_width.custom_width(), 1100.);
         }
@@ -947,10 +895,8 @@ mod tests {
 
     #[test]
     fn settings_keep_saved_appearance() {
-        for (appearance, mode) in [
-            ("system", AppearanceMode::System),
-            ("light", AppearanceMode::Light),
-        ] {
+        for (appearance, mode) in [("system", AppearanceMode::System), ("light", AppearanceMode::Light)]
+        {
             let settings: Settings =
                 serde_json::from_value(serde_json::json!({ "appearance": appearance })).unwrap();
             assert_eq!(settings.theme.mode(), mode);

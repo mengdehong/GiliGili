@@ -1,8 +1,6 @@
 mod resize;
 
-use gpui_kit::{
-    Context, Div, FocusHandle, Stateful, Window, base::Button, div, prelude::*, px, rgb, rgba,
-};
+use gpui_kit::{Context, Div, FocusHandle, Stateful, Window, base::Button, div, prelude::*, px, rgb, rgba};
 
 use crate::{
     Dismiss, MainView,
@@ -32,10 +30,7 @@ impl Departure {
     }
 
     pub(crate) fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
-        if matches!(
-            self,
-            Self::Playback | Self::FullscreenPlayback | Self::Closing
-        ) {
+        if matches!(self, Self::Playback | Self::FullscreenPlayback | Self::Closing) {
             None
         } else if external {
             Some(Presentation::External)
@@ -99,11 +94,7 @@ impl BackgroundPlayback {
                 resize: Resize::new(window, cx),
             },
         };
-        Self {
-            visit_id,
-            route,
-            surface,
-        }
+        Self { visit_id, route, surface }
     }
 
     pub(crate) fn is_external(&self) -> bool {
@@ -138,10 +129,7 @@ impl MainView {
     }
 
     pub(crate) fn close_embedded_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(focus) = self
-            .embedded_player()
-            .and_then(BackgroundPlayback::embedded_focus)
-        else {
+        let Some(focus) = self.embedded_player().and_then(BackgroundPlayback::embedded_focus) else {
             return;
         };
         let was_focused = focus.contains_focused(window, cx);
@@ -193,11 +181,7 @@ impl MainView {
         let size = Size::new(available, self.settings.scale());
         let width = resize.width(size, self.settings.media.mini_player_width);
         let height = width / player::ASPECT_RATIO;
-        let MiniPlayerContent {
-            stage,
-            notice,
-            playback,
-        } = match &playback.route {
+        let MiniPlayerContent { stage, notice, playback } = match &playback.route {
             Route::Detail { view, .. } => view.read(cx).mini_player([width, height], window, cx),
             Route::Live { view, .. } => view.read(cx).mini_player([width, height], window, cx),
             _ => unreachable!(),
@@ -263,9 +247,7 @@ impl MainView {
                                 .accessibility_label(label)
                                 .disabled(playback.is_none())
                                 .when(playback.is_some(), |picture| picture.cursor_pointer())
-                                .focus_visible(move |picture| {
-                                    picture.border_1().border_color(accent)
-                                })
+                                .focus_visible(move |picture| picture.border_1().border_color(accent))
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.toggle_embedded_player(window, cx);
                                 })),
@@ -284,14 +266,13 @@ impl MainView {
                                         }),
                                     ),
                                 ))
-                                .child(
-                                    div().occlude().child(
-                                        button("mini-player-close", "xmark", "关闭小窗并停止播放")
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                view.close_embedded_player(window, cx);
-                                            })),
+                                .child(div().occlude().child(
+                                    button("mini-player-close", "xmark", "关闭小窗并停止播放").on_click(
+                                        cx.listener(|view, _, window, cx| {
+                                            view.close_embedded_player(window, cx);
+                                        }),
                                     ),
-                                ),
+                                )),
                         )
                         .child(resize.grip(size, width, accent, cx)),
                 ),
@@ -312,18 +293,9 @@ mod tests {
             Departure::to_page(home, true).presentation(false, true),
             Some(Presentation::Embedded)
         );
-        assert_eq!(
-            Departure::to_page(home, false).presentation(false, true),
-            None
-        );
-        assert_eq!(
-            Departure::to_page(other, true).presentation(false, true),
-            None
-        );
-        assert_eq!(
-            Departure::to_page(home, true).presentation(false, false),
-            None
-        );
+        assert_eq!(Departure::to_page(home, false).presentation(false, true), None);
+        assert_eq!(Departure::to_page(other, true).presentation(false, true), None);
+        assert_eq!(Departure::to_page(home, true).presentation(false, false), None);
     }
 
     #[test]
@@ -336,14 +308,8 @@ mod tests {
     #[test]
     fn external_playback_continues_without_opening_the_mini_player() {
         for departure in [Departure::HomeMiniPlayer, Departure::Other] {
-            assert_eq!(
-                departure.presentation(true, true),
-                Some(Presentation::External)
-            );
-            assert_eq!(
-                departure.presentation(true, false),
-                Some(Presentation::External)
-            );
+            assert_eq!(departure.presentation(true, true), Some(Presentation::External));
+            assert_eq!(departure.presentation(true, false), Some(Presentation::External));
         }
     }
 }

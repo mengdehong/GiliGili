@@ -65,11 +65,7 @@ impl Files {
             .iter()
             .enumerate()
             .map(move |(index, track)| (video_path(directory, index), track))
-            .chain(
-                self.audio
-                    .iter()
-                    .map(|track| (audio_path(directory), track)),
-            )
+            .chain(self.audio.iter().map(|track| (audio_path(directory), track)))
     }
 }
 
@@ -126,20 +122,16 @@ pub(super) fn progress(directory: &Path) -> io::Result<Progress> {
 }
 
 fn stats(directory: &Path, files: &Files) -> Progress {
-    files.tracks(directory).fold(
-        Progress {
-            bytes: 0,
-            total: Some(0),
-        },
-        |mut progress, (path, part)| {
+    files
+        .tracks(directory)
+        .fold(Progress { bytes: 0, total: Some(0) }, |mut progress, (path, part)| {
             progress.bytes = progress.bytes.saturating_add(size(&path));
             progress.total = progress
                 .total
                 .zip(part.size)
                 .map(|(total, size)| total.saturating_add(size));
             progress
-        },
-    )
+        })
 }
 
 impl LocalFiles {
@@ -205,10 +197,7 @@ impl OfflineFiles for LocalFiles {
                 audio: files.audio.map(|_| audio),
             },
         };
-        Ok(LocalMedia {
-            tracks,
-            volume: metadata.volume,
-        })
+        Ok(LocalMedia { tracks, volume: metadata.volume })
     }
 
     fn media_availability(&self, entry: &Entry) -> MediaAvailability {
@@ -230,10 +219,7 @@ impl OfflineFiles for LocalFiles {
         &self,
         api: &dyn OfflineDownloads,
         entry: &Entry,
-        FetchContext {
-            cookie,
-            sponsor_server,
-        }: FetchContext<'_>,
+        FetchContext { cookie, sponsor_server }: FetchContext<'_>,
         cancelled: &AtomicBool,
         report: &mut dyn FnMut(Progress),
     ) -> Result<u64, String> {
@@ -255,10 +241,7 @@ impl OfflineFiles for LocalFiles {
                     Some(id) => Some(choose(&streams.audio, id, "音质")?),
                     None => streams.audio.first(),
                 };
-                (
-                    video.tracks.as_slice(),
-                    audio.and_then(|quality| quality.tracks.first()),
-                )
+                (video.tracks.as_slice(), audio.and_then(|quality| quality.tracks.first()))
             }
             Options::Audio { audio_quality } => {
                 let audio = choose(&streams.audio, audio_quality, "音质")?;
@@ -290,10 +273,7 @@ impl OfflineFiles for LocalFiles {
             .clone()
             .enumerate()
             .map(|(index, track)| {
-                let previous = old
-                    .get(index)
-                    .filter(|(path, _)| size(path) > 0)
-                    .map(|(_, part)| part);
+                let previous = old.get(index).filter(|(path, _)| size(path) > 0).map(|(_, part)| part);
                 transport.piece(track, previous)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -341,12 +321,10 @@ impl OfflineFiles for LocalFiles {
             };
             let mut piece = files.piece_mut(index).clone();
             piece.size =
-                Some(
-                    transport.fetch(track, &path, &mut piece, &mut track_progress, |piece| {
-                        *files.piece_mut(index) = piece.clone();
-                        write_json(&journal, &files)
-                    })?,
-                );
+                Some(transport.fetch(track, &path, &mut piece, &mut track_progress, |piece| {
+                    *files.piece_mut(index) = piece.clone();
+                    write_json(&journal, &files)
+                })?);
             *files.piece_mut(index) = piece;
         }
         write_json(&journal, &files).map_err(io_error)?;
@@ -364,9 +342,7 @@ impl OfflineFiles for LocalFiles {
             let result = api
                 .cover(url)
                 .map_err(|error| error.to_string())
-                .and_then(|bytes| {
-                    write_file(&directory.join(COVER_FILE), &bytes).map_err(io_error)
-                });
+                .and_then(|bytes| write_file(&directory.join(COVER_FILE), &bytes).map_err(io_error));
             warn(&mut info, "封面", result);
         }
         if let Options::Video { play_info, .. } = entry.options {
@@ -374,9 +350,7 @@ impl OfflineFiles for LocalFiles {
             let result = api
                 .download_danmaku(&episode, cookie)
                 .map_err(|error| error.to_string())
-                .and_then(|bytes| {
-                    write_file(&directory.join(DANMAKU_FILE), &bytes).map_err(io_error)
-                });
+                .and_then(|bytes| write_file(&directory.join(DANMAKU_FILE), &bytes).map_err(io_error));
             warn(&mut info, "弹幕", result);
             transport.check()?;
             if episode.episode_id.is_none()
@@ -411,10 +385,7 @@ impl OfflineFiles for LocalFiles {
         api: &dyn OfflineDownloads,
         entry: &Entry,
         kind: UpdateKind,
-        FetchContext {
-            cookie,
-            sponsor_server,
-        }: FetchContext<'_>,
+        FetchContext { cookie, sponsor_server }: FetchContext<'_>,
     ) -> Result<RefreshChange, String> {
         let episode = &entry.episode;
         let directory = entry.directory();
@@ -446,8 +417,7 @@ impl OfflineFiles for LocalFiles {
             }
             UpdateKind::Group => {
                 change = RefreshChange::Group(
-                    api.download_group(episode, cookie)
-                        .map_err(|error| error.to_string())?,
+                    api.download_group(episode, cookie).map_err(|error| error.to_string())?,
                 );
             }
             UpdateKind::PlayInfo => {
@@ -458,8 +428,7 @@ impl OfflineFiles for LocalFiles {
                 info.chapters = play.chapters;
             }
         }
-        info.warnings
-            .retain(|warning| !warning.starts_with(kind.label()));
+        info.warnings.retain(|warning| !warning.starts_with(kind.label()));
         write_json(&info_path, &info).map_err(io_error)?;
         Ok(change)
     }
@@ -563,11 +532,7 @@ impl Transfer<'_> {
         if expected.size == Some(offset) && offset > 0 {
             return Ok(offset);
         }
-        let mut file = File::options()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(io_error)?;
+        let mut file = File::options().create(true).append(true).open(path).map_err(io_error)?;
         loop {
             let mut last = "没有可用的媒体地址。".to_owned();
             let mut advanced = false;
@@ -576,9 +541,7 @@ impl Transfer<'_> {
                 match self.receive(url, &mut file, &mut offset, expected, report, &mut save) {
                     Ok(true) => {
                         file.sync_all().map_err(io_error)?;
-                        return (offset > 0)
-                            .then_some(offset)
-                            .ok_or_else(|| "媒体文件为空。".into());
+                        return (offset > 0).then_some(offset).ok_or_else(|| "媒体文件为空。".into());
                     }
                     Ok(false) => {
                         advanced = true;
@@ -618,9 +581,7 @@ impl Transfer<'_> {
         }
         let target = if let MediaContent::Partial { start, end, .. } = response.content {
             if start != *offset {
-                return Err(TransferError::Remote(
-                    "服务器返回的媒体起始位置有误。".into(),
-                ));
+                return Err(TransferError::Remote("服务器返回的媒体起始位置有误。".into()));
             }
             Some(end + 1)
         } else {
@@ -647,9 +608,7 @@ impl Transfer<'_> {
             }
             let next = offset.saturating_add(len as u64);
             if target.is_some_and(|target| next > target) {
-                return Err(TransferError::Remote(
-                    "服务器返回了超出范围的媒体数据。".into(),
-                ));
+                return Err(TransferError::Remote("服务器返回了超出范围的媒体数据。".into()));
             }
             file.write_all(&buffer[..len])?;
             *offset = next;

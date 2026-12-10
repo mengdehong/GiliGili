@@ -1,7 +1,7 @@
 use app_core::messages::MessagesSession;
 use app_core::messages::{
-    LikeActor, LikeCursor, LikePage, NoticeActor, NoticeCursor, NoticeKind, NoticePage,
-    NoticeSubject, Notification, SystemNoticeSegment,
+    LikeActor, LikeCursor, LikePage, NoticeActor, NoticeCursor, NoticeKind, NoticePage, NoticeSubject,
+    Notification, SystemNoticeSegment,
 };
 
 use std::{collections::HashSet, num::NonZeroU64, sync::LazyLock};
@@ -44,10 +44,7 @@ impl MessagesClient {
         let messages: MessageCounts = self.get(
             VC,
             "/session_svr/v1/session_svr/single_unread",
-            web_fields().chain([
-                ("unread_type", "0".into()),
-                ("web_location", "333.1365".into()),
-            ]),
+            web_fields().chain([("unread_type", "0".into()), ("web_location", "333.1365".into())]),
             false,
         )?;
         let notice: NoticeCounts = self.get(
@@ -122,21 +119,13 @@ impl MessagesClient {
             .filter(|item| item.id.is_none_or(|id| seen.insert(id)))
             .map(|item| item.into_notice(kind, self.owner()))
             .collect();
-        let next = page
-            .cursor
-            .filter(|cursor| !cursor.is_end)
-            .and_then(|server| {
-                let id = server.id?;
-                let time = server.time;
-                cursor
-                    .is_none_or(|cursor| (cursor.id, cursor.time) != (id, time))
-                    .then(|| NoticeCursor {
-                        kind,
-                        owner: self.owner(),
-                        id,
-                        time,
-                    })
-            });
+        let next = page.cursor.filter(|cursor| !cursor.is_end).and_then(|server| {
+            let id = server.id?;
+            let time = server.time;
+            cursor
+                .is_none_or(|cursor| (cursor.id, cursor.time) != (id, time))
+                .then(|| NoticeCursor { kind, owner: self.owner(), id, time })
+        });
         Ok(NoticePage { items, next })
     }
 
@@ -167,10 +156,7 @@ impl MessagesClient {
             });
         Ok(NoticePage {
             next,
-            items: items
-                .into_iter()
-                .map(|item| item.into_notice(self.owner()))
-                .collect(),
+            items: items.into_iter().map(|item| item.into_notice(self.owner())).collect(),
         })
     }
 
@@ -254,10 +240,7 @@ impl MessagesClient {
             feed_fields().chain([
                 ("card_id", card.to_string()),
                 ("pn", page.to_string()),
-                (
-                    "last_mid",
-                    cursor.map_or(0, |cursor| cursor.last_mid.get()).to_string(),
-                ),
+                ("last_mid", cursor.map_or(0, |cursor| cursor.last_mid.get()).to_string()),
             ]),
             false,
         )?;
@@ -300,17 +283,12 @@ impl MessagesClient {
         if notice.owner != self.owner() {
             return Err(unavailable("这条通知属于其他账号。"));
         }
-        notice
-            .id
-            .ok_or_else(|| unavailable("这条通知没有可用的编号。"))
+        notice.id.ok_or_else(|| unavailable("这条通知没有可用的编号。"))
     }
 }
 
 fn feed_fields() -> impl Iterator<Item = (&'static str, String)> {
-    web_fields().chain([
-        ("platform", "web".into()),
-        ("web_location", "333.40164".into()),
-    ])
+    web_fields().chain([("platform", "web".into()), ("web_location", "333.40164".into())])
 }
 
 #[derive(Default, Deserialize)]
@@ -370,19 +348,13 @@ struct WireNoticeContent {
 impl WireNoticeContent {
     fn subject(&self, url: Option<&str>) -> NoticeSubject {
         let business = self.business.as_deref().unwrap_or_default();
-        let kind = self
-            .kind
-            .as_ref()
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let kind = self.kind.as_ref().and_then(Value::as_str).unwrap_or_default();
         if business.contains("评论") || matches!(kind, "reply" | "comment") {
             return NoticeSubject::Comment;
         }
         match url.and_then(LinkTarget::parse) {
             Some(LinkTarget::VideoComment(_, _)) => NoticeSubject::Comment,
-            Some(LinkTarget::Page(url)) if url.path().starts_with("/opus/") => {
-                NoticeSubject::Dynamic
-            }
+            Some(LinkTarget::Page(url)) if url.path().starts_with("/opus/") => NoticeSubject::Dynamic,
             _ if business.contains("动态") || matches!(kind, "dynamic" | "opus") => {
                 NoticeSubject::Dynamic
             }
@@ -419,14 +391,10 @@ impl WireNotice {
                 .title
                 .clone()
                 .filter(|title| title != notice.business.as_deref().unwrap_or_default());
-            let quote = [
-                title,
-                notice.target_reply_content,
-                notice.root_reply_content,
-            ]
-            .into_iter()
-            .flatten()
-            .find(|quote| !quote.trim().is_empty() && quote.trim() != content.trim());
+            let quote = [title, notice.target_reply_content, notice.root_reply_content]
+                .into_iter()
+                .flatten()
+                .find(|quote| !quote.trim().is_empty() && quote.trim() != content.trim());
             (content, quote)
         } else {
             (
@@ -458,11 +426,7 @@ impl WireNotice {
                 .or(self.at_time)
                 .or(self.like_time)
                 .and_then(|time| DateTime::from_timestamp(time.try_into().ok()?, 0))
-                .map(|time| {
-                    time.with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string()
-                })
+                .map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_default(),
             likes: self.counts.unwrap_or_default(),
             muted: kind == NoticeKind::Like && self.notice_state.enabled(),
@@ -549,8 +513,9 @@ impl SystemNotice {
 fn system_link(content: &str) -> Option<String> {
     static LINKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r#"(?i)((?:https?://|bilibili://|www\.)[^\s<>"'{}【】（）]+)|【([^】]+)】|（([0-9]+)）"#,
-    ).expect("system notice links")
+            r#"(?i)((?:https?://|bilibili://|www\.)[^\s<>"'{}【】（）]+)|【([^】]+)】|（([0-9]+)）"#,
+        )
+        .expect("system notice links")
     });
     LINKS.captures_iter(content).find_map(|parts| {
         if let Some(link) = parts.get(1) {
@@ -564,12 +529,13 @@ fn system_link(content: &str) -> Option<String> {
             return notice_link(link);
         }
         if let Some(video) = parts.get(2) {
-            return video.as_str().split_whitespace().find_map(|word| {
-                match LinkTarget::parse(word) {
+            return video
+                .as_str()
+                .split_whitespace()
+                .find_map(|word| match LinkTarget::parse(word) {
                     Some(LinkTarget::Video(link)) => Some(link.to_url().to_string()),
                     _ => None,
-                }
-            });
+                });
         }
         let id: NonZeroU64 = parts.get(3)?.as_str().parse().ok()?;
         Some(format!("https://www.bilibili.com/opus/{id}"))

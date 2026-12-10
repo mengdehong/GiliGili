@@ -19,8 +19,8 @@ use app_core::{
     video::VideoAccount,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription,
-    Task, Window,
+    AnyElement, App, Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription, Task,
+    Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::WindowExt,
     prelude::*,
@@ -88,11 +88,7 @@ impl Location {
 #[derive(Clone)]
 enum Event {
     Open(LinkTarget),
-    Video {
-        link: VideoLink,
-        card: VideoCard,
-        play_now: bool,
-    },
+    Video { link: VideoLink, card: VideoCard, play_now: bool },
     Show(Location),
     SelectTab(FavoritesTab),
     Playlist(crate::ListPlayback),
@@ -201,13 +197,11 @@ impl Source {
         cookie: Option<&HeaderValue>,
     ) -> Result<FavoritePage, RequestError> {
         match self {
-            Self::Favorites(scope, keyword, order) => api
-                .favorites()
-                .favorite_page(*scope, keyword, *order, page, cookie),
-            Self::SubscribedSeason(id) => api.favorites().subscribed_season_page(*id, page, cookie),
-            Self::MemberSeason { owner, id } => {
-                api.space_client()?.favorite_season(*owner, *id, page)
+            Self::Favorites(scope, keyword, order) => {
+                api.favorites().favorite_page(*scope, keyword, *order, page, cookie)
             }
+            Self::SubscribedSeason(id) => api.favorites().subscribed_season_page(*id, page, cookie),
+            Self::MemberSeason { owner, id } => api.space_client()?.favorite_season(*owner, *id, page),
         }
     }
 
@@ -306,9 +300,7 @@ impl Source {
                 && (items.len() as u64 + result.items.len() as u64 > limit
                     || result.total.is_some_and(|total| total > limit))
             {
-                return Err(RequestError::Unavailable(format!(
-                    "最多可以手动排序 {limit} 个内容。"
-                )));
+                return Err(RequestError::Unavailable(format!("最多可以手动排序 {limit} 个内容。")));
             }
             let end = result.complete() || !result.has_more;
             items.extend(result.items);
@@ -352,14 +344,8 @@ enum Panel {
 enum Confirmation {
     Delete(NonZeroU64),
     Clean(NonZeroU64),
-    Remove {
-        folder: NonZeroU64,
-        resources: Vec<ResourceId>,
-    },
-    DeleteNotes {
-        kind: NoteKind,
-        ids: Vec<NonZeroU64>,
-    },
+    Remove { folder: NonZeroU64, resources: Vec<ResourceId> },
+    DeleteNotes { kind: NoteKind, ids: Vec<NonZeroU64> },
 }
 
 fn write_folder_change(
@@ -423,13 +409,7 @@ impl EventEmitter<Event> for FavoritesView {}
 
 impl FavoritesView {
     fn new(location: Location, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let reverse = matches!(
-            location,
-            Location::Detail {
-                id: SubscriptionId::Season(_),
-                ..
-            }
-        );
+        let reverse = matches!(location, Location::Detail { id: SubscriptionId::Season(_), .. });
         Self::restore(
             FavoritesVisit {
                 location,
@@ -480,11 +460,7 @@ impl FavoritesView {
             follow: options.follow,
             notes: options.notes,
             page: if same_account { options.page } else { 1 },
-            last_page: if same_account {
-                options.last_page
-            } else {
-                None
-            },
+            last_page: if same_account { options.last_page } else { None },
             reverse: options.reverse,
             order: options.order,
             keyword: options.keyword,
@@ -652,10 +628,7 @@ impl FavoritesView {
 
     fn folder_id(&self) -> Option<NonZeroU64> {
         match self.location {
-            Location::Detail {
-                id: SubscriptionId::Folder(id),
-                ..
-            } => Some(id),
+            Location::Detail { id: SubscriptionId::Folder(id), .. } => Some(id),
             _ => None,
         }
     }
@@ -808,13 +781,10 @@ impl FavoritesView {
                     let mut last = last;
                     let loaded = match (&location, account.as_ref()) {
                         (_, None) if !location.public() => Page::Guest,
-                        (Location::Subscriptions, Some(account)) => {
-                            Page::Subscriptions(api.favorites().favorite_subscriptions(
-                                account.mid,
-                                page,
-                                account.cookie,
-                            )?)
-                        }
+                        (Location::Subscriptions, Some(account)) => Page::Subscriptions(
+                            api.favorites()
+                                .favorite_subscriptions(account.mid, page, account.cookie)?,
+                        ),
                         (Location::Favorites, Some(account)) if category.is_some() => {
                             Page::Entries(api.favorite_categories().favorite_entries(
                                 category.expect("selected favorite category"),
@@ -835,10 +805,7 @@ impl FavoritesView {
                                         if data.info.as_ref().and_then(|info| info.owner)
                                             != Some(account.mid) =>
                                     {
-                                        match (
-                                            id,
-                                            data.info.as_ref().and_then(|info| info.subscribed),
-                                        ) {
+                                        match (id, data.info.as_ref().and_then(|info| info.subscribed)) {
                                             (SubscriptionId::Folder(_), Some(state)) => Some(state),
                                             _ => Some(
                                                 api.favorites()
@@ -858,16 +825,12 @@ impl FavoritesView {
                                 };
                             }
                             if let (
-                                Location::Detail {
-                                    id: SubscriptionId::Folder(_),
-                                    ..
-                                },
+                                Location::Detail { id: SubscriptionId::Folder(_), .. },
                                 Some(account),
                             ) = (&location, &account)
                             {
-                                folders = api
-                                    .favorites()
-                                    .favorite_folders(account.mid, account.cookie)?;
+                                folders =
+                                    api.favorites().favorite_folders(account.mid, account.cookie)?;
                             }
                             Page::Resources(resources)
                         }
@@ -947,9 +910,7 @@ impl FavoritesView {
         window: &mut Window,
         cx: &mut Context<Self>,
         receipt: Option<String>,
-        request: impl FnOnce(&Application, &VideoAccount<'_>) -> Result<(), RequestError>
-        + Send
-        + 'static,
+        request: impl FnOnce(&Application, &VideoAccount<'_>) -> Result<(), RequestError> + Send + 'static,
     ) {
         if self.uid.is_none() {
             cx.emit(Event::SignIn);
@@ -994,9 +955,7 @@ impl FavoritesView {
         }
         self.folder_refresh = None;
         let revision = crate::application(cx).snapshots().revision();
-        let persist = cx
-            .try_global::<Incognito>()
-            .is_none_or(|mode| !mode.is_enabled());
+        let persist = cx.try_global::<Incognito>().is_none_or(|mode| !mode.is_enabled());
         self.run(
             window,
             cx,
@@ -1007,14 +966,9 @@ impl FavoritesView {
                 let store = api.snapshots();
                 let fallback = if persist
                     && store.revision() == revision
-                    && snapshots::favorite_folders(uid)
-                        .read(store)
-                        .into_value()
-                        .is_none()
+                    && snapshots::favorite_folders(uid).read(store).into_value().is_none()
                 {
-                    api.favorites()
-                        .owned_favorite_folders(uid, account.cookie)
-                        .ok()
+                    api.favorites().owned_favorite_folders(uid, account.cookie).ok()
                 } else {
                     None
                 };
@@ -1061,8 +1015,7 @@ impl FavoritesView {
             move |api, account| {
                 let account =
                     account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
-                api.seasons()
-                    .set_season_follow(season, previous, next, account)?;
+                api.seasons().set_season_follow(season, previous, next, account)?;
                 Ok(FollowChange::new(account.mid, season, next, kind))
             },
             move |view, change, _, cx| {
@@ -1111,10 +1064,7 @@ impl FavoritesView {
         if let Some(position) = self.selected.iter().position(|item| item.id == id) {
             self.selected.remove(position);
         } else {
-            self.selected.push(Selection {
-                position: (self.page, index),
-                id,
-            });
+            self.selected.push(Selection { position: (self.page, index), id });
             self.selected.sort_by_key(|item| item.position);
         }
         cx.notify();
@@ -1131,12 +1081,7 @@ impl FavoritesView {
         cx.notify();
     }
 
-    fn confirm_note_deletion(
-        &mut self,
-        kind: NoteKind,
-        ids: Vec<NonZeroU64>,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_note_deletion(&mut self, kind: NoteKind, ids: Vec<NonZeroU64>, cx: &mut Context<Self>) {
         self.panel = Some(Panel::Confirm(Confirmation::DeleteNotes { kind, ids }));
         self.notice = None;
         cx.notify();
@@ -1258,27 +1203,15 @@ impl FavoritesView {
         );
     }
 
-    fn start_resource_order(
-        &mut self,
-        folder: NonZeroU64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_resource_order(&mut self, folder: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.tab;
-        let source = Source::Favorites(
-            FavoriteScope::Folder(folder),
-            String::new(),
-            FavoriteOrder::Added,
-        );
+        let source =
+            Source::Favorites(FavoriteScope::Folder(folder), String::new(), FavoriteOrder::Added);
         self.run(
             window,
             cx,
             move |api, account| {
-                source.all(
-                    api,
-                    account.map(|account| account.cookie),
-                    Some(MANUAL_SORT_LIMIT),
-                )
+                source.all(api, account.map(|account| account.cookie), Some(MANUAL_SORT_LIMIT))
             },
             move |view, items, _, cx| {
                 if view.tab != tab {
@@ -1308,8 +1241,7 @@ impl FavoritesView {
         let folder = *folder;
         let desired: Vec<_> = order.items.iter().map(|(id, _)| *id).collect();
         self.change(window, cx, None, move |api, account| {
-            api.favorites()
-                .sort_favorite_resources(account, folder, &desired)
+            api.favorites().sort_favorite_resources(account, folder, &desired)
         });
     }
 
@@ -1390,32 +1322,17 @@ fn source(
                 .iter()
                 .find(|folder| folder.is_default())
                 .or_else(|| folders.first())?;
-            Some(Source::Favorites(
-                FavoriteScope::All(default.id),
-                keyword.into(),
-                order,
-            ))
+            Some(Source::Favorites(FavoriteScope::All(default.id), keyword.into(), order))
         }
-        Location::Detail {
-            id: SubscriptionId::Folder(id),
-            ..
-        } => Some(Source::Favorites(
-            FavoriteScope::Folder(*id),
-            keyword.into(),
-            order,
-        )),
+        Location::Detail { id: SubscriptionId::Folder(id), .. } => {
+            Some(Source::Favorites(FavoriteScope::Folder(*id), keyword.into(), order))
+        }
         Location::Detail {
             id: SubscriptionId::Season(id),
             origin: DetailOrigin::Member(owner),
             ..
-        } => Some(Source::MemberSeason {
-            owner: *owner,
-            id: *id,
-        }),
-        Location::Detail {
-            id: SubscriptionId::Season(id),
-            ..
-        } => Some(Source::SubscribedSeason(*id)),
+        } => Some(Source::MemberSeason { owner: *owner, id: *id }),
+        Location::Detail { id: SubscriptionId::Season(id), .. } => Some(Source::SubscribedSeason(*id)),
         Location::Subscriptions => None,
     }
 }
@@ -1494,44 +1411,36 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<FavoritesView>, Subscription) {
-        let events = cx.subscribe_in(
-            &favorites,
-            window,
-            |view, entity, event: &Event, window, cx| {
-                if view.current_favorites() != Some(&entity) {
-                    return;
+        let events = cx.subscribe_in(&favorites, window, |view, entity, event: &Event, window, cx| {
+            if view.current_favorites() != Some(&entity) {
+                return;
+            }
+            match event {
+                Event::Open(target) => view.open_link_target(target, window, cx),
+                Event::Video { link, card, play_now } => {
+                    view.open_detail(
+                        link.clone(),
+                        Some(card.clone().into()),
+                        None,
+                        None,
+                        *play_now,
+                        window,
+                        cx,
+                    );
                 }
-                match event {
-                    Event::Open(target) => view.open_link_target(target, window, cx),
-                    Event::Video {
-                        link,
-                        card,
-                        play_now,
-                    } => {
-                        view.open_detail(
-                            link.clone(),
-                            Some(card.clone().into()),
-                            None,
-                            None,
-                            *play_now,
-                            window,
-                            cx,
-                        );
-                    }
-                    Event::Show(location) => view.open_favorites(location.clone(), window, cx),
-                    Event::SelectTab(tab) => {
-                        view.open_subpage(Subpage::Mine(MineSubpage::Favorites(*tab)), window, cx);
-                    }
-                    Event::Playlist(playback) => {
-                        view.open_list_playback(playback, window, cx);
-                    }
-                    Event::CloseFolder => view.travel(-1, window, cx),
-                    Event::SignIn => {
-                        view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
-                    }
+                Event::Show(location) => view.open_favorites(location.clone(), window, cx),
+                Event::SelectTab(tab) => {
+                    view.open_subpage(Subpage::Mine(MineSubpage::Favorites(*tab)), window, cx);
                 }
-            },
-        );
+                Event::Playlist(playback) => {
+                    view.open_list_playback(playback, window, cx);
+                }
+                Event::CloseFolder => view.travel(-1, window, cx),
+                Event::SignIn => {
+                    view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
+                }
+            }
+        });
         (favorites, events)
     }
 }
@@ -1606,25 +1515,16 @@ mod tests {
             &store,
             uid,
             0,
-            &FolderChange::Save(Folder {
-                media_count: 999,
-                ..renamed.clone()
-            }),
+            &FolderChange::Save(Folder { media_count: 999, ..renamed.clone() }),
             None,
         );
-        assert_eq!(
-            snapshot.read(&store).into_value(),
-            Some(vec![default.clone(), renamed])
-        );
+        assert_eq!(snapshot.read(&store).into_value(), Some(vec![default.clone(), renamed]));
 
         let delete = FolderChange::Delete(created.id);
         write_folder_change(&store, uid, 1, &delete, None);
         assert_eq!(snapshot.read(&store).into_value().unwrap().len(), 2);
         write_folder_change(&store, uid, 0, &delete, None);
         assert_eq!(snapshot.read(&store).into_value(), Some(vec![default]));
-        assert_eq!(
-            other_snapshot.read(&store).into_value(),
-            Some(other_folders)
-        );
+        assert_eq!(other_snapshot.read(&store).into_value(), Some(other_folders));
     }
 }

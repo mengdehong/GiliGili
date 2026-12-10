@@ -22,9 +22,7 @@ impl Clock {
             time: time_label(Local::now()),
             _tick: cx.spawn(async move |clock, cx| {
                 loop {
-                    cx.background_executor()
-                        .timer(until_next_minute(Local::now()))
-                        .await;
+                    cx.background_executor().timer(until_next_minute(Local::now())).await;
                     if clock
                         .update(cx, |clock, cx| {
                             clock.time = time_label(Local::now());
@@ -60,9 +58,8 @@ pub(crate) struct FullscreenHeader<'a> {
 
 impl FullscreenHeader<'_> {
     pub(crate) fn render<T: 'static>(self, window: &mut Window, cx: &mut Context<T>) -> Div {
-        let clock = window.use_keyed_state(("fullscreen-clock", cx.entity_id()), cx, |_, cx| {
-            Clock::new(cx)
-        });
+        let clock =
+            window.use_keyed_state(("fullscreen-clock", cx.entity_id()), cx, |_, cx| Clock::new(cx));
         let has_marker = self.marker.is_some();
         let title = div()
             .min_w_0()
@@ -99,23 +96,17 @@ impl FullscreenHeader<'_> {
             ))
             .text_color(white())
             .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(self.back)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .when(has_marker, |row| row.items_center())
-                            .when(!has_marker, |row| row.items_baseline())
-                            .gap_2()
-                            .children(self.marker)
-                            .child(title)
-                            .children(owner),
-                    ),
+                div().min_w_0().flex().items_center().gap_1().child(self.back).child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .when(has_marker, |row| row.items_center())
+                        .when(!has_marker, |row| row.items_baseline())
+                        .gap_2()
+                        .children(self.marker)
+                        .child(title)
+                        .children(owner),
+                ),
             )
             .child(
                 div()
@@ -139,9 +130,6 @@ mod tests {
         let now = Local.timestamp_nanos(59_750_000_000);
         assert_eq!(until_next_minute(now), Duration::from_millis(250));
         let time = time_label(now);
-        assert_eq!(
-            time.as_ref(),
-            format!("{:02}:{:02}", now.hour(), now.minute())
-        );
+        assert_eq!(time.as_ref(), format!("{:02}:{:02}", now.hour(), now.minute()));
     }
 }

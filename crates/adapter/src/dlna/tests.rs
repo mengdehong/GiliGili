@@ -32,9 +32,7 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
     let responder = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
     let group = Ipv4Addr::new(239, 255, 255, 250);
     responder.join_multicast_v4(&group, &LOOPBACK).unwrap();
-    responder
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    responder.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let group = SocketAddrV4::new(group, responder.local_addr().unwrap().port());
     let socket = discovery::search_socket(LOOPBACK, group).unwrap();
     for (index, target) in [
@@ -91,13 +89,8 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
-    let relay = Relay::start(
-        device.local.into(),
-        device.address,
-        media.clone(),
-        client.clone(),
-    )
-    .unwrap();
+    let relay =
+        Relay::start(device.local.into(), device.address, media.clone(), client.clone()).unwrap();
     let uri = relay.uri().to_owned();
     let session = Session::play(device.clone(), relay, TITLE).unwrap();
     assert_eq!(session.device.id, device.id);
@@ -123,42 +116,23 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
             .text(),
         Some(TITLE)
     );
-    assert_eq!(
-        events.recv_timeout(Duration::from_secs(1)).unwrap().0,
-        ACTIONS[1]
-    );
+    assert_eq!(events.recv_timeout(Duration::from_secs(1)).unwrap().0, ACTIONS[1]);
 
     let head = renderer.head(&uri).send().unwrap();
     assert_eq!(head.status(), StatusCode::OK);
     assert_eq!(head.headers()["content-length"], "6");
-    let ranged_head = renderer
-        .head(&uri)
-        .header("Range", "bytes=2-4")
-        .send()
-        .unwrap();
+    let ranged_head = renderer.head(&uri).header("Range", "bytes=2-4").send().unwrap();
     assert_eq!(ranged_head.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(ranged_head.headers()["content-range"], "bytes 2-4/6");
-    let refused_head = renderer
-        .head(&uri)
-        .header("Range", "bytes=10-12")
-        .send()
-        .unwrap();
+    let refused_head = renderer.head(&uri).header("Range", "bytes=10-12").send().unwrap();
     assert_eq!(refused_head.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(refused_head.headers()["content-range"], "bytes */6");
-    let get = renderer
-        .get(&uri)
-        .header("Range", "bytes=2-4")
-        .send()
-        .unwrap();
+    let get = renderer.get(&uri).header("Range", "bytes=2-4").send().unwrap();
     assert_eq!(get.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(get.headers()["content-range"], "bytes 2-4/6");
     assert_eq!(get.headers()["content-length"], "3");
     assert_eq!(get.text().unwrap(), "cde");
-    let refused = renderer
-        .get(&uri)
-        .header("Range", "bytes=10-12")
-        .send()
-        .unwrap();
+    let refused = renderer.get(&uri).header("Range", "bytes=10-12").send().unwrap();
     assert_eq!(refused.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(refused.headers()["content-range"], "bytes */6");
     let wrong_path = Url::parse(&uri).unwrap().join("wrong.mp4").unwrap();
@@ -168,22 +142,14 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
     );
 
     session.stop().unwrap();
-    assert_eq!(
-        events.recv_timeout(Duration::from_secs(1)).unwrap().0,
-        ACTIONS[2]
-    );
+    assert_eq!(events.recv_timeout(Duration::from_secs(1)).unwrap().0, ACTIONS[2]);
     assert_listener_closed(&uri);
     let other_peer = super::Device {
         address: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
         ..device.clone()
     };
-    let new_relay = Relay::start(
-        other_peer.local.into(),
-        other_peer.address,
-        media,
-        client.clone(),
-    )
-    .unwrap();
+    let new_relay =
+        Relay::start(other_peer.local.into(), other_peer.address, media, client.clone()).unwrap();
     let new_uri = new_relay.uri().to_owned();
     assert!(renderer.get(&new_uri).send().is_err());
     drop(new_relay);
@@ -202,9 +168,7 @@ fn closing_relay_closes_an_in_flight_media_body() {
             ("bytes=1-4", "b", "bytes 1-4/5", 4),
         ] {
             let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut reader = BufReader::new(&socket);
             let mut headers = String::new();
             loop {
@@ -249,11 +213,7 @@ fn closing_relay_closes_an_in_flight_media_body() {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
-    let mut response = renderer
-        .get(relay.uri())
-        .header("Range", "bytes=1-4")
-        .send()
-        .unwrap();
+    let mut response = renderer.get(relay.uri()).header("Range", "bytes=1-4").send().unwrap();
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     let mut first = [0];
     response.read_exact(&mut first).unwrap();
@@ -271,11 +231,7 @@ fn assert_listener_closed(uri: &str) {
     }
 }
 
-fn http_fixture() -> (
-    String,
-    mpsc::Receiver<(String, String)>,
-    tokio::sync::oneshot::Sender<()>,
-) {
+fn http_fixture() -> (String, mpsc::Receiver<(String, String)>, tokio::sync::oneshot::Sender<()>) {
     let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -325,8 +281,7 @@ async fn fixture_reply(
                 .unwrap()
                 .to_owned();
             let body = request.into_body().collect().await.unwrap().to_bytes();
-            send.send((action, String::from_utf8(body.to_vec()).unwrap()))
-                .unwrap();
+            send.send((action, String::from_utf8(body.to_vec()).unwrap())).unwrap();
             Response::new(Full::default())
         }
         "/unavailable" => http_reply(403, None, ""),
@@ -346,9 +301,7 @@ async fn fixture_reply(
                 _ => "/media.mp4?sign=fixture-only",
             };
             let mut response = http_reply(307, None, "");
-            response
-                .headers_mut()
-                .insert("Location", location.parse().unwrap());
+            response.headers_mut().insert("Location", location.parse().unwrap());
             response
         }
         "/media.mp4" => {
@@ -360,11 +313,7 @@ async fn fixture_reply(
             if request.method() == hyper::Method::HEAD {
                 http_reply(405, None, "")
             } else {
-                match request
-                    .headers()
-                    .get("range")
-                    .map(|value| value.to_str().unwrap())
-                {
+                match request.headers().get("range").map(|value| value.to_str().unwrap()) {
                     Some("bytes=0-0") => http_reply(206, Some("bytes 0-0/6"), "a"),
                     Some("bytes=2-4") => http_reply(206, Some("bytes 2-4/6"), "cde"),
                     Some(_) => http_reply(416, Some("bytes */6"), ""),
@@ -377,16 +326,10 @@ async fn fixture_reply(
     Ok(response)
 }
 
-fn http_reply(
-    status: u16,
-    range: Option<&'static str>,
-    data: &'static str,
-) -> Response<Full<Bytes>> {
+fn http_reply(status: u16, range: Option<&'static str>, data: &'static str) -> Response<Full<Bytes>> {
     let mut response = Response::builder().status(status);
     if let Some(range) = range {
         response = response.header("Content-Range", range);
     }
-    response
-        .body(Full::new(Bytes::from_static(data.as_bytes())))
-        .unwrap()
+    response.body(Full::new(Bytes::from_static(data.as_bytes()))).unwrap()
 }

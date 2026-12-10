@@ -103,19 +103,13 @@ impl<K: Clone + Eq> GridSelection<K> {
     }
 
     pub(crate) fn sync_focus(&mut self, window: &Window) {
-        if let Some((key, _)) = self
-            .card_focus
-            .iter()
-            .find(|(_, focus)| focus.is_focused(window))
-        {
+        if let Some((key, _)) = self.card_focus.iter().find(|(_, focus)| focus.is_focused(window)) {
             self.active = Some(key.clone());
         }
     }
 
     pub(crate) fn retain_visible_focus(&mut self, visible: Range<usize>, window: &Window) {
-        retain_focus(&mut self.card_focus, &self.keys[visible], |handle| {
-            handle.is_focused(window)
-        });
+        retain_focus(&mut self.card_focus, &self.keys[visible], |handle| handle.is_focused(window));
     }
 
     pub(crate) fn card_focus(&mut self, key: &K, cx: &App) -> FocusHandle {
@@ -133,12 +127,11 @@ impl<K: Clone + Eq> GridSelection<K> {
             .as_ref()
             .and_then(|active| self.keys.iter().position(|key| key == active));
         let position = match command {
-            GridCommand::Left | GridCommand::Down | GridCommand::Up | GridCommand::Right => {
-                match active {
-                    Some(index) => self.adjacent(index, command).unwrap_or(index),
-                    None => self.first_visible(),
-                }
-            }
+            GridCommand::Left | GridCommand::Down | GridCommand::Up | GridCommand::Right => match active
+            {
+                Some(index) => self.adjacent(index, command).unwrap_or(index),
+                None => self.first_visible(),
+            },
             _ => active.unwrap_or_else(|| self.first_visible()),
         };
         let key = self.keys.get(position)?.clone();
@@ -205,10 +198,7 @@ impl<K: Clone + Eq> GridSelection<K> {
             return;
         };
         let offset = scroll.offset();
-        scroll.set_offset(point(
-            offset.x,
-            (offset.y + delta).clamp(-scroll.max_offset().y, px(0.)),
-        ));
+        scroll.set_offset(point(offset.x, (offset.y + delta).clamp(-scroll.max_offset().y, px(0.))));
     }
 
     pub(crate) fn track_measured_segment(
@@ -228,25 +218,17 @@ impl<K: Clone + Eq> GridSelection<K> {
             rows: bounds
                 .chunks(columns)
                 .map(|row| {
-                    let top = row
-                        .iter()
-                        .fold(row[0].top(), |top, item| top.min(item.top()));
+                    let top = row.iter().fold(row[0].top(), |top, item| top.min(item.top()));
                     let bottom = row
                         .iter()
                         .fold(row[0].bottom(), |bottom, item| bottom.max(item.bottom()));
-                    GridRow {
-                        offset: top - first.top(),
-                        height: bottom - top,
-                    }
+                    GridRow { offset: top - first.top(), height: bottom - top }
                 })
                 .collect(),
             bounds: Rc::new(Cell::new(Some(Bounds::new(origin, first.size)))),
             scroll: scroll.clone(),
         };
-        match self
-            .segments
-            .binary_search_by_key(&start, |rows| rows.first)
-        {
+        match self.segments.binary_search_by_key(&start, |rows| rows.first) {
             Ok(index) => self.segments[index] = segment,
             Err(index) => self.segments.insert(index, segment),
         }
@@ -305,10 +287,7 @@ mod tests {
                 count: 4,
                 columns: 2,
                 rows: [0., 117.]
-                    .map(|offset| GridRow {
-                        offset: px(offset),
-                        height: px(100.),
-                    })
+                    .map(|offset| GridRow { offset: px(offset), height: px(100.) })
                     .into(),
                 bounds: Rc::new(Cell::new(Some(Bounds::new(
                     point(px(0.), px(top)),
@@ -333,10 +312,7 @@ mod tests {
             count,
             columns,
             rows: (0..count.div_ceil(columns))
-                .map(|row| GridRow {
-                    offset: height * row as f32,
-                    height,
-                })
+                .map(|row| GridRow { offset: height * row as f32, height })
                 .collect(),
             bounds: Rc::new(Cell::new(Some(Bounds::new(
                 point(px(0.), px(0.)),

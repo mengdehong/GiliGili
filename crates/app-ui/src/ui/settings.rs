@@ -48,12 +48,7 @@ pub(crate) fn section(
     rows: impl IntoIterator<Item = impl IntoElement>,
     cx: &App,
 ) -> Div {
-    section_with_heading(
-        hint(title, cx).font_weight(FontWeight::MEDIUM),
-        aside,
-        Some(rows),
-        cx,
-    )
+    section_with_heading(hint(title, cx).font_weight(FontWeight::MEDIUM), aside, Some(rows), cx)
 }
 
 pub(crate) fn section_with_heading(
@@ -93,9 +88,7 @@ pub(crate) fn section_with_heading(
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
                     div()
                         .min_w_0()
-                        .when(index > 0, |row| {
-                            row.border_t_1().border_color(control_border(cx))
-                        })
+                        .when(index > 0, |row| row.border_t_1().border_color(control_border(cx)))
                         .child(row)
                 }))
         }))
@@ -158,9 +151,7 @@ impl SettingRow {
             .when(!stacked, |row| row.flex_wrap().items_center())
             .child(
                 div()
-                    .when(!stacked, |label| {
-                        label.flex_1().min_w(rems(9.)).max_w_full()
-                    })
+                    .when(!stacked, |label| label.flex_1().min_w(rems(9.)).max_w_full())
                     .child(
                         div()
                             .text_size(LABEL_SIZE)
@@ -175,10 +166,7 @@ impl SettingRow {
                                     .child(hint(format!("· {note}"), cx))
                             }),
                     )
-                    .children(
-                        self.description
-                            .map(|description| hint_style(cx).child(description)),
-                    ),
+                    .children(self.description.map(|description| hint_style(cx).child(description))),
             )
             .child(
                 div()
@@ -209,12 +197,7 @@ pub(crate) fn form_grid(width: f32) -> Div {
         .gap_y_3()
 }
 
-pub(crate) fn form_status(
-    changed: bool,
-    error: Option<&str>,
-    saved: &'static str,
-    cx: &App,
-) -> Div {
+pub(crate) fn form_status(changed: bool, error: Option<&str>, saved: &'static str, cx: &App) -> Div {
     if let Some(error) = error {
         hint(error.to_owned(), cx).text_color(cx.theme().danger)
     } else if changed {

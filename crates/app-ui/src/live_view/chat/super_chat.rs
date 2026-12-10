@@ -34,12 +34,9 @@ impl LiveView {
             .and_then(|selection| chats.iter().position(|chat| chat.id == selection.id))
             .unwrap_or_default();
         let chat = chats.get(index).copied().unwrap_or(first);
-        let expanded =
-            selection.is_some_and(|selection| selection.id == chat.id && selection.expanded);
+        let expanded = selection.is_some_and(|selection| selection.id == chat.id && selection.expanded);
         let time = SuperChatTime::remaining(chat, now);
-        let remaining = time
-            .as_ref()
-            .map_or_else(|| "已结束".into(), SuperChatTime::label);
+        let remaining = time.as_ref().map_or_else(|| "已结束".into(), SuperChatTime::label);
         let price = format!("¥{}", ui::grouped_count(u64::from(chat.price)));
         let palette = self.palette;
         let ink: Hsla = rgb(if time.is_some() {
@@ -91,19 +88,8 @@ impl LiveView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(price),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(chat.author.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_features(ui::tabular_numbers())
-                            .child(remaining),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(chat.author.clone()))
+                    .child(div().flex_none().font_features(ui::tabular_numbers()).child(remaining))
                     .child(
                         Icon::new(if expanded {
                             IconName::ChevronUp
@@ -125,25 +111,29 @@ impl LiveView {
                 .py_1()
                 .border_b_1()
                 .border_color(rgb(palette.border))
-                .child(div().flex().items_center().gap_1().child(trigger).when(
-                    chats.len() > 1,
-                    |row| {
-                        row.child(super_chat_navigation(
-                            "live-super-chat-prev",
-                            IconName::ChevronLeft,
-                            "上一条醒目留言",
-                            previous,
-                            cx,
-                        ))
-                        .child(super_chat_navigation(
-                            "live-super-chat-next",
-                            IconName::ChevronRight,
-                            "下一条醒目留言",
-                            next,
-                            cx,
-                        ))
-                    },
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(trigger)
+                        .when(chats.len() > 1, |row| {
+                            row.child(super_chat_navigation(
+                                "live-super-chat-prev",
+                                IconName::ChevronLeft,
+                                "上一条醒目留言",
+                                previous,
+                                cx,
+                            ))
+                            .child(super_chat_navigation(
+                                "live-super-chat-next",
+                                IconName::ChevronRight,
+                                "下一条醒目留言",
+                                next,
+                                cx,
+                            ))
+                        }),
+                )
                 .children(expanded.then(|| self.super_chat_detail(chat, cx))),
         )
     }

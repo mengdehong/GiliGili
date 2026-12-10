@@ -20,16 +20,10 @@ const FORMATS: &[(&str, &[&str])] = &[
 
 pub fn validate_path(path: &Path) -> io::Result<()> {
     if path.to_str().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "播放器无法识别此本地路径",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "播放器无法识别此本地路径"));
     }
     if !path.is_absolute() || !fs::metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "请选择一个本地视频文件",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "请选择一个本地视频文件"));
     }
     Ok(())
 }
@@ -43,9 +37,7 @@ pub(super) use association::remove_appimage_entry;
 #[cfg(target_os = "linux")]
 mod association {
     use super::{FORMATS, fs, io};
-    use crate::desktop::{
-        MIME_ASSOCIATIONS, desktop_entry_path, links::OPEN_FILE, write_desktop_entry,
-    };
+    use crate::desktop::{MIME_ASSOCIATIONS, desktop_entry_path, links::OPEN_FILE, write_desktop_entry};
     use gio_unix::{DesktopAppInfo, prelude::AppInfoExt};
 
     const DESKTOP_ID: &str = "giligili-local-video.desktop";
@@ -142,14 +134,7 @@ mod association {
         } else {
             Ok(())
         };
-        unsafe {
-            SHChangeNotify(
-                SHCNE_ASSOCCHANGED as i32,
-                SHCNF_IDLIST,
-                ptr::null(),
-                ptr::null(),
-            )
-        };
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null()) };
         result
     }
 
@@ -174,9 +159,9 @@ mod association {
     fn unregister(classes: &RegKey) -> io::Result<()> {
         for (_, extensions) in FORMATS {
             for extension in *extensions {
-                if let Some(candidates) = present(
-                    classes.open_subkey_with_flags(open_with_key(extension), KEY_SET_VALUE),
-                )? {
+                if let Some(candidates) =
+                    present(classes.open_subkey_with_flags(open_with_key(extension), KEY_SET_VALUE))?
+                {
                     present(candidates.delete_value(PROG_ID))?;
                 }
             }

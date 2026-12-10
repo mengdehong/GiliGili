@@ -15,10 +15,7 @@ pub(crate) fn is_wayland(cx: &App) -> bool {
 impl platform::desktop::DesktopView for MainView {
     type TrayAction = shell::ShellAction;
 
-    fn tray_content(
-        main_frontmost: bool,
-        cx: &App,
-    ) -> platform::desktop::TrayContent<Self::TrayAction> {
+    fn tray_content(main_frontmost: bool, cx: &App) -> platform::desktop::TrayContent<Self::TrayAction> {
         shell::tray_content(main_frontmost, cx)
     }
 
@@ -43,10 +40,7 @@ impl platform::desktop::DesktopView for MainView {
     }
 
     fn window_hidden(&mut self, window: &Window, cx: &mut Context<Self>) {
-        crate::playback::SuspendedPlayback::release_for_window(
-            window.window_handle().window_id(),
-            cx,
-        );
+        crate::playback::SuspendedPlayback::release_for_window(window.window_handle().window_id(), cx);
     }
 
     fn open_target(

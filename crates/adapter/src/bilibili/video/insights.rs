@@ -24,11 +24,7 @@ struct WireAiSection {
     title: String,
     #[serde(rename = "timestamp")]
     seconds: Option<u64>,
-    #[serde(
-        rename = "part_outline",
-        deserialize_with = "optional_default",
-        default
-    )]
+    #[serde(rename = "part_outline", deserialize_with = "optional_default", default)]
     points: Vec<WireAiPoint>,
 }
 
@@ -61,10 +57,7 @@ impl From<WireAiSection> for AiSection {
 
 impl From<WireAiPoint> for AiPoint {
     fn from(point: WireAiPoint) -> Self {
-        Self {
-            seconds: point.seconds,
-            text: point.text,
-        }
+        Self { seconds: point.seconds, text: point.text }
     }
 }
 
@@ -141,10 +134,7 @@ impl VideoInsights for Api {
             .filter_map(|note| {
                 Some(Note {
                     id: NonZeroU64::new(note.cvid?)?,
-                    author: note
-                        .author
-                        .and_then(|author| author.name)
-                        .unwrap_or_default(),
+                    author: note.author.and_then(|author| author.name).unwrap_or_default(),
                     summary: note.summary.unwrap_or_default(),
                     published_at: note.pubtime.unwrap_or_default(),
                 })
@@ -173,18 +163,16 @@ impl VideoInsights for Api {
                 cookie,
             )?
             .into_data()?;
-        let message = response
-            .message
-            .filter(|message| !message.trim().is_empty());
+        let message = response.message.filter(|message| !message.trim().is_empty());
         match response.code {
             0 => response
                 .model_result
                 .filter(|result| !result.summary.trim().is_empty() || !result.sections.is_empty())
                 .map(Into::into)
                 .ok_or_else(|| RequestError::Unavailable("平台未提供此分 P 的 AI 总结。".into())),
-            1 => Err(RequestError::Retryable(message.unwrap_or_else(|| {
-                "哔哩哔哩正在生成 AI 总结，请稍后重试。".into()
-            }))),
+            1 => Err(RequestError::Retryable(
+                message.unwrap_or_else(|| "哔哩哔哩正在生成 AI 总结，请稍后重试。".into()),
+            )),
             _ => Err(RequestError::Unavailable(
                 message.unwrap_or_else(|| "平台未提供此分 P 的 AI 总结。".into()),
             )),

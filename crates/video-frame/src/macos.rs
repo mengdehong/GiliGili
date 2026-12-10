@@ -2,9 +2,9 @@ use std::{slice, sync::Arc};
 
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-    CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVReturnSuccess,
+    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferUnlockBaseAddress, kCVReturnSuccess,
 };
 
 use crate::{BgraImage, ImportFeedback};
@@ -20,10 +20,7 @@ unsafe impl Sync for Frame {}
 
 impl Frame {
     pub fn new(image_buffer: CFRetained<CVPixelBuffer>, feedback: Arc<ImportFeedback>) -> Self {
-        Self {
-            image_buffer,
-            feedback,
-        }
+        Self { image_buffer, feedback }
     }
 
     pub fn image_buffer(&self) -> &CFRetained<CVPixelBuffer> {
@@ -68,14 +65,9 @@ impl Frame {
         let readable = !base.is_null() && stride >= row_bytes;
         if readable {
             let output_row_bytes = output_width as usize * 4;
-            for (row, output) in image
-                .as_mut()
-                .chunks_exact_mut(output_row_bytes)
-                .enumerate()
-            {
+            for (row, output) in image.as_mut().chunks_exact_mut(output_row_bytes).enumerate() {
                 let source_y = row * height as usize / output_height as usize;
-                let input =
-                    unsafe { slice::from_raw_parts(base.add(source_y * stride), row_bytes) };
+                let input = unsafe { slice::from_raw_parts(base.add(source_y * stride), row_bytes) };
                 if output_width == width {
                     output.copy_from_slice(input);
                     for alpha in output.iter_mut().skip(3).step_by(4) {

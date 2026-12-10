@@ -9,8 +9,8 @@ use app_core::{
     pgc_browse::BrowseKind,
     search::{
         ArticleRegion, Category, ContentSort, Filters, PublishedRange, Search, SearchDefault,
-        SearchDefaultAction, SearchItem, SearchKind, SearchLive, SearchPage, SearchSeason,
-        SearchUser, SearchVideo, UserKind, UserSort, VideoDuration, VideoRegion,
+        SearchDefaultAction, SearchItem, SearchKind, SearchLive, SearchPage, SearchSeason, SearchUser,
+        SearchVideo, UserKind, UserSort, VideoDuration, VideoRegion,
     },
 };
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate};
@@ -56,14 +56,11 @@ impl Api {
 
         let mut response = request.call().map_err(SearchResponseError::Http)?;
         if !response.status().is_success() {
-            return Err(SearchResponseError::Http(HttpError::StatusCode(
-                response.status().as_u16(),
-            )));
+            return Err(SearchResponseError::Http(HttpError::StatusCode(response.status().as_u16())));
         }
         let envelope: Envelope<Box<RawValue>> =
             response.read_json().map_err(SearchResponseError::Http)?;
-        self.transport
-            .observe_api_code(response.url(), envelope.code);
+        self.transport.observe_api_code(response.url(), envelope.code);
         decode(envelope)
     }
 }
@@ -117,15 +114,10 @@ impl Search for Api {
             Category::All => &[
                 ("duration", duration),
                 ("tids", region),
-                (
-                    "pubtime_begin_s",
-                    filters.published.map(PublishedRange::begin_unix_seconds),
-                ),
+                ("pubtime_begin_s", filters.published.map(PublishedRange::begin_unix_seconds)),
                 (
                     "pubtime_end_s",
-                    filters
-                        .published
-                        .map(PublishedRange::inclusive_end_unix_seconds),
+                    filters.published.map(PublishedRange::inclusive_end_unix_seconds),
                 ),
             ][..],
             Category::User => &[
@@ -147,20 +139,14 @@ impl Search for Api {
         let mut url = Url::parse(&format!("{API}{endpoint}")).expect("valid search API URL");
         self.transport.check_cooldown(&url).map_err(http_error)?;
         let query = self.sign_wbi_query(query, cookie).map_err(|error| {
-            eprintln!(
-                "Bilibili search {search_type} page {page}, signing: {}",
-                error.diagnostic()
-            );
+            eprintln!("Bilibili search {search_type} page {page}, signing: {}", error.diagnostic());
             RequestError::from(error)
         })?;
         url.query_pairs_mut().extend_pairs(query);
         let data: Results = self
             .search_data(url.as_str(), &[], referer.as_str(), cookie)
             .map_err(|error| {
-                eprintln!(
-                    "Bilibili search {search_type} page {page}, results: {}",
-                    error.diagnostic()
-                );
+                eprintln!("Bilibili search {search_type} page {page}, results: {}", error.diagnostic());
                 RequestError::from(error)
             })?
             .unwrap_or_default();
@@ -356,8 +342,8 @@ fn decode<T: DeserializeOwned>(
     let Some(data) = envelope.data else {
         return Ok(None);
     };
-    let payload: Payload<T> = serde_json::from_str(data.get())
-        .map_err(|error| SearchResponseError::Http(error.into()))?;
+    let payload: Payload<T> =
+        serde_json::from_str(data.get()).map_err(|error| SearchResponseError::Http(error.into()))?;
     if payload.v_voucher.is_some() {
         return Err(SearchResponseError::Voucher);
     }
@@ -426,10 +412,9 @@ impl Results {
         }
         SearchPage {
             items,
-            has_next: self.num_pages.map_or_else(
-                || self.next.is_some_and(|next| next > page),
-                |last| page < last,
-            ),
+            has_next: self
+                .num_pages
+                .map_or_else(|| self.next.is_some_and(|next| next > page), |last| page < last),
         }
     }
 }
@@ -541,9 +526,7 @@ impl SeasonEntry {
                 .is_none()
         });
         Some(SearchItem {
-            target: LinkTarget::parse(&format!(
-                "https://www.bilibili.com/bangumi/play/ss{season_id}"
-            ))?,
+            target: LinkTarget::parse(&format!("https://www.bilibili.com/bangumi/play/ss{season_id}"))?,
             title: nonempty(self.title.as_deref()?)?,
             kind: SearchKind::Season(SearchSeason {
                 category,
@@ -571,11 +554,7 @@ impl SeasonEntry {
             .or_else(|| {
                 let time = self.pubtime.filter(|&time| time > 0)?;
                 let china = FixedOffset::east_opt(8 * 3600)?;
-                Some(
-                    DateTime::from_timestamp(time, 0)?
-                        .with_timezone(&china)
-                        .year(),
-                )
+                Some(DateTime::from_timestamp(time, 0)?.with_timezone(&china).year())
             })
     }
 }
@@ -624,10 +603,7 @@ impl Entry {
                 live_status,
                 online,
             } => (
-                LinkTarget::parse(&format!(
-                    "https://live.bilibili.com/{}",
-                    NonZeroU64::new(roomid?)?
-                ))?,
+                LinkTarget::parse(&format!("https://live.bilibili.com/{}", NonZeroU64::new(roomid?)?))?,
                 title,
                 SearchKind::Live(SearchLive {
                     is_live: match live_status {
@@ -645,14 +621,7 @@ impl Entry {
                     .find_map(|url| search_cover(url)),
                 uid.and_then(NonZeroU64::new),
             ),
-            Self::User {
-                mid,
-                uname,
-                upic,
-                fans,
-                videos,
-                usign,
-            } => {
+            Self::User { mid, uname, upic, fans, videos, usign } => {
                 let uid = NonZeroU64::new(mid?)?;
                 (
                     LinkTarget::Page(LinkTarget::user_home(uid)),
@@ -666,14 +635,7 @@ impl Entry {
                     Some(uid),
                 )
             }
-            Self::Article {
-                id,
-                title,
-                author,
-                category_name,
-                image_urls,
-                mid,
-            } => (
+            Self::Article { id, title, author, category_name, image_urls, mid } => (
                 LinkTarget::Page(ArticleSource::Read(NonZeroU64::new(id?)?).url()),
                 title,
                 SearchKind::Article {
@@ -684,10 +646,7 @@ impl Entry {
                         .collect::<Vec<_>>()
                         .join(" · "),
                 },
-                image_urls
-                    .into_iter()
-                    .flatten()
-                    .find_map(|url| search_cover(&url)),
+                image_urls.into_iter().flatten().find_map(|url| search_cover(&url)),
                 mid.and_then(NonZeroU64::new),
             ),
             Self::Ignored => return None,
@@ -725,9 +684,7 @@ fn search_duration(value: &str) -> Option<Duration> {
         }
         None => number(minutes)?,
     };
-    Some(Duration::from_secs(
-        minutes.checked_mul(60)?.checked_add(seconds)?,
-    ))
+    Some(Duration::from_secs(minutes.checked_mul(60)?.checked_add(seconds)?))
 }
 
 fn search_cover(url: &str) -> Option<String> {
@@ -779,11 +736,7 @@ struct DefaultWord {
 impl DefaultWord {
     fn into_candidate(self) -> Option<SearchDefault> {
         let word = self.word.as_deref().and_then(nonempty);
-        let label = self
-            .show
-            .as_deref()
-            .and_then(nonempty)
-            .or_else(|| word.clone())?;
+        let label = self.show.as_deref().and_then(nonempty).or_else(|| word.clone())?;
         let action = self
             .uri
             .as_deref()
@@ -908,10 +861,7 @@ mod tests {
             panic!("expected a user result");
         };
         assert_eq!(user.title, "作者");
-        assert_eq!(
-            user.cover.as_deref(),
-            Some("https://i0.hdslb.com/avatar.jpg")
-        );
+        assert_eq!(user.cover.as_deref(), Some("https://i0.hdslb.com/avatar.jpg"));
         assert_eq!(user.uid, NonZeroU64::new(42));
         assert_eq!(user_metadata.followers, Some(12));
         assert_eq!(user_metadata.videos, Some(0));
@@ -926,10 +876,7 @@ mod tests {
         assert_eq!(season_metadata.episodes.as_deref(), Some("全 13 话"));
         assert_eq!(season_metadata.score, Some(9.8));
         assert_eq!(season_metadata.year, Some(2020));
-        assert_eq!(
-            season.cover.as_deref(),
-            Some("https://i0.hdslb.com/poster.jpg")
-        );
+        assert_eq!(season.cover.as_deref(), Some("https://i0.hdslb.com/poster.jpg"));
 
         let SearchKind::Live(live_metadata) = &live.kind else {
             panic!("expected a live result");
@@ -938,10 +885,7 @@ mod tests {
         assert_eq!(live_metadata.viewers, Some(123));
         assert_eq!(live_metadata.author.as_deref(), Some("作者"));
         assert_eq!(live_metadata.category.as_deref(), Some("动画"));
-        assert_eq!(
-            live.cover.as_deref(),
-            Some("https://i0.hdslb.com/room.jpg@640w_360h_1c.webp")
-        );
+        assert_eq!(live.cover.as_deref(), Some("https://i0.hdslb.com/room.jpg@640w_360h_1c.webp"));
     }
 
     #[test]
@@ -1005,14 +949,7 @@ mod tests {
         for (value, seconds) in [("04:20", 260), ("68:29", 4109), ("1:08:29", 4109)] {
             assert_eq!(search_duration(value), Some(Duration::from_secs(seconds)));
         }
-        for value in [
-            "",
-            "10",
-            "48:60",
-            "1:68:29",
-            "1:+3",
-            "18446744073709551615:01",
-        ] {
+        for value in ["", "10", "48:60", "1:68:29", "1:+3", "18446744073709551615:01"] {
             assert_eq!(search_duration(value), None);
         }
     }
@@ -1079,9 +1016,7 @@ mod tests {
             })
         );
         assert_eq!(
-            default_candidate(
-                r#"{"code":0,"data":{"show":"动画","uri":"bilibili://search/动画"}}"#,
-            ),
+            default_candidate(r#"{"code":0,"data":{"show":"动画","uri":"bilibili://search/动画"}}"#,),
             Some(SearchDefault {
                 label: "动画".into(),
                 action: SearchDefaultAction::Search("动画".into()),
@@ -1098,23 +1033,11 @@ mod tests {
             .into_page(1);
         assert!(page.items.is_empty());
         assert!(page.has_next);
-        assert!(
-            decode_results(r#"{"code":0,"data":null}"#)
-                .unwrap()
-                .is_none()
-        );
+        assert!(decode_results(r#"{"code":0,"data":null}"#).unwrap().is_none());
 
-        let malformed = decode_results(r#"{"code":0,"data":{"result":{}}}"#)
-            .err()
-            .unwrap();
-        assert!(matches!(
-            RequestError::from(malformed),
-            RequestError::InvalidResponse(_)
-        ));
-        for input in [
-            r#"{"code":-412,"data":null}"#,
-            r#"{"code":0,"data":{"v_voucher":{}}}"#,
-        ] {
+        let malformed = decode_results(r#"{"code":0,"data":{"result":{}}}"#).err().unwrap();
+        assert!(matches!(RequestError::from(malformed), RequestError::InvalidResponse(_)));
+        for input in [r#"{"code":-412,"data":null}"#, r#"{"code":0,"data":{"v_voucher":{}}}"#] {
             let rejected = decode_results(input).err().unwrap();
             let error = RequestError::from(rejected);
             assert!(matches!(error, RequestError::Retryable(_)));

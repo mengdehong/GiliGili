@@ -59,24 +59,22 @@ impl Catalog {
             let mut seen = HashSet::new();
             members
                 .into_iter()
-                .map(
-                    |episode| match indices.entry((episode.bvid.clone(), episode.cid)) {
-                        Entry::Vacant(entry) => {
-                            let index = EpisodeIndex(episodes.len());
-                            episodes.push(episode);
-                            entry.insert(index);
-                            index
+                .map(|episode| match indices.entry((episode.bvid.clone(), episode.cid)) {
+                    Entry::Vacant(entry) => {
+                        let index = EpisodeIndex(episodes.len());
+                        episodes.push(episode);
+                        entry.insert(index);
+                        index
+                    }
+                    Entry::Occupied(entry) => {
+                        let index = *entry.get();
+                        let canonical = &mut episodes[index.get()];
+                        if canonical.group.is_none() {
+                            canonical.group = episode.group;
                         }
-                        Entry::Occupied(entry) => {
-                            let index = *entry.get();
-                            let canonical = &mut episodes[index.get()];
-                            if canonical.group.is_none() {
-                                canonical.group = episode.group;
-                            }
-                            index
-                        }
-                    },
-                )
+                        index
+                    }
+                })
                 .filter(|index| seen.insert(*index))
                 .collect::<Vec<_>>()
         };
@@ -89,12 +87,7 @@ impl Catalog {
             })
             .collect();
         let selected = *indices.get(&(selected.0.clone(), selected.1))?;
-        Some(Self {
-            selected,
-            parts,
-            groups,
-            episodes,
-        })
+        Some(Self { selected, parts, groups, episodes })
     }
 
     pub fn episode(&self, index: EpisodeIndex) -> Option<&Episode> {
@@ -241,11 +234,7 @@ pub trait OfflineDownloads: Downloads + crate::Assets {
         cookie: Option<&HeaderValue>,
     ) -> Result<PlayInfo, RequestError>;
 
-    fn download_sponsor(
-        &self,
-        server: &Url,
-        episode: &Episode,
-    ) -> Result<Vec<Marker>, RequestError>;
+    fn download_sponsor(&self, server: &Url, episode: &Episode) -> Result<Vec<Marker>, RequestError>;
 
     fn download_group(
         &self,
@@ -281,10 +270,7 @@ mod tests {
             part: NonZeroU32::new(2).unwrap(),
             ..first.clone()
         };
-        let other_video = Episode {
-            bvid: second_bvid,
-            ..first.clone()
-        };
+        let other_video = Episode { bvid: second_bvid, ..first.clone() };
         let collection_copy = Episode {
             title: "旧标题".into(),
             group: Some(Group {
@@ -301,11 +287,7 @@ mod tests {
                 ("空分区".into(), vec![]),
                 (
                     "正片".into(),
-                    vec![
-                        other_video,
-                        collection_copy.clone(),
-                        collection_copy.clone(),
-                    ],
+                    vec![other_video, collection_copy.clone(), collection_copy.clone()],
                 ),
                 ("花絮".into(), vec![collection_copy]),
             ],

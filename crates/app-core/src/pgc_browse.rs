@@ -33,13 +33,7 @@ pub enum FilmCategory {
 }
 
 impl FilmCategory {
-    pub const ALL: [Self; 5] = [
-        Self::All,
-        Self::Movie,
-        Self::Series,
-        Self::Documentary,
-        Self::Variety,
-    ];
+    pub const ALL: [Self; 5] = [Self::All, Self::Movie, Self::Series, Self::Documentary, Self::Variety];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -97,8 +91,7 @@ impl FollowFilter {
     }
 
     pub fn matches(self, status: FollowStatus) -> bool {
-        status != FollowStatus::Unfollowed
-            && self.status().is_none_or(|selected| selected == status)
+        status != FollowStatus::Unfollowed && self.status().is_none_or(|selected| selected == status)
     }
 }
 
@@ -148,51 +141,29 @@ pub struct FollowResume {
 }
 
 impl FollowResume {
-    pub fn select(
-        self,
-        season: &mut Season,
-        playback_account: Option<NonZeroU64>,
-    ) -> Option<Duration> {
-        let remote = season
-            .resume
-            .filter(|_| playback_account == Some(self.account));
+    pub fn select(self, season: &mut Season, playback_account: Option<NonZeroU64>) -> Option<Duration> {
+        let remote = season.resume.filter(|_| playback_account == Some(self.account));
         let history = self.watch.map(|watch| SeasonResume {
             episode: watch.episode,
             elapsed: watch.progress.map(Progress::start),
         });
         for resume in remote.into_iter().chain(history) {
-            if let Some(selection) =
-                season
-                    .sections
+            if let Some(selection) = season.sections.iter().enumerate().find_map(|(section, group)| {
+                group
+                    .episodes
                     .iter()
-                    .enumerate()
-                    .find_map(|(section, group)| {
-                        group
-                            .episodes
-                            .iter()
-                            .position(|episode| {
-                                episode.id == resume.episode && episode.bvid.is_some()
-                            })
-                            .map(|index| (section, index))
-                    })
-            {
+                    .position(|episode| episode.id == resume.episode && episode.bvid.is_some())
+                    .map(|index| (section, index))
+            }) {
                 season.selected = Some(selection);
-                return resume.elapsed.or_else(|| {
-                    history
-                        .filter(|watch| watch.episode == resume.episode)?
-                        .elapsed
-                });
+                return resume
+                    .elapsed
+                    .or_else(|| history.filter(|watch| watch.episode == resume.episode)?.elapsed);
             }
         }
         let position = self.position?;
         let index = usize::try_from(position.episode.get() - 1).ok()?;
-        season
-            .sections
-            .first()?
-            .episodes
-            .get(index)?
-            .bvid
-            .as_ref()?;
+        season.sections.first()?.episodes.get(index)?.bvid.as_ref()?;
         season.selected = Some((0, index));
         position.elapsed
     }
@@ -289,13 +260,7 @@ impl FollowChange {
         status: FollowStatus,
         kind: Option<BrowseKind>,
     ) -> Self {
-        Self {
-            account,
-            id,
-            status,
-            kind,
-            entry: None,
-        }
+        Self { account, id, status, kind, entry: None }
     }
 
     pub fn with_card(
@@ -349,9 +314,7 @@ impl FollowChange {
         if let Some(entry) = &mut change.entry {
             let episodes = season.sections.first().map(|section| &section.episodes);
             entry.position = season.resume.and_then(|resume| {
-                let index = episodes?
-                    .iter()
-                    .position(|episode| episode.id == resume.episode)?;
+                let index = episodes?.iter().position(|episode| episode.id == resume.episode)?;
                 Some(FollowPosition {
                     episode: NonZeroU32::new(u32::try_from(index).ok()?.checked_add(1)?)?,
                     elapsed: resume.elapsed,
@@ -444,33 +407,22 @@ impl FollowLibrary {
             if cancelled() {
                 return Ok(None);
             }
-            let result = directory.pgc_follows(
-                kind,
-                page.get().into(),
-                account.mid,
-                account.cookie,
-                None,
-            )?;
+            let result =
+                directory.pgc_follows(kind, page.get().into(), account.mid, account.cookie, None)?;
             let before = seen.len();
             items.extend(result.items.into_iter().filter(|item| seen.insert(item.id)));
             if !result.has_next {
                 break;
             }
             if before == seen.len() {
-                return Err(RequestError::InvalidResponse(
-                    "哔哩哔哩重复返回了同一页追番。".into(),
-                ));
+                return Err(RequestError::InvalidResponse("哔哩哔哩重复返回了同一页追番。".into()));
             }
             page = page
                 .checked_add(1)
                 .ok_or_else(|| RequestError::InvalidResponse("追番页码超出范围。".into()))?;
         }
 
-        Ok(Some(Self {
-            account: account.mid,
-            items,
-            history_error: None,
-        }))
+        Ok(Some(Self { account: account.mid, items, history_error: None }))
     }
 
     pub fn watch_history(
@@ -479,10 +431,7 @@ impl FollowLibrary {
         mut seasons: HashSet<NonZeroU64>,
         cancelled: impl Fn() -> bool,
     ) -> FollowWatchHistory {
-        let mut history = FollowWatchHistory {
-            watches: HashMap::new(),
-            error: None,
-        };
+        let mut history = FollowWatchHistory { watches: HashMap::new(), error: None };
         let mut positions = Vec::new();
         for _ in 0..RECENT_HISTORY_PAGES {
             if seasons.is_empty() || cancelled() {
@@ -684,11 +633,7 @@ impl IndexFilters {
 }
 
 pub trait SeasonDirectory {
-    fn pgc_recommendations(
-        &self,
-        kind: BrowseKind,
-        page: NonZeroU32,
-    ) -> Result<CardPage, RequestError>;
+    fn pgc_recommendations(&self, kind: BrowseKind, page: NonZeroU32) -> Result<CardPage, RequestError>;
 
     fn pgc_watch_page(
         &self,

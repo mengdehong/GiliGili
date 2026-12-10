@@ -68,9 +68,10 @@ impl Installation {
                 if inno {
                     command.arg(format!("/UNINSTALLPID={}", process::id()));
                 }
-                command.spawn().map(|_| ()).map_err(|error| {
-                    io::Error::other(format!("无法启动 Windows 卸载程序。{error}"))
-                })
+                command
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|error| io::Error::other(format!("无法启动 Windows 卸载程序。{error}")))
             }
             Self::Msix(name) => remove_package(&name)
                 .map_err(|error| io::Error::other(format!("无法移除应用包。{error}"))),
@@ -122,12 +123,7 @@ pub(super) fn report_failure(message: &str) {
     let message = HSTRING::from(message);
     let title = HSTRING::from("卸载未完整完成");
     unsafe {
-        MessageBoxW(
-            ptr::null_mut(),
-            message.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONWARNING,
-        );
+        MessageBoxW(ptr::null_mut(), message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -142,12 +138,8 @@ fn registered_uninstaller(command: &str, directory: &Path) -> Option<Installatio
         return None;
     }
     let resolved = path.canonicalize().ok()?;
-    (resolved.is_file() && resolved.parent()? == directory.canonicalize().ok()?).then(|| {
-        Installation::Exe {
-            uninstaller: path.to_owned(),
-            inno,
-        }
-    })
+    (resolved.is_file() && resolved.parent()? == directory.canonicalize().ok()?)
+        .then(|| Installation::Exe { uninstaller: path.to_owned(), inno })
 }
 
 fn remove_package(name: &HSTRING) -> windows::core::Result<()> {

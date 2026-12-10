@@ -4,8 +4,8 @@ use std::time::Duration;
 use app_core::{
     comments::Source,
     links::{
-        Bvid, CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, SpaceSection,
-        VideoId, VideoLink,
+        Bvid, CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, SpaceSection, VideoId,
+        VideoLink,
     },
     space::content::CollectionId,
 };
@@ -32,16 +32,10 @@ fn desktop_activation_accepts_only_one_bilibili_app_url() {
 fn comment_links_keep_the_root_and_selected_reply() {
     let root = NonZeroU64::new(700).unwrap();
     let reply = NonZeroU64::new(701).unwrap();
-    let anchor = CommentAnchor {
-        id: reply,
-        root: Some(root),
-    };
+    let anchor = CommentAnchor { id: reply, root: Some(root) };
     let video = VideoLink::parse("av123").unwrap();
     let target = LinkTarget::VideoComment(video.clone(), anchor);
-    assert_eq!(
-        LinkTarget::parse(anchor.url(&video.to_url()).as_str()),
-        Some(target.clone())
-    );
+    assert_eq!(LinkTarget::parse(anchor.url(&video.to_url()).as_str()), Some(target.clone()));
     assert_eq!(
         LinkTarget::parse(
             "https://www.bilibili.com/h5/comment/sub?oid=123&pageType=1&root=700&comment_secondary_id=701"
@@ -60,16 +54,10 @@ fn comment_links_keep_the_root_and_selected_reply() {
 fn opens_notification_comment_links_at_the_selected_reply() {
     let root = NonZeroU64::new(700).unwrap();
     let reply = NonZeroU64::new(701).unwrap();
-    let anchor = CommentAnchor {
-        id: reply,
-        root: Some(root),
-    };
+    let anchor = CommentAnchor { id: reply, root: Some(root) };
     assert_eq!(
         LinkTarget::parse("bilibili://comment/msg_fold/1/123/700/699/?anchor=701"),
-        Some(LinkTarget::VideoComment(
-            VideoLink::parse("av123").unwrap(),
-            anchor
-        )),
+        Some(LinkTarget::VideoComment(VideoLink::parse("av123").unwrap(), anchor)),
     );
     for url in [
         "bilibili://comment/detail/17/456/700/?anchor=701",
@@ -97,9 +85,7 @@ fn space_links_keep_the_requested_native_section() {
         ("/bangumi", SpaceSection::Bangumi),
         ("/cheese", SpaceSection::Courses),
     ] {
-        let target = LinkTarget::parse(&format!(
-            "http://space.bilibili.com/{uid}{path}/?from=search"
-        ));
+        let target = LinkTarget::parse(&format!("http://space.bilibili.com/{uid}{path}/?from=search"));
         let Some(LinkTarget::Page(url)) = target else {
             panic!("missing space link for {path}")
         };
@@ -107,16 +93,15 @@ fn space_links_keep_the_requested_native_section() {
     }
     assert!(LinkTarget::parse("https://space.bilibili.com/123//").is_none());
     assert!(
-        SpaceLink::from_url(
-            &url::Url::parse("https://space.bilibili.com.evil/123/dynamic").unwrap()
-        )
-        .is_none()
+        SpaceLink::from_url(&url::Url::parse("https://space.bilibili.com.evil/123/dynamic").unwrap())
+            .is_none()
     );
 }
 
 #[test]
 fn parses_official_video_links_and_rebuilds_a_clean_share_url() {
-    let input = "  //m.bilibili.com/video/bv1B7411m7LV/?p=3&start_progress=12501&t=30&spm_id_from=share#extra  ";
+    let input =
+        "  //m.bilibili.com/video/bv1B7411m7LV/?p=3&start_progress=12501&t=30&spm_id_from=share#extra  ";
     let link = VideoLink::parse(input).unwrap();
 
     assert_eq!(link.id, VideoId::Bv(Bvid::parse("BV1B7411m7LV").unwrap()));
@@ -124,10 +109,7 @@ fn parses_official_video_links_and_rebuilds_a_clean_share_url() {
     assert_eq!(link.start, Some(Duration::from_millis(12_501)));
 
     let url = link.to_url();
-    assert_eq!(
-        url.as_str(),
-        "https://www.bilibili.com/video/BV1B7411m7LV?p=3&t=12.501"
-    );
+    assert_eq!(url.as_str(), "https://www.bilibili.com/video/BV1B7411m7LV?p=3&t=12.501");
     assert_eq!(VideoLink::parse(url.as_str()), Some(link));
 }
 
@@ -146,20 +128,13 @@ fn opens_shared_favorite_folder_links() {
     let web = "https://www.bilibili.com/medialist/detail/ml12345678";
     for (input, expected) in [
         (web, Url::parse(web).unwrap()),
-        (
-            "bilibili://medialist/detail/12345678",
-            Url::parse(web).unwrap(),
-        ),
+        ("bilibili://medialist/detail/12345678", Url::parse(web).unwrap()),
         (
             "bilibili://medialist/detail/12345678?from=share#items",
             Url::parse(&format!("{web}?from=share#items")).unwrap(),
         ),
     ] {
-        assert_eq!(
-            LinkTarget::parse(input),
-            Some(LinkTarget::Page(expected)),
-            "{input}"
-        );
+        assert_eq!(LinkTarget::parse(input), Some(LinkTarget::Page(expected)), "{input}");
     }
     for input in [
         web,
@@ -168,10 +143,7 @@ fn opens_shared_favorite_folder_links() {
         "https://space.bilibili.com/123/favlist?fid=12345678&ftype=create",
     ] {
         let url = Url::parse(input).unwrap();
-        assert_eq!(
-            FavoriteFolderLink::from_url(&url),
-            Some(FavoriteFolderLink(id))
-        );
+        assert_eq!(FavoriteFolderLink::from_url(&url), Some(FavoriteFolderLink(id)));
         assert_eq!(LinkTarget::from_web(input), Some(LinkTarget::Page(url)));
     }
     for input in [
@@ -188,10 +160,8 @@ fn opens_shared_favorite_folder_links() {
     }
 
     let subscribed = "https://space.bilibili.com/123/favlist?fid=12345678&ftype=collect&ctype=21";
-    assert!(
-        matches!(LinkTarget::from_web(subscribed), Some(LinkTarget::Page(url))
-            if SpaceLink::from_url(&url).is_some_and(|space| space.section == SpaceSection::Favorites))
-    );
+    assert!(matches!(LinkTarget::from_web(subscribed), Some(LinkTarget::Page(url))
+            if SpaceLink::from_url(&url).is_some_and(|space| space.section == SpaceSection::Favorites)));
     assert_eq!(
         LinkTarget::from_web(
             "https://www.bilibili.com/list/ml12345678?oid=170001&bvid=BV1B7411m7LV&p=2"
@@ -211,49 +181,25 @@ fn keeps_supported_page_addresses_including_query_and_fragment() {
         ),
         (
             "https://space.bilibili.com/123/lists/456?type=season&spm_id_from=share#items",
-            PageLink::SpaceCollection {
-                uid,
-                id: CollectionId::Season(id),
-            },
+            PageLink::SpaceCollection { uid, id: CollectionId::Season(id) },
         ),
         (
             "https://space.bilibili.com/123/lists/456/?type=series",
-            PageLink::SpaceCollection {
-                uid,
-                id: CollectionId::Series(id),
-            },
+            PageLink::SpaceCollection { uid, id: CollectionId::Series(id) },
         ),
         (
             "https://space.bilibili.com/123/channel/collectiondetail?sid=456",
-            PageLink::SpaceCollection {
-                uid,
-                id: CollectionId::Season(id),
-            },
+            PageLink::SpaceCollection { uid, id: CollectionId::Season(id) },
         ),
         (
             "https://space.bilibili.com/123/channel/seriesdetail?sid=456",
-            PageLink::SpaceCollection {
-                uid,
-                id: CollectionId::Series(id),
-            },
+            PageLink::SpaceCollection { uid, id: CollectionId::Series(id) },
         ),
         ("https://www.bilibili.com/watchlater", PageLink::WatchLater),
-        (
-            "https://www.bilibili.com/watchlater/#/list",
-            PageLink::WatchLater,
-        ),
-        (
-            "https://www.bilibili.com/watchlater/list",
-            PageLink::WatchLater,
-        ),
-        (
-            "https://www.bilibili.com/list/watchlater",
-            PageLink::WatchLater,
-        ),
-        (
-            "https://www.bilibili.com/account/history",
-            PageLink::History,
-        ),
+        ("https://www.bilibili.com/watchlater/#/list", PageLink::WatchLater),
+        ("https://www.bilibili.com/watchlater/list", PageLink::WatchLater),
+        ("https://www.bilibili.com/list/watchlater", PageLink::WatchLater),
+        ("https://www.bilibili.com/account/history", PageLink::History),
         (
             "https://search.bilibili.com/all?keyword=%E5%8A%A8%E7%94%BB+%2B+Rust",
             PageLink::Search("动画 + Rust".into()),
@@ -265,11 +211,7 @@ fn keeps_supported_page_addresses_including_query_and_fragment() {
     ] {
         let url = Url::parse(input).unwrap();
         assert_eq!(PageLink::from_url(&url), Some(expected), "{input}");
-        assert_eq!(
-            LinkTarget::from_web(input),
-            Some(LinkTarget::Page(url)),
-            "{input}"
-        );
+        assert_eq!(LinkTarget::from_web(input), Some(LinkTarget::Page(url)), "{input}");
     }
 }
 
@@ -305,23 +247,13 @@ fn rejects_ambiguous_or_invalid_native_page_links() {
         "https://search.bilibili.com:444/all?keyword=Rust",
         "ftp://search.bilibili.com/all?keyword=Rust",
     ] {
-        assert_eq!(
-            PageLink::from_url(&Url::parse(input).unwrap()),
-            None,
-            "{input}"
-        );
+        assert_eq!(PageLink::from_url(&Url::parse(input).unwrap()), None, "{input}");
     }
 }
 
 #[test]
 fn recognizes_the_official_short_link_hosts_without_widening_the_code_syntax() {
-    for host in [
-        "b23.tv",
-        "bili22.cn",
-        "bili23.cn",
-        "bili33.cn",
-        "bili2233.cn",
-    ] {
+    for host in ["b23.tv", "bili22.cn", "bili23.cn", "bili33.cn", "bili2233.cn"] {
         let input = format!("https://{host}/Ab_c-123?share_source=copy");
         assert_eq!(
             LinkTarget::from_web(&input),
@@ -352,18 +284,9 @@ fn routes_supported_bilibili_pages_and_short_links_in_share_text() {
             "https://www.bilibili.com/bangumi/media/md123",
         ),
         ("http://t.bilibili.com/123", "https://t.bilibili.com/123"),
-        (
-            "https://www.bilibili.com/opus/123",
-            "https://www.bilibili.com/opus/123",
-        ),
-        (
-            "https://www.bilibili.com/read/cv123",
-            "https://www.bilibili.com/read/cv123",
-        ),
-        (
-            "【直播分享】 https://live.bilibili.com/123",
-            "https://live.bilibili.com/123",
-        ),
+        ("https://www.bilibili.com/opus/123", "https://www.bilibili.com/opus/123"),
+        ("https://www.bilibili.com/read/cv123", "https://www.bilibili.com/read/cv123"),
+        ("【直播分享】 https://live.bilibili.com/123", "https://live.bilibili.com/123"),
         ("//space.bilibili.com/123", "https://space.bilibili.com/123"),
     ] {
         assert!(
@@ -408,27 +331,15 @@ fn opens_bilibili_app_links_as_the_corresponding_content() {
     let LinkTarget::Video(link) = target else {
         panic!("expected video link")
     };
-    assert_eq!(
-        link.to_url().as_str(),
-        "https://www.bilibili.com/video/av170001?p=2&t=30"
-    );
+    assert_eq!(link.to_url().as_str(), "https://www.bilibili.com/video/av170001?p=2&t=30");
     for (input, expected) in [
-        (
-            "bilibili://pgc/season/ep/123",
-            "https://www.bilibili.com/bangumi/play/ep123",
-        ),
-        (
-            "bilibili://cheese/season/839",
-            "https://www.bilibili.com/cheese/play/ss839",
-        ),
+        ("bilibili://pgc/season/ep/123", "https://www.bilibili.com/bangumi/play/ep123"),
+        ("bilibili://cheese/season/839", "https://www.bilibili.com/cheese/play/ss839"),
         (
             "https://www.bilibili.com/cheese/play/ep37314?t=23",
             "https://www.bilibili.com/cheese/play/ep37314?t=23",
         ),
-        (
-            "bilibili://article/123",
-            "https://www.bilibili.com/read/cv123",
-        ),
+        ("bilibili://article/123", "https://www.bilibili.com/read/cv123"),
         ("bilibili://opus/123", "https://www.bilibili.com/opus/123"),
         ("bilibili://live/123", "https://live.bilibili.com/123"),
         ("bilibili://space/123", "https://space.bilibili.com/123"),
@@ -450,10 +361,7 @@ fn recognizes_av_ids_and_leaves_bare_numbers_to_uid_search() {
     ] {
         let video = VideoLink::parse(input).unwrap();
         assert_eq!(video.id, id);
-        assert_eq!(
-            video.to_url().as_str(),
-            "https://www.bilibili.com/video/av123"
-        );
+        assert_eq!(video.to_url().as_str(), "https://www.bilibili.com/video/av123");
     }
 
     for input in ["123", "av0", "av+123", "av18446744073709551616"] {
@@ -471,12 +379,7 @@ fn validates_bv_ids_and_preserves_suffix_case() {
         Some(VideoId::Bv(bvid))
     );
 
-    for input in [
-        "BV1B7411m7L",
-        "BV1B7411m7LVX",
-        "BV1B7411m7_V",
-        "ＢV1B7411m7LV",
-    ] {
+    for input in ["BV1B7411m7L", "BV1B7411m7LVX", "BV1B7411m7_V", "ＢV1B7411m7LV"] {
         assert_eq!(Bvid::parse(input), None, "{input}");
     }
 }
@@ -513,10 +416,7 @@ fn ignores_invalid_optional_fields_and_keeps_precise_seconds() {
     let link = VideoLink::parse(input).unwrap();
     assert_eq!(link.part, None);
     assert_eq!(link.start, None);
-    assert_eq!(
-        link.to_url().as_str(),
-        "https://www.bilibili.com/video/BV1B7411m7LV"
-    );
+    assert_eq!(link.to_url().as_str(), "https://www.bilibili.com/video/BV1B7411m7LV");
 }
 
 #[test]

@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    App, Axis, Bounds, Context, Div, DragMoveEvent, ElementId, Empty, Entity, IntoElement,
-    MouseButton, Pixels, Point, Render, Window,
+    App, Axis, Bounds, Context, Div, DragMoveEvent, ElementId, Empty, Entity, IntoElement, MouseButton,
+    Pixels, Point, Render, Window,
     base::{InteractiveElementExt, ResizeHandle, ResizeHandleState, resize_handle},
     canvas,
     component::WindowExt,
@@ -65,13 +65,9 @@ pub(crate) fn resize_rail(
                     Axis::Horizontal => size(visible.size.width, visible.size.height.min(px(24.))),
                     Axis::Vertical => size(visible.size.width.min(px(24.)), visible.size.height),
                 };
-                let origin = point(
-                    center.x - grip_size.width / 2.,
-                    center.y - grip_size.height / 2.,
-                );
+                let origin = point(center.x - grip_size.width / 2., center.y - grip_size.height / 2.);
                 let bounds = Bounds::new(origin, grip_size);
-                window
-                    .paint_quad(fill(bounds, rgb(palette.ink).opacity(grip)).corner_radii(px(1.5)));
+                window.paint_quad(fill(bounds, rgb(palette.ink).opacity(grip)).corner_radii(px(1.5)));
             },
         )
         .absolute()
@@ -115,8 +111,7 @@ pub(crate) fn rail_handle<T: 'static, E: Render + 'static>(
             } else {
                 ResizeHandleState::Idle
             };
-            resize_rail(handle.axis(), handle.edge(), palette, state)
-                .map(IntoElement::into_any_element)
+            resize_rail(handle.axis(), handle.edge(), palette, state).map(IntoElement::into_any_element)
         }))
 }
 
@@ -159,16 +154,7 @@ pub(crate) fn horizontal_split_handle<V: 'static>(
     cx: &mut Context<V>,
     update: impl Fn(&mut V, &Option<Pixels>, &mut Window, &mut Context<V>) + 'static,
 ) -> impl IntoElement + 'static {
-    split_handle(
-        id,
-        Axis::Horizontal,
-        width,
-        edge,
-        palette,
-        window,
-        cx,
-        update,
-    )
+    split_handle(id, Axis::Horizontal, width, edge, palette, window, cx, update)
 }
 
 pub(crate) fn vertical_split_handle<V: 'static>(
@@ -179,16 +165,7 @@ pub(crate) fn vertical_split_handle<V: 'static>(
     cx: &mut Context<V>,
     update: impl Fn(&mut V, &Option<Pixels>, &mut Window, &mut Context<V>) + 'static,
 ) -> impl IntoElement + 'static {
-    split_handle(
-        id,
-        Axis::Vertical,
-        height,
-        HandleEdge::Trailing,
-        palette,
-        window,
-        cx,
-        update,
-    )
+    split_handle(id, Axis::Vertical, height, HandleEdge::Trailing, palette, window, cx, update)
 }
 
 fn split_handle<V: 'static>(
@@ -209,10 +186,9 @@ fn split_handle<V: 'static>(
         .on_mouse_down(MouseButton::Left, {
             let press = press.clone();
             move |event, _, cx| {
-                press.read(cx).set(Some(SplitPress {
-                    position: event.position,
-                    extent,
-                }));
+                press
+                    .read(cx)
+                    .set(Some(SplitPress { position: event.position, extent }));
             }
         })
         .on_drag(SplitDrag(press.clone()), {
@@ -222,11 +198,7 @@ fn split_handle<V: 'static>(
                 if let Some(press) = state.get() {
                     let press = SplitPress { extent, ..press };
                     state.set(Some(press));
-                    update(
-                        &Some(press.extent_at(window.mouse_position(), axis, edge)),
-                        window,
-                        cx,
-                    );
+                    update(&Some(press.extent_at(window.mouse_position(), axis, edge)), window, cx);
                 }
                 cx.new(|_| DragPreview)
             }
@@ -238,11 +210,7 @@ fn split_handle<V: 'static>(
                 if drag.0 == press
                     && let Some(press) = press.read(cx).get()
                 {
-                    update(
-                        &Some(press.extent_at(event.event.position, axis, edge)),
-                        window,
-                        cx,
-                    );
+                    update(&Some(press.extent_at(event.event.position, axis, edge)), window, cx);
                 }
             }
         })

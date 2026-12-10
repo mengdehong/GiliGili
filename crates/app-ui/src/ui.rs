@@ -77,10 +77,7 @@ pub(crate) fn inline_text(
     let hidden = widths.iter().map(|&(offset, _)| {
         (
             offset..offset + INLINE_OBJECT.len_utf8(),
-            HighlightStyle {
-                fade_out: Some(1.),
-                ..Default::default()
-            },
+            HighlightStyle { fade_out: Some(1.), ..Default::default() },
         )
     });
     styled
@@ -154,19 +151,17 @@ pub(crate) fn scroll_area_without_scrollbar(scroll: &ScrollHandle, content: Stat
 
 #[track_caller]
 fn scroll_viewport(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
-    div().flex().flex_col().flex_1().min_h_0().min_w_0().child(
-        content
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(scroll),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(content.flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll))
 }
 
 pub(crate) fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {
-    content
-        .overflow_y_scroll()
-        .on_scroll(stop_vertical_scroll_propagation)
+    content.overflow_y_scroll().on_scroll(stop_vertical_scroll_propagation)
 }
 
 #[track_caller]
@@ -192,16 +187,12 @@ fn with_vertical_scrollbar(
     scroll: &(impl ScrollbarHandle + Clone),
     content_id: Option<ElementId>,
 ) -> Div {
-    viewport.relative().child(
-        Scrollbar::vertical(scroll).when_some(content_id, |bar, id| bar.id((id, "scrollbar"))),
-    )
+    viewport
+        .relative()
+        .child(Scrollbar::vertical(scroll).when_some(content_id, |bar, id| bar.id((id, "scrollbar"))))
 }
 
-pub(crate) fn stop_vertical_scroll_propagation(
-    event: &ScrollEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(crate) fn stop_vertical_scroll_propagation(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
     let delta = event.delta.pixel_delta(window.line_height());
     if (delta.x != px(0.) || delta.y != px(0.))
         && (!event.source.is_trackpad() || delta.y.abs() >= delta.x.abs())
@@ -274,13 +265,8 @@ impl<T> From<Result<T, RequestError>> for Read<T> {
 
 pub(crate) enum AppendPage {
     Available(NonZeroU32),
-    Loading {
-        _task: Task<()>,
-    },
-    Failed {
-        page: NonZeroU32,
-        error: RequestError,
-    },
+    Loading { _task: Task<()> },
+    Failed { page: NonZeroU32, error: RequestError },
     LoginRequired,
     Finished,
 }
@@ -343,10 +329,7 @@ enum CoverVariant {
 
 impl CoverVariant {
     fn source(self, url: &str) -> CoverSource {
-        CoverSource {
-            url: url.into(),
-            variant: self,
-        }
+        CoverSource { url: url.into(), variant: self }
     }
 }
 
@@ -374,10 +357,7 @@ impl Asset for CoverImage {
     type Source = CoverSource;
     type Output = Option<Arc<RenderImage>>;
 
-    fn load(
-        source: CoverSource,
-        cx: &mut App,
-    ) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(source: CoverSource, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let app = crate::application(cx);
         async move {
             let catalog = app.catalog();
@@ -411,12 +391,8 @@ fn fit_cover(picture: DynamicImage, size: CoverSize) -> DynamicImage {
         .min(1.);
     let crop_width = ((f64::from(target_width) / scale).round() as u32).min(width);
     let crop_height = ((f64::from(target_height) / scale).round() as u32).min(height);
-    let crop = picture.crop_imm(
-        (width - crop_width) / 2,
-        (height - crop_height) / 2,
-        crop_width,
-        crop_height,
-    );
+    let crop =
+        picture.crop_imm((width - crop_width) / 2, (height - crop_height) / 2, crop_width, crop_height);
     if scale < 1. {
         crop.resize_exact(target_width, target_height, FilterType::Triangle)
     } else {
@@ -444,9 +420,7 @@ impl RenderOnce for CoverOutline {
             .inset_0()
             .rounded(self.0)
             .when(!cx.theme().is_dark(), |outline| {
-                outline
-                    .border_1()
-                    .border_color(gpui_kit::black().opacity(0.06))
+                outline.border_1().border_color(gpui_kit::black().opacity(0.06))
             })
     }
 }
@@ -456,12 +430,7 @@ pub(crate) fn video_cover(url: Option<&String>) -> Div {
 }
 
 pub(crate) fn cover_overlay(url: &str) -> impl IntoElement {
-    Cover::picture(
-        CoverVariant::Thumbnail.source(url),
-        ObjectFit::Cover,
-        COVER_RADIUS,
-        false,
-    )
+    Cover::picture(CoverVariant::Thumbnail.source(url), ObjectFit::Cover, COVER_RADIUS, false)
 }
 
 pub(crate) fn finished_recommendation_cover(
@@ -503,10 +472,7 @@ pub(crate) fn cover_size(width: Pixels, height: Pixels, scale: f32) -> CoverSize
     let physical = |value: Pixels| {
         NonZeroU16::new((f32::from(value) * scale).ceil() as u16).unwrap_or(NonZeroU16::MIN)
     };
-    CoverSize {
-        width: physical(width),
-        height: physical(height),
-    }
+    CoverSize { width: physical(width), height: physical(height) }
 }
 
 fn outline_cover(cover: Div) -> Div {
@@ -518,11 +484,7 @@ pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
 }
 
 pub(crate) fn cover_with_radius(url: Option<&String>, fit: ObjectFit, radius: Pixels) -> Div {
-    cover_image(
-        url.map(|url| CoverVariant::Thumbnail.source(url)),
-        fit,
-        radius,
-    )
+    cover_image(url.map(|url| CoverVariant::Thumbnail.source(url)), fit, radius)
 }
 
 pub(crate) fn load_cover(url: &str, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
@@ -570,16 +532,8 @@ pub(crate) fn deferred_cover(
     )
 }
 
-pub(crate) fn sized_cover_with_radius(
-    url: Option<&String>,
-    size: CoverSize,
-    radius: Pixels,
-) -> Div {
-    cover_image(
-        url.map(|url| CoverVariant::Sized(size).source(url)),
-        ObjectFit::Cover,
-        radius,
-    )
+pub(crate) fn sized_cover_with_radius(url: Option<&String>, size: CoverSize, radius: Pixels) -> Div {
+    cover_image(url.map(|url| CoverVariant::Sized(size).source(url)), ObjectFit::Cover, radius)
 }
 
 pub(crate) fn player_cover(url: Option<&String>) -> Div {
@@ -609,11 +563,7 @@ pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
 }
 
 pub(crate) fn avatar(url: Option<&String>) -> Div {
-    cover_image(
-        url.map(|url| CoverVariant::Thumbnail.source(url)),
-        ObjectFit::Cover,
-        px(64.),
-    )
+    cover_image(url.map(|url| CoverVariant::Thumbnail.source(url)), ObjectFit::Cover, px(64.))
 }
 
 pub(crate) fn comment_avatar(url: Option<&String>, diameter: Pixels, window: &Window) -> Div {
@@ -626,21 +576,11 @@ pub(crate) fn comment_avatar(url: Option<&String>, diameter: Pixels, window: &Wi
 }
 
 pub(crate) fn original_avatar(url: Option<&String>) -> Div {
-    cover_image(
-        url.map(|url| CoverVariant::Original.source(url)),
-        ObjectFit::Contain,
-        px(64.),
-    )
+    cover_image(url.map(|url| CoverVariant::Original.source(url)), ObjectFit::Contain, px(64.))
 }
 
 fn cover_image(source: Option<CoverSource>, fit: ObjectFit, radius: gpui_kit::Pixels) -> Div {
-    Cover {
-        source,
-        fit,
-        radius,
-        reuse_related: false,
-    }
-    .container()
+    Cover { source, fit, radius, reuse_related: false }.container()
 }
 
 #[derive(IntoElement)]
@@ -692,9 +632,8 @@ fn cover_surface(radius: Pixels, cx: &App) -> Div {
 impl RenderOnce for Cover {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         cover_surface(self.radius, cx).children(
-            self.source.map(move |source| {
-                Self::picture(source, self.fit, self.radius, self.reuse_related)
-            }),
+            self.source
+                .map(move |source| Self::picture(source, self.fit, self.radius, self.reuse_related)),
         )
     }
 }
@@ -735,10 +674,7 @@ pub(crate) fn chip(
 }
 
 pub(crate) fn submit_button(id: &'static str, label: &str, disabled: bool) -> Button {
-    Button::new(id)
-        .label(label.to_owned())
-        .primary()
-        .disabled(disabled)
+    Button::new(id).label(label.to_owned()).primary().disabled(disabled)
 }
 
 pub fn badge(
@@ -747,9 +683,8 @@ pub fn badge(
     tone: Option<theme::StatusColor>,
     account: bool,
 ) -> Div {
-    let (background, foreground) = tone.map_or((palette.surface, palette.muted), |tone| {
-        (tone.tint, tone.ink)
-    });
+    let (background, foreground) =
+        tone.map_or((palette.surface, palette.muted), |tone| (tone.tint, tone.ink));
     div()
         .flex()
         .items_center()
@@ -932,11 +867,7 @@ pub(crate) struct MediaRow {
 
 impl MediaRow {
     pub(crate) fn new(width: f32, scale: f32) -> Self {
-        let (cover, height) = if width < 520. {
-            (96., 80.)
-        } else {
-            (128., 96.)
-        };
+        let (cover, height) = if width < 520. { (96., 80.) } else { (128., 96.) };
         Self {
             cover: gpui_kit::size(px(cover * scale), px(cover * scale * 9. / 16.)),
             height: px(height * scale),
@@ -944,17 +875,10 @@ impl MediaRow {
     }
 
     pub(crate) fn thumbnail(self, image: impl gpui_kit::IntoElement) -> Div {
-        div()
-            .w(self.cover.width)
-            .h(self.cover.height)
-            .flex_none()
-            .child(image)
+        div().w(self.cover.width).h(self.cover.height).flex_none().child(image)
     }
 }
-pub(crate) fn after_next_draw(
-    window: &Window,
-    callback: impl FnOnce(&mut Window, &mut App) + 'static,
-) {
+pub(crate) fn after_next_draw(window: &Window, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
     window.on_next_frame(move |window, _| window.on_next_frame(callback));
 }
 

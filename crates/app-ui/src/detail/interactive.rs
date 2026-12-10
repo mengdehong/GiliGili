@@ -54,9 +54,7 @@ impl InteractiveState {
         Some(PromptPresentation {
             question: prompt.question,
             waiting: prompt.waiting,
-            remaining: prompt
-                .deadline
-                .map(|deadline| remaining_seconds(deadline, position)),
+            remaining: prompt.deadline.map(|deadline| remaining_seconds(deadline, position)),
         })
     }
 
@@ -125,11 +123,7 @@ impl DetailView {
             return;
         }
         let start = match &self.detail {
-            Load::Ready(video) => video
-                .start
-                .as_ref()
-                .ok()
-                .and_then(|start| start.position.time()),
+            Load::Ready(video) => video.start.as_ref().ok().and_then(|start| start.position.time()),
             _ => None,
         };
         self.playback = Playback::Resolving(Start::default());
@@ -147,16 +141,7 @@ impl DetailView {
                         let bvid = graph.bvid.clone();
                         view.interaction.current =
                             Some(InteractiveNode::new(graph, node, cid, Variables::default()));
-                        view.play_media(
-                            bvid,
-                            cid,
-                            Start {
-                                position: start,
-                                paused: false,
-                            },
-                            window,
-                            cx,
-                        );
+                        view.play_media(bvid, cid, Start { position: start, paused: false }, window, cx);
                     }
                     Err(error) => {
                         view.end_startup(media_core::playback::StartupStage::PlaybackFailed);
@@ -172,8 +157,7 @@ impl DetailView {
     pub(super) fn interaction_waiting(&self) -> bool {
         self.interaction.request.is_some()
             || self.interaction.current.as_ref().is_some_and(|current| {
-                current.failure.is_some()
-                    || current.prompt.as_ref().is_some_and(|prompt| prompt.waiting)
+                current.failure.is_some() || current.prompt.as_ref().is_some_and(|prompt| prompt.waiting)
             })
     }
 
@@ -197,16 +181,13 @@ impl DetailView {
             return false;
         };
         let options = &current.node.questions()[question];
-        let has_buttons = options
-            .choices(&current.variables)
-            .any(|(_, choice)| choice.visible());
+        let has_buttons = options.choices(&current.variables).any(|(_, choice)| choice.visible());
         let (deadline, automatic) = match timing {
             Timing::End { automatic } => (None, automatic || !has_buttons),
             Timing::Pause { .. } => (None, !has_buttons),
-            Timing::Timed { deadline, .. } => (
-                Some(deadline),
-                status.phase == Phase::Ended || status.position >= deadline,
-            ),
+            Timing::Timed { deadline, .. } => {
+                (Some(deadline), status.phase == Phase::Ended || status.position >= deadline)
+            }
         };
         current.prompt = Some(Prompt {
             question,
@@ -242,27 +223,19 @@ impl DetailView {
         let Some(current) = &mut self.interaction.current else {
             return;
         };
-        if current
-            .prompt
-            .as_ref()
-            .is_none_or(|prompt| prompt.question != question)
-        {
+        if current.prompt.as_ref().is_none_or(|prompt| prompt.question != question) {
             return;
         }
         let Some(choice) = current.node.questions()[question].choices.get(index) else {
             return;
         };
-        let Some(destination) = choice
-            .destination()
-            .filter(|_| choice.available(&current.variables))
+        let Some(destination) = choice.destination().filter(|_| choice.available(&current.variables))
         else {
             return;
         };
         let Some(variables) = choice.apply(&current.variables) else {
-            current.failure = Some((
-                index,
-                RequestError::Unavailable("无法应用此选项的互动设置。".into()),
-            ));
+            current.failure =
+                Some((index, RequestError::Unavailable("无法应用此选项的互动设置。".into())));
             self.pause_interaction();
             cx.notify();
             return;
@@ -276,9 +249,7 @@ impl DetailView {
             let (graph, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = api
-                        .interactive()
-                        .interaction_node(&graph, Some(destination.edge));
+                    let result = api.interactive().interaction_node(&graph, Some(destination.edge));
                     (graph, result)
                 })
                 .await;
@@ -287,12 +258,8 @@ impl DetailView {
                 match result {
                     Ok(node) => {
                         let bvid = graph.bvid.clone();
-                        view.interaction.current = Some(InteractiveNode::new(
-                            graph,
-                            node,
-                            destination.cid,
-                            variables,
-                        ));
+                        view.interaction.current =
+                            Some(InteractiveNode::new(graph, node, destination.cid, variables));
                         view.play_media(bvid, destination.cid, Start::default(), window, cx);
                     }
                     Err(error) => {
@@ -309,13 +276,7 @@ impl DetailView {
 
     pub(super) fn interaction_controls(&self, cx: &Context<Self>) -> Option<Div> {
         let current = self.interaction.current.as_ref()?;
-        let wrap = div()
-            .absolute()
-            .left_3()
-            .right_3()
-            .bottom_3()
-            .flex()
-            .justify_center();
+        let wrap = div().absolute().left_3().right_3().bottom_3().flex().justify_center();
         let panel = div()
             .max_w_full()
             .flex()
@@ -337,9 +298,9 @@ impl DetailView {
             title => title,
         };
         let countdown = match (&self.playback, prompt.deadline) {
-            (Playback::Active { status, .. }, Some(deadline)) if current.failure.is_none() => Some(
-                format!("剩余 {} 秒", remaining_seconds(deadline, status.position)),
-            ),
+            (Playback::Active { status, .. }, Some(deadline)) if current.failure.is_none() => {
+                Some(format!("剩余 {} 秒", remaining_seconds(deadline, status.position)))
+            }
             _ => None,
         };
         let retry = current
@@ -360,12 +321,12 @@ impl DetailView {
                             "" => &fallback,
                             label => label,
                         };
-                        ui::button(("interactive-choice", index), label, true).on_click(
-                            cx.listener(move |view, _, window, cx| {
+                        ui::button(("interactive-choice", index), label, true).on_click(cx.listener(
+                            move |view, _, window, cx| {
                                 cx.stop_propagation();
                                 view.choose_interaction(question_index, index, window, cx);
-                            }),
-                        )
+                            },
+                        ))
                     }),
             )
             .children(retry.map(|index| {

@@ -29,10 +29,7 @@ const APP_PARAMS: [(&str, &str); 8] = [
     ("channel", "master"),
     ("mobi_app", "android"),
     ("platform", "android"),
-    (
-        "statistics",
-        r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#,
-    ),
+    ("statistics", r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#),
 ];
 const WEB_LOCATION: &str = "333.1387";
 const AV_PAGE_SIZE: u64 = 20;
@@ -49,9 +46,7 @@ impl SpaceClient {
     ) -> Result<ContentPage, RequestError> {
         let mid = uid.to_string();
         let page = cursor.map_or(1, |cursor| cursor.page);
-        let offset = cursor
-            .and_then(|cursor| cursor.offset.as_deref())
-            .unwrap_or_default();
+        let offset = cursor.and_then(|cursor| cursor.offset.as_deref()).unwrap_or_default();
         let keyword = keyword.trim();
         match kind {
             ContentKind::Dynamics => self.dynamics(uid, keyword, page, offset),
@@ -116,12 +111,7 @@ impl SpaceClient {
                         ("platform", "web"),
                     ],
                 )?;
-                let items = data
-                    .list
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(favorite)
-                    .collect();
+                let items = data.list.unwrap_or_default().into_iter().map(favorite).collect();
                 Ok(ContentPage::numbered(items, page, data.has_more))
             }
             ContentKind::Courses => {
@@ -201,9 +191,7 @@ impl SpaceClient {
                 Ok(content_from_favorites(data, page))
             }
             CollectionId::SubscribedSeason(id) => {
-                let data = self
-                    .api
-                    .subscribed_season_page(id, page, self.cookie.as_ref())?;
+                let data = self.api.subscribed_season_page(id, page, self.cookie.as_ref())?;
                 Ok(content_from_favorites(data, page))
             }
         }
@@ -285,11 +273,7 @@ impl SpaceClient {
         let mut query = Vec::from(APP_PARAMS);
         query.extend([("vmid", uid), ("ps", size.as_str()), ("pn", pn.as_str())]);
         if kind == ContentKind::Videos {
-            query.extend([
-                ("qn", "80"),
-                ("order", "pubdate"),
-                ("include_cursor", "false"),
-            ]);
+            query.extend([("qn", "80"), ("order", "pubdate"), ("include_cursor", "false")]);
             if !offset.is_empty() {
                 query.push(("aid", offset));
             }
@@ -302,25 +286,14 @@ impl SpaceClient {
             ContentKind::Videos => {
                 let next_offset = data
                     .next_cursor
-                    .or_else(|| {
-                        data.item
-                            .as_ref()?
-                            .last()?
-                            .video_id()
-                            .map(|id| id.to_string())
-                    })
+                    .or_else(|| data.item.as_ref()?.last()?.video_id().map(|id| id.to_string()))
                     .filter(|next| !next.is_empty() && next != offset);
                 let next = if data.has_next == Some(true) {
                     next_offset.map(|offset| Cursor::next(page, Some(offset)))
                 } else {
                     None
                 };
-                let items = data
-                    .item
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(video)
-                    .collect();
+                let items = data.item.unwrap_or_default().into_iter().map(video).collect();
                 Ok(ContentPage { items, next })
             }
             ContentKind::Bangumi => Ok(data.numbered(page, AV_PAGE_SIZE, season)),
@@ -366,10 +339,7 @@ impl SpaceClient {
                     ("platform", "web".into()),
                     ("web_location", WEB_LOCATION.into()),
                     ("dm_img_list", "[]".into()),
-                    (
-                        "dm_img_inter",
-                        r#"{"ds":[],"wh":[0,0,0],"of":[0,0,0]}"#.into(),
-                    ),
+                    ("dm_img_inter", r#"{"ds":[],"wh":[0,0,0],"of":[0,0,0]}"#.into()),
                     (
                         "x-bili-device-req-json",
                         r#"{"platform":"web","device":"pc","spmid":"333.1387"}"#.into(),
@@ -455,10 +425,9 @@ impl<T> NativeList<T> {
     fn numbered(self, page: u64, limit: u64, item: impl Fn(T) -> ContentItem) -> ContentPage {
         let items = self.item.unwrap_or_default();
         let more = !items.is_empty()
-            && self.has_next.unwrap_or_else(|| {
-                self.count
-                    .is_some_and(|total| page.saturating_mul(limit) < total)
-            });
+            && self
+                .has_next
+                .unwrap_or_else(|| self.count.is_some_and(|total| page.saturating_mul(limit) < total));
         ContentPage::numbered(items.into_iter().map(item).collect(), page, more)
     }
 }
@@ -485,12 +454,7 @@ impl<T> OffsetPage<T> {
             .then(|| self.next_offset(current))
             .flatten()
             .map(|offset| Cursor::next(page, Some(offset.to_owned())));
-        let items = self
-            .items
-            .unwrap_or_default()
-            .into_iter()
-            .map(item)
-            .collect();
+        let items = self.items.unwrap_or_default().into_iter().map(item).collect();
         ContentPage { items, next }
     }
 }
@@ -558,12 +522,7 @@ struct CollectionDetail {
 
 impl CollectionDetail {
     fn into_page(self, page: u64) -> ContentPage {
-        let items = self
-            .archives
-            .unwrap_or_default()
-            .into_iter()
-            .map(video)
-            .collect();
+        let items = self.archives.unwrap_or_default().into_iter().map(video).collect();
         ContentPage::numbered(items, page, self.page.more(page, COLLECTION_PAGE_SIZE))
     }
 }

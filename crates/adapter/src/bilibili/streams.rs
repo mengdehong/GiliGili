@@ -33,18 +33,8 @@ impl StreamsPort for Api {
         episode: Option<PlaybackEpisode>,
         options: StreamOptions<'_>,
     ) -> Result<StreamCatalog, RequestError> {
-        let StreamOptions {
-            guest_1080,
-            authenticated,
-            cookie,
-            translation,
-        } = options;
-        let id = PlaybackId {
-            bvid,
-            cid,
-            episode,
-            translation,
-        };
+        let StreamOptions { guest_1080, authenticated, cookie, translation } = options;
+        let id = PlaybackId { bvid, cid, episode, translation };
         let guest_ugc = !authenticated && episode.is_none();
         let try_look = !authenticated && guest_1080;
         let guest_target = if guest_1080 {
@@ -63,9 +53,7 @@ impl StreamsPort for Api {
         let access = playback.online_access(episode)?;
         let current_translation = AudioTranslation::from_code(playback.cur_language.take());
         if translation.is_some_and(|expected| *expected != current_translation) {
-            return Err(RequestError::Unavailable(
-                "哔哩哔哩未返回所选的原声翻译。".into(),
-            ));
+            return Err(RequestError::Unavailable("哔哩哔哩未返回所选的原声翻译。".into()));
         }
         let mut catalog = StreamCatalog {
             video: Vec::new(),
@@ -78,9 +66,7 @@ impl StreamsPort for Api {
             access,
             advertised_formats: Vec::new(),
             account_uid: None,
-            resume_position: authenticated
-                .then(|| playback.resume_position(cid))
-                .flatten(),
+            resume_position: authenticated.then(|| playback.resume_position(cid)).flatten(),
             pgc_segments: Vec::new(),
             referer: playback_referer(bvid, episode),
         };
@@ -90,10 +76,7 @@ impl StreamsPort for Api {
         if catalog.video.is_empty()
             || guest_ugc
                 && catalog.access == PlaybackAccess::Full
-                && !catalog
-                    .video
-                    .iter()
-                    .any(|track| track.quality >= guest_target)
+                && !catalog.video.iter().any(|track| track.quality >= guest_target)
         {
             let quality = if guest_ugc {
                 guest_target
@@ -104,19 +87,13 @@ impl StreamsPort for Api {
                 .request_online_playback(id, quality, PlaybackFormat::Progressive, cookie)
                 .and_then(|mut playback| {
                     let access = playback.online_access(episode)?;
-                    if AudioTranslation::from_code(playback.cur_language.take())
-                        != catalog.translation
-                    {
-                        return Err(RequestError::Unavailable(
-                            "哔哩哔哩未返回当前语言的流。".into(),
-                        ));
+                    if AudioTranslation::from_code(playback.cur_language.take()) != catalog.translation {
+                        return Err(RequestError::Unavailable("哔哩哔哩未返回当前语言的流。".into()));
                     }
                     Ok((playback, access))
                 });
             match progressive {
-                Ok((mut playback, access))
-                    if catalog.video.is_empty() || catalog.access == access =>
-                {
+                Ok((mut playback, access)) if catalog.video.is_empty() || catalog.access == access => {
                     if catalog.video.is_empty() && access != catalog.access {
                         catalog.access = access;
                         catalog.audio.clear();
@@ -141,17 +118,13 @@ impl StreamsPort for Api {
             }
         }
         if catalog.video.is_empty() {
-            return Err(RequestError::Unavailable(
-                "哔哩哔哩未提供可播放的视频流。".into(),
-            ));
+            return Err(RequestError::Unavailable("哔哩哔哩未提供可播放的视频流。".into()));
         }
         catalog.advertised_formats = formats
             .into_values()
             .map(|format| video_format(format, episode.is_none(), authenticated))
             .collect();
-        catalog
-            .video
-            .sort_by_key(|track| std::cmp::Reverse(track.quality));
+        catalog.video.sort_by_key(|track| std::cmp::Reverse(track.quality));
         catalog
             .audio
             .sort_by_key(|track| std::cmp::Reverse(audio_rank(track.quality)));
@@ -171,9 +144,7 @@ impl StreamsPort for Api {
             .call()
             .map_err(http_error)?;
         if response.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(RequestError::Retryable(
-                "此 CDN 未返回请求的媒体字节范围。".into(),
-            ));
+            return Err(RequestError::Retryable("此 CDN 未返回请求的媒体字节范围。".into()));
         }
         let bytes = io::copy(&mut response.take(SAMPLE_BYTES), &mut io::sink())
             .map_err(|error| http_error(error.into()))?;
@@ -210,10 +181,7 @@ impl StreamsPort for Api {
             ("protocol", "0,1".into()),
             ("format", "0,1,2".into()),
             ("codec", "0,1,2".into()),
-            (
-                "qn",
-                quality.unwrap_or(LiveQuality::Dolby.code()).to_string(),
-            ),
+            ("qn", quality.unwrap_or(LiveQuality::Dolby.code()).to_string()),
             ("platform", "web".into()),
             ("ptype", "8".into()),
             ("dolby", "5".into()),
@@ -269,11 +237,7 @@ impl StreamsPort for Api {
                 area: live_area(info.parent_area_id, info.area_id).or(area),
                 area_name: info.area_name.filter(|name| !name.trim().is_empty()),
                 popularity: info.online,
-                cover: info
-                    .user_cover
-                    .as_deref()
-                    .and_then(image_url)
-                    .map(Into::into),
+                cover: info.user_cover.as_deref().and_then(image_url).map(Into::into),
             },
             stream,
         })
@@ -323,9 +287,9 @@ impl WireTranslations {
             .into_iter()
             .flatten()
             .filter_map(|item| {
-                let code = item.lang.filter(|code| {
-                    !code.as_str().is_empty() && seen.insert(code.as_str().to_owned())
-                })?;
+                let code = item
+                    .lang
+                    .filter(|code| !code.as_str().is_empty() && seen.insert(code.as_str().to_owned()))?;
                 let label = item
                     .title
                     .filter(|title| !title.trim().is_empty())
@@ -398,18 +362,13 @@ fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_q
             }
             let urls = representation.urls();
             if !urls.is_empty() {
-                let codec = codec_from_representation(
-                    representation.codecid,
-                    representation.codecs.as_deref(),
-                );
+                let codec =
+                    codec_from_representation(representation.codecid, representation.codecs.as_deref());
                 catalog.add_video(
                     representation.id,
                     video_label(&labels, representation.id),
                     codec,
-                    VideoSource {
-                        segments: vec![urls],
-                        separate_audio: true,
-                    },
+                    VideoSource { segments: vec![urls], separate_audio: true },
                 );
             }
         }
@@ -417,11 +376,7 @@ fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_q
             let urls = representation.urls();
             if !urls.is_empty() {
                 let quality = representation.id;
-                match catalog
-                    .audio
-                    .iter_mut()
-                    .find(|track| track.quality == quality)
-                {
+                match catalog.audio.iter_mut().find(|track| track.quality == quality) {
                     Some(track) => append_urls(&mut track.urls, urls),
                     None => catalog.audio.push(AudioTrack {
                         quality,
@@ -443,10 +398,7 @@ fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_q
                 quality.id,
                 quality.label,
                 progressive_codec,
-                VideoSource {
-                    segments,
-                    separate_audio: false,
-                },
+                VideoSource { segments, separate_audio: false },
             );
         }
     }
@@ -545,11 +497,8 @@ impl LivePlayback {
     fn stream(self, requested: Option<u32>, referer: String) -> Result<LiveStream, RequestError> {
         let unavailable = || RequestError::Unavailable("哔哩哔哩未提供此直播间的播放地址。".into());
         let playurl = self.playurl_info.ok_or_else(unavailable)?.playurl;
-        let labels: BTreeMap<_, _> = playurl
-            .g_qn_desc
-            .into_iter()
-            .map(|desc| (desc.qn, desc.desc))
-            .collect();
+        let labels: BTreeMap<_, _> =
+            playurl.g_qn_desc.into_iter().map(|desc| (desc.qn, desc.desc)).collect();
         let mut qualities = HashSet::new();
         let mut streams = BTreeMap::<u32, Vec<String>>::new();
         for codec in playurl
@@ -597,14 +546,7 @@ impl LivePlayback {
             .into_iter()
             .map(|url| MediaCandidate { url, audio: None })
             .collect();
-        Ok(LiveStream::new(
-            quality,
-            qualities,
-            Media {
-                candidates,
-                referer,
-            },
-        ))
+        Ok(LiveStream::new(quality, qualities, Media { candidates, referer }))
     }
 }
 
@@ -627,9 +569,7 @@ mod tests {
 
         let episode = Some(PlaybackEpisode::Bangumi(NonZeroU64::MIN));
         assert_eq!(
-            playback
-                .online_access(episode)
-                .expect("authorized PGC trial"),
+            playback.online_access(episode).expect("authorized PGC trial"),
             PlaybackAccess::Preview {
                 restriction: PlaybackRestriction::Unspecified,
                 limit: Some(Duration::from_millis(180179)),
@@ -648,14 +588,7 @@ mod tests {
             referer: episode.unwrap().referer(),
         };
         add_playback(&mut catalog, playback, u32::MAX);
-        let media = catalog.media(
-            Selection {
-                video: 0,
-                audio: None,
-            },
-            None,
-            false,
-        );
+        let media = catalog.media(Selection { video: 0, audio: None }, None, false);
         assert_eq!(media.candidates[0].url, "https://cdn.example/trial.mp4");
     }
 
@@ -692,14 +625,8 @@ mod tests {
             ("timelength", serde_json::Value::Null),
             ("error_code", serde_json::json!(-403)),
             ("code", serde_json::json!(-403)),
-            (
-                "durl",
-                serde_json::json!([{"length": 180179, "url": "file:///trial.mp4"}]),
-            ),
-            (
-                "durl",
-                serde_json::json!([{"url": "https://cdn.example/trial.mp4"}]),
-            ),
+            ("durl", serde_json::json!([{"length": 180179, "url": "file:///trial.mp4"}])),
+            ("durl", serde_json::json!([{"url": "https://cdn.example/trial.mp4"}])),
         ] {
             let mut invalid = response.clone();
             invalid[field] = value;
@@ -724,14 +651,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         use QualityAvailability::*;
-        assert_eq!(
-            availability(true, false),
-            [Membership, Unavailable, SignIn, Membership]
-        );
-        assert_eq!(
-            availability(false, true),
-            [Unavailable, Unavailable, Unavailable, Membership]
-        );
+        assert_eq!(availability(true, false), [Membership, Unavailable, SignIn, Membership]);
+        assert_eq!(availability(false, true), [Unavailable, Unavailable, Unavailable, Membership]);
     }
 
     #[test]
@@ -759,10 +680,7 @@ mod tests {
 
         assert_eq!(stream.cdn_hosts(), ["primary.example", "mirror.example"]);
         assert_eq!(probes.len(), 2);
-        assert_eq!(
-            probes[0].url,
-            "https://primary.example/live.flv?sign=a%2Fb&expires=123"
-        );
+        assert_eq!(probes[0].url, "https://primary.example/live.flv?sign=a%2Fb&expires=123");
         assert_eq!(probes[1].url, "https://mirror.example/live.flv?sign=mirror");
         assert!(probes.iter().all(|probe| probe.referer == referer));
     }
@@ -885,11 +803,6 @@ mod tests {
         assert_eq!(audio_only.candidates.len(), 2);
         assert_eq!(audio_only.candidates[0].url, mirror_audio);
         assert_eq!(audio_only.candidates[1].url, audio);
-        assert!(
-            audio_only
-                .candidates
-                .iter()
-                .all(|candidate| candidate.audio.is_none())
-        );
+        assert!(audio_only.candidates.iter().all(|candidate| candidate.audio.is_none()));
     }
 }

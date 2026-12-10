@@ -95,10 +95,7 @@ impl CdnProbe {
                 }
             }
         });
-        Self {
-            lines,
-            _task: Some(task),
-        }
+        Self { lines, _task: Some(task) }
     }
 
     pub(crate) fn lines(&self) -> &[ProbeLine] {
@@ -127,11 +124,9 @@ impl LineKind {
             if short.starts_with("upos-sz-mirrorcos") {
                 return Self::Cloud("腾讯云 · 深圳");
             }
-            for (marker, name) in [
-                ("mirrorali", "阿里云"),
-                ("mirrorhw", "华为云"),
-                ("mirrorbd", "百度云"),
-            ] {
+            for (marker, name) in
+                [("mirrorali", "阿里云"), ("mirrorhw", "华为云"), ("mirrorbd", "百度云")]
+            {
                 if short.contains(marker) {
                     return Self::Cloud(name);
                 }
@@ -177,24 +172,16 @@ impl LineLayout {
                 .text_size(px(10.))
                 .text_color(rgb(palette.info.ink))
                 .child("首选"),
-            Self::Compact => div().flex().child(
-                Icon::new(IconName::Pin)
-                    .size(px(10.))
-                    .text_color(rgb(palette.accent)),
-            ),
+            Self::Compact => div()
+                .flex()
+                .child(Icon::new(IconName::Pin).size(px(10.)).text_color(rgb(palette.accent))),
         }
         .flex_none()
     }
 }
 
 impl CdnLine<'_> {
-    fn choice(
-        &self,
-        selected: bool,
-        preferred: bool,
-        palette: Palette,
-        layout: LineLayout,
-    ) -> Button {
+    fn choice(&self, selected: bool, preferred: bool, palette: Palette, layout: LineLayout) -> Button {
         let name = self.kind.name(self.number);
         let (milliseconds, latency) = match self.latency {
             Latency::Measured(duration) => {
@@ -226,9 +213,7 @@ impl CdnLine<'_> {
                         .when(failed, |text| text.text_color(status_ink))
                         .child(name),
                 )
-                .when(preferred, |line| {
-                    line.child(layout.preferred_marker(palette))
-                }),
+                .when(preferred, |line| line.child(layout.preferred_marker(palette))),
         )
         .child(
             div()
@@ -277,10 +262,7 @@ impl<'a> CdnLines<'a> {
                 }
             })
             .collect();
-        Self {
-            lines,
-            layout: LineLayout::Regular,
-        }
+        Self { lines, layout: LineLayout::Regular }
     }
 
     pub(crate) fn compact(mut self) -> Self {
@@ -308,10 +290,7 @@ impl<'a> CdnLines<'a> {
         let layout = self.layout;
         lines.into_iter().map(move |line| {
             let host = Some(line.host);
-            (
-                line.host,
-                line.choice(selected == host, preferred == host, palette, layout),
-            )
+            (line.host, line.choice(selected == host, preferred == host, palette, layout))
         })
     }
 
@@ -369,9 +348,7 @@ impl<'a> CdnLines<'a> {
                     .ghost()
                     .small()
                     .flex_none()
-                    .when(matches!(self.layout, LineLayout::Compact), |action| {
-                        action.px_1()
-                    }),
+                    .when(matches!(self.layout, LineLayout::Compact), |action| action.px_1()),
             )
     }
 }

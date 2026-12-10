@@ -40,10 +40,7 @@ impl Aspect {
                     size.height,
                 ),
             ),
-            None => point(
-                area.right() - size.width - MARGIN,
-                area.bottom() - size.height - MARGIN,
-            ),
+            None => point(area.right() - size.width - MARGIN, area.bottom() - size.height - MARGIN),
         };
         keep_inside(Bounds::new(origin, size), area)
     }
@@ -206,26 +203,19 @@ impl ResizeGrip {
         )
         .max(&rect.size);
         let size = aspect.fit_width(rect.size.width + change, limit);
-        Bounds::new(
-            fixed - point(self.x.position(size.width), self.y.position(size.height)),
-            size,
-        )
+        Bounds::new(fixed - point(self.x.position(size.width), self.y.position(size.height)), size)
     }
 
     fn anchor(self, rect: Bounds<Pixels>) -> Point<Pixels> {
-        rect.origin
-            + point(
-                self.x.position(rect.size.width),
-                self.y.position(rect.size.height),
-            )
+        rect.origin + point(self.x.position(rect.size.width), self.y.position(rect.size.height))
     }
 }
 
 pub(super) fn keep_inside(mut rect: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
-    rect.origin = rect.origin.max(&area.origin).min(&point(
-        area.right() - rect.size.width,
-        area.bottom() - rect.size.height,
-    ));
+    rect.origin = rect
+        .origin
+        .max(&area.origin)
+        .min(&point(area.right() - rect.size.width, area.bottom() - rect.size.height));
     rect
 }
 
@@ -258,12 +248,8 @@ mod tests {
     #[test]
     fn a_tall_window_does_not_enlarge_the_next_landscape_video() {
         let area = Bounds::new(point(px(100.), px(30.)), size(px(900.), px(800.)));
-        let tall = Aspect::new([1, 4])
-            .unwrap()
-            .place(None, area, PipZoom::default());
-        let landscape = Aspect::new([4, 3])
-            .unwrap()
-            .place(Some(tall), area, PipZoom::default());
+        let tall = Aspect::new([1, 4]).unwrap().place(None, area, PipZoom::default());
+        let landscape = Aspect::new([4, 3]).unwrap().place(Some(tall), area, PipZoom::default());
 
         assert_eq!(tall.size, size(px(164.), px(656.)));
         assert_eq!(landscape.size, size(px(360.), px(270.)));
@@ -290,14 +276,9 @@ mod tests {
         let square = Aspect::new([1, 1]).unwrap();
         let viewport = size(px(360.), px(202.5));
 
+        assert_eq!(square.picture_size(viewport, 2.), size(px(202.5), px(202.5)));
         assert_eq!(
-            square.picture_size(viewport, 2.),
-            size(px(202.5), px(202.5))
-        );
-        assert_eq!(
-            Aspect::new([16, 9])
-                .unwrap()
-                .picture_size(size(px(360.), px(203.)), 2.),
+            Aspect::new([16, 9]).unwrap().picture_size(size(px(360.), px(203.)), 2.),
             size(px(360.), px(203.)),
         );
     }

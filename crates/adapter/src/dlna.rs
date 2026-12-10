@@ -91,8 +91,8 @@ impl Device {
             .send()
             .map_err(|_| format!("投屏设备未响应 {action}。"))?;
         let status = response.status();
-        let text = read_xml(response, 64 * 1024)
-            .map_err(|_| format!("无法读取投屏设备的 {action} 响应。"))?;
+        let text =
+            read_xml(response, 64 * 1024).map_err(|_| format!("无法读取投屏设备的 {action} 响应。"))?;
         if let Ok(document) = Document::parse(&text)
             && let Some(fault) = document
                 .descendants()
@@ -109,10 +109,7 @@ impl Device {
             });
         }
         if !status.is_success() {
-            return Err(format!(
-                "投屏设备拒绝 {action}（HTTP {}）。",
-                status.as_u16()
-            ));
+            return Err(format!("投屏设备拒绝 {action}（HTTP {}）。", status.as_u16()));
         }
         Ok(())
     }

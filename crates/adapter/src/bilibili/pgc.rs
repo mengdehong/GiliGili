@@ -86,9 +86,7 @@ impl WireRecommendations {
             return if self.relates.is_some() {
                 Ok(Vec::new())
             } else {
-                Err(RequestError::InvalidResponse(
-                    "哔哩哔哩未返回相关推荐列表。".into(),
-                ))
+                Err(RequestError::InvalidResponse("哔哩哔哩未返回相关推荐列表。".into()))
             };
         };
         let mut seen = HashSet::from([current]);
@@ -264,10 +262,7 @@ impl WireSeason {
         } else {
             "正片"
         };
-        let area_limited = self
-            .user_status
-            .as_ref()
-            .is_some_and(WireAreaAccess::is_limited);
+        let area_limited = self.user_status.as_ref().is_some_and(WireAreaAccess::is_limited);
         let groups = std::iter::once(WireSection {
             title: Some(primary.to_owned()),
             episodes: self.episodes,
@@ -309,11 +304,7 @@ impl WireSeason {
             subtitle: nonempty(self.subtitle),
             description: nonempty(self.evaluate)
                 .or_else(|| self.brief.and_then(|brief| nonempty(brief.content)))
-                .or_else(|| {
-                    self.up_info
-                        .as_ref()
-                        .and_then(|owner| nonempty(owner.brief.clone()))
-                })
+                .or_else(|| self.up_info.as_ref().and_then(|owner| nonempty(owner.brief.clone())))
                 .unwrap_or_default(),
             cover: normalized_cover(self.cover),
             areas: self
@@ -323,32 +314,24 @@ impl WireSeason {
                 .map(|area| area.name)
                 .collect(),
             styles: self.styles.unwrap_or_default(),
-            rating: self.rating.map(|rating| Rating {
-                score: rating.score,
-                count: rating.count,
+            rating: self
+                .rating
+                .map(|rating| Rating { score: rating.score, count: rating.count }),
+            stats: self.stat.map_or_else(SeasonStats::default, |stats| SeasonStats {
+                views: stats.views,
+                danmakus: stats.danmakus,
+                follow_text: stats.follow_text,
             }),
-            stats: self
-                .stat
-                .map_or_else(SeasonStats::default, |stats| SeasonStats {
-                    views: stats.views,
-                    danmakus: stats.danmakus,
-                    follow_text: stats.follow_text,
-                }),
             update: self
                 .new_ep
                 .and_then(|episode| nonempty(episode.desc))
                 .or_else(|| nonempty(self.release_info)),
-            published: self
-                .publish
-                .and_then(|publish| nonempty(publish.pub_time_show)),
+            published: self.publish.and_then(|publish| nonempty(publish.pub_time_show)),
             seasons: self
                 .seasons
                 .into_iter()
                 .flatten()
-                .map(|choice| SeasonChoice {
-                    id: choice.season_id,
-                    title: choice.season_title,
-                })
+                .map(|choice| SeasonChoice { id: choice.season_id, title: choice.season_title })
                 .collect(),
             sections,
             selected,
@@ -362,10 +345,9 @@ impl WireSeason {
                         .map(|seconds| std::time::Duration::from_secs(seconds.max(0) as u64)),
                 })
             }),
-            owner: self.up_info.map(|owner| SeasonOwner {
-                id: owner.mid,
-                name: owner.uname,
-            }),
+            owner: self
+                .up_info
+                .map(|owner| SeasonOwner { id: owner.mid, name: owner.uname }),
         })
     }
 }
@@ -420,11 +402,7 @@ fn normalized_cover(text: Option<String>) -> Option<String> {
 }
 
 impl SeasonCatalog for Api {
-    fn season(
-        &self,
-        link: SeasonLink,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<Season, RequestError> {
+    fn season(&self, link: SeasonLink, cookie: Option<&HeaderValue>) -> Result<Season, RequestError> {
         let (key, id, endpoint, episode) = match link {
             SeasonLink::Media(id) => {
                 let review: MediaReview = self.authenticated_get(
@@ -441,17 +419,10 @@ impl SeasonCatalog for Api {
             SeasonLink::Course(id) => ("season_id", id, "/pugv/view/web/season", false),
             SeasonLink::Lesson(id) => ("ep_id", id, "/pugv/view/web/season", true),
         };
-        let wire: WireSeason = self.authenticated_get(
-            API,
-            endpoint,
-            &link.address(),
-            &[(key, &id.to_string())],
-            cookie,
-        )?;
+        let wire: WireSeason =
+            self.authenticated_get(API, endpoint, &link.address(), &[(key, &id.to_string())], cookie)?;
         if !episode && wire.season_id != id {
-            return Err(RequestError::Retryable(
-                "哔哩哔哩返回了其他作品的详情。".into(),
-            ));
+            return Err(RequestError::Retryable("哔哩哔哩返回了其他作品的详情。".into()));
         }
         wire.into_season(link, episode.then_some(id))
     }
@@ -513,13 +484,7 @@ impl Seasons for Api {
                 "/pgc/web/follow/status/update"
             }
         };
-        self.web_post(
-            endpoint,
-            account.cookie,
-            account.csrf.unwrap_or_default(),
-            fields,
-            [],
-        )
+        self.web_post(endpoint, account.cookie, account.csrf.unwrap_or_default(), fields, [])
     }
 
     fn season_episode_relation(
@@ -555,9 +520,7 @@ impl Seasons for Api {
         let csrf = account
             .csrf
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                RequestError::Unavailable("当前登录缺少 CSRF 凭据，请重新登录。".into())
-            })?;
+            .ok_or_else(|| RequestError::Unavailable("当前登录缺少 CSRF 凭据，请重新登录。".into()))?;
         let response = self
             .transport
             .post(format!("{API}/pgc/season/episode/like/triple"))
@@ -628,10 +591,7 @@ mod entitlement_tests {
             episode_restriction(Some("单集付费"), false),
             Some(PlaybackRestriction::Purchase)
         );
-        assert_eq!(
-            episode_restriction(Some("会员"), true),
-            Some(PlaybackRestriction::Region)
-        );
+        assert_eq!(episode_restriction(Some("会员"), true), Some(PlaybackRestriction::Region));
         assert_eq!(episode_restriction(Some("会员画质"), false), None);
     }
 }
@@ -700,10 +660,7 @@ mod recommendation_tests {
             assert!(recommendations(payload).unwrap().is_empty());
         }
         for payload in [json!({}), json!({"season": {}, "relates": []})] {
-            assert!(matches!(
-                recommendations(payload),
-                Err(RequestError::InvalidResponse(_))
-            ));
+            assert!(matches!(recommendations(payload), Err(RequestError::InvalidResponse(_))));
         }
     }
 }

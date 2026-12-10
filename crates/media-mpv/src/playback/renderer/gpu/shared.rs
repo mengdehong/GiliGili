@@ -39,8 +39,7 @@ type CreateImage = unsafe extern "system" fn(
 ) -> *mut c_void;
 type DestroyImage = unsafe extern "system" fn(egl::EGLDisplay, *mut c_void) -> egl::Boolean;
 type BindImage = unsafe extern "system" fn(u32, *mut c_void);
-type CreateSync =
-    unsafe extern "system" fn(egl::EGLDisplay, egl::Enum, *const egl::Int) -> *mut c_void;
+type CreateSync = unsafe extern "system" fn(egl::EGLDisplay, egl::Enum, *const egl::Int) -> *mut c_void;
 type DestroySync = unsafe extern "system" fn(egl::EGLDisplay, *mut c_void) -> egl::Boolean;
 type DupFence = unsafe extern "system" fn(egl::EGLDisplay, *mut c_void) -> egl::Int;
 
@@ -68,10 +67,7 @@ impl Interop {
             "EGL_EXT_image_dma_buf_import_modifiers",
             "EGL_ANDROID_native_fence_sync",
         ] {
-            if !extensions
-                .split_ascii_whitespace()
-                .any(|item| item == extension)
-            {
+            if !extensions.split_ascii_whitespace().any(|item| item == extension) {
                 return Err(format!("EGL 缺少 {extension}"));
             }
         }
@@ -82,16 +78,10 @@ impl Interop {
                 import_feedback: Arc::default(),
                 create_image: std::mem::transmute(procedure(display.api, "eglCreateImageKHR")?),
                 destroy_image: std::mem::transmute(procedure(display.api, "eglDestroyImageKHR")?),
-                bind_image: std::mem::transmute(procedure(
-                    display.api,
-                    "glEGLImageTargetTexture2DOES",
-                )?),
+                bind_image: std::mem::transmute(procedure(display.api, "glEGLImageTargetTexture2DOES")?),
                 create_sync: std::mem::transmute(procedure(display.api, "eglCreateSyncKHR")?),
                 destroy_sync: std::mem::transmute(procedure(display.api, "eglDestroySyncKHR")?),
-                dup_fence: std::mem::transmute(procedure(
-                    display.api,
-                    "eglDupNativeFenceFDANDROID",
-                )?),
+                dup_fence: std::mem::transmute(procedure(display.api, "eglDupNativeFenceFDANDROID")?),
             }
         })
     }
@@ -128,13 +118,8 @@ impl SharedPool {
         render_node: File,
     ) -> Result<Self, String> {
         let interop = Rc::new(Interop::new(display, gl)?);
-        let gbm =
-            Device::new(render_node).map_err(|error| format!("初始化 GBM 失败（{error}）"))?;
-        let mut pool = Self {
-            slots: Vec::with_capacity(POOL_SIZE),
-            interop,
-            gbm,
-        };
+        let gbm = Device::new(render_node).map_err(|error| format!("初始化 GBM 失败（{error}）"))?;
+        let mut pool = Self { slots: Vec::with_capacity(POOL_SIZE), interop, gbm };
         let probe = pool.allocate(super::super::DEFAULT_SIZE)?;
         unsafe {
             pool.interop
@@ -143,9 +128,7 @@ impl SharedPool {
             pool.interop
                 .gl
                 .clear_buffer_f32_slice(glow::COLOR, 0, &[0., 0., 0., 1.]);
-            pool.interop
-                .gl
-                .bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
+            pool.interop.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
         }
         pool.interop.fence()?;
         pool.slots.push(probe);
@@ -168,9 +151,7 @@ impl SharedPool {
             return Err("GBM 返回了不支持的视频缓冲布局".into());
         }
         let buffer = Buffer {
-            fd: bo
-                .fd()
-                .map_err(|error| format!("导出视频 DMA-BUF 失败（{error}）"))?,
+            fd: bo.fd().map_err(|error| format!("导出视频 DMA-BUF 失败（{error}）"))?,
             width: size[0],
             height: size[1],
             stride: bo.stride_for_plane(0),
@@ -225,9 +206,7 @@ impl Slot {
             .ok_or("视频画面已经失效")?;
         let size = slot.size();
         let pixels = frame
-            .readback(CAPTURE_TIMEOUT, || {
-                read_pixels(&slot.interop.gl, slot.fbo, size)
-            })
+            .readback(CAPTURE_TIMEOUT, || read_pixels(&slot.interop.gl, slot.fbo, size))
             .ok_or("等待共享视频帧超时")??;
         render_image(size, pixels, 0)
     }
@@ -256,9 +235,7 @@ impl Slot {
         let gl = &interop.gl;
         let (fbo, texture) = unsafe {
             let fbo = gl.create_framebuffer()?;
-            let texture = gl
-                .create_texture()
-                .inspect_err(|_| gl.delete_framebuffer(fbo))?;
+            let texture = gl.create_texture().inspect_err(|_| gl.delete_framebuffer(fbo))?;
             (fbo, texture)
         };
         let slot = Self {
@@ -301,9 +278,7 @@ impl Slot {
             (status, gl.get_error())
         };
         if status != glow::FRAMEBUFFER_COMPLETE || error != glow::NO_ERROR {
-            return Err(format!(
-                "OpenGL 视频共享帧缓冲不可用（{status:#x}，{error:#x}）"
-            ));
+            return Err(format!("OpenGL 视频共享帧缓冲不可用（{status:#x}，{error:#x}）"));
         }
         Ok(slot)
     }

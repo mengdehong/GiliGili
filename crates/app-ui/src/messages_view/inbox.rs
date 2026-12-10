@@ -103,10 +103,7 @@ impl InboxState {
         }
     }
 
-    fn filter_removed(
-        entries: &mut Vec<InboxEntry>,
-        removed_through: &HashMap<ConversationId, u64>,
-    ) {
+    fn filter_removed(entries: &mut Vec<InboxEntry>, removed_through: &HashMap<ConversationId, u64>) {
         entries.retain(|entry| match entry {
             InboxEntry::Conversation(conversation) => removed_through
                 .get(&conversation.id)
@@ -134,11 +131,7 @@ pub(super) struct Peer {
 
 impl Peer {
     pub(super) fn direct(uid: NonZeroU64, name: String, avatar: Option<String>) -> Self {
-        Self {
-            id: ConversationId::direct(uid),
-            name,
-            avatar,
-        }
+        Self { id: ConversationId::direct(uid), name, avatar }
     }
 
     pub(super) fn id(&self) -> ConversationId {
@@ -244,18 +237,11 @@ impl MessagesView {
     }
 
     pub(super) fn open_chat(&mut self, peer: Peer, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.screen, super::Screen::Contacts(_))
-            && self.inbox.group != SessionGroup::MAIN
-        {
+        if matches!(self.screen, super::Screen::Contacts(_)) && self.inbox.group != SessionGroup::MAIN {
             self.open_group(SessionGroup::MAIN, "会话".into(), cx);
         }
         self.open_inbox(cx);
-        if let Some(chat) = self
-            .inbox
-            .chat
-            .as_ref()
-            .filter(|chat| chat.peer.id == peer.id)
-        {
+        if let Some(chat) = self.inbox.chat.as_ref().filter(|chat| chat.peer.id == peer.id) {
             if !matches!(chat.pane, ChatPane::Messages) {
                 self.close_chat_pane(cx);
             }
@@ -269,15 +255,11 @@ impl MessagesView {
                 .placeholder("输入私信…")
         });
         let composer_events =
-            cx.subscribe_in(
-                &composer,
-                window,
-                |view, _, event, window, cx| match event {
-                    InputEvent::PressEnter { shift: false, .. } => view.send_chat(window, cx),
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                },
-            );
+            cx.subscribe_in(&composer, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => view.send_chat(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            });
         self.inbox.chat = Some(Chat {
             peer,
             messages: Paged::default(),
@@ -300,8 +282,7 @@ impl MessagesView {
     }
 
     pub(super) fn load_history(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let (Some(chat), Ok(Some(client))) =
-            (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
+        let (Some(chat), Ok(Some(client))) = (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
         else {
             return;
         };
@@ -326,9 +307,7 @@ impl MessagesView {
                 chat.history_request = None;
                 let result = result.map(|mut history| {
                     history.messages.retain(|message| {
-                        message
-                            .key
-                            .is_none_or(|key| !chat.deleted_messages.contains(&key))
+                        message.key.is_none_or(|key| !chat.deleted_messages.contains(&key))
                     });
                     if let Some(receipt) = history.receipt {
                         chat.receipt = Some(receipt);
@@ -356,11 +335,9 @@ impl MessagesView {
         if self.work.is_some() {
             return;
         }
-        let (Some(chat), Ok(Some(client)), None) = (
-            &mut self.inbox.chat,
-            self.client.as_ref(),
-            &self.inbox.read_request,
-        ) else {
+        let (Some(chat), Ok(Some(client)), None) =
+            (&mut self.inbox.chat, self.client.as_ref(), &self.inbox.read_request)
+        else {
             return;
         };
         if !matches!(chat.pane, ChatPane::Messages) {
@@ -393,8 +370,7 @@ impl MessagesView {
                 let show_feedback = view.work.is_none()
                     && matches!(view.screen, super::Screen::Inbox)
                     && view.inbox.chat.as_ref().is_some_and(|chat| {
-                        chat.composer.entity_id() == composer
-                            && matches!(chat.pane, ChatPane::Messages)
+                        chat.composer.entity_id() == composer && matches!(chat.pane, ChatPane::Messages)
                     });
                 match result {
                     Ok(Ok(unread)) => {
@@ -417,10 +393,7 @@ impl MessagesView {
                 cx.notify();
             },
         );
-        self.inbox.read_request = Some(InboxRead {
-            target: Some(id),
-            _task: task,
-        });
+        self.inbox.read_request = Some(InboxRead { target: Some(id), _task: task });
     }
 
     fn choose_picture(&mut self, cx: &mut Context<Self>) {
@@ -466,8 +439,7 @@ impl MessagesView {
     }
 
     fn load_emotes(&mut self, cx: &mut Context<Self>) {
-        let (Some(chat), Ok(Some(client))) =
-            (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
+        let (Some(chat), Ok(Some(client))) = (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
         else {
             return;
         };
@@ -515,8 +487,7 @@ impl MessagesView {
                             chat.picture = None;
                         }
                     } else if chat.composer.read(cx).value() == text {
-                        chat.composer
-                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        chat.composer.update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     chat.emoji_open = false;
                     view.load_history(true, cx);
@@ -567,10 +538,7 @@ impl MessagesView {
                 );
             }
             ChatAction::Block(true) => self.confirm(
-                (
-                    "拉黑这个聊天对象？",
-                    Some("此操作会更新当前账号在哔哩哔哩的黑名单。"),
-                ),
+                ("拉黑这个聊天对象？", Some("此操作会更新当前账号在哔哩哔哩的黑名单。")),
                 ConfirmAction::Primary("拉黑"),
                 window,
                 cx,
@@ -602,18 +570,12 @@ impl MessagesView {
                 finish,
             );
         } else {
-            self.run(
-                window,
-                cx,
-                move |client| client.mark_all_read(group),
-                finish,
-            );
+            self.run(window, cx, move |client| client.mark_all_read(group), finish);
         }
     }
 
     fn load_chat_settings(&mut self, cx: &mut Context<Self>) {
-        let (Some(chat), Ok(Some(client))) =
-            (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
+        let (Some(chat), Ok(Some(client))) = (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
         else {
             return;
         };
@@ -671,9 +633,7 @@ impl MessagesView {
             move |view, _, _| {
                 if let Some(chat) = view.inbox.chat.as_mut().filter(|chat| chat.peer.id == id) {
                     chat.deleted_messages.insert(key);
-                    chat.messages
-                        .items
-                        .retain(|message| message.key != Some(key));
+                    chat.messages.items.retain(|message| message.key != Some(key));
                 }
             },
         );
@@ -693,12 +653,7 @@ impl MessagesView {
             cx,
             move |client| client.recall(id, &message),
             move |view, _, cx| {
-                if view
-                    .inbox
-                    .chat
-                    .as_ref()
-                    .is_some_and(|chat| chat.peer.id == id)
-                {
+                if view.inbox.chat.as_ref().is_some_and(|chat| chat.peer.id == id) {
                     view.load_history(true, cx);
                 }
                 view.load_inbox(true, cx);
@@ -706,12 +661,7 @@ impl MessagesView {
         );
     }
 
-    fn open_report(
-        &mut self,
-        message: Option<Message>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_report(&mut self, message: Option<Message>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = &mut self.inbox.chat {
             chat.settings_request = None;
             chat.pane = ChatPane::Report {
@@ -726,12 +676,7 @@ impl MessagesView {
     fn submit_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Chat {
             peer,
-            pane:
-                ChatPane::Report {
-                    message,
-                    reason,
-                    details,
-                },
+            pane: ChatPane::Report { message, reason, details },
             ..
         }) = &self.inbox.chat
         else {
@@ -821,10 +766,7 @@ mod tests {
 
         assert!(matches!(
             inbox.entries.begin(false),
-            Some(InboxCursor {
-                position: InboxPosition::Web(90),
-                ..
-            })
+            Some(InboxCursor { position: InboxPosition::Web(90), .. })
         ));
         inbox.complete_page(Ok(page(&[(removed, 99)])), false);
         assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
@@ -834,10 +776,7 @@ mod tests {
         assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
 
         inbox.complete_page(Ok(page(&[(removed, 101)])), false);
-        assert_eq!(
-            visible_conversations(&inbox),
-            [(unrelated, 90), (removed, 101)]
-        );
+        assert_eq!(visible_conversations(&inbox), [(unrelated, 90), (removed, 101)]);
     }
 
     #[test]
@@ -861,10 +800,7 @@ mod tests {
         let id = ConversationId::Direct(NonZeroU64::MIN);
         let other = ConversationId::Group(id.uid());
         let mut inbox = InboxState::default();
-        let read = |target| InboxRead {
-            target: Some(target),
-            _task: Task::ready(()),
-        };
+        let read = |target| InboxRead { target: Some(target), _task: Task::ready(()) };
 
         inbox.read_request = Some(read(other));
         inbox.remove_conversation(id, None);

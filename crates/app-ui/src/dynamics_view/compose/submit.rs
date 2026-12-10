@@ -41,7 +41,12 @@ impl ComposerView {
         self.send_submission(submission, window, cx);
     }
 
-    fn send_submission(&mut self, mut submission: Submission, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_submission(
+        &mut self,
+        mut submission: Submission,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_submitting() {
             return;
         }
@@ -180,7 +185,8 @@ impl Submission {
             }
         }
         if let Some(id) = self.edit {
-            api.dynamic_write().edit_dynamic(session, cookie, id, draft)
+            api.dynamic_write()
+                .edit_dynamic(session, cookie, id, draft)
                 .map_err(|error| ("保存动态失败。", error))?;
             return Ok(ComposerEvent::Edited);
         }
@@ -193,14 +199,11 @@ impl Submission {
                 csrf: session.csrf().unwrap_or_default().to_owned(),
                 cookie: cookie.clone(),
             };
-            api.comments().post_comment(subject, comment, &account)
+            api.comments()
+                .post_comment(subject, comment, &account)
                 .err()
                 .map(|error| format!("动态已转发，评论原动态失败。{error}"))
         });
-        Ok(ComposerEvent::Published {
-            id,
-            check_public: self.check_public,
-            warning,
-        })
+        Ok(ComposerEvent::Published { id, check_public: self.check_public, warning })
     }
 }

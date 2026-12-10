@@ -73,8 +73,8 @@ use crate::{
         self, Palette, Read,
         secondary_sidebar::SCROLL_INSET,
         settings::{
-            RowLayout, SECTION_GAP, SECTION_PADDING, SettingRow, hint, inset_input, row_inset,
-            section, section_with_heading,
+            RowLayout, SECTION_GAP, SECTION_PADDING, SettingRow, hint, inset_input, row_inset, section,
+            section_with_heading,
         },
         split::{HandleEdge, horizontal_split_handle},
     },
@@ -152,10 +152,9 @@ impl Card {
             | Self::PlaybackAdvanced
             | Self::SystemMedia => Section::Playback,
             Self::Subtitles => Section::Subtitles,
-            Self::DanmakuDefaults
-            | Self::DanmakuFilters
-            | Self::DanmakuDisplay
-            | Self::DanmakuRules => Section::Danmaku,
+            Self::DanmakuDefaults | Self::DanmakuFilters | Self::DanmakuDisplay | Self::DanmakuRules => {
+                Section::Danmaku
+            }
             Self::Recommendations | Self::FeedPolicy | Self::FeedFilters => Section::Feed,
             Self::SearchOptions | Self::SearchBlacklist => Section::Search,
             Self::Interactions | Self::Comments | Self::Dynamics => Section::Community,
@@ -245,10 +244,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let PageContent::Settings {
-            input, sections, ..
-        } = &page.content
-        else {
+        let PageContent::Settings { input, sections, .. } = &page.content else {
             unreachable!()
         };
         let settings = &self.settings;
@@ -328,25 +324,21 @@ impl MainView {
             })
             .child(ui::scroll_area(
                 &page.scroll,
-                div()
-                    .id("settings-options")
-                    .min_w_0()
-                    .w_full()
-                    .child(if shortcut_page {
-                        reading_column()
-                            .pb(px(INSET * scale))
-                            .child(self.shortcut_cards(palette, cx))
-                    } else {
-                        self.settings_options(
-                            sections,
-                            selected,
-                            &query,
-                            row_width,
-                            reading_column(),
-                            palette,
-                            cx,
-                        )
-                    }),
+                div().id("settings-options").min_w_0().w_full().child(if shortcut_page {
+                    reading_column()
+                        .pb(px(INSET * scale))
+                        .child(self.shortcut_cards(palette, cx))
+                } else {
+                    self.settings_options(
+                        sections,
+                        selected,
+                        &query,
+                        row_width,
+                        reading_column(),
+                        palette,
+                        cx,
+                    )
+                }),
             ));
         div()
             .id("settings")
@@ -357,29 +349,27 @@ impl MainView {
             .pl(px(sidebar_inset * scale))
             .pt(px(INSET * scale))
             .when_some(sidebar_search, |layout, (width, search)| {
-                layout.child(
-                    sections
-                        .sidebar(selected, width, search, palette, scale, cx)
-                        .child(horizontal_split_handle(
-                            "settings-split",
-                            px(width * scale),
-                            HandleEdge::Trailing,
-                            palette,
-                            window,
-                            cx,
-                            move |view, width, _, cx| {
-                                if let Some(page) = view.current_page()
-                                    && let PageContent::Settings { sections, .. } = &page.content
-                                    && sections.resize_sidebar(
-                                        width.map(|width| f32::from(width) / scale),
-                                        available,
-                                    )
-                                {
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                )
+                layout.child(sections.sidebar(selected, width, search, palette, scale, cx).child(
+                    horizontal_split_handle(
+                        "settings-split",
+                        px(width * scale),
+                        HandleEdge::Trailing,
+                        palette,
+                        window,
+                        cx,
+                        move |view, width, _, cx| {
+                            if let Some(page) = view.current_page()
+                                && let PageContent::Settings { sections, .. } = &page.content
+                                && sections.resize_sidebar(
+                                    width.map(|width| f32::from(width) / scale),
+                                    available,
+                                )
+                            {
+                                cx.notify();
+                            }
+                        },
+                    ),
+                ))
             })
             .child(content)
     }
@@ -397,10 +387,8 @@ impl MainView {
         let filtering = !query.is_empty();
         let settings = &self.settings;
         let scale = settings.scale();
-        let show_shortcut_link = filtering
-            && ["快捷键", "按键", "组合键"]
-                .iter()
-                .any(|label| label.contains(query));
+        let show_shortcut_link =
+            filtering && ["快捷键", "按键", "组合键"].iter().any(|label| label.contains(query));
         let show_accounts = if filtering {
             [Section::Accounts.label(), "登录", "已保存账号", "账号用途"]
                 .into_iter()
@@ -495,13 +483,7 @@ impl MainView {
         };
         let describe = |text: &str| (!text.is_empty()).then(|| text.to_owned().into_any_element());
         let group = |card, title, description, controls| {
-            row_with_layout(
-                card,
-                title,
-                describe(description),
-                controls,
-                RowLayout::Stacked,
-            )
+            row_with_layout(card, title, describe(description), controls, RowLayout::Stacked)
         };
         let custom_row = |card, title, description, controls| {
             row_with_layout(card, title, description, controls, RowLayout::Inline)
@@ -539,22 +521,12 @@ impl MainView {
             ),
             (appearance_mode != AppearanceMode::Dark)
                 .then(|| {
-                    row(
-                        Card::Theme,
-                        LIGHT_LABEL,
-                        "",
-                        self.light_theme_control(cx).into_any_element(),
-                    )
+                    row(Card::Theme, LIGHT_LABEL, "", self.light_theme_control(cx).into_any_element())
                 })
                 .flatten(),
             (appearance_mode != AppearanceMode::Light)
                 .then(|| {
-                    row(
-                        Card::Theme,
-                        DARK_LABEL,
-                        "",
-                        self.dark_theme_control(cx).into_any_element(),
-                    )
+                    row(Card::Theme, DARK_LABEL, "", self.dark_theme_control(cx).into_any_element())
                 })
                 .flatten(),
             row(
@@ -633,9 +605,7 @@ impl MainView {
                     "settings-recommendation-source",
                     crate::preferences::feed::FeedPrefs::SOURCES,
                     settings.feed.source,
-                    |view, source, window, cx| {
-                        view.choose_recommendation_source(source, window, cx)
-                    },
+                    |view, source, window, cx| view.choose_recommendation_source(source, window, cx),
                     cx,
                 )
                 .into_any_element(),
@@ -692,10 +662,7 @@ impl MainView {
                     }))
                     .into_any_element(),
             ),
-            panel(
-                Card::FeedFilters,
-                self.feed_filter_controls(row_width, cx).into_any_element(),
-            ),
+            panel(Card::FeedFilters, self.feed_filter_controls(row_width, cx).into_any_element()),
             row(
                 Card::Interactions,
                 "启动时开启无痕模式",
@@ -706,15 +673,15 @@ impl MainView {
                     settings.persistent_incognito,
                     cx,
                 )
-                    .on_click(cx.listener(|view, &enabled, window, cx| {
-                        let mode = if enabled {
-                            crate::incognito::Incognito::Persistent
-                        } else {
-                            crate::incognito::Incognito::Off
-                        };
-                        view.set_incognito(mode, window, cx);
-                    }))
-                    .into_any_element(),
+                .on_click(cx.listener(|view, &enabled, window, cx| {
+                    let mode = if enabled {
+                        crate::incognito::Incognito::Persistent
+                    } else {
+                        crate::incognito::Incognito::Off
+                    };
+                    view.set_incognito(mode, window, cx);
+                }))
+                .into_any_element(),
             ),
             row(
                 Card::Interactions,
@@ -1018,8 +985,7 @@ impl MainView {
                         Card::WindowAndSystem,
                         OPEN_WITH_TITLE,
                         "在系统菜单中用 GiliGili 打开常用视频文件",
-                        self.video_association_control(palette, cx)
-                            .into_any_element(),
+                        self.video_association_control(palette, cx).into_any_element(),
                     )
                 })
                 .flatten(),
@@ -1065,9 +1031,7 @@ impl MainView {
                             .secondary()
                             .outline()
                             .label("设为默认应用")
-                            .on_click(|_, window, cx| {
-                                crate::desktop::register_link_protocol(window, cx)
-                            })
+                            .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
                             .into_any_element(),
                     )
                 })
@@ -1075,21 +1039,11 @@ impl MainView {
             ["检查更新", "当前版本", crate::APP_NAME]
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
-                .then(|| {
-                    (
-                        Card::AboutAndUpdates,
-                        self.update_card(cx).id("app-update-card"),
-                    )
-                }),
+                .then(|| (Card::AboutAndUpdates, self.update_card(cx).id("app-update-card"))),
             about::SUPPORT_KEYWORDS
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
-                .then(|| {
-                    (
-                        Card::AboutAndUpdates,
-                        about::repository_footer(cx).id("repository-footer"),
-                    )
-                }),
+                .then(|| (Card::AboutAndUpdates, about::repository_footer(cx).id("repository-footer"))),
             matches(Card::Diagnostics, LOG_TITLE)
                 .then(|| (Card::Diagnostics, self.log_row(cx).id(LOG_TITLE))),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1118,10 +1072,7 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
-            panel(
-                Card::ProxyAndRetry,
-                self.network_controls(row_width, cx).into_any_element(),
-            ),
+            panel(Card::ProxyAndRetry, self.network_controls(row_width, cx).into_any_element()),
             custom_row(
                 Card::RequestCache,
                 "当前占用",
@@ -1160,22 +1111,17 @@ impl MainView {
                 Card::Backup,
                 "设置备份与恢复",
                 describe("恢复后重启可应用全部设置"),
-                self.json_backup_controls(Format::Settings, cx)
-                    .into_any_element(),
+                self.json_backup_controls(Format::Settings, cx).into_any_element(),
                 json_layout(Format::Settings),
             ),
             row_with_layout(
                 Card::Backup,
                 "登录信息备份与恢复",
                 describe("备份含登录凭据，请妥善保管"),
-                self.json_backup_controls(Format::Accounts, cx)
-                    .into_any_element(),
+                self.json_backup_controls(Format::Accounts, cx).into_any_element(),
                 json_layout(Format::Accounts),
             ),
-            panel(
-                Card::WebDav,
-                self.webdav_form(row_width, cx).into_any_element(),
-            ),
+            panel(Card::WebDav, self.webdav_form(row_width, cx).into_any_element()),
             matches(Card::WebDav, WEBDAV_SYNC_LABEL).then(|| {
                 let (description, controls) = self.webdav_sync_controls(cx);
                 (
@@ -1194,14 +1140,12 @@ impl MainView {
             ),
         ];
         let show_playback = filtering || selected == Section::Playback;
-        let PlayerRows {
-            rows: playback,
-            custom_rates,
-        } = if show_playback || selected == Section::Subtitles {
-            self.playback_rows(palette, cx)
-        } else {
-            PlayerRows::default()
-        };
+        let PlayerRows { rows: playback, custom_rates } =
+            if show_playback || selected == Section::Subtitles {
+                self.playback_rows(palette, cx)
+            } else {
+                PlayerRows::default()
+            };
         let danmaku = if filtering || selected == Section::Danmaku {
             self.danmaku_rows(palette, cx)
         } else {
@@ -1209,12 +1153,7 @@ impl MainView {
         };
         let player = playback
             .into_iter()
-            .chain(
-                show_playback
-                    .then(|| self.audio_rows(cx))
-                    .into_iter()
-                    .flatten(),
-            )
+            .chain(show_playback.then(|| self.audio_rows(cx)).into_iter().flatten())
             .chain(danmaku)
             .filter_map(|(card, title, description, controls)| {
                 if title == "字幕预览" {
@@ -1265,16 +1204,12 @@ impl MainView {
             })
             .into_iter()
             .flatten()
-            .filter_map(|(card, title, description, controls)| {
-                row(card, title, description, controls)
-            });
+            .filter_map(|(card, title, description, controls)| row(card, title, description, controls));
         let system_media = show_playback
             .then(|| self.system_media_rows(settings.media.system_media, cx))
             .into_iter()
             .flatten()
-            .filter_map(|(card, title, description, controls)| {
-                row(card, title, description, controls)
-            });
+            .filter_map(|(card, title, description, controls)| row(card, title, description, controls));
         let navigation = if filtering || selected == Section::Navigation {
             self.navigation_rows(&matches, row, cx)
         } else {
@@ -1333,41 +1268,26 @@ impl MainView {
                     cx,
                 ))
             })
-            .children(self.settings_error.as_ref().map(|error| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.danger.ink))
-                    .child(error.clone())
-            }))
+            .children(
+                self.settings_error.as_ref().map(|error| {
+                    div().text_sm().text_color(rgb(palette.danger.ink)).child(error.clone())
+                }),
+            )
             .when(show_data_notice, |content| {
-                content.children(
-                    self.data_settings
-                        .notice()
-                        .map(|message| hint(message.to_owned(), cx)),
-                )
+                content.children(self.data_settings.notice().map(|message| hint(message.to_owned(), cx)))
             })
             .when(show_accounts, |content| {
                 self.account_view
                     .update(cx, |accounts, cx| accounts.set_palette(palette, cx));
                 content.child(self.account_view.clone())
             })
-            .when(show_messages, |content| {
-                content.child(self.message_settings.clone())
-            })
+            .when(show_messages, |content| content.child(self.message_settings.clone()))
             .when(
                 cards.is_empty() && !show_accounts && !show_messages && !show_shortcut_link,
-                |rows| {
-                    rows.child(ui::notice(
-                        palette,
-                        "没有匹配的设置",
-                        Some("试试其他关键词。"),
-                    ))
-                },
+                |rows| rows.child(ui::notice(palette, "没有匹配的设置", Some("试试其他关键词。"))),
             )
             .children(cards.into_iter().map(|(card, rows)| {
-                let note = card
-                    .note(settings)
-                    .map(|text| hint(text, cx).into_any_element());
+                let note = card.note(settings).map(|text| hint(text, cx).into_any_element());
                 if card == Card::PlaybackAdvanced && !filtering {
                     let expanded = sections.playback.read(cx).advanced;
                     return section_with_heading(
@@ -1454,11 +1374,8 @@ impl MainView {
                 choice(
                     ("default-video-folder", mid.get()),
                     "默认收藏夹",
-                    std::iter::once((None, "未设置".into())).chain(
-                        folders
-                            .iter()
-                            .map(|folder| (Some(folder.id), folder.title.clone())),
-                    ),
+                    std::iter::once((None, "未设置".into()))
+                        .chain(folders.iter().map(|folder| (Some(folder.id), folder.title.clone()))),
                     (selected, label),
                     move |view, folder, window, cx| {
                         view.set_video_favorite_folder(mid, folder, window, cx)
@@ -1482,9 +1399,7 @@ impl MainView {
                 .spawn(async move {
                     let identity = VideoIdentity::required(&api)?;
                     let account = identity.account();
-                    let folders = api
-                        .favorites()
-                        .favorite_folders(account.mid, account.cookie)?;
+                    let folders = api.favorites().favorite_folders(account.mid, account.cookie)?;
                     Ok((account.mid, folders))
                 })
                 .await;
@@ -1504,8 +1419,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !VideoIdentity::required(&crate::application(cx))
-            .is_ok_and(|identity| identity.mid() == mid)
+        if !VideoIdentity::required(&crate::application(cx)).is_ok_and(|identity| identity.mid() == mid)
         {
             self.load_video_favorite_choices(cx);
             return;
@@ -1567,9 +1481,7 @@ fn settings_input(
     cx: &mut Context<MainView>,
 ) -> Entity<InputState> {
     cx.new(|cx| {
-        let mut input = InputState::new(window, cx)
-            .placeholder(placeholder)
-            .masked(masked);
+        let mut input = InputState::new(window, cx).placeholder(placeholder).masked(masked);
         input.set_value(value.to_owned(), window, cx);
         input
     })

@@ -46,14 +46,8 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Options {
-    Video {
-        video: u32,
-        audio: Option<u32>,
-        play_info: bool,
-    },
-    Audio {
-        audio_quality: u32,
-    },
+    Video { video: u32, audio: Option<u32>, play_info: bool },
+    Audio { audio_quality: u32 },
 }
 
 impl Options {
@@ -112,9 +106,7 @@ impl Entry {
     }
 
     pub fn has_key(&self, key: &Key) -> bool {
-        self.episode.cid == key.cid
-            && self.episode.bvid == key.bvid
-            && self.options.kind() == key.kind
+        self.episode.cid == key.cid && self.episode.bvid == key.bvid && self.options.kind() == key.kind
     }
 
     pub fn new(episode: Episode, options: Options, account: Identity, root: PathBuf) -> Self {
@@ -136,14 +128,8 @@ impl Entry {
             .join(self.key().storage_id())
     }
 
-    pub fn recover(
-        &mut self,
-        cached_duration: impl FnOnce() -> Result<Option<u64>, String>,
-    ) -> bool {
-        if matches!(
-            self.state,
-            State::Complete | State::Removing | State::DeleteFailed(_)
-        ) {
+    pub fn recover(&mut self, cached_duration: impl FnOnce() -> Result<Option<u64>, String>) -> bool {
+        if matches!(self.state, State::Complete | State::Removing | State::DeleteFailed(_)) {
             return false;
         }
         let (state, duration) = match cached_duration() {
@@ -182,13 +168,7 @@ pub enum UpdateKind {
 }
 
 impl UpdateKind {
-    pub const ALL: [Self; 5] = [
-        Self::Danmaku,
-        Self::Sponsor,
-        Self::Group,
-        Self::Volume,
-        Self::PlayInfo,
-    ];
+    pub const ALL: [Self; 5] = [Self::Danmaku, Self::Sponsor, Self::Group, Self::Volume, Self::PlayInfo];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -300,10 +280,7 @@ impl Application {
         self.offline.download(
             self.remote.as_ref(),
             entry,
-            FetchContext {
-                cookie: cookie.as_ref(),
-                sponsor_server,
-            },
+            FetchContext { cookie: cookie.as_ref(), sponsor_server },
             cancelled,
             &mut report,
         )
@@ -315,8 +292,7 @@ impl Application {
         kind: UpdateKind,
         fetch: FetchContext<'_>,
     ) -> Result<RefreshChange, String> {
-        self.offline
-            .refresh(self.remote.as_ref(), entry, kind, fetch)
+        self.offline.refresh(self.remote.as_ref(), entry, kind, fetch)
     }
 }
 
@@ -382,12 +358,7 @@ impl Scheduler {
             .as_ref()
             .and_then(|key| queue.get(key))
             .filter(|entry| entry.state == State::Queued)
-            .or_else(|| {
-                queue
-                    .entries()
-                    .iter()
-                    .find(|entry| entry.state == State::Queued)
-            })
+            .or_else(|| queue.entries().iter().find(|entry| entry.state == State::Queued))
             .cloned()
         else {
             return Ok(None);
@@ -396,10 +367,7 @@ impl Scheduler {
         let key = entry.key();
         edit(queue, &key, |entry| entry.state = State::Downloading)?;
         let stop = Arc::new(AtomicBool::new(false));
-        self.running = Some(Running {
-            key,
-            stop: stop.clone(),
-        });
+        self.running = Some(Running { key, stop: stop.clone() });
         Ok(Some((entry, stop)))
     }
 
@@ -419,10 +387,7 @@ impl Scheduler {
     }
 
     pub fn retry_cached(&mut self, queue: &mut dyn QueueStore, key: &Key) -> Result<bool, String> {
-        if !queue
-            .get(key)
-            .is_some_and(|entry| entry.state == State::Complete)
-        {
+        if !queue.get(key).is_some_and(|entry| entry.state == State::Complete) {
             return Ok(false);
         }
         self.prioritize(queue, key)
@@ -475,10 +440,7 @@ impl Scheduler {
     ) -> Result<(), String> {
         self.running.take();
         queue.refresh_progress(key);
-        if matches!(
-            queue.get(key).map(|entry| &entry.state),
-            Some(State::Removing)
-        ) {
+        if matches!(queue.get(key).map(|entry| &entry.state), Some(State::Removing)) {
             queue.finish_removal(key)
         } else {
             edit(queue, key, |entry| match result {
@@ -529,11 +491,7 @@ impl Scheduler {
     }
 }
 
-fn edit(
-    queue: &mut dyn QueueStore,
-    key: &Key,
-    change: impl FnOnce(&mut Entry),
-) -> Result<(), String> {
+fn edit(queue: &mut dyn QueueStore, key: &Key, change: impl FnOnce(&mut Entry)) -> Result<(), String> {
     if let Some(mut entry) = queue.get(key).cloned() {
         change(&mut entry);
         queue.replace(entry)?;
@@ -605,15 +563,9 @@ mod tests {
             download_cookie(&accounts, None).unwrap().unwrap(),
             "SESSDATA=current; bili_jct=test"
         );
-        assert!(
-            download_cookie(&accounts, Some(Identity::Guest))
-                .unwrap()
-                .is_none()
-        );
+        assert!(download_cookie(&accounts, Some(Identity::Guest)).unwrap().is_none());
 
-        accounts
-            .sessions
-            .retain(|session| session.account().mid == current);
+        accounts.sessions.retain(|session| session.account().mid == current);
         assert!(
             download_cookie(&accounts, Some(Identity::Saved(original)))
                 .unwrap_err()

@@ -52,31 +52,18 @@ pub(crate) enum Section {
 
 impl Section {
     const GROUPS: &[(&'static str, &'static [Self])] = &[
-        (
-            "偏好",
-            &[Self::Accounts, Self::Appearance, Self::Navigation],
-        ),
+        ("偏好", &[Self::Accounts, Self::Appearance, Self::Navigation]),
         ("观看", &[Self::Playback, Self::Subtitles, Self::Danmaku]),
-        (
-            "内容",
-            &[Self::Feed, Self::Search, Self::Community, Self::Messages],
-        ),
-        (
-            "系统",
-            &[Self::Desktop, Self::Shortcuts, Self::Network, Self::Data],
-        ),
+        ("内容", &[Self::Feed, Self::Search, Self::Community, Self::Messages]),
+        ("系统", &[Self::Desktop, Self::Shortcuts, Self::Network, Self::Data]),
     ];
 
     fn all() -> impl Iterator<Item = Self> {
-        Self::GROUPS
-            .iter()
-            .flat_map(|(_, sections)| sections.iter().copied())
+        Self::GROUPS.iter().flat_map(|(_, sections)| sections.iter().copied())
     }
 
     fn picker_index(self) -> Option<IndexPath> {
-        Self::all()
-            .position(|section| section == self)
-            .map(IndexPath::new)
+        Self::all().position(|section| section == self).map(IndexPath::new)
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -172,12 +159,7 @@ pub(crate) struct Sections {
 impl Sections {
     pub(crate) fn new(section: Section, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let picker = cx.new(|cx| {
-            SelectState::new(
-                Section::all().collect::<Vec<_>>(),
-                section.picker_index(),
-                window,
-                cx,
-            )
+            SelectState::new(Section::all().collect::<Vec<_>>(), section.picker_index(), window, cx)
         });
         let subscription = cx.subscribe_in(&picker, window, |view, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(section)) = event {
@@ -199,17 +181,14 @@ impl Sections {
     pub(super) fn sidebar_width(&self, available: f32) -> Option<f32> {
         secondary_sidebar::width(
             available,
-            self.requested_sidebar_width
-                .get()
-                .or(Some(SETTINGS_SIDEBAR_WIDTH)),
+            self.requested_sidebar_width.get().or(Some(SETTINGS_SIDEBAR_WIDTH)),
             SETTINGS_SIDEBAR_MIN_WIDTH,
         )
     }
 
     pub(super) fn resize_sidebar(&self, width: Option<f32>, available: f32) -> bool {
-        let width = width.map(|width| {
-            secondary_sidebar::clamp_width(available, width, SETTINGS_SIDEBAR_MIN_WIDTH)
-        });
+        let width = width
+            .map(|width| secondary_sidebar::clamp_width(available, width, SETTINGS_SIDEBAR_MIN_WIDTH));
         self.requested_sidebar_width.replace(width) != width
     }
 
@@ -270,16 +249,18 @@ impl Sections {
                                     .border_color(transparent_black())
                                     .cursor_pointer()
                                     .text_color(rgb(palette.ink))
-                                    .hover(move |item| {
-                                        item.bg(if selected { surface } else { hover })
-                                    })
+                                    .hover(move |item| item.bg(if selected { surface } else { hover }))
                                     .focus_visible(move |item| item.border_color(accent))
                                     .when(selected, |item| {
                                         item.bg(surface).font_weight(FontWeight::MEDIUM)
                                     })
-                                    .child(section.icon().size(px(15. * scale)).text_color(
-                                        if selected { accent } else { rgb(palette.muted) },
-                                    ))
+                                    .child(
+                                        section.icon().size(px(15. * scale)).text_color(if selected {
+                                            accent
+                                        } else {
+                                            rgb(palette.muted)
+                                        }),
+                                    )
                                     .child(div().min_w_0().truncate().child(section.label()))
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         view.select_settings_section(section, window, cx);
@@ -333,10 +314,7 @@ impl Sections {
         if picker.contains_focused(window, cx) {
             return Some(picker);
         }
-        self.focus
-            .values()
-            .find(|focus| focus.is_focused(window))
-            .cloned()
+        self.focus.values().find(|focus| focus.is_focused(window)).cloned()
     }
 }
 
@@ -376,8 +354,7 @@ impl MainView {
             cx.notify();
             return;
         }
-        page.resume_focus
-            .replace(sections.navigation_focus(window, cx));
+        page.resume_focus.replace(sections.navigation_focus(window, cx));
         self.open_page(Page::Settings(section), window, cx);
     }
 
@@ -394,9 +371,9 @@ impl MainView {
             && sections.picker.read(cx).selected_value() != Some(&section)
         {
             Self::reset_settings_search(page, window, cx);
-            sections.picker.update(cx, |picker, cx| {
-                picker.set_selected_value(&section, window, cx)
-            });
+            sections
+                .picker
+                .update(cx, |picker, cx| picker.set_selected_value(&section, window, cx));
         }
     }
 

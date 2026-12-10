@@ -40,13 +40,9 @@ impl LiveClient {
         Self {
             api,
             uid: session.map(|session| session.account().mid),
-            cookie: session
-                .map(|session| session.cookie_header(buvid))
-                .or_else(|| {
-                    buvid.and_then(|buvid| {
-                        HeaderValue::from_str(&format!("buvid3={}", buvid.as_str())).ok()
-                    })
-                }),
+            cookie: session.map(|session| session.cookie_header(buvid)).or_else(|| {
+                buvid.and_then(|buvid| HeaderValue::from_str(&format!("buvid3={}", buvid.as_str())).ok())
+            }),
             csrf: session.and_then(Session::csrf).map(str::to_owned),
         }
     }
@@ -62,13 +58,8 @@ impl LiveClient {
             .iter()
             .map(|(name, value)| (*name, value.as_str()))
             .collect::<Vec<_>>();
-        self.api.authenticated_get(
-            LIVE_API,
-            endpoint,
-            &referer(room),
-            &refs,
-            self.cookie.as_ref(),
-        )
+        self.api
+            .authenticated_get(LIVE_API, endpoint, &referer(room), &refs, self.cookie.as_ref())
     }
 
     fn post(&self, room: NonZeroU64, origin: &str, endpoint: &str) -> Request<'_> {
@@ -104,9 +95,7 @@ impl LiveClient {
     ) -> Result<Fields, RequestError> {
         self.api
             .sign_wbi_query(
-                params
-                    .into_iter()
-                    .chain([("web_location", WEB_LOCATION.into())]),
+                params.into_iter().chain([("web_location", WEB_LOCATION.into())]),
                 self.cookie.as_ref(),
             )
             .map_err(Into::into)
@@ -194,27 +183,21 @@ impl LiveInteraction for LiveClient {
             .flatten()
             .flat_map(|package| {
                 let inline = package.pkg_type == Some(3);
-                package
-                    .emoticons
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |emote| {
-                        if emote.emoji.is_empty() {
-                            return None;
-                        }
-                        let action = if inline {
-                            EmoteAction::Insert
-                        } else {
-                            EmoteAction::Send(
-                                emote.emoticon_unique.filter(|value| !value.is_empty())?,
-                            )
-                        };
-                        Some(LiveEmote {
-                            label: emote.emoji,
-                            image: emote.url.as_deref().and_then(image_url),
-                            action,
-                        })
+                package.emoticons.into_iter().flatten().filter_map(move |emote| {
+                    if emote.emoji.is_empty() {
+                        return None;
+                    }
+                    let action = if inline {
+                        EmoteAction::Insert
+                    } else {
+                        EmoteAction::Send(emote.emoticon_unique.filter(|value| !value.is_empty())?)
+                    };
+                    Some(LiveEmote {
+                        label: emote.emoji,
+                        image: emote.url.as_deref().and_then(image_url),
+                        action,
                     })
+                })
             })
             .collect())
     }
@@ -235,17 +218,11 @@ impl LiveInteraction for LiveClient {
                     ("msg", message.into()),
                     ("room_type", "0".into()),
                     ("jumpfrom", "0".into()),
-                    (
-                        "reply_mid",
-                        reply.map_or_else(|| "0".into(), |reply| reply.uid.to_string()),
-                    ),
+                    ("reply_mid", reply.map_or_else(|| "0".into(), |reply| reply.uid.to_string())),
                     ("reply_attr", "0".into()),
                     (
                         "replay_dmid",
-                        reply
-                            .and_then(|reply| reply.id.as_deref())
-                            .unwrap_or_default()
-                            .into(),
+                        reply.and_then(|reply| reply.id.as_deref()).unwrap_or_default().into(),
                     ),
                     ("statistics", r#"{"appId":100,"platform":5}"#.into()),
                     ("reply_type", "0".into()),
@@ -261,17 +238,15 @@ impl LiveInteraction for LiveClient {
             }
         }
         let query = self.signed([])?;
-        let form = fields.iter().fold(Form::new(), |form, (&name, value)| {
-            form.text(name, value.clone())
-        });
+        let form = fields
+            .iter()
+            .fold(Form::new(), |form, (&name, value)| form.text(name, value.clone()));
         let response = self
             .post(room, LIVE_API, "/msg/send")
             .query_pairs(&query)
             .send_multipart(form)
             .map_err(http_error)?;
-        Envelope::<serde_json::Value>::read(response)?
-            .checked()
-            .map(|_| ())
+        Envelope::<serde_json::Value>::read(response)?.checked().map(|_| ())
     }
 
     fn shields(&self, room: NonZeroU64) -> Result<Shields, RequestError> {
@@ -343,8 +318,7 @@ impl LiveInteraction for LiveClient {
         message: &LiveDanmaku,
         reason: ReportReason,
     ) -> Result<(), RequestError> {
-        let (Some(sender), Some(report)) = (message.sender.as_ref(), message.report.as_ref())
-        else {
+        let (Some(sender), Some(report)) = (message.sender.as_ref(), message.report.as_ref()) else {
             return Err(RequestError::Unavailable("这条弹幕缺少举报凭据。".into()));
         };
         let mut fields = self.csrf_fields()?;
@@ -428,10 +402,7 @@ impl LiveInteraction for LiveClient {
             .flatten()
             .chain(data.list.into_iter().flatten())
         {
-            if !items
-                .iter()
-                .any(|medal: &FanMedal| medal.id == item.uinfo_medal.id)
-            {
+            if !items.iter().any(|medal: &FanMedal| medal.id == item.uinfo_medal.id) {
                 items.push(FanMedal {
                     id: item.uinfo_medal.id,
                     anchor: item.uinfo_medal.ruid,
@@ -474,9 +445,7 @@ impl LiveInteraction for LiveClient {
 
         let data: Data = self.get(room, "/xlive/web-ucenter/v1/labs/ConfigPlugs", [])?;
         let flag = |option: MedalDisplayOption| {
-            data.configs
-                .get(medal_key(option))
-                .map(|config| config.status == 1)
+            data.configs.get(medal_key(option)).map(|config| config.status == 1)
         };
         Ok(MedalDisplay {
             hide_profile: flag(MedalDisplayOption::HideProfile),
@@ -520,17 +489,9 @@ impl LiveInteraction for LiveClient {
             ("switch", switch.into()),
             ("platform", "web".into()),
         ])?;
-        let data: Data = self.get(
-            room,
-            "/xlive/general-interface/v1/rank/queryContributionRank",
-            query,
-        )?;
-        Ok(data
-            .item
-            .unwrap_or_default()
-            .into_iter()
-            .map(Into::into)
-            .collect())
+        let data: Data =
+            self.get(room, "/xlive/general-interface/v1/rank/queryContributionRank", query)?;
+        Ok(data.item.unwrap_or_default().into_iter().map(Into::into).collect())
     }
 
     fn prepare_like(
@@ -582,10 +543,7 @@ struct WireShieldUser {
 }
 impl From<WireShieldUser> for ShieldUser {
     fn from(value: WireShieldUser) -> Self {
-        Self {
-            uid: value.uid,
-            name: value.name,
-        }
+        Self { uid: value.uid, name: value.name }
     }
 }
 

@@ -74,10 +74,7 @@ impl TryFrom<String> for TitlePattern {
     type Error = regex::Error;
 
     fn try_from(pattern: String) -> Result<Self, Self::Error> {
-        RegexBuilder::new(&pattern)
-            .case_insensitive(true)
-            .build()
-            .map(Self)
+        RegexBuilder::new(&pattern).case_insensitive(true).build().map(Self)
     }
 }
 
@@ -105,10 +102,8 @@ impl Filters {
         let category_filtered = matches!(scope, Scope::Recommendation(Source::App) | Scope::Browse);
         let duration_filtered = matches!(scope, Scope::Recommendation(_) | Scope::Related);
         let low_views = card.views.is_some_and(|views| views < self.min_views);
-        let like_filtered = matches!(
-            scope,
-            Scope::Recommendation(Source::Web | Source::Desktop) | Scope::Browse
-        );
+        let like_filtered =
+            matches!(scope, Scope::Recommendation(Source::Web | Source::Desktop) | Scope::Browse);
         let low_likes = like_filtered
             && card.likes.zip(card.views).is_some_and(|(likes, views)| {
                 u128::from(likes) * 100 < u128::from(views) * u128::from(self.min_like_percent)
@@ -123,10 +118,8 @@ impl Filters {
                 .category
                 .as_ref()
                 .is_some_and(|category| contains_keyword(&self.categories, category));
-        let too_short = duration_filtered
-            && card
-                .duration
-                .is_some_and(|duration| duration < self.min_seconds);
+        let too_short =
+            duration_filtered && card.duration.is_some_and(|duration| duration < self.min_seconds);
         !(title_matches || category_matches || too_short || low_views || low_likes)
     }
 }

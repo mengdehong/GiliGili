@@ -1,7 +1,7 @@
 use app_core::{
     favorites::{
-        FavoriteEntry, FavoriteEntryTarget, Folder, MANUAL_SORT_LIMIT, Subscription,
-        SubscriptionId, Transfer,
+        FavoriteEntry, FavoriteEntryTarget, Folder, MANUAL_SORT_LIMIT, Subscription, SubscriptionId,
+        Transfer,
     },
     links::LinkTarget,
     pgc::FollowStatus,
@@ -25,8 +25,8 @@ use gpui_kit::{
 };
 
 use super::{
-    Confirmation, DetailOrigin, Editor, Event, FavoriteOrder, FavoritesTab, FavoritesView,
-    Location, NoteKind, Page, Panel, Resources,
+    Confirmation, DetailOrigin, Editor, Event, FavoriteOrder, FavoritesTab, FavoritesView, Location,
+    NoteKind, Page, Panel, Resources,
     reorder::{Direction, OrderItem, OrderList, OrderRow},
 };
 use crate::{
@@ -37,35 +37,26 @@ use crate::{
     ui::{
         self, AuthGateEmptyState, Read,
         page::{
-            PageHeader, PageLayout, RowActions, empty_state, interactive_row,
-            list_playback_button, more_button, search_input, segmented_filter, selection_count, underline_tab,
-            underline_tabs,
+            PageHeader, PageLayout, RowActions, empty_state, interactive_row, list_playback_button,
+            more_button, search_input, segmented_filter, selection_count, underline_tab, underline_tabs,
         },
     },
 };
 
 impl FavoritesView {
     fn caption(&self, text: impl Into<String>) -> Div {
-        div()
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .child(text.into())
+        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
     }
 
     fn tabs(&self, cx: &Context<Self>) -> Tabs {
         underline_tabs("favorite-tabs").children(FavoritesTab::ALL.map(|tab| {
-            underline_tab(
-                ("favorite-tab", tab as usize),
-                tab.label(),
-                self.tab == tab,
-                self.palette,
-            )
-            .disabled(self.work.is_some())
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if view.tab != tab {
-                    cx.emit(Event::SelectTab(tab));
-                }
-            }))
+            underline_tab(("favorite-tab", tab as usize), tab.label(), self.tab == tab, self.palette)
+                .disabled(self.work.is_some())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if view.tab != tab {
+                        cx.emit(Event::SelectTab(tab));
+                    }
+                }))
         }))
     }
 
@@ -75,11 +66,10 @@ impl FavoritesView {
             FavoritesTab::Anime | FavoritesTab::Films => {
                 let options = FollowStatus::FOLLOWING;
                 segmented_filter("favorite-follow-filters")
-                    .children(options.map(|status| {
-                        Segment::new()
-                            .label(follow_label(status))
-                            .disabled(disabled)
-                    }))
+                    .children(
+                        options
+                            .map(|status| Segment::new().label(follow_label(status)).disabled(disabled)),
+                    )
                     .when_some(
                         options.iter().position(|&status| status == self.follow),
                         TabBar::selected_index,
@@ -93,14 +83,9 @@ impl FavoritesView {
                     }))
             }
             FavoritesTab::Notes => {
-                let options = [
-                    (NoteKind::Private, "未发布笔记"),
-                    (NoteKind::Published, "公开笔记"),
-                ];
+                let options = [(NoteKind::Private, "未发布笔记"), (NoteKind::Published, "公开笔记")];
                 segmented_filter("favorite-note-filters")
-                    .children(
-                        options.map(|(_, label)| Segment::new().label(label).disabled(disabled)),
-                    )
+                    .children(options.map(|(_, label)| Segment::new().label(label).disabled(disabled)))
                     .when_some(
                         options.iter().position(|&(kind, _)| kind == self.notes),
                         TabBar::selected_index,
@@ -139,9 +124,7 @@ impl FavoritesView {
         }
         if self.tab == FavoritesTab::Videos && self.uid.is_some() {
             let results = match &self.data {
-                Read::Ready(Page::Resources(resources)) if self.source().is_some() => {
-                    Some(resources)
-                }
+                Read::Ready(Page::Resources(resources)) if self.source().is_some() => Some(resources),
                 _ => None,
             };
             header = header.tool(self.favorite_menu(results.is_some(), cx)).action(
@@ -151,9 +134,7 @@ impl FavoritesView {
                     .icon(IconName::Plus)
                     .label("新建收藏夹")
                     .disabled(busy)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.edit_folder(None, window, cx)),
-                    ),
+                    .on_click(cx.listener(|view, _, window, cx| view.edit_folder(None, window, cx))),
             );
             if let Some(resources) = results {
                 header = header.action(self.playback_control(resources, cx)).filter(
@@ -175,52 +156,41 @@ impl FavoritesView {
     }
 
     fn favorite_menu(&self, has_resources: bool, cx: &Context<Self>) -> impl IntoElement {
-        let sortable = self
-            .folders
-            .iter()
-            .filter(|folder| !folder.is_default())
-            .count()
-            >= 2;
+        let sortable = self.folders.iter().filter(|folder| !folder.is_default()).count() >= 2;
         let reverse = self.reverse;
         let view = cx.weak_entity();
         more_button("favorite-actions")
             .disabled(self.busy())
             .dropdown_menu(move |menu, _, _| {
                 let sort_view = view.clone();
-                let menu = menu.item(
-                    PopupMenuItem::new("收藏夹排序")
-                        .disabled(!sortable)
-                        .on_click(move |_, _, cx| {
-                            let _ = sort_view.update(cx, |view, cx| {
-                                view.panel =
-                                    Some(Panel::FolderOrder(OrderList::new(view.folders.clone())));
-                                view.scroll.set_offset(Default::default());
-                                cx.notify();
-                            });
-                        }),
-                );
+                let menu = menu.item(PopupMenuItem::new("收藏夹排序").disabled(!sortable).on_click(
+                    move |_, _, cx| {
+                        let _ = sort_view.update(cx, |view, cx| {
+                            view.panel = Some(Panel::FolderOrder(OrderList::new(view.folders.clone())));
+                            view.scroll.set_offset(Default::default());
+                            cx.notify();
+                        });
+                    },
+                ));
                 if !has_resources {
                     return menu;
                 }
                 let page_view = view.clone();
                 menu.separator()
-                    .item(PopupMenuItem::new("页码倒序").checked(reverse).on_click(
-                        move |_, _, cx| {
-                            let _ = page_view.update(cx, |view, cx| {
-                                view.reverse = !view.reverse;
-                                view.first(cx);
-                            });
-                        },
-                    ))
+                    .item(
+                        PopupMenuItem::new("页码倒序")
+                            .checked(reverse)
+                            .on_click(move |_, _, cx| {
+                                let _ = page_view.update(cx, |view, cx| {
+                                    view.reverse = !view.reverse;
+                                    view.first(cx);
+                                });
+                            }),
+                    )
             })
     }
 
-    fn detail_controls(
-        &self,
-        title: &str,
-        resources: Option<&Resources>,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn detail_controls(&self, title: &str, resources: Option<&Resources>, cx: &Context<Self>) -> Div {
         let works = self.work.is_some();
         let info = resources.and_then(|resources| resources.info.as_ref());
         let title = info.map_or(title, |info| &info.title);
@@ -234,21 +204,13 @@ impl FavoritesView {
         if let Some(info) = info {
             controls = controls.child(self.caption(format!("{} 个内容", info.media_count)));
             if self.folder_id().is_some() {
-                controls = controls.child(self.caption(if info.is_public() {
-                    "公开"
-                } else {
-                    "私密"
-                }));
+                controls =
+                    controls.child(self.caption(if info.is_public() { "公开" } else { "私密" }));
             }
         }
         if self.searchable() {
             controls = controls
-                .child(
-                    Input::new(&self.input)
-                        .w(rems(16.))
-                        .max_w_full()
-                        .disabled(works),
-                )
+                .child(Input::new(&self.input).w(rems(16.)).max_w_full().disabled(works))
                 .child(
                     Button::new("search-favorites")
                         .primary()
@@ -263,8 +225,7 @@ impl FavoritesView {
                             .label("清除搜索")
                             .disabled(works)
                             .on_click(cx.listener(|view, _, window, cx| {
-                                view.input
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                view.input.update(cx, |input, cx| input.set_value("", window, cx));
                                 view.search(cx);
                             })),
                     )
@@ -283,14 +244,14 @@ impl FavoritesView {
                 for order in FavoriteOrder::ALL {
                     let view = view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(order.label())
-                            .checked(order == selected)
-                            .on_click(move |_, _, cx| {
+                        PopupMenuItem::new(order.label()).checked(order == selected).on_click(
+                            move |_, _, cx| {
                                 let _ = view.update(cx, |view, cx| {
                                     view.order = order;
                                     view.first(cx);
                                 });
-                            }),
+                            },
+                        ),
                     );
                 }
                 menu
@@ -314,31 +275,28 @@ impl FavoritesView {
 
     fn resources_controls(&self, resources: &Resources, cx: &Context<Self>) -> Div {
         let busy = self.busy();
-        let mut tools = bar()
-            .child(self.playback_control(resources, cx))
-            .child(
-                choice(
-                    "favorite-page-direction",
-                    if self.reverse {
-                        "页码倒序"
-                    } else {
-                        "页码正序"
-                    },
-                    self.reverse,
-                )
-                .disabled(busy)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.reverse = !view.reverse;
-                    view.first(cx);
-                })),
-            );
+        let mut tools = bar().child(self.playback_control(resources, cx)).child(
+            choice(
+                "favorite-page-direction",
+                if self.reverse {
+                    "页码倒序"
+                } else {
+                    "页码正序"
+                },
+                self.reverse,
+            )
+            .disabled(busy)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.reverse = !view.reverse;
+                view.first(cx);
+            })),
+        );
         if self.searchable() {
             tools = tools.child(self.resource_order(Button::new("favorite-order"), cx));
         }
         if let Location::Detail { id, .. } = self.location
             && let Some(subscribed) = resources.subscribed
-            && (self.folder_id().is_none()
-                || resources.info.as_ref().is_some_and(Folder::is_public))
+            && (self.folder_id().is_none() || resources.info.as_ref().is_some_and(Folder::is_public))
         {
             tools = tools.child(self.subscription_button(
                 "favorite-detail-subscription",
@@ -394,8 +352,7 @@ impl FavoritesView {
                         Button::new("manual-favorite-sorting")
                             .label("手动排序")
                             .disabled(
-                                busy || info.media_count < 2
-                                    || info.media_count > MANUAL_SORT_LIMIT,
+                                busy || info.media_count < 2 || info.media_count > MANUAL_SORT_LIMIT,
                             )
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.start_resource_order(folder, window, cx)
@@ -444,8 +401,7 @@ impl FavoritesView {
             .disabled(self.busy())
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.change(window, cx, None, move |api, account| {
-                    api.favorites()
-                        .set_favorite_subscription(account, id, !subscribed)
+                    api.favorites().set_favorite_subscription(account, id, !subscribed)
                 });
             }))
     }
@@ -491,13 +447,7 @@ impl FavoritesView {
                         cx.notify();
                     })),
             )
-            .child(self.transfer_menu(
-                "copy-favorite-resources",
-                "复制到",
-                folder,
-                Transfer::Copy,
-                cx,
-            ));
+            .child(self.transfer_menu("copy-favorite-resources", "复制到", folder, Transfer::Copy, cx));
         if owned {
             row = row
                 .child(self.transfer_menu(
@@ -600,14 +550,15 @@ impl FavoritesView {
                 let link = link.clone();
                 let card = card.clone();
                 Some(
-                    VideoCardMenu::new(link.clone(), title, cover.map(String::as_str), creator)
-                        .on_play(cx.listener(move |_, _, _, cx| {
+                    VideoCardMenu::new(link.clone(), title, cover.map(String::as_str), creator).on_play(
+                        cx.listener(move |_, _, _, cx| {
                             cx.emit(Event::Video {
                                 link: link.clone(),
                                 card: card.clone(),
                                 play_now: true,
                             });
-                        })),
+                        }),
+                    ),
                 )
             }
             Some(Event::Open(target)) => {
@@ -652,24 +603,16 @@ impl FavoritesView {
                             .line_clamp(2)
                             .child(title.to_owned()),
                     )
-                    .when(!subtitle.is_empty(), |item| {
-                        item.child(self.caption(subtitle).line_clamp(2))
-                    }),
+                    .when(!subtitle.is_empty(), |item| item.child(self.caption(subtitle).line_clamp(2))),
             );
         VideoCardMenu::bind(element, video)
     }
 
     fn item(&self, cx: &Context<Self>) -> Div {
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
-        let metrics = ui::MediaRow::new(
-            crate::navigation::chrome::content_width(self.width, scale),
-            scale,
-        );
-        bar()
-            .flex_nowrap()
-            .min_h(metrics.height)
-            .gap(px(12.))
-            .py(px(8.))
+        let metrics =
+            ui::MediaRow::new(crate::navigation::chrome::content_width(self.width, scale), scale);
+        bar().flex_nowrap().min_h(metrics.height).gap(px(12.)).py(px(8.))
     }
 
     fn collection_grid(&self, window: &Window, cx: &Context<Self>) -> (Div, Pixels) {
@@ -771,10 +714,7 @@ impl FavoritesView {
     fn resource_rows(&self, resources: &Resources, window: &Window, cx: &Context<Self>) -> Div {
         let selectable = self.folder_id().is_some()
             && self.uid.is_some()
-            && resources
-                .info
-                .as_ref()
-                .is_some_and(|info| info.owner.is_some());
+            && resources.info.as_ref().is_some_and(|info| info.owner.is_some());
         let rows = div().flex().flex_col().gap_2();
         if self.shows_folder_grid() {
             return self.folder_grid(window, cx);
@@ -794,11 +734,7 @@ impl FavoritesView {
                         item.cover.as_deref(),
                     )
                 {
-                    Event::Video {
-                        link: link.clone(),
-                        card,
-                        play_now: false,
-                    }
+                    Event::Video { link: link.clone(), card, play_now: false }
                 } else {
                     Event::Open(target.clone())
                 }
@@ -826,12 +762,7 @@ impl FavoritesView {
         }))
     }
 
-    fn category_entry(
-        &self,
-        index: usize,
-        item: &FavoriteEntry,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn category_entry(&self, index: usize, item: &FavoriteEntry, cx: &Context<Self>) -> Stateful<Div> {
         let card = self.card(
             ("favorite-entry", index),
             &item.title,
@@ -873,21 +804,17 @@ impl FavoritesView {
                             .label(follow_label(status))
                             .disabled(self.busy())
                             .dropdown_menu(move |mut menu, _, _| {
-                                for next in FollowStatus::FOLLOWING
-                                    .into_iter()
-                                    .filter(|next| *next != status)
+                                for next in
+                                    FollowStatus::FOLLOWING.into_iter().filter(|next| *next != status)
                                 {
                                     let view = view.clone();
-                                    menu =
-                                        menu.item(PopupMenuItem::new(follow_label(next)).on_click(
-                                            move |_, window, cx| {
-                                                let _ = view.update(cx, |this, cx| {
-                                                    this.set_pgc_follow(
-                                                        season, status, next, window, cx,
-                                                    );
-                                                });
-                                            },
-                                        ));
+                                    menu = menu.item(PopupMenuItem::new(follow_label(next)).on_click(
+                                        move |_, window, cx| {
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.set_pgc_follow(season, status, next, window, cx);
+                                            });
+                                        },
+                                    ));
                                 }
                                 menu
                             }),
@@ -915,8 +842,7 @@ impl FavoritesView {
                                     );
                                 } else {
                                     view.change(window, cx, None, move |api, account| {
-                                        api.favorite_categories()
-                                            .remove_favorite_entry(account, action)
+                                        api.favorite_categories().remove_favorite_entry(account, action)
                                     });
                                 }
                             })),
@@ -927,12 +853,7 @@ impl FavoritesView {
         interactive_row(("favorite-entry-row", index), self.palette).child(row)
     }
 
-    fn subscription_grid(
-        &self,
-        items: &[Subscription],
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn subscription_grid(&self, items: &[Subscription], window: &Window, cx: &Context<Self>) -> Div {
         let (grid, cover_height) = self.collection_grid(window, cx);
         grid.children(items.iter().enumerate().map(|(index, item)| {
             let kind = match item.id {
@@ -982,9 +903,7 @@ impl FavoritesView {
                 empty_state(IconName::Folder, "暂无收藏夹", None, self.palette)
             }
             Location::Favorites => empty_state(IconName::Star, "暂无收藏", None, self.palette),
-            Location::Subscriptions => {
-                empty_state(IconName::Bookmark, "暂无订阅", None, self.palette)
-            }
+            Location::Subscriptions => empty_state(IconName::Bookmark, "暂无订阅", None, self.palette),
             Location::Detail { .. } => ui::notice(
                 self.palette,
                 if self.keyword.is_empty() {
@@ -1102,11 +1021,9 @@ impl FavoritesView {
                 .small()
                 .label(direction.label())
                 .disabled(self.busy() || order.destination(index, direction).is_none())
-                .on_click(
-                    cx.listener(move |view, event: &gpui_kit::ClickEvent, _, cx| {
-                        view.move_order_item(key, direction, event.is_keyboard(), cx);
-                    }),
-                )
+                .on_click(cx.listener(move |view, event: &gpui_kit::ClickEvent, _, cx| {
+                    view.move_order_item(key, direction, event.is_keyboard(), cx);
+                }))
         });
         OrderRow {
             id: key.element_id(),
@@ -1131,28 +1048,17 @@ impl FavoritesView {
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned());
         bar()
-            .child(
-                Input::new(&editor.title)
-                    .w(rems(16.))
-                    .disabled(locked || busy),
-            )
+            .child(Input::new(&editor.title).w(rems(16.)).disabled(locked || busy))
             .when(!locked, |bar| {
-                bar.child(
-                    Textarea::new(&editor.intro)
-                        .w(rems(21.))
-                        .h(rems(4.5))
-                        .disabled(busy),
-                )
-                .child(
-                    Button::new("choose-favorite-cover")
-                        .label("选择封面")
-                        .disabled(busy)
-                        .on_click(cx.listener(|view, _, _, cx| view.choose_cover(cx))),
-                )
-                .when_some(selected_cover, |bar, name| bar.child(self.caption(name)))
-                .when(
-                    editor.cover.is_some() || editor.local_cover.is_some(),
-                    |bar| {
+                bar.child(Textarea::new(&editor.intro).w(rems(21.)).h(rems(4.5)).disabled(busy))
+                    .child(
+                        Button::new("choose-favorite-cover")
+                            .label("选择封面")
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, _, cx| view.choose_cover(cx))),
+                    )
+                    .when_some(selected_cover, |bar, name| bar.child(self.caption(name)))
+                    .when(editor.cover.is_some() || editor.local_cover.is_some(), |bar| {
                         bar.child(
                             Button::new("clear-favorite-cover")
                                 .label("移除封面")
@@ -1165,8 +1071,7 @@ impl FavoritesView {
                                     }
                                 })),
                         )
-                    },
-                )
+                    })
             })
             .child(
                 choice(
@@ -1200,18 +1105,14 @@ impl FavoritesView {
                     .primary()
                     .label("保存收藏夹顺序")
                     .disabled(busy)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.save_folder_order(window, cx)),
-                    ),
+                    .on_click(cx.listener(|view, _, window, cx| view.save_folder_order(window, cx))),
             ),
             Panel::ResourceOrder { .. } => bar().child(
                 Button::new("save-favorite-resource-order")
                     .primary()
                     .label("保存视频顺序")
                     .disabled(busy)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.save_resource_order(window, cx)),
-                    ),
+                    .on_click(cx.listener(|view, _, window, cx| view.save_resource_order(window, cx))),
             ),
             Panel::Confirm(confirm) => bar().child(self.caption(confirm.title())).child(
                 Button::new("confirm-favorite-change")
@@ -1223,26 +1124,23 @@ impl FavoritesView {
             Panel::Share { folder, text } => {
                 let folder = *folder;
                 let text = text.clone();
-                bar()
-                    .child(Input::new(&text).w(rems(21.)).disabled(busy))
-                    .child(
-                        Button::new("publish-favorite-folder")
-                            .primary()
-                            .label("发布动态")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                let text = text.read(cx).value().to_string();
-                                view.change(
-                                    window,
-                                    cx,
-                                    Some("已分享到动态".into()),
-                                    move |api, account| {
-                                        api.favorites()
-                                            .share_favorite_folder(account, folder, &text)
-                                    },
-                                );
-                            })),
-                    )
+                bar().child(Input::new(&text).w(rems(21.)).disabled(busy)).child(
+                    Button::new("publish-favorite-folder")
+                        .primary()
+                        .label("发布动态")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            let text = text.read(cx).value().to_string();
+                            view.change(
+                                window,
+                                cx,
+                                Some("已分享到动态".into()),
+                                move |api, account| {
+                                    api.favorites().share_favorite_folder(account, folder, &text)
+                                },
+                            );
+                        })),
+                )
             }
         };
         Some(
@@ -1363,9 +1261,7 @@ impl Render for FavoritesView {
                         top.when_some(self.notice.as_ref(), |view, notice| {
                             view.child(self.caption(notice))
                         })
-                        .when(self.work.is_some(), |view| {
-                            view.child(self.caption("正在处理…"))
-                        }),
+                        .when(self.work.is_some(), |view| view.child(self.caption("正在处理…"))),
                     )
                     .child(ui::scroll_area(&self.scroll, list.px_3().pb_3()))
             }
@@ -1388,11 +1284,7 @@ fn choice(id: impl Into<gpui_kit::ElementId>, label: &'static str, selected: boo
 }
 
 fn folder_summary(folder: &Folder) -> String {
-    let privacy = if folder.is_public() {
-        "公开"
-    } else {
-        "私密"
-    };
+    let privacy = if folder.is_public() { "公开" } else { "私密" };
     format!("{privacy} · {} 个内容", folder.media_count)
 }
 

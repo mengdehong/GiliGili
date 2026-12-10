@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, fs, io::Write, num::NonZeroU64};
 
 use app_core::{accounts::Purpose, links::SpaceLink};
 use gpui_kit::{
-    Anchor, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, ScrollHandle,
-    Stateful, Subscription, Task, Window,
+    Anchor, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, ScrollHandle, Stateful,
+    Subscription, Task, Window,
     accesskit::Role,
     assets::IconName,
     base::input::{InputEvent, InputState},
@@ -109,11 +109,7 @@ impl MainView {
         }
     }
 
-    pub(crate) fn refresh_blacklist_account(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn refresh_blacklist_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Tab::Platform { revision, .. } = self.blacklist.tab
             && revision != AccountChanges::revision(cx, Purpose::Main)
         {
@@ -164,11 +160,7 @@ impl MainView {
             .map(|(id, label, target)| {
                 underline_tab(id, label, tab == target, palette).on_click(cx.listener(
                     move |view, _, window, cx| {
-                        view.open_subpage(
-                            Subpage::Mine(MineSubpage::Blacklist(target)),
-                            window,
-                            cx,
-                        );
+                        view.open_subpage(Subpage::Mine(MineSubpage::Blacklist(target)), window, cx);
                     },
                 ))
             }),
@@ -202,12 +194,7 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(empty_state(
-                        IconName::Shield,
-                        "登录主账号以查看平台黑名单",
-                        None,
-                        palette,
-                    ))
+                    .child(empty_state(IconName::Shield, "登录主账号以查看平台黑名单", None, palette))
                     .child(
                         Button::new("blacklist-sign-in")
                             .secondary()
@@ -215,11 +202,7 @@ impl MainView {
                             .small()
                             .label("账号与登录")
                             .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_settings(
-                                    OpenSettings::Section(Section::Accounts),
-                                    window,
-                                    cx,
-                                );
+                                view.open_settings(OpenSettings::Section(Section::Accounts), window, cx);
                             })),
                     ),
                 PlatformList::Failed(error) => div()
@@ -248,12 +231,7 @@ impl MainView {
                 }
             },
         };
-        PageLayout::new(
-            scroll,
-            header,
-            div().id("mine-blacklist-scroll").child(body),
-        )
-        .render()
+        PageLayout::new(scroll, header, div().id("mine-blacklist-scroll").child(body)).render()
     }
 
     fn blacklist_transfer_menu(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -270,43 +248,34 @@ impl MainView {
                 let import = weak.clone();
                 let copy = weak.clone();
                 let export = weak.clone();
-                menu.item(
-                    PopupMenuItem::new("从剪贴板导入").on_click(move |_, window, cx| {
-                        let parsed = cx
-                            .read_from_clipboard()
-                            .and_then(|item| item.text())
-                            .ok_or_else(|| "剪贴板中没有文本。".to_owned())
-                            .and_then(|text| parse_uids(&text));
-                        let _ =
-                            paste.update(cx, |view, cx| view.import_blacklist(parsed, window, cx));
-                    }),
-                )
-                .item(PopupMenuItem::new("从文件导入").disabled(busy).on_click(
-                    move |_, window, cx| {
-                        let _ =
-                            import.update(cx, |view, cx| view.import_blacklist_file(window, cx));
-                    },
-                ))
-                .separator()
+                menu.item(PopupMenuItem::new("从剪贴板导入").on_click(move |_, window, cx| {
+                    let parsed = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .ok_or_else(|| "剪贴板中没有文本。".to_owned())
+                        .and_then(|text| parse_uids(&text));
+                    let _ = paste.update(cx, |view, cx| view.import_blacklist(parsed, window, cx));
+                }))
                 .item(
-                    crate::ui::feedback::copy_menu_item(PopupMenuItem::new("复制 JSON")).on_click(
-                        move |_, _, cx| {
-                            let _ = copy.update(cx, |view, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    view.blacklist_json(),
-                                ));
-                            });
-                        },
-                    ),
-                )
-                .item(
-                    PopupMenuItem::new("导出 JSON 文件")
+                    PopupMenuItem::new("从文件导入")
                         .disabled(busy)
                         .on_click(move |_, window, cx| {
-                            let _ = export
-                                .update(cx, |view, cx| view.export_blacklist_file(window, cx));
+                            let _ = import.update(cx, |view, cx| view.import_blacklist_file(window, cx));
                         }),
                 )
+                .separator()
+                .item(crate::ui::feedback::copy_menu_item(PopupMenuItem::new("复制 JSON")).on_click(
+                    move |_, _, cx| {
+                        let _ = copy.update(cx, |view, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(view.blacklist_json()));
+                        });
+                    },
+                ))
+                .item(PopupMenuItem::new("导出 JSON 文件").disabled(busy).on_click(
+                    move |_, window, cx| {
+                        let _ = export.update(cx, |view, cx| view.export_blacklist_file(window, cx));
+                    },
+                ))
             })
     }
 
@@ -316,12 +285,12 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_1()
-            .children(self.blacklist.notice.as_ref().map(|notice| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(notice.clone())
-            }))
+            .children(
+                self.blacklist
+                    .notice
+                    .as_ref()
+                    .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone())),
+            )
             .when(blocked.is_empty(), |body| {
                 body.h_full()
                     .child(empty_state(IconName::Shield, "本地黑名单为空", None, palette).flex_1())
@@ -358,15 +327,8 @@ impl MainView {
                         .text_color(rgb(palette.ink))
                         .font_weight(FontWeight::SEMIBOLD)
                         .hover(move |style| style.underline().text_color(rgb(palette.accent)))
-                        .focus_visible(move |style| {
-                            style.underline().text_color(rgb(palette.accent))
-                        })
-                        .child(
-                            div()
-                                .text_ellipsis()
-                                .overflow_hidden()
-                                .child(name.to_owned()),
-                        )
+                        .focus_visible(move |style| style.underline().text_color(rgb(palette.accent)))
+                        .child(div().text_ellipsis().overflow_hidden().child(name.to_owned()))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.open_space(SpaceLink::home(uid), window, cx);
                         })),
@@ -375,9 +337,7 @@ impl MainView {
             .child(
                 RowActions::default().child(
                     icon_button("remove-local-block", IconName::ShieldOff, "解除本地屏蔽")
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.remove_local_block(uid, cx)),
-                        ),
+                        .on_click(cx.listener(move |view, _, _, cx| view.remove_local_block(uid, cx))),
                 ),
             )
     }
@@ -525,8 +485,7 @@ impl MainView {
 fn parse_uids(text: &str) -> Result<BTreeSet<NonZeroU64>, String> {
     let text = text.trim();
     if text.starts_with('[') {
-        serde_json::from_str(text)
-            .map_err(|error| format!("黑名单应为正整数 UID 的 JSON 数组。{error}"))
+        serde_json::from_str(text).map_err(|error| format!("黑名单应为正整数 UID 的 JSON 数组。{error}"))
     } else {
         let uids = text
             .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))

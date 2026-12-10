@@ -86,10 +86,7 @@ mod tests {
             let observed = at + Duration::from_millis(100);
             clock.observe(reported, true, 1., observed);
             let (after, _) = clock.position(observed).unwrap();
-            assert!(
-                after >= before,
-                "position went backwards from {before:.3} to {after:.3}"
-            );
+            assert!(after >= before, "position went backwards from {before:.3} to {after:.3}");
         }
     }
 

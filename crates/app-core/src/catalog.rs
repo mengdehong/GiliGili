@@ -82,10 +82,7 @@ impl VideoDetail {
     }
 
     pub fn target(&self) -> Option<VideoTarget> {
-        Some(VideoTarget {
-            aid: self.aid()?,
-            bvid: self.bvid.clone(),
-        })
+        Some(VideoTarget { aid: self.aid()?, bvid: self.bvid.clone() })
     }
 
     pub fn matches_id(&self, id: &VideoId) -> bool {
@@ -193,11 +190,7 @@ pub trait Assets {
     fn sized_cover(&self, url: &str, size: CoverSize) -> Result<Vec<u8>, RequestError>;
     fn width_cover(&self, url: &str, width: NonZeroU16) -> Result<Vec<u8>, RequestError>;
     fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
-    fn write_live_photo(
-        &self,
-        url: &Url,
-        output: &mut dyn std::io::Write,
-    ) -> Result<(), RequestError>;
+    fn write_live_photo(&self, url: &Url, output: &mut dyn std::io::Write) -> Result<(), RequestError>;
 }
 
 pub trait Catalog: Assets {

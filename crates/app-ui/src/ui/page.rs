@@ -26,11 +26,7 @@ use super::{
     scroll_area,
 };
 
-pub(crate) fn titlebar_search_input(
-    state: &Entity<InputState>,
-    scale: f32,
-    palette: Palette,
-) -> Input {
+pub(crate) fn titlebar_search_input(state: &Entity<InputState>, scale: f32, palette: Palette) -> Input {
     Styled::h(Input::new(state).small(), px(28. * scale))
         .border_color(rgb(palette.input).opacity(0.55))
         .text_size(px(14. * scale))
@@ -44,24 +40,16 @@ pub(crate) fn ranked_columns<T, Row: IntoElement>(
     row: impl Fn(usize, &T) -> Row,
 ) -> Div {
     let rows_per_column = items.len().div_ceil(usize::from(columns)).max(1);
-    div()
-        .grid()
-        .grid_cols(columns)
-        .items_start()
-        .gap_x_4()
-        .children(
-            items
-                .chunks(rows_per_column)
-                .enumerate()
-                .map(|(column, items)| {
-                    div().flex().flex_col().min_w_0().gap_1().children(
-                        items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, item)| row(column * rows_per_column + index, item)),
-                    )
-                }),
-        )
+    div().grid().grid_cols(columns).items_start().gap_x_4().children(
+        items.chunks(rows_per_column).enumerate().map(|(column, items)| {
+            div().flex().flex_col().min_w_0().gap_1().children(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| row(column * rows_per_column + index, item)),
+            )
+        }),
+    )
 }
 
 pub(crate) fn ranked_row(
@@ -70,11 +58,7 @@ pub(crate) fn ranked_row(
     label: String,
     palette: Palette,
 ) -> Button {
-    let color = if rank <= 3 {
-        palette.accent
-    } else {
-        palette.muted
-    };
+    let color = if rank <= 3 { palette.accent } else { palette.muted };
     Button::new(id)
         .ghost()
         .w_full()
@@ -148,11 +132,7 @@ pub(crate) struct PageLayout {
 }
 
 impl PageLayout {
-    pub(crate) fn new(
-        scroll: &ScrollHandle,
-        header: impl IntoElement,
-        body: Stateful<Div>,
-    ) -> Self {
+    pub(crate) fn new(scroll: &ScrollHandle, header: impl IntoElement, body: Stateful<Div>) -> Self {
         Self {
             scroll: scroll.clone(),
             header: header.into_any_element(),
@@ -175,13 +155,10 @@ impl PageLayout {
     pub(crate) fn render(self) -> Div {
         let (header, body) = match self.content_width {
             Some(width) => {
-                let column =
-                    |content: AnyElement| div().w_full().max_w(width).mx_auto().child(content);
+                let column = |content: AnyElement| div().w_full().max_w(width).mx_auto().child(content);
                 (
                     column(self.header).flex_none().into_any_element(),
-                    div()
-                        .id("page-grid-scroll")
-                        .child(column(self.body.into_any_element())),
+                    div().id("page-grid-scroll").child(column(self.body.into_any_element())),
                 )
             }
             None => (self.header, self.body),
@@ -214,43 +191,27 @@ impl RenderOnce for PageHeader {
                     .child(self.title),
             )
             .when(!self.tools.is_empty(), |line| {
-                line.child(
-                    toolbar()
-                        .min_w_0()
-                        .ml_auto()
-                        .justify_end()
-                        .children(self.tools),
-                )
+                line.child(toolbar().min_w_0().ml_auto().justify_end().children(self.tools))
             });
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(first)
-            .when(
-                !self.filters.is_empty() || !self.actions.is_empty(),
-                |header| {
-                    header.child(
-                        toolbar()
-                            .min_h_9()
-                            .border_b_1()
-                            .border_color(rgb(self.palette.border))
-                            .when(!self.filters.is_empty(), |line| {
-                                line.child(toolbar().min_w_0().children(self.filters))
-                            })
-                            .when(!self.actions.is_empty(), |line| {
-                                line.child(
-                                    toolbar()
-                                        .min_w_0()
-                                        .ml_auto()
-                                        .justify_end()
-                                        .children(self.actions),
-                                )
-                            }),
-                    )
-                },
-            )
+        div().flex_none().flex().flex_col().gap_2().child(first).when(
+            !self.filters.is_empty() || !self.actions.is_empty(),
+            |header| {
+                header.child(
+                    toolbar()
+                        .min_h_9()
+                        .border_b_1()
+                        .border_color(rgb(self.palette.border))
+                        .when(!self.filters.is_empty(), |line| {
+                            line.child(toolbar().min_w_0().children(self.filters))
+                        })
+                        .when(!self.actions.is_empty(), |line| {
+                            line.child(
+                                toolbar().min_w_0().ml_auto().justify_end().children(self.actions),
+                            )
+                        }),
+                )
+            },
+        )
     }
 }
 
@@ -316,17 +277,11 @@ impl CapsuleStyle {
             .rounded_md()
             .overflow_hidden()
             .bg(self.fill)
-            .when_some(self.border, |group, border| {
-                group.border_1().border_color(border)
-            })
+            .when_some(self.border, |group, border| group.border_1().border_color(border))
     }
 
     pub(crate) fn button(self, id: impl Into<ElementId>) -> Button {
-        Button::new(id)
-            .small()
-            .h_full()
-            .rounded(px(0.))
-            .custom(self.colors)
+        Button::new(id).small().h_full().rounded(px(0.)).custom(self.colors)
     }
 
     pub(crate) fn divider(self) -> Div {
@@ -335,12 +290,7 @@ impl CapsuleStyle {
 }
 
 pub(crate) fn subtle_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
-    let tint: Rgba = if cx.theme().is_dark() {
-        white()
-    } else {
-        black()
-    }
-    .into();
+    let tint: Rgba = if cx.theme().is_dark() { white() } else { black() }.into();
     CapsuleStyle {
         fill: tint.opacity(0.05),
         border: Some(tint.opacity(0.08)),
@@ -402,9 +352,8 @@ impl RenderOnce for ListPlaybackButton {
             .tooltip(self.tooltip)
             .disabled(!self.enabled)
             .on_click(move |_, window, cx| play_all(ListAction::All, window, cx));
-        let focus = window.use_keyed_state((self.id.clone(), "options-focus"), cx, |_, cx| {
-            cx.focus_handle()
-        });
+        let focus =
+            window.use_keyed_state((self.id.clone(), "options-focus"), cx, |_, cx| cx.focus_handle());
         let options = self
             .capsule
             .button("popup")
@@ -419,17 +368,14 @@ impl RenderOnce for ListPlaybackButton {
             options
                 .aria_expanded(*open.read(cx))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    [
-                        (ListAction::Continue, "继续播放"),
-                        (ListAction::Reverse, "倒序播放"),
-                    ]
-                    .into_iter()
-                    .fold(menu, |menu, (action, label)| {
-                        let play = play.clone();
-                        menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                            play(action, window, cx);
-                        }))
-                    })
+                    [(ListAction::Continue, "继续播放"), (ListAction::Reverse, "倒序播放")]
+                        .into_iter()
+                        .fold(menu, |menu, (action, label)| {
+                            let play = play.clone();
+                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                play(action, window, cx);
+                            }))
+                        })
                 })
                 .on_open_change(move |&expanded, _, cx| {
                     open.update(cx, |open, cx| {
@@ -541,19 +487,8 @@ pub(crate) fn segmented_filter(id: impl Into<ElementId>) -> TabBar {
     TabBar::new(id).segmented().small().max_w_full()
 }
 
-pub(crate) fn empty_state(
-    icon: IconName,
-    title: &str,
-    message: Option<&str>,
-    palette: Palette,
-) -> Div {
-    super::status_panel(
-        palette,
-        icon,
-        rgb(palette.muted).opacity(0.7).into(),
-        title,
-        message,
-    )
+pub(crate) fn empty_state(icon: IconName, title: &str, message: Option<&str>, palette: Palette) -> Div {
+    super::status_panel(palette, icon, rgb(palette.muted).opacity(0.7).into(), title, message)
 }
 
 pub(crate) enum SelectionMark {
@@ -719,12 +654,10 @@ pub(crate) fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> 
                 .text_xs()
                 .font_features(super::tabular_numbers())
                 .child(match badge {
-                    AttachmentBadge::Play => Icon::new(IconName::Play)
-                        .size(super::rem(13.))
-                        .into_any_element(),
-                    AttachmentBadge::Duration(duration) => {
-                        duration_label(duration).into_any_element()
+                    AttachmentBadge::Play => {
+                        Icon::new(IconName::Play).size(super::rem(13.)).into_any_element()
                     }
+                    AttachmentBadge::Duration(duration) => duration_label(duration).into_any_element(),
                 })
         }))
 }

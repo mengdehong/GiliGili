@@ -100,19 +100,11 @@ impl DetailView {
         let (trigger, panel_width, content) = match active {
             Some(ControlPanel::Tools) => tools(
                 tools_width,
-                Some(self.session_tools(
-                    status,
-                    fullscreen,
-                    theater_available,
-                    compact,
-                    window,
-                    cx,
-                )),
+                Some(self.session_tools(status, fullscreen, theater_available, compact, window, cx)),
             ),
-            Some(ControlPanel::OtherTools) => tools(
-                260.,
-                Some(self.other_tools(status, fullscreen, theater_available, cx)),
-            ),
+            Some(ControlPanel::OtherTools) => {
+                tools(260., Some(self.other_tools(status, fullscreen, theater_available, cx)))
+            }
             Some(ControlPanel::Timer) => tools(300., Some(div().child(self.timer.clone()))),
             Some(ControlPanel::Audio) => tools(295., Some(self.audio_options(cx))),
             Some(ControlPanel::Translation) => tools(295., Some(self.translation_options(cx))),
@@ -123,16 +115,12 @@ impl DetailView {
             Some(ControlPanel::Quality | ControlPanel::Cdn) if compact => {
                 (ControlPanel::Quality, tools_width, self.stream_options(cx))
             }
-            Some(ControlPanel::Speed) if compact => (
-                ControlPanel::Speed,
-                tools_width,
-                Some(self.speed_options(cx)),
-            ),
-            Some(ControlPanel::Subtitles) if compact => (
-                ControlPanel::Subtitles,
-                298.,
-                Some(self.subtitle_options(cx)),
-            ),
+            Some(ControlPanel::Speed) if compact => {
+                (ControlPanel::Speed, tools_width, Some(self.speed_options(cx)))
+            }
+            Some(ControlPanel::Subtitles) if compact => {
+                (ControlPanel::Subtitles, 298., Some(self.subtitle_options(cx)))
+            }
             Some(ControlPanel::DanmakuSettings) if compact => (
                 ControlPanel::DanmakuSettings,
                 316.,
@@ -142,10 +130,7 @@ impl DetailView {
         };
         let content = content.map(|body| {
             if self.keyboard_picker.is_some()
-                || matches!(
-                    active,
-                    Some(ControlPanel::Tools | ControlPanel::Info | ControlPanel::Cdn)
-                )
+                || matches!(active, Some(ControlPanel::Tools | ControlPanel::Info | ControlPanel::Cdn))
             {
                 return body;
             }
@@ -154,11 +139,11 @@ impl DetailView {
                 .flex_col()
                 .gap_1()
                 .child(self.menu_row(
-                    crate::ui::button("tools-back", "返回本场播放工具", false).on_click(
-                        cx.listener(|view, _, window, cx| {
+                    crate::ui::button("tools-back", "返回本场播放工具", false).on_click(cx.listener(
+                        |view, _, window, cx| {
                             view.open_control_panel(ControlPanel::Tools, window, cx);
-                        }),
-                    ),
+                        },
+                    )),
                     "chevron-left",
                     None,
                     cx,
@@ -167,25 +152,16 @@ impl DetailView {
         });
         let gear = self
             .control_icon("playback-settings", "settings", "本场播放工具", None, cx)
-            .when_some(
-                self.danmaku_compose_trigger().filter(|_| compact),
-                |gear, focus| gear.track_focus(focus),
-            );
-        self.control_popover(
-            "player-controls-menu",
-            trigger,
-            gear,
-            width.min(panel_width),
-            content,
-            cx,
-        )
+            .when_some(self.danmaku_compose_trigger().filter(|_| compact), |gear, focus| {
+                gear.track_focus(focus)
+            });
+        self.control_popover("player-controls-menu", trigger, gear, width.min(panel_width), content, cx)
     }
 
     fn info_panel(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette.player();
         let status = self.statistics_status();
-        let copy =
-            status.and_then(|status| statistics::copy_text(status, self.statistics_media_id()));
+        let copy = status.and_then(|status| statistics::copy_text(status, self.statistics_media_id()));
         let action = |id, label, icon, tooltip| {
             player::text_button(id, label, cx)
                 .small()
@@ -227,20 +203,12 @@ impl DetailView {
                                         .disabled(copy.is_none())
                                 },
                             ))
-                            .child(
-                                action("reload-video", "重载", "refresh", "重新加载视频").on_click(
-                                    cx.listener(|view, _, window, cx| {
-                                        view.reload_video(window, cx)
-                                    }),
-                                ),
-                            ),
+                            .child(action("reload-video", "重载", "refresh", "重新加载视频").on_click(
+                                cx.listener(|view, _, window, cx| view.reload_video(window, cx)),
+                            )),
                     ),
             )
-            .child(statistics::body(
-                status,
-                self.statistics_media_id(),
-                palette,
-            ))
+            .child(statistics::body(status, self.statistics_media_id(), palette))
     }
 
     fn statistics_status(&self) -> Option<&Status> {
@@ -294,12 +262,7 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .when(compact, |panel| {
-                panel.child(self.overflow_tools(
-                    status.is_some(),
-                    fullscreen,
-                    theater_available,
-                    cx,
-                ))
+                panel.child(self.overflow_tools(status.is_some(), fullscreen, theater_available, cx))
             })
             .children(self.segment_notice(cx).and_then(|notice| {
                 self.segments_button(cx)
@@ -326,11 +289,7 @@ impl DetailView {
                     "clock",
                     None,
                 )
-                .child(
-                    Icon::empty()
-                        .path("iconoir/chevron-right.svg")
-                        .size(px(14.)),
-                ),
+                .child(Icon::empty().path("iconoir/chevron-right.svg").size(px(14.))),
             )
             .child(row(
                 button("repeat-current", "单集循环")
@@ -340,33 +299,25 @@ impl DetailView {
                 "repeat",
                 Some(Shortcut::Repeat),
             ))
-            .children(
-                self.audio_mode_button(cx)
-                    .map(|button| row(button, "sound-high", None)),
-            )
+            .children(self.audio_mode_button(cx).map(|button| row(button, "sound-high", None)))
             .when(self.media.audio_only, |panel| {
                 panel.child(row(
                     button("audio-playlist", "音频播放列表").on_click(cx.listener(
-                        |view, _, window, cx| {
-                            view.open_control_panel(ControlPanel::Audio, window, cx)
-                        },
+                        |view, _, window, cx| view.open_control_panel(ControlPanel::Audio, window, cx),
                     )),
                     "list-video",
                     None,
                 ))
             })
-            .when(
-                video && (!fullscreen || self.options.show_screenshot),
-                |panel| {
-                    panel.child(row(
-                        self.screenshot_button(cx)
-                            .label("截图当前帧")
-                            .disabled(status.is_none()),
-                        "camera",
-                        Some(Shortcut::Screenshot),
-                    ))
-                },
-            )
+            .when(video && (!fullscreen || self.options.show_screenshot), |panel| {
+                panel.child(row(
+                    self.screenshot_button(cx)
+                        .label("截图当前帧")
+                        .disabled(status.is_none()),
+                    "camera",
+                    Some(Shortcut::Screenshot),
+                ))
+            })
             .child(row(
                 button("playback-information", "视频统计信息")
                     .disabled(status.is_none())
@@ -378,22 +329,18 @@ impl DetailView {
             ))
             .when(fullscreen && video, |panel| {
                 panel.children(self.external_video_link().map(|link| {
-                    let link = self
-                        .share_link(self.selected_part(), None)
-                        .unwrap_or_else(|| {
-                            let mut link = link.clone();
-                            link.start = None;
-                            link
-                        });
+                    let link = self.share_link(self.selected_part(), None).unwrap_or_else(|| {
+                        let mut link = link.clone();
+                        link.start = None;
+                        link
+                    });
                     let url = link.to_url().to_string();
                     let id = "fullscreen-copy-link";
                     let feedback = ui::feedback::Feedback::for_control(id, window, cx);
                     self.menu_row(
                         button(id, feedback.read(cx).copied_label("复制视频链接")).on_click(
                             move |_, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                    url.clone(),
-                                ));
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url.clone()));
                                 feedback.update(cx, |feedback, cx| feedback.show(cx));
                             },
                         ),
@@ -414,11 +361,7 @@ impl DetailView {
                     None,
                     cx,
                 )
-                .child(
-                    Icon::empty()
-                        .path("iconoir/chevron-right.svg")
-                        .size(px(14.)),
-                ),
+                .child(Icon::empty().path("iconoir/chevron-right.svg").size(px(14.))),
             )
             .child(
                 div()
@@ -445,11 +388,7 @@ impl DetailView {
                 shortcut,
                 cx,
             )
-            .child(
-                Icon::empty()
-                    .path("iconoir/chevron-right.svg")
-                    .size(px(14.)),
-            )
+            .child(Icon::empty().path("iconoir/chevron-right.svg").size(px(14.)))
         };
         let video = !self.media.audio_only;
         div()
@@ -468,13 +407,7 @@ impl DetailView {
                     ControlPanel::Quality,
                 )
             }))
-            .child(submenu(
-                "overflow-speed",
-                "播放倍速",
-                "flash",
-                None,
-                ControlPanel::Speed,
-            ))
+            .child(submenu("overflow-speed", "播放倍速", "flash", None, ControlPanel::Speed))
             .when(video, |menu| {
                 menu.child(submenu(
                     "overflow-subtitles",
@@ -508,13 +441,13 @@ impl DetailView {
             .when(video && !fullscreen, |menu| {
                 menu.child(
                     self.menu_row(
-                        ui::button("overflow-pip", "小窗", false)
-                            .disabled(!playing)
-                            .on_click(cx.listener(|view, _, window, cx| {
+                        ui::button("overflow-pip", "小窗", false).disabled(!playing).on_click(
+                            cx.listener(|view, _, window, cx| {
                                 view.close_control_panel();
                                 view.enter_pip(window, cx);
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                         "window-restore",
                         Some(Shortcut::Pip),
                         cx,
@@ -578,22 +511,20 @@ impl DetailView {
                                     SEEK_SECONDS,
                                 ),
                             ]
-                            .map(
-                                |(id, label, icon, shortcut, delta)| {
-                                    row(
-                                        button(id, label).on_click(cx.listener(
-                                            move |view, _, window, cx| {
-                                                view.close_control_panel();
-                                                view.seek(delta, cx);
-                                                view.show_controls(window, cx);
-                                                cx.notify();
-                                            },
-                                        )),
-                                        icon,
-                                        Some(shortcut),
-                                    )
-                                },
-                            ),
+                            .map(|(id, label, icon, shortcut, delta)| {
+                                row(
+                                    button(id, label).on_click(cx.listener(
+                                        move |view, _, window, cx| {
+                                            view.close_control_panel();
+                                            view.seek(delta, cx);
+                                            view.show_controls(window, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                    icon,
+                                    Some(shortcut),
+                                )
+                            }),
                         )
                     })
                     .when(status.is_some_and(seek::can_seek), |group| {
@@ -611,14 +542,12 @@ impl DetailView {
                         row(
                             button,
                             "skip-next",
-                            self.manual_skip_available()
-                                .then_some(Shortcut::SkipSegment),
+                            self.manual_skip_available().then_some(Shortcut::SkipSegment),
                         )
                     }))
-                    .when(
-                        can_list && (fullscreen || (theater_available && self.theater)),
-                        |group| group.child(row(self.danmaku_list_button(cx), "chat-lines", None)),
-                    )
+                    .when(can_list && (fullscreen || (theater_available && self.theater)), |group| {
+                        group.child(row(self.danmaku_list_button(cx), "chat-lines", None))
+                    })
                     .children(
                         self.translation_button(cx)
                             .map(|button| row(button, "sound-high", None)),
@@ -632,9 +561,9 @@ impl DetailView {
                     .border_color(rgb(self.palette.player().border))
                     .when(fullscreen, |group| {
                         group.child(row(
-                            button("lock-controls", "锁定控件").on_click(cx.listener(
-                                |view, _, window, cx| view.toggle_control_lock(window, cx),
-                            )),
+                            button("lock-controls", "锁定控件").on_click(
+                                cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)),
+                            ),
                             "shield",
                             Some(Shortcut::Lock),
                         ))
@@ -651,22 +580,19 @@ impl DetailView {
                         ))
                     }),
             )
-            .when(
-                fullscreen && has_video && self.options.show_interactions,
-                |menu| {
-                    let dislike = self.fullscreen_dislike_button(cx);
-                    let subscription = self.collection_subscription(cx);
-                    menu.children((dislike.is_some() || subscription.is_some()).then(|| {
-                        group()
-                            .mt_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(rgb(self.palette.player().border))
-                            .children(dislike.map(|button| row(button, "thumbs-down", None)))
-                            .children(subscription.map(|button| row(button, "bookmark", None)))
-                    }))
-                },
-            )
+            .when(fullscreen && has_video && self.options.show_interactions, |menu| {
+                let dislike = self.fullscreen_dislike_button(cx);
+                let subscription = self.collection_subscription(cx);
+                menu.children((dislike.is_some() || subscription.is_some()).then(|| {
+                    group()
+                        .mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(rgb(self.palette.player().border))
+                        .children(dislike.map(|button| row(button, "thumbs-down", None)))
+                        .children(subscription.map(|button| row(button, "bookmark", None)))
+                }))
+            })
             .when(has_video && self.playback_kind().supports_cast(), |menu| {
                 menu.child(
                     group()
@@ -674,10 +600,7 @@ impl DetailView {
                         .pt_1()
                         .border_t_1()
                         .border_color(rgb(self.palette.player().border))
-                        .children(
-                            self.cast_buttons(cx)
-                                .map(|button| row(button, "media-video", None)),
-                        ),
+                        .children(self.cast_buttons(cx).map(|button| row(button, "media-video", None))),
                 )
             })
     }

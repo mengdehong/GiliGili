@@ -67,9 +67,7 @@ impl DetailView {
             Discovery::Searching {
                 _task: cx.spawn(async move |view, cx| {
                     let result = cx
-                        .background_spawn(
-                            async move { app.casting().discover_cast_devices(protocol) },
-                        )
+                        .background_spawn(async move { app.casting().discover_cast_devices(protocol) })
                         .await;
                     let _ = view.update(cx, |view, cx| {
                         view.cast.discovery = Some((
@@ -105,19 +103,11 @@ impl DetailView {
         let bvid = video.detail.bvid.clone();
         let title = video.detail.title.clone();
         let cid = self.interaction.active_cid().unwrap_or(start.cid);
-        let episode = self
-            .mode
-            .season()
-            .and_then(|season| season.playback_episode());
-        let quality = self
-            .media
-            .quality()
-            .unwrap_or(VideoQuality::default().code());
+        let episode = self.mode.season().and_then(|season| season.playback_episode());
+        let quality = self.media.quality().unwrap_or(VideoQuality::default().code());
         let app = application(cx);
         let position = match &self.playback {
-            Playback::Active { status, .. } if status.position.is_finite() => {
-                status.position.max(0.)
-            }
+            Playback::Active { status, .. } if status.position.is_finite() => status.position.max(0.),
             _ => 0.,
         };
         let pending = Arc::new(AtomicBool::new(false));
@@ -215,9 +205,7 @@ impl DetailView {
     }
 
     pub(super) fn end_cast(&mut self, cx: &mut Context<Self>) {
-        let Cast {
-            pending, session, ..
-        } = std::mem::take(&mut self.cast);
+        let Cast { pending, session, .. } = std::mem::take(&mut self.cast);
         if let Some(pending) = pending {
             pending.store(true, Ordering::Relaxed);
         }
@@ -269,9 +257,7 @@ impl DetailView {
                     Button::new(("cast-device", index))
                         .label(label)
                         .disabled(busy || active)
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.start_cast(device.clone(), cx)),
-                        )
+                        .on_click(cx.listener(move |view, _, _, cx| view.start_cast(device.clone(), cx)))
                 }))
                 .into_any_element(),
         };
@@ -310,18 +296,16 @@ impl DetailView {
                                     Button::new("refresh-cast-devices")
                                         .label("重新搜索")
                                         .disabled(matches!(discovery, Discovery::Searching { .. }))
-                                        .on_click(cx.listener(
-                                            move |view, _, _: &mut Window, cx| {
-                                                view.discover_devices(protocol, cx)
-                                            },
-                                        )),
+                                        .on_click(cx.listener(move |view, _, _: &mut Window, cx| {
+                                            view.discover_devices(protocol, cx)
+                                        })),
                                 )
-                                .child(ui::button("close-cast", "关闭", false).on_click(
-                                    cx.listener(|view, _, _, cx| {
+                                .child(ui::button("close-cast", "关闭", false).on_click(cx.listener(
+                                    |view, _, _, cx| {
                                         view.close_cast_panel();
                                         cx.notify();
-                                    }),
-                                )),
+                                    },
+                                ))),
                         )
                         .child(devices)
                         .children(selected.map(|session| {

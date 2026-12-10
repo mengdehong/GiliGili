@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use app_core::video::Relation;
 use gpui_kit::{
-    Context, DispatchPhase, KeyDownEvent, KeyUpEvent, MouseButton, MouseExitEvent, MouseMoveEvent,
-    Task, Window, canvas, component::button::Button, prelude::*,
+    Context, DispatchPhase, KeyDownEvent, KeyUpEvent, MouseButton, MouseExitEvent, MouseMoveEvent, Task,
+    Window, canvas, component::button::Button, prelude::*,
 };
 
 use super::{ActionSite, Change, DetailView, motion::fraction};
@@ -150,12 +150,7 @@ impl HoldState {
 }
 
 impl DetailView {
-    pub(super) fn hold_button(
-        &self,
-        button: Button,
-        site: ActionSite,
-        cx: &Context<Self>,
-    ) -> Button {
+    pub(super) fn hold_button(&self, button: Button, site: ActionSite, cx: &Context<Self>) -> Button {
         let input = HoldInput::Pointer(site);
         button
             .on_mouse_down(
@@ -195,11 +190,7 @@ impl DetailView {
             }))
     }
 
-    pub(super) fn hold_bounds(
-        &self,
-        site: ActionSite,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement> {
+    pub(super) fn hold_bounds(&self, site: ActionSite, cx: &Context<Self>) -> Option<impl IntoElement> {
         let input = HoldInput::Pointer(site);
         self.tools
             .actions
@@ -247,13 +238,9 @@ impl DetailView {
             input,
             at,
             _deadline: cx.spawn_in(window, async move |view, cx| {
-                cx.background_executor()
-                    .timer(TAP.saturating_sub(at.elapsed()))
-                    .await;
+                cx.background_executor().timer(TAP.saturating_sub(at.elapsed())).await;
                 let _ = view.update_in(cx, |_, _, cx| cx.notify());
-                cx.background_executor()
-                    .timer(HOLD.saturating_sub(at.elapsed()))
-                    .await;
+                cx.background_executor().timer(HOLD.saturating_sub(at.elapsed())).await;
                 let _ = view.update_in(cx, |view, window, cx| {
                     if view.tools.actions.reactions.hold.key_release.is_none() {
                         view.release_reaction_hold(input, Some(HOLD), window, cx);
@@ -369,9 +356,8 @@ impl DetailView {
                 cx.background_executor()
                     .timer(crate::ui::player::input::X11_RELEASE_DELAY)
                     .await;
-                let _ = view.update_in(cx, |view, window, cx| {
-                    view.finish_reaction_key(press, window, cx)
-                });
+                let _ =
+                    view.update_in(cx, |view, window, cx| view.finish_reaction_key(press, window, cx));
             });
             state.key_release = Some(PendingKeyRelease { at, _task: task });
         } else {

@@ -74,10 +74,8 @@ impl SearchRecords for HistoryStore {
     }
 
     fn set_search_recording_enabled(&self, enabled: bool) -> HistoryResult<()> {
-        self.connection.execute(
-            "UPDATE search_settings SET recording_enabled = ?1 WHERE id = 1",
-            [enabled],
-        )?;
+        self.connection
+            .execute("UPDATE search_settings SET recording_enabled = ?1 WHERE id = 1", [enabled])?;
         Ok(())
     }
 
@@ -104,9 +102,9 @@ impl SearchRecords for HistoryStore {
             .connection
             .prepare("SELECT uid FROM search_blocked_users ORDER BY length(uid), uid")?
             .query_map([], |row| {
-                row.get::<_, String>(0)?.parse().map_err(|error| {
-                    Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
-                })
+                row.get::<_, String>(0)?
+                    .parse()
+                    .map_err(|error| Error::FromSqlConversionFailure(0, Type::Text, Box::new(error)))
             })?
             .collect::<rusqlite::Result<_>>()?)
     }

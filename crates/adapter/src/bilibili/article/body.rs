@@ -75,12 +75,8 @@ fn append_paragraph(value: &Value, kind: TextKind, base: &Url, blocks: &mut Vec<
         .as_str()
         .map(|kind| kind.to_ascii_lowercase())
         .and_then(|kind| card.get(kind))
-        && let Some(title) = first_text(&[
-            &card["title"],
-            &card["name"],
-            &card["desc"],
-            &card["head_text"],
-        ])
+        && let Some(title) =
+            first_text(&[&card["title"], &card["name"], &card["desc"], &card["head_text"]])
     {
         push_text(
             kind,
@@ -134,10 +130,7 @@ fn nodes(value: &Value, base: &Url) -> Vec<ArticleSpan> {
         .filter_map(|node| {
             let word = &node["word"];
             let rich = &node["rich"];
-            let style = word
-                .get("style")
-                .or_else(|| rich.get("style"))
-                .unwrap_or(&Value::Null);
+            let style = word.get("style").or_else(|| rich.get("style")).unwrap_or(&Value::Null);
             Some(ArticleSpan {
                 text: word["words"]
                     .as_str()
@@ -149,13 +142,10 @@ fn nodes(value: &Value, base: &Url) -> Vec<ArticleSpan> {
                         ])
                     })?
                     .into(),
-                link: rich["jump_url"]
-                    .as_str()
-                    .and_then(|url| link(base, url))
-                    .or_else(|| {
-                        (rich["type"] == "RICH_TEXT_NODE_TYPE_AT").then_some(())?;
-                        Some(LinkTarget::user_home(ident(&rich["rid"])?))
-                    }),
+                link: rich["jump_url"].as_str().and_then(|url| link(base, url)).or_else(|| {
+                    (rich["type"] == "RICH_TEXT_NODE_TYPE_AT").then_some(())?;
+                    Some(LinkTarget::user_home(ident(&rich["rid"])?))
+                }),
                 bold: flag(&style["bold"]),
                 italic: flag(&style["italic"]),
                 strike: flag(&style["strikethrough"]),
@@ -176,9 +166,7 @@ pub(super) fn ops(value: &Value, base: &Url) -> Vec<ArticleBlock> {
                 }
                 spans.push(ArticleSpan {
                     text: part.into(),
-                    link: op["attributes"]["link"]
-                        .as_str()
-                        .and_then(|url| link(base, url)),
+                    link: op["attributes"]["link"].as_str().and_then(|url| link(base, url)),
                     bold: flag(&op["attributes"]["bold"]),
                     italic: flag(&op["attributes"]["italic"]),
                     strike: flag(&op["attributes"]["strike"]),
@@ -308,9 +296,7 @@ fn visit_html(
             _ => {}
         }
     }
-    if is_block
-        && !matches!(&node.data, NodeData::Element { name, .. } if name.local.as_ref() == "li")
-    {
+    if is_block && !matches!(&node.data, NodeData::Element { name, .. } if name.local.as_ref() == "li") {
         flush(kind, spans, blocks);
     }
     for child in node.children.borrow().iter() {
@@ -338,10 +324,7 @@ fn link(base: &Url, raw: &str) -> Option<Url> {
 }
 
 fn plain(text: &str) -> ArticleSpan {
-    ArticleSpan {
-        text: text.into(),
-        ..ArticleSpan::default()
-    }
+    ArticleSpan { text: text.into(), ..ArticleSpan::default() }
 }
 
 fn flush(kind: TextKind, spans: &mut Vec<ArticleSpan>, blocks: &mut Vec<ArticleBlock>) {

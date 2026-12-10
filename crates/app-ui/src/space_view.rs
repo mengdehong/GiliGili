@@ -11,8 +11,8 @@ use app_core::{
     space::{
         SpaceClient,
         content::{
-            CollectionId, ContentItem, ContentKind, ContentPage, Cursor, ItemTarget, Medal,
-            Profile, SpaceTab,
+            CollectionId, ContentItem, ContentKind, ContentPage, Cursor, ItemTarget, Medal, Profile,
+            SpaceTab,
         },
     },
 };
@@ -96,10 +96,7 @@ impl Content {
     fn source(&self) -> ContentSource {
         match self.collection {
             Some((id, _)) => ContentSource::Collection(id),
-            None => ContentSource::Section {
-                kind: self.kind,
-                keyword: self.keyword.clone(),
-            },
+            None => ContentSource::Section { kind: self.kind, keyword: self.keyword.clone() },
         }
     }
 
@@ -182,11 +179,7 @@ struct Layout {
 impl Layout {
     fn new(width: f32, mode: Mode, settings: &Settings) -> Self {
         let scale = settings.scale();
-        let inset = if width / scale < 560. {
-            INSET / 2.
-        } else {
-            INSET
-        } * scale;
+        let inset = if width / scale < 560. { INSET / 2. } else { INSET } * scale;
         let width = (width - 2. * inset).max(1.);
         let width = match mode {
             Mode::User => width.min(1200. * scale),
@@ -280,12 +273,7 @@ impl SpaceView {
         Some(match &self.panel {
             Panel::Home => SpaceSubpage::Home,
             Panel::Content(content) => {
-                let Content {
-                    tab,
-                    kind,
-                    collection,
-                    ..
-                } = content;
+                let Content { tab, kind, collection, .. } = content;
                 if let Some((id, title)) = collection {
                     SpaceSubpage::Collection {
                         tab: *tab,
@@ -294,10 +282,7 @@ impl SpaceView {
                         title: title.clone(),
                     }
                 } else {
-                    SpaceSubpage::Content {
-                        tab: *tab,
-                        kind: *kind,
-                    }
+                    SpaceSubpage::Content { tab: *tab, kind: *kind }
                 }
             }
             Panel::Medals(_) => SpaceSubpage::Medals,
@@ -404,9 +389,7 @@ impl SpaceView {
         if self.palette != palette {
             self.palette = palette;
             if let Some(relations) = &self.relations {
-                relations
-                    .view
-                    .update(cx, |view, cx| view.set_palette(palette, cx));
+                relations.view.update(cx, |view, cx| view.set_palette(palette, cx));
             }
             if let Some((view, _)) = &self.account {
                 view.update(cx, |view, cx| view.set_palette(palette, cx));
@@ -462,10 +445,7 @@ impl SpaceView {
                     cx.emit(SpaceEvent::Profile(uid));
                 });
                 let updates = cx.observe(&view, |_, _, cx| cx.notify());
-                ProfileRelations {
-                    view,
-                    _subscriptions: [events, updates],
-                }
+                ProfileRelations { view, _subscriptions: [events, updates] }
             });
             relations.view.update(cx, |view, cx| {
                 view.set_counts(profile.following, profile.followers, cx);
@@ -505,9 +485,7 @@ impl SpaceView {
             .default_tab
             .and_then(|default| profile.tabs.iter().find(|tab| tab.kind == default))
             .or_else(|| profile.tabs.first())
-            .map_or(SpaceSubpage::Home, |tab| {
-                SpaceSubpage::for_tab(tab.kind, &tab.sections)
-            });
+            .map_or(SpaceSubpage::Home, |tab| SpaceSubpage::for_tab(tab.kind, &tab.sections));
         self.apply_subpage(default, window, cx);
         self.unavailable_tab = preferred.is_some();
         cx.notify();
@@ -556,12 +534,7 @@ impl SpaceView {
             SpaceSubpage::Content { tab, kind } => {
                 self.open_content(tab, kind, None, window, cx);
             }
-            SpaceSubpage::Collection {
-                tab,
-                kind,
-                id,
-                title,
-            } => {
+            SpaceSubpage::Collection { tab, kind, id, title } => {
                 self.open_content(tab, kind, Some((id, title)), window, cx);
             }
             SpaceSubpage::Medals => self.load_medals(cx),
@@ -600,10 +573,9 @@ impl SpaceView {
     ) {
         let location = match collection {
             CollectionId::Favorite(id) => Some((SubscriptionId::Folder(id), DetailOrigin::Folder)),
-            CollectionId::Season(id) => Some((
-                SubscriptionId::Season(id),
-                DetailOrigin::Member(self.link.uid),
-            )),
+            CollectionId::Season(id) => {
+                Some((SubscriptionId::Season(id), DetailOrigin::Member(self.link.uid)))
+            }
             CollectionId::SubscribedSeason(id) => {
                 Some((SubscriptionId::Season(id), DetailOrigin::Subscription))
             }
@@ -632,11 +604,7 @@ impl SpaceView {
         if content.collection.is_some() || search_label(content.kind).is_none() {
             return;
         }
-        self.input
-            .read(cx)
-            .value()
-            .trim()
-            .clone_into(&mut content.keyword);
+        self.input.read(cx).value().trim().clone_into(&mut content.keyword);
         content.cursors.truncate(1);
         self.load_content(cx);
     }
@@ -694,20 +662,15 @@ impl SpaceView {
             return;
         };
         let revision = self.account_revision;
-        if revision != AccountChanges::revision(cx, Purpose::Main)
-            || content.playlist_scope().is_none()
+        if revision != AccountChanges::revision(cx, Purpose::Main) || content.playlist_scope().is_none()
         {
             return;
         }
         let Some(page) = content.playlist_page() else {
             return;
         };
-        let first = (content.cursors.len() == 1).then(|| {
-            (
-                video_entries(&page.items).collect::<Vec<_>>(),
-                page.next.clone(),
-            )
-        });
+        let first = (content.cursors.len() == 1)
+            .then(|| (video_entries(&page.items).collect::<Vec<_>>(), page.next.clone()));
         let source = content.source();
         let uid = self.link.uid;
         let viewer = self.viewer;
@@ -715,9 +678,7 @@ impl SpaceView {
         let task = cx.spawn(async move |view, cx| {
             let executor = cx.background_executor();
             let result = async {
-                let client = executor
-                    .spawn(async move { current_client(api, viewer) })
-                    .await?;
+                let client = executor.spawn(async move { current_client(api, viewer) }).await?;
                 let fetch = |cursor: Option<Cursor>| {
                     let client = client.clone();
                     let source = source.clone();
@@ -734,9 +695,10 @@ impl SpaceView {
                 let mut offsets = HashSet::new();
                 while let Some(cursor) = next {
                     if cursor.page <= page
-                        || cursor.offset.as_ref().is_some_and(|offset| {
-                            offset.is_empty() || !offsets.insert(offset.clone())
-                        })
+                        || cursor
+                            .offset
+                            .as_ref()
+                            .is_some_and(|offset| offset.is_empty() || !offsets.insert(offset.clone()))
                     {
                         return Err(RequestError::InvalidResponse("分页位置重复或无效。".into()));
                     }
@@ -792,12 +754,7 @@ impl SpaceView {
         cx.notify();
     }
 
-    fn open_account(
-        &mut self,
-        section: AccountSection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_account(&mut self, section: AccountSection, window: &mut Window, cx: &mut Context<Self>) {
         let Some(uid) = self.viewer.filter(|uid| *uid == self.link.uid) else {
             return;
         };
@@ -807,21 +764,20 @@ impl SpaceView {
                 view.set_palette(self.palette, cx);
                 view
             });
-            let events = cx.subscribe_in(
-                &view,
-                window,
-                |view, _, event: &SpaceAccountEvent, window, cx| match *event {
-                    SpaceAccountEvent::ProfileChanged => {
-                        let client = current_client(crate::application(cx), view.viewer);
-                        view.fetch_profile(client, window, cx);
-                    }
-                    SpaceAccountEvent::SelectSection(section) => {
-                        if matches!(view.panel, Panel::Account) {
-                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Account(section)));
+            let events =
+                cx.subscribe_in(&view, window, |view, _, event: &SpaceAccountEvent, window, cx| {
+                    match *event {
+                        SpaceAccountEvent::ProfileChanged => {
+                            let client = current_client(crate::application(cx), view.viewer);
+                            view.fetch_profile(client, window, cx);
+                        }
+                        SpaceAccountEvent::SelectSection(section) => {
+                            if matches!(view.panel, Panel::Account) {
+                                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Account(section)));
+                            }
                         }
                     }
-                },
-            );
+                });
             (view, events)
         });
         account.update(cx, |view, cx| view.restore_section(section, window, cx));
@@ -829,15 +785,10 @@ impl SpaceView {
     }
 }
 
-fn current_client(
-    api: Application,
-    viewer: Option<NonZeroU64>,
-) -> Result<SpaceClient, RequestError> {
+fn current_client(api: Application, viewer: Option<NonZeroU64>) -> Result<SpaceClient, RequestError> {
     let client = api.space_client()?;
     if client.uid() != viewer {
-        return Err(RequestError::Unavailable(
-            "主账号已切换，请重新打开用户空间。".into(),
-        ));
+        return Err(RequestError::Unavailable("主账号已切换，请重新打开用户空间。".into()));
     }
     Ok(client)
 }
@@ -863,10 +814,7 @@ fn video_entries(items: &[ContentItem]) -> impl Iterator<Item = Episode> + '_ {
             link: video_link(item)?.clone(),
             cid: None,
             title: item.title.clone(),
-            duration: item
-                .video_metadata
-                .as_ref()
-                .and_then(|video| video.duration),
+            duration: item.video_metadata.as_ref().and_then(|video| video.duration),
         })
     })
 }

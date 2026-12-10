@@ -21,11 +21,7 @@ const ROW_HEIGHT: Rems = rems(32. / 14.);
 pub(crate) const CONTROL_HEIGHT: Rems = rems(2.);
 const SCROLL_ARROW_WIDTH: Rems = rems(1.25);
 
-pub(crate) fn scroll_reselected_tab(
-    selected: bool,
-    click_count: usize,
-    scroll: impl FnOnce(),
-) -> bool {
+pub(crate) fn scroll_reselected_tab(selected: bool, click_count: usize, scroll: impl FnOnce()) -> bool {
     if selected && click_count == 2 {
         scroll();
         true
@@ -91,9 +87,7 @@ pub(crate) fn scroll_actions(
 }
 
 pub(crate) fn section_divider(section: Div, palette: Palette) -> Div {
-    section
-        .border_b_1()
-        .border_color(rgb(palette.border).opacity(0.65))
+    section.border_b_1().border_color(rgb(palette.border).opacity(0.65))
 }
 
 pub(crate) struct BrowseSections {
@@ -111,10 +105,7 @@ impl BrowseSections {
 
     pub(crate) fn tabbed(header: impl IntoElement, palette: Palette) -> Self {
         let header = section_divider(div().flex().flex_col().pb_2(), palette).child(header);
-        Self {
-            header: Some(header),
-            ..Self::new()
-        }
+        Self { header: Some(header), ..Self::new() }
     }
 
     pub(crate) fn leading(mut self, element: Option<impl IntoElement>) -> Self {
@@ -181,11 +172,7 @@ pub(crate) fn sub_tab(
 ) -> SubTab {
     let label = label.into();
     let accent = rgb(palette.accent);
-    let foreground = rgb(if selected {
-        palette.accent
-    } else {
-        palette.ink
-    });
+    let foreground = rgb(if selected { palette.accent } else { palette.ink });
     let element = Tab::new(id)
         .accessibility_label(label.clone())
         .h(CONTROL_HEIGHT)
@@ -228,11 +215,7 @@ impl FilterBar {
     }
 
     fn new(layout: FilterLayout) -> Self {
-        Self {
-            layout,
-            filters: Vec::new(),
-            actions: Vec::new(),
-        }
+        Self { layout, filters: Vec::new(), actions: Vec::new() }
     }
 
     pub(crate) fn filter(mut self, filter: impl IntoElement) -> Self {
@@ -262,28 +245,13 @@ impl RenderOnce for FilterBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let bar = div().flex().items_center().gap_2();
         match self.layout {
-            FilterLayout::Wrap => bar
-                .flex_wrap()
-                .children(self.filters)
-                .children(self.actions),
+            FilterLayout::Wrap => bar.flex_wrap().children(self.filters).children(self.actions),
             FilterLayout::Scroll { id, palette } => bar
                 .w_full()
                 .min_w_0()
-                .child(ScrollStrip::new(
-                    id,
-                    self.filters,
-                    palette,
-                    SubTabAlignment::Start,
-                ))
+                .child(ScrollStrip::new(id, self.filters, palette, SubTabAlignment::Start))
                 .when(!self.actions.is_empty(), |bar| {
-                    bar.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_1()
-                            .children(self.actions),
-                    )
+                    bar.child(div().flex().flex_none().items_center().gap_1().children(self.actions))
                 }),
         }
     }
@@ -291,32 +259,17 @@ impl RenderOnce for FilterBar {
 
 #[derive(Clone, Copy)]
 pub(crate) enum FilterSelection<'a> {
-    Value {
-        name: &'a str,
-        selected: Option<&'a str>,
-    },
-    ValueOnly {
-        placeholder: &'a str,
-        selected: Option<&'a str>,
-    },
+    Value { name: &'a str, selected: Option<&'a str> },
+    ValueOnly { placeholder: &'a str, selected: Option<&'a str> },
     More(usize),
 }
 
 impl FilterSelection<'_> {
     pub(crate) fn label(self) -> String {
         match self {
-            Self::Value {
-                name,
-                selected: Some(value),
-            } => format!("{name} · {value}"),
-            Self::Value {
-                name,
-                selected: None,
-            } => name.to_owned(),
-            Self::ValueOnly {
-                placeholder,
-                selected,
-            } => selected.unwrap_or(placeholder).to_owned(),
+            Self::Value { name, selected: Some(value) } => format!("{name} · {value}"),
+            Self::Value { name, selected: None } => name.to_owned(),
+            Self::ValueOnly { placeholder, selected } => selected.unwrap_or(placeholder).to_owned(),
             Self::More(0) => "更多筛选".to_owned(),
             Self::More(count) => format!("更多筛选 ({count})"),
         }
@@ -363,12 +316,7 @@ pub(crate) fn filter_button(
     }
 }
 
-pub(crate) fn sort_select(
-    id: impl Into<ElementId>,
-    label: &str,
-    palette: Palette,
-    cx: &App,
-) -> Button {
+pub(crate) fn sort_select(id: impl Into<ElementId>, label: &str, palette: Palette, cx: &App) -> Button {
     toolbar_button(id)
         .custom(ghost_colors(palette.ink, palette, cx))
         .icon(IconName::ArrowUpDown)
@@ -426,10 +374,7 @@ impl ScrollStrip {
     ) -> Self {
         Self {
             id,
-            items: items
-                .into_iter()
-                .map(IntoElement::into_any_element)
-                .collect(),
+            items: items.into_iter().map(IntoElement::into_any_element).collect(),
             palette,
             alignment,
             selected_item: None,
@@ -502,26 +447,14 @@ impl RenderOnce for ScrollStrip {
                     }
                 });
                 let scrolled = reveal.is_some_and(|index| {
-                    reveal_item(
-                        &strip.handle,
-                        index,
-                        SCROLL_ARROW_WIDTH.to_pixels(window.rem_size()),
-                    )
+                    reveal_item(&strip.handle, index, SCROLL_ARROW_WIDTH.to_pixels(window.rem_size()))
                 });
                 if scrolled || overflow_edges(&strip.handle) != edges {
                     window.on_next_frame(move |_, cx| cx.notify(view));
                 }
             })
-            .children(
-                edges
-                    .left
-                    .then(|| scroll_arrow(&scroll, Edge::Left, palette)),
-            )
-            .children(
-                edges
-                    .right
-                    .then(|| scroll_arrow(&scroll, Edge::Right, palette)),
-            );
+            .children(edges.left.then(|| scroll_arrow(&scroll, Edge::Left, palette)))
+            .children(edges.right.then(|| scroll_arrow(&scroll, Edge::Right, palette)));
         strip.id(self.id).on_scroll(move |event, window, cx| {
             let delta = event.delta.pixel_delta(window.line_height());
             if event.delta.precise()
@@ -619,11 +552,7 @@ fn scroll_arrow(scroll: &ScrollHandle, edge: Edge, palette: Palette) -> impl Int
                 .accessibility_label(label)
                 .tab_stop(false)
                 .on_click(move |_, window, _| {
-                    scroll_by(
-                        &scroll,
-                        scroll.bounds().size.width * (0.75 * direction),
-                        window,
-                    );
+                    scroll_by(&scroll, scroll.bounds().size.width * (0.75 * direction), window);
                 }),
         )
 }

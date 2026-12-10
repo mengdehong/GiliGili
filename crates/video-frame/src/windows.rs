@@ -98,10 +98,7 @@ impl Slot {
             self.local.GetDevice()?.GetDeviceRemovedReason()?;
             release?;
         }
-        Ok(Frame {
-            slot: self.clone(),
-            feedback,
-        })
+        Ok(Frame { slot: self.clone(), feedback })
     }
 }
 
@@ -153,20 +150,14 @@ pub fn texture_desc([width, height]: [u32; 2]) -> D3D11_TEXTURE2D_DESC {
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
         ..Default::default()
     }
 }
 
-pub fn create_texture(
-    device: &ID3D11Device,
-    desc: &D3D11_TEXTURE2D_DESC,
-) -> Result<ID3D11Texture2D> {
+pub fn create_texture(device: &ID3D11Device, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
     let mut texture = None;
     unsafe { device.CreateTexture2D(desc, None, Some(&mut texture))? };
     texture.ok_or_else(|| Error::new(E_FAIL, "D3D11 未返回纹理"))

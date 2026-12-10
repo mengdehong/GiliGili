@@ -143,17 +143,9 @@ impl ReplyExport {
     pub fn new(root: &Comment, loaded: Option<&Replies>) -> Self {
         let (replies, next) = match loaded {
             Some(loaded) => (loaded.items.clone(), loaded.next),
-            None => (
-                Vec::new(),
-                (root.reply_count > 0).then_some(NonZeroU32::MIN),
-            ),
+            None => (Vec::new(), (root.reply_count > 0).then_some(NonZeroU32::MIN)),
         };
-        Self {
-            root: root.id,
-            replies,
-            next,
-            pages_fetched: 0,
-        }
+        Self { root: root.id, replies, next, pages_fetched: 0 }
     }
 
     pub fn next_page(&self) -> Result<Option<NonZeroU32>, RequestError> {
@@ -161,9 +153,7 @@ impl ReplyExport {
             return Ok(None);
         }
         if self.pages_fetched >= Self::REQUEST_LIMIT {
-            return Err(RequestError::Retryable(
-                "回复分页已达到导出请求上限。".into(),
-            ));
+            return Err(RequestError::Retryable("回复分页已达到导出请求上限。".into()));
         }
         Ok(self.next)
     }
@@ -251,10 +241,7 @@ mod reply_export_tests {
             .unwrap();
         assert_eq!(export.next_page().unwrap(), None);
         let rows = export.into_rows(Sort::New, |reply| reply.id.get() != 3);
-        assert_eq!(
-            rows.iter().map(|reply| reply.id.get()).collect::<Vec<_>>(),
-            [4, 2]
-        );
+        assert_eq!(rows.iter().map(|reply| reply.id.get()).collect::<Vec<_>>(), [4, 2]);
         assert_eq!(loaded.items.len(), 2);
         assert_eq!(loaded.next, Some(page));
     }

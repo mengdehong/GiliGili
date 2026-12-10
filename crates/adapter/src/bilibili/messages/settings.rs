@@ -8,8 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    ConversationId, Flag, Message, MessagesClient, RequestError, VC, number, unavailable,
-    web_fields,
+    ConversationId, Flag, Message, MessagesClient, RequestError, VC, number, unavailable, web_fields,
 };
 use app_core::space::relations::{RelationEdit, RelationshipChange};
 
@@ -59,11 +58,7 @@ const AUDIENCES: [(u64, MessageAudience); 3] = [
 
 #[derive(Clone, Copy)]
 enum WireSetting {
-    Toggle {
-        key: MessageToggle,
-        on: u64,
-        off: u64,
-    },
+    Toggle { key: MessageToggle, on: u64, off: u64 },
     Audience(MessageAudienceSetting),
 }
 
@@ -92,9 +87,7 @@ impl WireSetting {
             {
                 Some(if enabled { on } else { off })
             }
-            (Self::Audience(key), MessagePreference::Audience(setting, audience))
-                if key == setting =>
-            {
+            (Self::Audience(key), MessagePreference::Audience(setting, audience)) if key == setting => {
                 AUDIENCES
                     .iter()
                     .find_map(|&(code, option)| (option == audience).then_some(code))
@@ -106,27 +99,13 @@ impl WireSetting {
 
 const MESSAGES: [(WireSetting, &str); 9] = [
     (
-        WireSetting::Toggle {
-            key: MessageToggle::PrivateAlerts,
-            on: 1,
-            off: 3,
-        },
+        WireSetting::Toggle { key: MessageToggle::PrivateAlerts, on: 1, off: 3 },
         "msg_notify",
     ),
+    (WireSetting::Audience(MessageAudienceSetting::Reply), "set_comment"),
+    (WireSetting::Audience(MessageAudienceSetting::Mention), "set_at"),
     (
-        WireSetting::Audience(MessageAudienceSetting::Reply),
-        "set_comment",
-    ),
-    (
-        WireSetting::Audience(MessageAudienceSetting::Mention),
-        "set_at",
-    ),
-    (
-        WireSetting::Toggle {
-            key: MessageToggle::LikeAlerts,
-            on: 0,
-            off: 5,
-        },
+        WireSetting::Toggle { key: MessageToggle::LikeAlerts, on: 0, off: 5 },
         "set_like",
     ),
     (
@@ -138,19 +117,11 @@ const MESSAGES: [(WireSetting, &str); 9] = [
         "ai_intercept",
     ),
     (
-        WireSetting::Toggle {
-            key: MessageToggle::ReceiveGroup,
-            on: 1,
-            off: 0,
-        },
+        WireSetting::Toggle { key: MessageToggle::ReceiveGroup, on: 1, off: 0 },
         "should_receive_group",
     ),
     (
-        WireSetting::Toggle {
-            key: MessageToggle::FoldGroup,
-            on: 1,
-            off: 0,
-        },
+        WireSetting::Toggle { key: MessageToggle::FoldGroup, on: 1, off: 0 },
         "is_group_fold",
     ),
     (
@@ -162,11 +133,7 @@ const MESSAGES: [(WireSetting, &str); 9] = [
         "receive_unfollow_msg",
     ),
     (
-        WireSetting::Toggle {
-            key: MessageToggle::FoldUnfollowed,
-            on: 1,
-            off: 0,
-        },
+        WireSetting::Toggle { key: MessageToggle::FoldUnfollowed, on: 1, off: 0 },
         "show_unfollowed_msg",
     ),
 ];
@@ -214,10 +181,7 @@ impl MessagesClient {
             false,
         )?;
         Ok(ChatSettings {
-            push: push
-                .show_push_setting
-                .enabled()
-                .then(|| push.push_setting == Some(0)),
+            push: push.show_push_setting.enabled().then(|| push.push_setting == Some(0)),
             pinned: detail.pinned(),
             muted: mute
                 .uid_settings
@@ -318,10 +282,7 @@ impl MessagesClient {
                     }
                     .into(),
                 ),
-                (
-                    "comment",
-                    json!({"group_id": group_id, "msg_key": key}).to_string(),
-                ),
+                ("comment", json!({"group_id": group_id, "msg_key": key}).to_string()),
                 ("extra", json!({"msg_keys": []}).to_string()),
             ],
             false,
@@ -344,8 +305,7 @@ impl MessagesClient {
     }
 
     pub fn keywords(&self) -> Result<MessageKeywords, RequestError> {
-        let wire: WireKeywords =
-            self.get(VC, &format!("{FILTER_PATH}/get_block_words"), [], false)?;
+        let wire: WireKeywords = self.get(VC, &format!("{FILTER_PATH}/get_block_words"), [], false)?;
         Ok(wire.into())
     }
 
@@ -375,10 +335,7 @@ impl MessagesClient {
         self.get(
             VC,
             &format!("{LINK_SETTINGS}/get"),
-            web_fields().chain([
-                ("msg_notify", "1".into()),
-                ("show_unfollowed_msg", "1".into()),
-            ]),
+            web_fields().chain([("msg_notify", "1".into()), ("show_unfollowed_msg", "1".into())]),
             false,
         )
     }
@@ -460,8 +417,7 @@ mod tests {
     fn message_settings_load_with_like_alerts_disabled() {
         for (value, enabled) in [(5, false), (0, true)] {
             let likes = MessagePreference::Toggle(MessageToggle::LikeAlerts, enabled);
-            let preferences =
-                decode_settings(&json!({"set_comment": 1, "set_like": value})).unwrap();
+            let preferences = decode_settings(&json!({"set_comment": 1, "set_like": value})).unwrap();
             assert_eq!(
                 preferences,
                 [

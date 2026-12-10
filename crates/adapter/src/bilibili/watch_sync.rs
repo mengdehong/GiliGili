@@ -32,16 +32,13 @@ impl WatchRemote for Api {
         cookie: &HeaderValue,
     ) -> Result<Option<WatchPoint>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let query = self.sign_wbi_query(
-            [("bvid", bvid.to_string()), ("cid", cid.to_string())],
-            Some(cookie),
-        )?;
+        let query =
+            self.sign_wbi_query([("bvid", bvid.to_string()), ("cid", cid.to_string())], Some(cookie))?;
         let request = self
             .envelope_request("/x/player/wbi/v2", &referer, query, Some(cookie))
             .timeout(WATCH_READ_TIMEOUT);
-        let info: WireWatchPoint = self
-            .read_envelope(request.call().map_err(http_error)?)?
-            .into_data()?;
+        let info: WireWatchPoint =
+            self.read_envelope(request.call().map_err(http_error)?)?.into_data()?;
         info.into_point(uid, cid)
     }
 
@@ -131,11 +128,7 @@ mod tests {
         };
         assert_eq!(
             report_fields(&report),
-            [
-                ("aid", "42".into()),
-                ("cid", "2".into()),
-                ("progress", "7".into())
-            ]
+            [("aid", "42".into()), ("cid", "2".into()), ("progress", "7".into())]
         );
         report.point.progress = WatchProgress::Completed;
         assert_eq!(report_fields(&report)[2], ("progress", "-1".into()));
@@ -161,10 +154,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             info.into_point(UID, CID).unwrap(),
-            Some(WatchPoint {
-                cid: OTHER_CID,
-                progress: WatchProgress::Completed
-            })
+            Some(WatchPoint { cid: OTHER_CID, progress: WatchProgress::Completed })
         );
     }
 
@@ -213,10 +203,7 @@ mod tests {
             last_play_cid: Some(CID.get()),
             last_play_time: Some(7_000),
         };
-        assert!(matches!(
-            info(0, CID).into_point(UID, CID),
-            Err(RequestError::SignIn(_))
-        ));
+        assert!(matches!(info(0, CID).into_point(UID, CID), Err(RequestError::SignIn(_))));
         assert!(matches!(
             info(2, CID).into_point(UID, CID),
             Err(RequestError::InvalidResponse(_))

@@ -36,21 +36,14 @@ pub(super) struct Panel {
 impl Panel {}
 
 enum Write {
-    Vote {
-        uuid: String,
-        vote: Vote,
-        detail: String,
-    },
+    Vote { uuid: String, vote: Vote, detail: String },
     Submit(Vec<SegmentSpec>),
 }
 
 impl Write {
     fn label(&self) -> &'static str {
         match self {
-            Self::Vote {
-                vote: Vote::Category(_),
-                ..
-            } => "确认更改类别",
+            Self::Vote { vote: Vote::Category(_), .. } => "确认更改类别",
             Self::Vote { .. } => "确认投票",
             Self::Submit(_) => "确认提交",
         }
@@ -148,12 +141,7 @@ impl DetailView {
             .child(
                 buttons()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
+                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
                     .child(
                         Button::new("close-segment-panel")
                             .outline()
@@ -212,24 +200,19 @@ impl DetailView {
                                 .outline()
                                 .label("刷新片段")
                                 .disabled(self.segments.request.is_some())
-                                .on_click(
-                                    cx.listener(|view, _, _, cx| view.fetch_segments(true, cx)),
-                                ),
+                                .on_click(cx.listener(|view, _, _, cx| view.fetch_segments(true, cx))),
                         )
-                        .child(
-                            Button::new("submit-segments")
-                                .outline()
-                                .label("提交片段")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.segments.panel.editor = true;
-                                    view.segments.panel.feedback = None;
-                                    view.release_segment_effects();
-                                    if view.segments.panel.drafts.is_empty() {
-                                        view.add_segment_draft(window, cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(Button::new("submit-segments").outline().label("提交片段").on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.segments.panel.editor = true;
+                                view.segments.panel.feedback = None;
+                                view.release_segment_effects();
+                                if view.segments.panel.drafts.is_empty() {
+                                    view.add_segment_draft(window, cx);
+                                }
+                                cx.notify();
+                            }),
+                        )),
                 )
             })
             .children(
@@ -244,18 +227,12 @@ impl DetailView {
                     .text_color(rgb(self.palette.player().warning.ink))
                     .child(notice.message())
             }))
-            .children(
-                self.segments
-                    .error
-                    .as_ref()
-                    .filter(|_| notice.is_none())
-                    .map(|error| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.player().accent))
-                            .child(error.to_string())
-                    }),
-            )
+            .children(self.segments.error.as_ref().filter(|_| notice.is_none()).map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.palette.player().accent))
+                    .child(error.to_string())
+            }))
             .when(
                 clips.is_empty()
                     && self.segments.request.is_none()
@@ -276,14 +253,9 @@ impl DetailView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .children(
-                        clips
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (clip, behavior, _))| {
-                                self.segment_row(index, clip, behavior, duration, cx)
-                            }),
-                    ),
+                    .children(clips.into_iter().enumerate().map(|(index, (clip, behavior, _))| {
+                        self.segment_row(index, clip, behavior, duration, cx)
+                    })),
             )
     }
 
@@ -334,23 +306,17 @@ impl DetailView {
                         } else {
                             "跳到起点"
                         };
-                        row.child(
-                            Button::new("locate-segment")
-                                .outline()
-                                .label(text)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.seek_to(target);
-                                    window.focus(&view.focus, cx);
-                                    cx.notify();
-                                })),
-                        )
+                        row.child(Button::new("locate-segment").outline().label(text).on_click(
+                            cx.listener(move |view, _, window, cx| {
+                                view.seek_to(target);
+                                window.focus(&view.focus, cx);
+                                cx.notify();
+                            }),
+                        ))
                     })
                     .when_some(
                         community.and_then(|segment| {
-                            segment
-                                .uuid
-                                .as_ref()
-                                .map(|id| (segment.spec.category(), id))
+                            segment.uuid.as_ref().map(|id| (segment.spec.category(), id))
                         }),
                         |row, (category, uuid)| {
                             let action = behavior.action();
@@ -364,13 +330,12 @@ impl DetailView {
                                 |(text, vote)| {
                                     let uuid = uuid.clone();
                                     let detail = format!("{text} · {label} · {time}");
-                                    Button::new(text)
-                                        .outline()
-                                        .label(text)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                    Button::new(text).outline().label(text).on_click(cx.listener(
+                                        move |view, _, _, cx| {
                                             view.review_vote(uuid.clone(), vote, detail.clone());
                                             cx.notify();
-                                        }))
+                                        },
+                                    ))
                                 },
                             ));
                             if choices.is_empty() {
@@ -388,8 +353,8 @@ impl DetailView {
                                             let uuid = uuid.clone();
                                             let detail =
                                                 format!("{time} · {label} → {}", choice.label());
-                                            menu = menu.item(
-                                                PopupMenuItem::new(choice.label()).on_click(
+                                            menu =
+                                                menu.item(PopupMenuItem::new(choice.label()).on_click(
                                                     move |_, _, cx| {
                                                         let _ = view.update(cx, |view, cx| {
                                                             view.review_vote(
@@ -400,8 +365,7 @@ impl DetailView {
                                                             cx.notify();
                                                         });
                                                     },
-                                                ),
-                                            );
+                                                ));
                                         }
                                         menu.max_h(px(224.)).scrollable(true)
                                     }),
@@ -457,15 +421,12 @@ impl DetailView {
                                 view.send_segment_write(duration, window, cx)
                             })),
                     )
-                    .child(
-                        Button::new("cancel-segment-write")
-                            .outline()
-                            .label(back)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.segments.panel.confirmation = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(Button::new("cancel-segment-write").outline().label(back).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.segments.panel.confirmation = None;
+                            cx.notify();
+                        }),
+                    )),
             )
     }
 
@@ -480,10 +441,8 @@ impl DetailView {
         let Some(write) = panel.confirmation.take() else {
             return;
         };
-        let (server, user_id) = (
-            self.segments.prefs.server.clone(),
-            self.segments.prefs.user_id.clone(),
-        );
+        let (server, user_id) =
+            (self.segments.prefs.server.clone(), self.segments.prefs.user_id.clone());
         let api = self.api.clone();
         let target = video.clone();
         let submission = matches!(write, Write::Submit(_));

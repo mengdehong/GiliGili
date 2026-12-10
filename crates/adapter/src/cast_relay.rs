@@ -57,9 +57,7 @@ pub(crate) fn cdn_client() -> Result<Client, String> {
     if let Some(proxy) = environment_proxy() {
         builder = builder.proxy(proxy);
     }
-    builder
-        .build()
-        .map_err(|_| "无法初始化投屏媒体客户端。".into())
+    builder.build().map_err(|_| "无法初始化投屏媒体客户端。".into())
 }
 
 impl Relay {
@@ -81,14 +79,9 @@ impl Relay {
                 return Err(error);
             }
         };
-        let listener =
-            TcpListener::bind((local, 0)).map_err(|_| "无法在局域网接口上启动投屏服务。")?;
-        let address = listener
-            .local_addr()
-            .map_err(|_| "无法读取投屏服务的地址。")?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|_| "无法配置投屏服务。")?;
+        let listener = TcpListener::bind((local, 0)).map_err(|_| "无法在局域网接口上启动投屏服务。")?;
+        let address = listener.local_addr().map_err(|_| "无法读取投屏服务的地址。")?;
+        listener.set_nonblocking(true).map_err(|_| "无法配置投屏服务。")?;
         let listener = {
             let _runtime = runtime.enter();
             tokio::net::TcpListener::from_std(listener).map_err(|_| "无法启动投屏服务。")?
@@ -99,13 +92,7 @@ impl Relay {
         thread::Builder::new()
             .name("giligili-cast-relay".into())
             .spawn(move || {
-                runtime.block_on(serve(
-                    listener,
-                    renderer,
-                    path.into(),
-                    upstream.into(),
-                    closed,
-                ));
+                runtime.block_on(serve(listener, renderer, path.into(), upstream.into(), closed));
                 runtime.shutdown_background();
             })
             .map_err(|_| "无法启动投屏服务。")?;
@@ -171,18 +158,14 @@ async fn respond(
             header::ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_static("GET, HEAD, OPTIONS"),
         );
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Range"),
-        );
+        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Range"));
         return Ok(response);
     }
     if method != Method::GET && method != Method::HEAD {
         let mut response = reply(StatusCode::METHOD_NOT_ALLOWED);
-        response.headers_mut().insert(
-            header::ALLOW,
-            HeaderValue::from_static("GET, HEAD, OPTIONS"),
-        );
+        response
+            .headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD, OPTIONS"));
         return Ok(response);
     }
     let range = request.headers().get(header::RANGE).cloned();
@@ -218,14 +201,8 @@ fn media_response(
         .unwrap_or_else(|| HeaderValue::from_static(MIME_TYPE));
     headers.insert(header::CONTENT_TYPE, content_type);
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    headers.insert(
-        "contentfeatures.dlna.org",
-        HeaderValue::from_static(CONTENT_FEATURES),
-    );
-    headers.insert(
-        "transfermode.dlna.org",
-        HeaderValue::from_static("Streaming"),
-    );
+    headers.insert("contentfeatures.dlna.org", HeaderValue::from_static(CONTENT_FEATURES));
+    headers.insert("transfermode.dlna.org", HeaderValue::from_static("Streaming"));
     if method == Method::HEAD {
         return response;
     }
@@ -244,10 +221,7 @@ fn reply(status: StatusCode) -> Response<RelayBody> {
     let mut response = Response::new(Empty::new().map_err(|never| match never {}).boxed_unsync());
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     headers.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static("Accept-Ranges, Content-Length, Content-Range"),
@@ -286,11 +260,7 @@ impl Upstream {
         Err("无法读取可投屏的哔哩哔哩视频流。".to_owned())
     }
 
-    async fn fetch(
-        &self,
-        method: &Method,
-        range: Option<&HeaderValue>,
-    ) -> Option<Response<RelayBody>> {
+    async fn fetch(&self, method: &Method, range: Option<&HeaderValue>) -> Option<Response<RelayBody>> {
         let mut unsatisfiable = None;
         let expected = if range.is_some() {
             StatusCode::PARTIAL_CONTENT
@@ -310,9 +280,8 @@ impl Upstream {
                 }
             }
             if method == Method::HEAD
-                && let Some(mut probe) = self
-                    .request(url, &Method::GET, range.or(Some(&PROBE_RANGE)))
-                    .await
+                && let Some(mut probe) =
+                    self.request(url, &Method::GET, range.or(Some(&PROBE_RANGE))).await
             {
                 if probe.status() == StatusCode::RANGE_NOT_SATISFIABLE && range.is_some() {
                     unsatisfiable = Some(probe);
@@ -339,8 +308,7 @@ impl Upstream {
                 return Some(media_response(probe, method, expected));
             }
         }
-        unsatisfiable
-            .map(|remote| media_response(remote, method, StatusCode::RANGE_NOT_SATISFIABLE))
+        unsatisfiable.map(|remote| media_response(remote, method, StatusCode::RANGE_NOT_SATISFIABLE))
     }
 
     async fn request(
@@ -362,9 +330,8 @@ impl Upstream {
             let response = timeout(HEADERS_TIMEOUT, request.send()).await.ok()?.ok()?;
             let status = response.status();
             if !is_redirect(status) {
-                return (status == StatusCode::RANGE_NOT_SATISFIABLE
-                    || is_identity(response.headers()))
-                .then_some(response);
+                return (status == StatusCode::RANGE_NOT_SATISFIABLE || is_identity(response.headers()))
+                    .then_some(response);
             }
             if hop == MAX_REDIRECTS {
                 return None;

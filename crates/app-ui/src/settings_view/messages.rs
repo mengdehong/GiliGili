@@ -2,8 +2,8 @@ use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
     messages::{
-        KeywordInputError, MessageAudience, MessageAudienceSetting, MessageKeywords,
-        MessagePreference, MessageToggle, MessagesClient, NoticeKind,
+        KeywordInputError, MessageAudience, MessageAudienceSetting, MessageKeywords, MessagePreference,
+        MessageToggle, MessagesClient, NoticeKind,
     },
 };
 use gpui_kit::{
@@ -33,8 +33,8 @@ use crate::{
     ui::{
         Load,
         settings::{
-            CONTROL_HEIGHT, CONTROL_RADIUS, RowLayout, SECTION_GAP, SettingRow, control_border,
-            hint, row_inset, section, settings_switch,
+            CONTROL_HEIGHT, CONTROL_RADIUS, RowLayout, SECTION_GAP, SettingRow, control_border, hint,
+            row_inset, section, settings_switch,
         },
     },
 };
@@ -63,16 +63,8 @@ const PRIVATE_ALERTS: (MessageToggle, &str, &str) =
 const LIKE_ALERTS: (MessageToggle, &str, &str) =
     (MessageToggle::LikeAlerts, "点赞提醒", "收到点赞时提醒");
 const AUDIENCE_REMINDERS: [(MessageAudienceSetting, NoticeKind, &str); 2] = [
-    (
-        MessageAudienceSetting::Reply,
-        NoticeKind::Reply,
-        "接收谁的评论消息提醒",
-    ),
-    (
-        MessageAudienceSetting::Mention,
-        NoticeKind::Mention,
-        "接收谁的提及消息提醒",
-    ),
+    (MessageAudienceSetting::Reply, NoticeKind::Reply, "接收谁的评论消息提醒"),
+    (MessageAudienceSetting::Mention, NoticeKind::Mention, "接收谁的提及消息提醒"),
 ];
 const INBOX_TOGGLES: [(MessageToggle, &str, &str); 5] = [
     (
@@ -80,16 +72,8 @@ const INBOX_TOGGLES: [(MessageToggle, &str, &str); 5] = [
         "疑似不良消息拦截",
         "将疑似不良消息移至单独的列表",
     ),
-    (
-        MessageToggle::ReceiveGroup,
-        "接收应援团消息",
-        "接收已加入的应援团的消息",
-    ),
-    (
-        MessageToggle::FoldGroup,
-        "收起应援团消息",
-        "将应援团消息折叠到我的应援团",
-    ),
+    (MessageToggle::ReceiveGroup, "接收应援团消息", "接收已加入的应援团的消息"),
+    (MessageToggle::FoldGroup, "收起应援团消息", "将应援团消息折叠到我的应援团"),
     (
         MessageToggle::ReceiveUnfollowed,
         "接收未关注人消息",
@@ -147,8 +131,7 @@ impl MessageSettings {
     }
 
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入消息屏蔽词，回车添加"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入消息屏蔽词，回车添加"));
         let events = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => view.add_keyword(window, cx),
             InputEvent::Change => cx.notify(),
@@ -180,8 +163,7 @@ impl MessageSettings {
         self.words = Load::Loading;
         self.request = None;
         self.work = None;
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
@@ -257,10 +239,7 @@ impl MessageSettings {
         let target = LoginTarget::for_account(Purpose::Main, Some(client.owner()));
         let retry = request.clone();
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { request(&client) })
-                .await;
+            let result = cx.background_executor().spawn(async move { request(&client) }).await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work = None;
                 if view.revision != AccountChanges::revision(cx, Purpose::Main) {
@@ -277,8 +256,7 @@ impl MessageSettings {
                         });
                     }
                     Err(error) => window.push_notification(
-                        Notification::error(error.to_string())
-                            .delivery(NotificationDelivery::InApp),
+                        Notification::error(error.to_string()).delivery(NotificationDelivery::InApp),
                         cx,
                     ),
                 }
@@ -294,12 +272,7 @@ impl MessageSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run(
-            window,
-            cx,
-            move |client| client.set_setting(preference),
-            Self::load_settings,
-        );
+        self.run(window, cx, move |client| client.set_setting(preference), Self::load_settings);
     }
 
     fn add_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -317,8 +290,7 @@ impl MessageSettings {
             move |client| client.add_keyword(&request),
             move |view, window, cx| {
                 if view.input.read(cx).value().trim() == keyword {
-                    view.input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    view.input.update(cx, |input, cx| input.set_value("", window, cx));
                 }
                 view.load_settings(window, cx);
             },
@@ -380,11 +352,11 @@ impl MessageSettings {
                     })
                     .hover(move |chip| chip.bg(if checked { ring.alpha(0.2) } else { tint }))
                     .focus_visible(move |chip| chip.border_color(ring))
-                    .child(
-                        Icon::new(IconName::Check)
-                            .size(rems(12. / 14.))
-                            .opacity(if checked { 1. } else { 0. }),
-                    )
+                    .child(Icon::new(IconName::Check).size(rems(12. / 14.)).opacity(if checked {
+                        1.
+                    } else {
+                        0.
+                    }))
                     .child(label)
                     .on_change(move |checked, _, window, cx| change(&checked, window, cx))
             }));
@@ -397,13 +369,14 @@ impl MessageSettings {
                     .render(cx),
                 SettingRow::new(
                     HIDE_LIKES,
-                    settings_switch("hide-like-category", HIDE_LIKES, prefs.hide_likes, cx)
-                        .on_change(cx.listener(|_, &checked, _, cx| {
+                    settings_switch("hide-like-category", HIDE_LIKES, prefs.hide_likes, cx).on_change(
+                        cx.listener(|_, &checked, _, cx| {
                             cx.emit(EditMessagePrefs(MessagePrefs {
                                 hide_likes: checked,
                                 ..cx.global::<CurrentSettings>().0.messages
                             }));
-                        })),
+                        }),
+                    ),
                 )
                 .render(cx),
             ],
@@ -504,16 +477,14 @@ impl MessageSettings {
             Load::Failed(_) => self.settings_retry("retry-message-options", cx),
             Load::Ready(items) if items.is_empty() => hint("当前账号没有可修改的消息设置", cx),
             Load::Ready(items) => {
-                let reminders =
-                    self.toggle_row(items, PRIVATE_ALERTS, cx)
-                        .into_iter()
-                        .chain(AUDIENCE_REMINDERS.into_iter().filter_map(
-                            |(key, kind, description)| {
-                                self.audience_row(items, key, kind.label(), description, cx)
-                            },
-                        ))
-                        .chain(self.toggle_row(items, LIKE_ALERTS, cx))
-                        .collect::<Vec<_>>();
+                let reminders = self
+                    .toggle_row(items, PRIVATE_ALERTS, cx)
+                    .into_iter()
+                    .chain(AUDIENCE_REMINDERS.into_iter().filter_map(|(key, kind, description)| {
+                        self.audience_row(items, key, kind.label(), description, cx)
+                    }))
+                    .chain(self.toggle_row(items, LIKE_ALERTS, cx))
+                    .collect::<Vec<_>>();
                 let inbox = INBOX_TOGGLES
                     .into_iter()
                     .filter_map(|option| self.toggle_row(items, option, cx))
@@ -526,12 +497,7 @@ impl MessageSettings {
                 );
             }
         };
-        section(
-            ACCOUNT_SETTINGS,
-            Self::account_aside(cx),
-            [row_inset().child(status)],
-            cx,
-        )
+        section(ACCOUNT_SETTINGS, Self::account_aside(cx), [row_inset().child(status)], cx)
     }
 
     fn toggle_row(
@@ -656,12 +622,7 @@ impl MessageSettings {
                     ),
             )
             .children(validation_message.map(|message| hint(message, cx)));
-        section(
-            KEYWORDS,
-            Self::account_aside(cx),
-            [entry, row_inset().child(words)],
-            cx,
-        )
+        section(KEYWORDS, Self::account_aside(cx), [entry, row_inset().child(words)], cx)
     }
 
     fn settings_retry(&self, id: &'static str, cx: &Context<Self>) -> Div {

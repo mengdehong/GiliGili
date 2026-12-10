@@ -74,10 +74,7 @@ impl Picker {
     }
 
     pub fn show_parts(&mut self) -> bool {
-        self.has_parts()
-            && self.set_scope(Scope::Parts {
-                group: self.group(),
-            })
+        self.has_parts() && self.set_scope(Scope::Parts { group: self.group() })
     }
 
     pub fn show_group(&mut self, group: usize) -> bool {
@@ -101,11 +98,7 @@ impl Picker {
             return false;
         }
         let query = query.trim().to_lowercase();
-        let number = query
-            .strip_prefix('p')
-            .unwrap_or(&query)
-            .parse::<usize>()
-            .ok();
+        let number = query.strip_prefix('p').unwrap_or(&query).parse::<usize>().ok();
         let visible: Vec<_> = members(&self.catalog, self.scope)
             .iter()
             .copied()
@@ -172,19 +165,14 @@ impl Picker {
     pub fn check_visible(&mut self, available: &BTreeSet<EpisodeIndex>) -> bool {
         self.anchor = None;
         let before = self.selected.len();
-        self.selected.extend(
-            self.visible
-                .iter()
-                .copied()
-                .filter(|id| available.contains(id)),
-        );
+        self.selected
+            .extend(self.visible.iter().copied().filter(|id| available.contains(id)));
         self.selected.len() != before
     }
 
     pub fn only_current(&mut self, available: &BTreeSet<EpisodeIndex>) -> bool {
         let current = self.catalog.selected;
-        if !available.contains(&current)
-            || self.selected.len() == 1 && self.selected.contains(&current)
+        if !available.contains(&current) || self.selected.len() == 1 && self.selected.contains(&current)
         {
             return false;
         }
@@ -213,10 +201,7 @@ impl Picker {
 fn members(catalog: &Catalog, scope: Scope) -> &[EpisodeIndex] {
     match scope {
         Scope::Parts { .. } => &catalog.parts,
-        Scope::Group(index) => catalog
-            .groups
-            .get(index)
-            .map_or(&[], |group| group.episodes.as_slice()),
+        Scope::Group(index) => catalog.groups.get(index).map_or(&[], |group| group.episodes.as_slice()),
     }
 }
 
@@ -244,9 +229,7 @@ mod tests {
     }
 
     fn grouped_picker() -> Picker {
-        let parts: Vec<_> = (1..=38)
-            .map(|part| episode(1, part, format!("第{part}话")))
-            .collect();
+        let parts: Vec<_> = (1..=38).map(|part| episode(1, part, format!("第{part}话"))).collect();
         let current = parts[23].clone();
         let groups = vec![
             ("白箱".into(), parts.clone()),
@@ -289,15 +272,7 @@ mod tests {
         assert!(picker.needs_search());
         assert!(picker.filter("P12"));
         assert_eq!(picker.visible().len(), 1);
-        assert_eq!(
-            picker
-                .catalog()
-                .episode(picker.visible()[0])
-                .unwrap()
-                .part
-                .get(),
-            12
-        );
+        assert_eq!(picker.catalog().episode(picker.visible()[0]).unwrap().part.get(), 12);
         assert!(picker.filter("第1"));
         let visible = picker.visible().to_vec();
         let omitted = visible[1];

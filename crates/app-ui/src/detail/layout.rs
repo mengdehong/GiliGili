@@ -1,7 +1,7 @@
 use app_core::{RequestError, accounts::Purpose};
 use gpui_kit::{
-    AnyElement, App, Context, Div, ScrollAnchor, ScrollHandle, Stateful, Window, div, prelude::*,
-    px, rgb,
+    AnyElement, App, Context, Div, ScrollAnchor, ScrollHandle, Stateful, Window, div, prelude::*, px,
+    rgb,
 };
 
 use crate::ui::{
@@ -137,12 +137,12 @@ impl DetailView {
         let player_layout = PlayerLayout::Expanded(layout);
         let [_, height] = layout.stage;
         let player = match (self.playback_kind(), &self.detail) {
-            (PlaybackKind::LocalFile, _) => {
-                Some(self.player(None, player_layout, None, window, cx))
+            (PlaybackKind::LocalFile, _) => Some(self.player(None, player_layout, None, window, cx)),
+            (_, Load::Ready(video)) => {
+                video.start.as_ref().ok().map(|start| {
+                    self.player(Some(*start), player_layout, self.player_cover(), window, cx)
+                })
             }
-            (_, Load::Ready(video)) => video.start.as_ref().ok().map(|start| {
-                self.player(Some(*start), player_layout, self.player_cover(), window, cx)
-            }),
             (_, Load::Loading) => Some(ui::theme::PlayerTheme::scope(
                 player::stage(height, false)
                     .child(self.player_poster(self.player_cover(), true))
@@ -155,11 +155,7 @@ impl DetailView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(ui::notice(
-                        self.palette.player(),
-                        "无法打开视频",
-                        Some(&error.to_string()),
-                    ))
+                    .child(ui::notice(self.palette.player(), "无法打开视频", Some(&error.to_string())))
                     .into_any_element(),
             ),
         };
@@ -178,10 +174,7 @@ impl DetailView {
         let (player, sidebar_width) = if let Some(layout) = theater {
             (PlayerLayout::Expanded(layout), None)
         } else {
-            let ColumnWidths {
-                main: width,
-                sidebar,
-            } = self.video_columns(shell, cx);
+            let ColumnWidths { main: width, sidebar } = self.video_columns(shell, cx);
             let stage = if self.media.audio_only {
                 [width, player::AUDIO_HEIGHT]
             } else {
@@ -190,11 +183,7 @@ impl DetailView {
             };
             (PlayerLayout::Inline(stage), sidebar)
         };
-        PageLayout {
-            player,
-            sidebar_width,
-            shell,
-        }
+        PageLayout { player, sidebar_width, shell }
     }
 
     fn page_content(
@@ -268,29 +257,20 @@ impl DetailView {
         let columns_width = if layout.is_theater() {
             self.content_width
         } else {
-            stage_width
-                + layout
-                    .sidebar_width
-                    .map_or(0., |width| width + layout.shell.inset())
+            stage_width + layout.sidebar_width.map_or(0., |width| width + layout.shell.inset())
         };
-        let left = ui::scroll_area_without_scrollbar(
-            &self.scroll,
-            div().id("video-main-scroll").child(main),
-        )
-        .when(!layout.is_theater(), |viewport| {
-            page_scroll_frame.observe(viewport)
-        })
-        .id("video-main-viewport")
-        .when(pushed_sidebar.is_some(), |left| {
-            left.flex_none().w(px(stage_width))
-        })
-        .children(
-            show_scroll_mini_player
-                .then(|| {
-                    self.render_scroll_mini_player(stage_width, layout.shell.scale(), window, cx)
-                })
-                .flatten(),
-        );
+        let left =
+            ui::scroll_area_without_scrollbar(&self.scroll, div().id("video-main-scroll").child(main))
+                .when(!layout.is_theater(), |viewport| page_scroll_frame.observe(viewport))
+                .id("video-main-viewport")
+                .when(pushed_sidebar.is_some(), |left| left.flex_none().w(px(stage_width)))
+                .children(
+                    show_scroll_mini_player
+                        .then(|| {
+                            self.render_scroll_mini_player(stage_width, layout.shell.scale(), window, cx)
+                        })
+                        .flatten(),
+                );
         let columns = layout.shell.columns(
             div().w(px(columns_width)).max_w_full().h_full().mx_auto(),
             left,
@@ -323,20 +303,19 @@ impl DetailView {
                     .child(self.player_poster(cover, false))
                     .child(player::Waiting::loading());
                 if let Some(layout) = layout.theater() {
-                    self.expanded_stage(layout, stage, window, cx)
-                        .into_any_element()
+                    self.expanded_stage(layout, stage, window, cx).into_any_element()
                 } else {
                     player::frame(self.palette).child(stage).into_any_element()
                 }
             }
-            Load::Failed(
-                RequestError::Retryable(message) | RequestError::InvalidResponse(message),
-            ) => ui::notice(self.palette, "详情加载失败", Some(message))
-                .child(
-                    ui::button("retry-detail", "重试", true)
-                        .on_click(cx.listener(|this, _, window, cx| this.fetch_detail(window, cx))),
-                )
-                .into_any_element(),
+            Load::Failed(RequestError::Retryable(message) | RequestError::InvalidResponse(message)) => {
+                ui::notice(self.palette, "详情加载失败", Some(message))
+                    .child(
+                        ui::button("retry-detail", "重试", true)
+                            .on_click(cx.listener(|this, _, window, cx| this.fetch_detail(window, cx))),
+                    )
+                    .into_any_element()
+            }
             Load::Failed(RequestError::Unavailable(message)) => ui::notice(
                 self.palette,
                 if self.playback_kind().is_offline() {
@@ -348,8 +327,7 @@ impl DetailView {
             )
             .into_any_element(),
             Load::Failed(RequestError::PlaybackRestricted(restriction)) => {
-                ui::notice(self.palette, "无法播放", Some(restriction.explanation()))
-                    .into_any_element()
+                ui::notice(self.palette, "无法播放", Some(restriction.explanation())).into_any_element()
             }
             Load::Failed(RequestError::SignIn(message)) => {
                 ui::notice(self.palette, "需要登录", Some(message))
@@ -372,8 +350,7 @@ impl DetailView {
                         .into_any_element(),
                 };
                 let player = if let Some(layout) = layout.theater() {
-                    self.expanded_stage(layout, player, window, cx)
-                        .into_any_element()
+                    self.expanded_stage(layout, player, window, cx).into_any_element()
                 } else {
                     player
                 };
@@ -382,12 +359,11 @@ impl DetailView {
                     .flex_col()
                     .gap_5()
                     .child(player)
-                    .children(notice.map(|notice| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.muted))
-                            .child(notice)
-                    }))
+                    .children(
+                        notice.map(|notice| {
+                            div().text_sm().text_color(rgb(self.palette.muted)).child(notice)
+                        }),
+                    )
                     .into_any_element()
             }
         }
@@ -404,8 +380,7 @@ impl DetailView {
         let [stage_width, _] = layout.player.stage();
         let player = self.player(None, layout.player, None, window, cx);
         let player = if let Some(layout) = layout.theater() {
-            self.expanded_stage(layout, player, window, cx)
-                .into_any_element()
+            self.expanded_stage(layout, player, window, cx).into_any_element()
         } else {
             player
         };
@@ -425,12 +400,10 @@ impl DetailView {
     }
 
     fn summary_column(&self, layout: PageLayout) -> Div {
-        footer_section()
-            .gap_2()
-            .when(layout.is_theater(), |details| {
-                let inset = px(layout.shell.inset());
-                details.px(inset).pb(inset)
-            })
+        footer_section().gap_2().when(layout.is_theater(), |details| {
+            let inset = px(layout.shell.inset());
+            details.px(inset).pb(inset)
+        })
     }
 
     fn page_summary(&self, layout: PageLayout, cx: &Context<Self>) -> Div {
@@ -465,24 +438,20 @@ impl DetailView {
     ) -> (Option<AnyElement>, bool) {
         let [stage_width, _] = layout.player.stage();
         let comment_width = layout.comment_width();
-        let sidebar_has_comments = layout
-            .theater()
-            .is_some_and(|layout| layout.sidebar.is_some())
+        let sidebar_has_comments = layout.theater().is_some_and(|layout| layout.sidebar.is_some())
             && self.player_sidebar_shows_comments();
         let comments = (!sidebar_has_comments)
             .then(|| self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx))
             .flatten();
         let narrow_page = !layout.is_theater() && layout.sidebar_width.is_none();
-        let content_tab =
-            self.narrow_content_tab
-                .visible(narrow_page, comments.is_some(), has_related);
+        let content_tab = self
+            .narrow_content_tab
+            .visible(narrow_page, comments.is_some(), has_related);
         let show_scroll_mini_player =
             !layout.is_theater() && (comments.is_some() || narrow_page && has_related);
         let lower_content = match content_tab {
             Some(NarrowContentTab::Related) => {
-                let count = comments
-                    .as_ref()
-                    .and_then(|view| view.read(cx).total_count());
+                let count = comments.as_ref().and_then(|view| view.read(cx).total_count());
                 Some(
                     div()
                         .flex()
@@ -543,14 +512,10 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> Div {
         PlaybackShell::split_sidebar(
-            div()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(frame.observe(ui::scroll_area(
-                    &self.sidebar_scroll,
-                    div().id("video-sidebar-scroll").pr_2().children(rail),
-                ))),
+            div().h_full().flex().flex_col().child(frame.observe(ui::scroll_area(
+                &self.sidebar_scroll,
+                div().id("video-sidebar-scroll").pr_2().children(rail),
+            ))),
             "video-sidebar-split",
             width,
             self.palette,
@@ -629,16 +594,10 @@ impl DetailView {
             (
                 NarrowContentTab::Comments,
                 "video-content-comments",
-                count.map_or_else(
-                    || "评论".into(),
-                    |count| format!("评论 {}", ui::grouped_count(count)),
-                ),
+                count
+                    .map_or_else(|| "评论".into(), |count| format!("评论 {}", ui::grouped_count(count))),
             ),
-            (
-                NarrowContentTab::Related,
-                "video-content-related",
-                Self::RELATED_TITLE.into(),
-            ),
+            (NarrowContentTab::Related, "video-content-related", Self::RELATED_TITLE.into()),
         ];
         ui::page::underline_tabs("video-content-tabs")
             .track_focus(&self.narrow_tabs_focus)
@@ -674,9 +633,7 @@ impl DetailView {
         div()
             .id("player-controls-pane")
             .key_context("PlayerControls")
-            .when(!self.player_window.in_pip(), |pane| {
-                pane.track_focus(&self.focus)
-            })
+            .when(!self.player_window.in_pip(), |pane| pane.track_focus(&self.focus))
             .when(
                 self.focus.is_focused(window)
                     && !self.controls_shown(window)

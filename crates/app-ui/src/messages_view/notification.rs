@@ -6,9 +6,7 @@ use std::{
 
 use app_core::{
     RequestError,
-    messages::{
-        ConversationId, InboxEntry, MessagesClient, NoticeKind, SessionGroup, UnreadCounts,
-    },
+    messages::{ConversationId, InboxEntry, MessagesClient, NoticeKind, SessionGroup, UnreadCounts},
 };
 use gpui_kit::{Context, Task};
 use platform::notification;
@@ -31,10 +29,7 @@ struct UnreadSource<K> {
 
 impl<K> Default for UnreadSource<K> {
     fn default() -> Self {
-        Self {
-            count: None,
-            seen: HashSet::new(),
-        }
+        Self { count: None, seen: HashSet::new() }
     }
 }
 
@@ -82,16 +77,13 @@ impl Updates {
             Ok(conversations
                 .into_iter()
                 .map(|conversation| {
-                    let preview = (conversation.unread > 0 && !conversation.muted)
-                        .then_some(conversation.preview);
+                    let preview =
+                        (conversation.unread > 0 && !conversation.muted).then_some(conversation.preview);
                     ((conversation.id, conversation.timestamp), preview)
                 })
                 .collect())
         }) {
-            previews.push(Preview {
-                category: "新私信",
-                content,
-            });
+            previews.push(Preview { category: "新私信", content });
         }
         for kind in NoticeKind::ALL {
             let source = self.notices.entry(kind).or_default();
@@ -113,10 +105,7 @@ impl Updates {
                     })
                     .collect())
             }) {
-                previews.push(Preview {
-                    category: kind.label(),
-                    content,
-                });
+                previews.push(Preview { category: kind.label(), content });
             }
         }
         previews
@@ -128,19 +117,13 @@ impl Preview {
         if !include_content {
             return String::new();
         }
-        let content = self
-            .content
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let content = self.content.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut chars = content.chars().filter(|character| !character.is_control());
         let mut body: String = chars.by_ref().take(PREVIEW_LIMIT).collect();
         if chars.next().is_some() {
             body.push('…');
         }
-        body.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
+        body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     }
 }
 
@@ -149,15 +132,9 @@ pub(super) fn poll(client: MessagesClient, cx: &mut Context<MessagesView>) -> Ta
         let mut updates = Updates::default();
         loop {
             let request = client.clone();
-            let counts = cx
-                .background_executor()
-                .spawn(async move { request.unread() })
-                .await;
+            let counts = cx.background_executor().spawn(async move { request.unread() }).await;
             if let Ok(counts) = counts {
-                if view
-                    .update(cx, |view, cx| view.set_unread(counts, cx))
-                    .is_err()
-                {
+                if view.update(cx, |view, cx| view.set_unread(counts, cx)).is_err() {
                     break;
                 }
                 let request = client.clone();
@@ -170,8 +147,7 @@ pub(super) fn poll(client: MessagesClient, cx: &mut Context<MessagesView>) -> Ta
                     .await;
                 updates = state;
                 for preview in previews {
-                    let Ok(include_content) =
-                        view.update(cx, |view, _| view.prefs.notification_preview)
+                    let Ok(include_content) = view.update(cx, |view, _| view.prefs.notification_preview)
                     else {
                         return;
                     };
@@ -192,10 +168,7 @@ mod tests {
         let mut source = UnreadSource::default();
         let message = |id| (id, Some(format!("消息 {id}")));
         assert_eq!(source.update(1, || Ok(vec![message(1)])), None);
-        assert_eq!(
-            source.update(2, || Ok(vec![message(2), message(1)])),
-            Some("消息 2".into())
-        );
+        assert_eq!(source.update(2, || Ok(vec![message(2), message(1)])), Some("消息 2".into()));
         assert_eq!(source.update(2, || unreachable!()), None);
         assert_eq!(source.update(0, || unreachable!()), None);
         assert_eq!(source.update(1, || Ok(vec![message(2)])), None);
@@ -204,8 +177,7 @@ mod tests {
     #[test]
     fn excludes_private_content_from_hidden_previews() {
         let message = || Preview {
-            category: "新私信",
-            content: "消息 <文字>".into(),
+            category: "新私信", content: "消息 <文字>".into()
         };
         assert!(message().body(false).is_empty());
         assert_eq!(message().body(true), "消息 &lt;文字&gt;");

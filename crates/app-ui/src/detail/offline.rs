@@ -158,12 +158,7 @@ impl DetailView {
         let detail = entry.episode.local_detail();
         let position = self.read_cached_position(cx);
         let start = PlaybackStart::resolve(&detail, &link, position);
-        if let PlaybackMode::Offline {
-            link: selected,
-            playback,
-            ..
-        } = &mut self.mode
-        {
+        if let PlaybackMode::Offline { link: selected, playback, .. } = &mut self.mode {
             *selected = link;
             playback.cover = self.api.offline().cover(&entry);
             playback.info = self.api.offline().metadata(&entry).unwrap_or_default();
@@ -204,8 +199,7 @@ impl DetailView {
         let key = entry.key();
         let millis = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
         let point = resume(entry, millis);
-        let result =
-            downloads::global(cx).update(cx, |queue, cx| queue.save_position(&key, millis, cx));
+        let result = downloads::global(cx).update(cx, |queue, cx| queue.save_position(&key, millis, cx));
         let error = result.as_ref().err().cloned();
         if let Load::Ready(video) = &mut self.detail {
             video.saved = result.map(|()| point);
@@ -213,12 +207,7 @@ impl DetailView {
         error
     }
 
-    pub(super) fn select_cached(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn select_cached(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cached) = self.mode.cached() else {
             return;
         };
@@ -255,11 +244,7 @@ impl DetailView {
             .playlist
             .entries()
             .iter()
-            .filter(|key| {
-                queue
-                    .get(key)
-                    .is_some_and(|entry| entry.state == State::Complete)
-            })
+            .filter(|key| queue.get(key).is_some_and(|entry| entry.state == State::Complete))
             .cloned()
             .collect::<Vec<_>>();
         let Some(previous) = entries.iter().position(|key| key == current) else {
@@ -324,20 +309,15 @@ impl DetailView {
             "缓存视频"
         };
         Some(
-            self.tool_button(
-                "cache-video",
-                "download",
-                label,
-                self.download_panel.is_some(),
-            )
-            .size(px(28.))
-            .rounded(px(6.))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                if view.download_panel.take().is_none() {
-                    view.open_download_panel(source.clone(), window, cx);
-                }
-                cx.notify();
-            })),
+            self.tool_button("cache-video", "download", label, self.download_panel.is_some())
+                .size(px(28.))
+                .rounded(px(6.))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if view.download_panel.take().is_none() {
+                        view.open_download_panel(source.clone(), window, cx);
+                    }
+                    cx.notify();
+                })),
         )
     }
 
@@ -380,23 +360,15 @@ impl DetailView {
             .when(has_clips, |actions| {
                 actions.child(self.local_disclosure(LocalPanel::Clips, info, cx))
             })
-            .child(
-                ui::chip("cached-online", "在线查看", false, self.palette).on_click(
-                    move |_, window, cx| {
-                        window.dispatch_action(Box::new(OpenContentLink(link.clone())), cx);
-                    },
-                ),
-            )
+            .child(ui::chip("cached-online", "在线查看", false, self.palette).on_click(
+                move |_, window, cx| {
+                    window.dispatch_action(Box::new(OpenContentLink(link.clone())), cx);
+                },
+            ))
             .child(self.local_disclosure(LocalPanel::Details, info, cx));
-        let badge = if audio {
-            "离线音频"
-        } else {
-            "离线缓存"
-        };
+        let badge = if audio { "离线音频" } else { "离线缓存" };
         let bar = information_bar(
-            flow()
-                .child(self.local_badge(badge))
-                .children(self.cached_author()),
+            flow().child(self.local_badge(badge)).children(self.cached_author()),
             actions,
         );
         Some(
@@ -419,13 +391,17 @@ impl DetailView {
                                     .then(|| self.information_caption(entry.episode.title.clone())),
                                 )
                                 .children(specifications.map(|text| self.information_caption(text)))
-                                .children(size.map(|text| {
-                                    self.information_caption(format!("缓存媒体 · {text}"))
-                                }))
-                                .child(self.local_field(
-                                    "缓存目录",
-                                    entry.directory().display().to_string(),
-                                ))
+                                .children(
+                                    size.map(|text| {
+                                        self.information_caption(format!("缓存媒体 · {text}"))
+                                    }),
+                                )
+                                .child(
+                                    self.local_field(
+                                        "缓存目录",
+                                        entry.directory().display().to_string(),
+                                    ),
+                                )
                                 .child(self.copy_field(
                                     "cached-bvid",
                                     "BV 号",
@@ -434,30 +410,26 @@ impl DetailView {
                                 )),
                         )
                     }
-                    Some(LocalPanel::Clips) if has_clips => {
-                        Some(self.local_panel("空降片段").child(flow().children(
-                            cached.info.clips.iter().enumerate().map(|(index, marker)| {
-                                let start = marker.start;
-                                ui::chip(
-                                    ("cached-clip", index),
-                                    format!(
-                                        "{} · {} 至 {}",
-                                        marker.title,
-                                        timestamp(start),
-                                        timestamp(marker.end)
-                                    ),
-                                    false,
-                                    self.palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |view, _, _, cx| {
-                                        view.seek_to(start);
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
-                        )))
-                    }
+                    Some(LocalPanel::Clips) if has_clips => Some(self.local_panel("空降片段").child(
+                        flow().children(cached.info.clips.iter().enumerate().map(|(index, marker)| {
+                            let start = marker.start;
+                            ui::chip(
+                                ("cached-clip", index),
+                                format!(
+                                    "{} · {} 至 {}",
+                                    marker.title,
+                                    timestamp(start),
+                                    timestamp(marker.end)
+                                ),
+                                false,
+                                self.palette,
+                            )
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.seek_to(start);
+                                cx.notify();
+                            }))
+                        })),
+                    )),
                     _ => None,
                 }),
         )
@@ -473,35 +445,28 @@ impl DetailView {
         }
         let name = name.to_owned();
         Some(match video.detail.owner_id {
-            Some(owner) => div().min_w_0().child(
-                ui::chip("cached-owner", name, false, self.palette).on_click(
-                    move |_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(owner))), cx);
-                    },
-                ),
-            ),
-            None => div()
-                .min_w_0()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(name),
+            Some(owner) => {
+                div()
+                    .min_w_0()
+                    .child(ui::chip("cached-owner", name, false, self.palette).on_click(
+                        move |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(owner))), cx);
+                        },
+                    ))
+            }
+            None => div().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).child(name),
         })
     }
 
     fn cached_rows<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = (usize, &'a Entry)> + 'a {
         let queue = downloads::global(cx).read(cx);
         self.mode.cached().into_iter().flat_map(move |cached| {
-            super::episodes::playback_positions(
-                cached.playlist.entries().len(),
-                cached.playlist.order(),
-            )
-            .filter_map(move |index| {
-                let key = &cached.playlist.entries()[index];
-                let entry = queue
-                    .get(key)
-                    .filter(|entry| entry.state == State::Complete)?;
-                Some((index, entry))
-            })
+            super::episodes::playback_positions(cached.playlist.entries().len(), cached.playlist.order())
+                .filter_map(move |index| {
+                    let key = &cached.playlist.entries()[index];
+                    let entry = queue.get(key).filter(|entry| entry.state == State::Complete)?;
+                    Some((index, entry))
+                })
         })
     }
 
@@ -525,61 +490,53 @@ impl DetailView {
             self.ensure_cached_danmaku_list(cx);
         }
         let tabs = ui::player::sidebar_tabs(self.palette).children(
-            [
-                (CachedList::Playlist, playlist),
-                (CachedList::Danmaku, danmaku),
-            ]
-            .into_iter()
-            .filter(|&(_, available)| available)
-            .map(|(tab, _)| {
-                let label = match tab {
-                    CachedList::Playlist => "播放列表",
-                    CachedList::Danmaku => "弹幕列表",
-                };
-                ui::chip(label, label, selected == tab, self.palette).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.sidebar_tab = match tab {
-                            CachedList::Playlist => None,
-                            CachedList::Danmaku => Some(SidebarTab::Danmaku),
-                        };
-                        cx.notify();
-                    },
-                ))
-            }),
+            [(CachedList::Playlist, playlist), (CachedList::Danmaku, danmaku)]
+                .into_iter()
+                .filter(|&(_, available)| available)
+                .map(|(tab, _)| {
+                    let label = match tab {
+                        CachedList::Playlist => "播放列表",
+                        CachedList::Danmaku => "弹幕列表",
+                    };
+                    ui::chip(label, label, selected == tab, self.palette).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.sidebar_tab = match tab {
+                                CachedList::Playlist => None,
+                                CachedList::Danmaku => Some(SidebarTab::Danmaku),
+                            };
+                            cx.notify();
+                        },
+                    ))
+                }),
         );
         let current = self.mode.cached()?.playlist.current_index();
-        let body =
-            match selected {
-                CachedList::Playlist => Some(
-                    episode_rows("offline-episode-list", 224.)
-                        .children(self.cached_rows(cx).enumerate().map(
-                            |(position, (index, entry))| {
-                                let title = if entry.episode.title.is_empty() {
-                                    entry.episode.video_title.clone()
-                                } else {
-                                    entry.episode.title.clone()
-                                };
-                                self.episode_button(
-                                    ("play-cached-episode", index),
-                                    format!("{:02}", position + 1),
-                                    title,
-                                    (entry.episode.duration_ms > 0)
-                                        .then(|| Duration::from_millis(entry.episode.duration_ms)),
-                                    index == current,
-                                )
-                                .on_click(cx.listener(
-                                    move |view, _, window, cx| {
-                                        view.select_cached(index, window, cx);
-                                    },
-                                ))
-                            },
-                        ))
-                        .into_any_element(),
-                ),
-                CachedList::Danmaku => self
-                    .sidebar_danmaku_list(Some(224.), false, frame, cx)
-                    .map(IntoElement::into_any_element),
-            };
+        let body = match selected {
+            CachedList::Playlist => Some(
+                episode_rows("offline-episode-list", 224.)
+                    .children(self.cached_rows(cx).enumerate().map(|(position, (index, entry))| {
+                        let title = if entry.episode.title.is_empty() {
+                            entry.episode.video_title.clone()
+                        } else {
+                            entry.episode.title.clone()
+                        };
+                        self.episode_button(
+                            ("play-cached-episode", index),
+                            format!("{:02}", position + 1),
+                            title,
+                            (entry.episode.duration_ms > 0)
+                                .then(|| Duration::from_millis(entry.episode.duration_ms)),
+                            index == current,
+                        )
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.select_cached(index, window, cx);
+                        }))
+                    }))
+                    .into_any_element(),
+            ),
+            CachedList::Danmaku => self
+                .sidebar_danmaku_list(Some(224.), false, frame, cx)
+                .map(IntoElement::into_any_element),
+        };
         Some(div().flex().flex_col().gap_2().child(tabs).children(body))
     }
 
@@ -604,10 +561,7 @@ impl DetailView {
             return;
         };
         info.measure = Some(cx.spawn(async move |view, cx| {
-            let bytes = cx
-                .background_executor()
-                .spawn(async move { measure() })
-                .await;
+            let bytes = cx.background_executor().spawn(async move { measure() }).await;
             let _ = view.update(cx, |view, cx| {
                 if let Some(info) = view.mode.local_info_mut() {
                     info.bytes = bytes;
@@ -623,10 +577,7 @@ impl DetailView {
         let media = media_information(self.local_status());
         let size = info.bytes.map(ui::format_bytes);
         let summary = join_metadata([media.summary(), size.clone()]);
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let reveal = path.to_owned();
         let reveal_label = if cfg!(target_os = "macos") {
             "在访达中显示"
@@ -635,17 +586,15 @@ impl DetailView {
         };
         let actions = flow()
             .gap_1()
-            .child(
-                ui::chip("file-reveal", reveal_label, false, self.palette).on_click(
-                    move |_, _, cx| {
-                        if cfg!(target_os = "macos") {
-                            cx.reveal_path(&reveal);
-                        } else if let Some(parent) = reveal.parent() {
-                            cx.open_with_system(parent);
-                        }
-                    },
-                ),
-            )
+            .child(ui::chip("file-reveal", reveal_label, false, self.palette).on_click(
+                move |_, _, cx| {
+                    if cfg!(target_os = "macos") {
+                        cx.reveal_path(&reveal);
+                    } else if let Some(parent) = reveal.parent() {
+                        cx.open_with_system(parent);
+                    }
+                },
+            ))
             .child(self.local_disclosure(LocalPanel::Details, info, cx));
         Some(
             footer_section()
@@ -674,11 +623,7 @@ impl DetailView {
         )
     }
 
-    pub(super) fn dismiss_local_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn dismiss_local_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(info) = self.mode.local_info_mut() else {
             return false;
         };
@@ -721,12 +666,8 @@ impl DetailView {
     }
 
     fn local_panel(&self, title: impl Into<gpui_kit::SharedString>) -> Div {
-        details_drawer(self.palette).child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
-        )
+        details_drawer(self.palette)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.into()))
     }
 
     fn local_field(&self, label: &'static str, value: String) -> Div {
@@ -735,12 +676,7 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .min_w_0()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(self.palette.muted))
-                    .child(label),
-            )
+            .child(div().text_xs().text_color(rgb(self.palette.muted)).child(label))
             .child(div().text_sm().child(value))
     }
 
@@ -966,16 +902,10 @@ mod tests {
         use CachedList::{Danmaku, Playlist};
 
         assert_eq!(CachedList::visible(false, false, None), None);
-        assert_eq!(
-            CachedList::visible(true, false, Some(SidebarTab::Danmaku)),
-            Some(Playlist)
-        );
+        assert_eq!(CachedList::visible(true, false, Some(SidebarTab::Danmaku)), Some(Playlist));
         assert_eq!(CachedList::visible(false, true, None), Some(Danmaku));
         assert_eq!(CachedList::visible(true, true, None), Some(Playlist));
-        assert_eq!(
-            CachedList::visible(true, true, Some(SidebarTab::Danmaku)),
-            Some(Danmaku)
-        );
+        assert_eq!(CachedList::visible(true, true, Some(SidebarTab::Danmaku)), Some(Danmaku));
     }
 
     #[test]
@@ -1004,23 +934,15 @@ mod tests {
         };
 
         let media = media_information(Some(&status));
-        assert_eq!(
-            media.summary().as_deref(),
-            Some("1920×1080 · 23.98 fps · HEVC · AAC")
-        );
+        assert_eq!(media.summary().as_deref(), Some("1920×1080 · 23.98 fps · HEVC · AAC"));
         assert_eq!(media.audio().as_deref(), Some("AAC · 48000 Hz · 2 声道"));
         assert!(media_information(None).summary().is_none());
     }
 
     #[test]
     fn audio_cache_specs_omit_video_quality_and_unknown_options() {
-        let audio = Options::Audio {
-            audio_quality: AudioQuality::Kbps192.code(),
-        };
-        assert_eq!(
-            cache_specifications(audio).as_deref(),
-            Some("缓存音质 192 kbps")
-        );
+        let audio = Options::Audio { audio_quality: AudioQuality::Kbps192.code() };
+        assert_eq!(cache_specifications(audio).as_deref(), Some("缓存音质 192 kbps"));
         assert!(cache_specifications(Options::Audio { audio_quality: 0 }).is_none());
     }
 }

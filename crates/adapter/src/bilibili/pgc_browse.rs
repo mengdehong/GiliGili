@@ -65,11 +65,7 @@ impl Api {
 }
 
 impl SeasonDirectory for Api {
-    fn pgc_recommendations(
-        &self,
-        kind: BrowseKind,
-        page: NonZeroU32,
-    ) -> Result<CardPage, RequestError> {
+    fn pgc_recommendations(&self, kind: BrowseKind, page: NonZeroU32) -> Result<CardPage, RequestError> {
         let page = page.to_string();
         let query = [
             ("st", "1"),
@@ -89,12 +85,9 @@ impl SeasonDirectory for Api {
             ("type", "1"),
             ("page", page.as_str()),
         ];
-        self.pgc_index_cards(
-            query.into_iter().chain(
-                (kind == BrowseKind::Film)
-                    .then(|| category_query(IndexCategory::Film(FilmCategory::All))),
-            ),
-        )
+        self.pgc_index_cards(query.into_iter().chain(
+            (kind == BrowseKind::Film).then(|| category_query(IndexCategory::Film(FilmCategory::All))),
+        ))
     }
 
     fn pgc_index_filters(&self, category: IndexCategory) -> Result<IndexFilters, RequestError> {
@@ -135,21 +128,16 @@ impl SeasonDirectory for Api {
             ("type", follow_type(kind).to_owned()),
             ("pn", page.to_string()),
             ("ps", PAGE_SIZE.to_string()),
-            (
-                "follow_status",
-                status.map_or(0, super::pgc::follow_code).to_string(),
-            ),
+            ("follow_status", status.map_or(0, super::pgc::follow_code).to_string()),
         ];
         let response: FollowResponse = self
             .get_envelope("/x/space/bangumi/follow/list", SITE, query, Some(cookie))?
             .into_data()?;
         let items = response.list.unwrap_or_default();
         let has_next = !items.is_empty()
-            && response
-                .total
-                .map_or(items.len() >= PAGE_SIZE as usize, |total| {
-                    page.saturating_mul(PAGE_SIZE) < total
-                });
+            && response.total.map_or(items.len() >= PAGE_SIZE as usize, |total| {
+                page.saturating_mul(PAGE_SIZE) < total
+            });
         Ok(FollowPage {
             has_next,
             items: items
@@ -255,32 +243,27 @@ impl IndexConditions {
             .collect::<Vec<_>>();
         let groups = IndexGroup::new("排序".into(), IndexField::Order, order)
             .into_iter()
-            .chain(
-                self.filter
+            .chain(self.filter.unwrap_or_default().into_iter().filter_map(|filter| {
+                let options = filter
+                    .values
                     .unwrap_or_default()
                     .into_iter()
-                    .filter_map(|filter| {
-                        let options = filter
-                            .values
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|value| IndexOption {
-                                name: value.name,
-                                keyword: value.keyword,
-                                sort: None,
-                            })
-                            .collect();
-                        let field = match filter.field.as_str() {
-                            REGION_KEY => IndexField::Region,
-                            STYLE_KEY => IndexField::Style,
-                            YEAR_KEY => IndexField::Year,
-                            STATUS_KEY => IndexField::Status,
-                            VERSION_KEY => IndexField::Version,
-                            _ => IndexField::Filter(filter.field),
-                        };
-                        IndexGroup::new(filter.name, field, options)
-                    }),
-            );
+                    .map(|value| IndexOption {
+                        name: value.name,
+                        keyword: value.keyword,
+                        sort: None,
+                    })
+                    .collect();
+                let field = match filter.field.as_str() {
+                    REGION_KEY => IndexField::Region,
+                    STYLE_KEY => IndexField::Style,
+                    YEAR_KEY => IndexField::Year,
+                    STATUS_KEY => IndexField::Status,
+                    VERSION_KEY => IndexField::Version,
+                    _ => IndexField::Filter(filter.field),
+                };
+                IndexGroup::new(filter.name, field, options)
+            }));
         IndexFilters(groups.collect())
     }
 }
@@ -369,9 +352,10 @@ struct FollowEpisode {
 
 impl FollowItem {
     fn into_follow(self, requested: Option<FollowStatus>) -> Result<FollowedSeason, RequestError> {
-        let id = self.season_id.and_then(NonZeroU64::new).ok_or_else(|| {
-            RequestError::InvalidResponse("哔哩哔哩返回了没有作品编号的追番。".into())
-        })?;
+        let id = self
+            .season_id
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩返回了没有作品编号的追番。".into()))?;
         let status = match self.follow_status {
             Some(1) => Some(FollowStatus::Plan),
             Some(2) => Some(FollowStatus::Watching),
@@ -428,33 +412,27 @@ pub(super) fn episode_number(text: &str) -> Option<NonZeroU32> {
 fn follow_position(text: &str) -> Option<FollowPosition> {
     let text = text.trim().strip_prefix("看到第")?;
     let episode = episode_number(text)?;
-    let elapsed = text
-        .split_once(['话', '集', '期', '節', '节'])
-        .and_then(|(_, time)| {
-            let parts = time.trim().split(':').collect::<Vec<_>>();
-            let (hours, minutes, seconds) = match parts.as_slice() {
-                [minutes, seconds] => (
-                    0,
-                    minutes.parse::<u64>().ok()?,
-                    seconds.parse::<u64>().ok()?,
-                ),
-                [hours, minutes, seconds] => (
-                    hours.parse::<u64>().ok()?,
-                    minutes.parse::<u64>().ok()?,
-                    seconds.parse::<u64>().ok()?,
-                ),
-                _ => return None,
-            };
-            if seconds >= 60 || (parts.len() == 3 && minutes >= 60) {
-                return None;
-            }
-            Some(Duration::from_secs(
-                hours
-                    .checked_mul(3600)?
-                    .checked_add(minutes.checked_mul(60)?)?
-                    .checked_add(seconds)?,
-            ))
-        });
+    let elapsed = text.split_once(['话', '集', '期', '節', '节']).and_then(|(_, time)| {
+        let parts = time.trim().split(':').collect::<Vec<_>>();
+        let (hours, minutes, seconds) = match parts.as_slice() {
+            [minutes, seconds] => (0, minutes.parse::<u64>().ok()?, seconds.parse::<u64>().ok()?),
+            [hours, minutes, seconds] => (
+                hours.parse::<u64>().ok()?,
+                minutes.parse::<u64>().ok()?,
+                seconds.parse::<u64>().ok()?,
+            ),
+            _ => return None,
+        };
+        if seconds >= 60 || (parts.len() == 3 && minutes >= 60) {
+            return None;
+        }
+        Some(Duration::from_secs(
+            hours
+                .checked_mul(3600)?
+                .checked_add(minutes.checked_mul(60)?)?
+                .checked_add(seconds)?,
+        ))
+    });
     Some(FollowPosition { episode, elapsed })
 }
 
@@ -554,10 +532,7 @@ mod tests {
         .unwrap();
         let card = episode.into_card().unwrap();
         assert_eq!(card.season_id, NonZeroU64::new(23));
-        assert_eq!(
-            card.target,
-            SeasonLink::Episode(NonZeroU64::new(42).unwrap())
-        );
+        assert_eq!(card.target, SeasonLink::Episode(NonZeroU64::new(42).unwrap()));
     }
 
     #[test]
@@ -582,10 +557,7 @@ mod tests {
             assert_eq!(item.status, FollowStatus::Watching);
             assert_eq!(item.total.unwrap().get(), 12);
             assert_eq!(item.position().unwrap().episode.get(), 7);
-            assert_eq!(
-                item.position().unwrap().elapsed,
-                Some(Duration::from_secs(471))
-            );
+            assert_eq!(item.position().unwrap().elapsed, Some(Duration::from_secs(471)));
             assert_eq!(item.has_update(), expected);
         }
     }
@@ -645,12 +617,7 @@ mod tests {
         assert!(filters.groups()[1].active_option().is_none());
         assert_eq!(
             filter_query(&filters).collect::<Vec<_>>(),
-            [
-                ("order", "view"),
-                ("sort", "1"),
-                ("area", "-1"),
-                ("future_field", "-1")
-            ]
+            [("order", "view"), ("sort", "1"), ("area", "-1"), ("future_field", "-1")]
         );
         assert!(!filters.reset());
     }

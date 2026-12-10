@@ -13,11 +13,7 @@ pub struct QrChallenge {
 
 impl QrChallenge {
     pub fn new(url: Url, key: String, expires_at: Instant) -> Self {
-        Self {
-            url,
-            key,
-            expires_at,
-        }
+        Self { url, key, expires_at }
     }
 
     pub fn key(&self) -> &str {
@@ -58,9 +54,7 @@ impl fmt::Display for AuthError {
         match self {
             Self::InvalidCookie => f.write_str("Cookie 格式无效或缺少 SESSDATA。"),
             Self::Expired => f.write_str("哔哩哔哩登录会话已失效，请重新登录。"),
-            Self::MissingCsrf => {
-                f.write_str("平台注销需要 bili_jct，请重新登录或导入完整 Cookie。")
-            }
+            Self::MissingCsrf => f.write_str("平台注销需要 bili_jct，请重新登录或导入完整 Cookie。"),
             Self::AccountChanged => f.write_str("哔哩哔哩返回的账号与已保存的账号不一致。"),
             Self::Network => f.write_str("无法连接哔哩哔哩，请稍后重试。"),
             Self::RiskControl => f.write_str("哔哩哔哩限制了请求，请稍后重试。"),
@@ -80,11 +74,7 @@ pub trait Authentication {
 
     fn import_cookie(&self, cookie: &str) -> Result<Session, AuthError>;
 
-    fn recheck_session(
-        &self,
-        session: &Session,
-        buvid: Option<&Buvid>,
-    ) -> Result<Session, AuthError>;
+    fn recheck_session(&self, session: &Session, buvid: Option<&Buvid>) -> Result<Session, AuthError>;
 
     fn logout_session(&self, session: &Session, buvid: Option<&Buvid>) -> Result<(), AuthError>;
 
@@ -113,11 +103,7 @@ pub enum QrProgress {
 
 impl<T> QrState<T> {
     pub fn ready(content: T, expires_at: Instant) -> Self {
-        Self::Ready {
-            content,
-            expires_at,
-            scanned: false,
-        }
+        Self::Ready { content, expires_at, scanned: false }
     }
 
     pub fn advance(&mut self, result: Result<QrPoll, AuthError>) -> QrProgress {

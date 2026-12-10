@@ -35,9 +35,7 @@ use gpui_kit::{
     px, relative, rems, rgb, size,
 };
 
-use super::{
-    BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle, reveal_posters,
-};
+use super::{BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle, reveal_posters};
 use crate::{
     MainView,
     content::{CardGrid, copy_link_menu},
@@ -95,9 +93,7 @@ fn visible_rail_posters(
         .intersects(&viewport)
     };
     let first = (0..count).find(|&index| visible(index)).unwrap_or(count);
-    let end = (first..count)
-        .find(|&index| !visible(index))
-        .unwrap_or(count);
+    let end = (first..count).find(|&index| !visible(index)).unwrap_or(count);
     first..end
 }
 
@@ -219,11 +215,7 @@ impl FollowList {
         uid: NonZeroU64,
         forced: bool,
     ) -> (bool, bool) {
-        let mode = if forced {
-            LoadMode::Refresh
-        } else {
-            LoadMode::Open
-        };
+        let mode = if forced { LoadMode::Refresh } else { LoadMode::Open };
         let revision = store.revision();
         let (cached, fetch) = mode.plan(|| {
             snapshots::follows(kind, uid)
@@ -237,10 +229,8 @@ impl FollowList {
             self.hydrate(cached, revision);
             hydrated = true;
         }
-        let fresh_in_memory = !forced
-            && self
-                .loaded_at
-                .is_some_and(|at| at.elapsed() < FOLLOW_POLICY.fresh_for);
+        let fresh_in_memory =
+            !forced && self.loaded_at.is_some_and(|at| at.elapsed() < FOLLOW_POLICY.fresh_for);
         (hydrated, fetch && !fresh_in_memory)
     }
 
@@ -306,9 +296,7 @@ impl FollowList {
                 item.status = *previous;
             }
         }
-        library
-            .items
-            .retain(|item| item.status != FollowStatus::Unfollowed);
+        library.items.retain(|item| item.status != FollowStatus::Unfollowed);
         snapshots::follows(kind, library.account).write_at(store, revision, &library);
     }
 
@@ -330,13 +318,8 @@ impl Drop for FollowFetch {
 }
 
 enum FollowWrite {
-    Undo {
-        previous: FollowStatus,
-        _timer: Task<()>,
-    },
-    Saving {
-        previous: FollowStatus,
-    },
+    Undo { previous: FollowStatus, _timer: Task<()> },
+    Saving { previous: FollowStatus },
 }
 
 #[derive(Clone, Copy)]
@@ -362,9 +345,9 @@ impl PgcLibrary {
     }
 
     pub(super) fn visible(&self, kind: BrowseKind, filter: FollowFilter) -> Vec<&FollowedSeason> {
-        self.list(kind).library().map_or_else(Vec::new, |library| {
-            library.select(filter, self.updates_only, self.sort)
-        })
+        self.list(kind)
+            .library()
+            .map_or_else(Vec::new, |library| library.select(filter, self.updates_only, self.sort))
     }
 
     pub(super) fn follows_anime(&self, id: NonZeroU64) -> bool {
@@ -404,10 +387,7 @@ impl Global for FollowSnapshotChanged {}
 pub(crate) fn publish_follow_change(cx: &mut App, change: FollowChange, snapshot_revision: u64) {
     let api = crate::application(cx);
     change.write_through(api.snapshots(), snapshot_revision);
-    cx.set_global(FollowSnapshotChanged {
-        change,
-        revision: snapshot_revision,
-    });
+    cx.set_global(FollowSnapshotChanged { change, revision: snapshot_revision });
 }
 
 impl MainView {
@@ -515,12 +495,9 @@ impl MainView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    FollowLibrary::load(
-                        request.season_directory(),
-                        kind,
-                        &identity.account(),
-                        || cancel.load(Ordering::Relaxed),
-                    )
+                    FollowLibrary::load(request.season_directory(), kind, &identity.account(), || {
+                        cancel.load(Ordering::Relaxed)
+                    })
                     .map(|library| library.map(|library| (identity, library)))
                 })
                 .await;
@@ -579,10 +556,7 @@ impl MainView {
                 }
             });
         });
-        list.fetch = Some(FollowFetch {
-            cancel,
-            _task: task,
-        });
+        list.fetch = Some(FollowFetch { cancel, _task: task });
         if list.snapshot.is_none() {
             cx.notify();
         }
@@ -616,22 +590,10 @@ impl MainView {
                     position: item.position(),
                 };
                 list.revalidate = true;
-                self.load_season(
-                    SeasonLink::Season(id),
-                    None,
-                    SeasonOpen::Resume(resume),
-                    window,
-                    cx,
-                );
+                self.load_season(SeasonLink::Season(id), None, SeasonOpen::Resume(resume), window, cx);
             }
             FollowAction::Episodes => {
-                self.load_season(
-                    SeasonLink::Season(id),
-                    None,
-                    SeasonOpen::Episodes,
-                    window,
-                    cx,
-                );
+                self.load_season(SeasonLink::Season(id), None, SeasonOpen::Episodes, window, cx);
             }
             FollowAction::SetStatus(next) => {
                 let previous = item.status;
@@ -645,25 +607,11 @@ impl MainView {
                     let timer = cx.spawn(async move |view, cx| {
                         cx.background_executor().timer(UNDO_WINDOW).await;
                         let _ = view.update(cx, |view, cx| {
-                            view.save_follow(
-                                kind,
-                                account,
-                                id,
-                                previous,
-                                next,
-                                persist_revision,
-                                cx,
-                            );
+                            view.save_follow(kind, account, id, previous, next, persist_revision, cx);
                         });
                     });
                     Self::update_follow_status(list, id, next);
-                    list.writes.insert(
-                        id,
-                        FollowWrite::Undo {
-                            previous,
-                            _timer: timer,
-                        },
-                    );
+                    list.writes.insert(id, FollowWrite::Undo { previous, _timer: timer });
                     cx.notify();
                 } else {
                     self.save_follow(kind, account, id, previous, next, persist_revision, cx);
@@ -674,11 +622,7 @@ impl MainView {
 
     fn update_follow_status(list: &mut FollowList, id: NonZeroU64, status: FollowStatus) {
         if let Some(snapshot) = &mut list.snapshot
-            && let Some(item) = snapshot
-                .library_mut()
-                .items
-                .iter_mut()
-                .find(|item| item.id == id)
+            && let Some(item) = snapshot.library_mut().items.iter_mut().find(|item| item.id == id)
             && item.status != status
         {
             item.status = status;
@@ -713,13 +657,9 @@ impl MainView {
                     }
                     let session = identity.account();
                     if session.csrf.is_none_or(str::is_empty) {
-                        return Err(RequestError::SignIn(
-                            "当前主账号登录已失效，请重新登录。".into(),
-                        ));
+                        return Err(RequestError::SignIn("当前主账号登录已失效，请重新登录。".into()));
                     }
-                    request
-                        .seasons()
-                        .set_season_follow(id, previous, next, &session)
+                    request.seasons().set_season_follow(id, previous, next, &session)
                 })
                 .await;
             if result.is_ok() {
@@ -839,17 +779,12 @@ impl MainView {
                         .map(|item| {
                             let id = item.id;
                             pill()
-                                .child(format!(
-                                    "已取消{} · {}",
-                                    follow_label(kind),
-                                    item.card.title,
+                                .child(format!("已取消{} · {}", follow_label(kind), item.card.title,))
+                                .child(ui::button(("undo-unfollow", id.get()), "撤销", false).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.undo_unfollow(kind, id, cx);
+                                    }),
                                 ))
-                                .child(
-                                    ui::button(("undo-unfollow", id.get()), "撤销", false)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.undo_unfollow(kind, id, cx);
-                                        })),
-                                )
                         }),
                 ),
         )
@@ -880,23 +815,16 @@ impl MainView {
                 )),
             )
         } else if list.fetch.is_some() && list.snapshot.is_none() {
-            Some(ui::notice(
-                palette,
-                &format!("正在更新{}…", follow_label(kind)),
-                None,
-            ))
+            Some(ui::notice(palette, &format!("正在更新{}…", follow_label(kind)), None))
         } else if list.snapshot.is_none() {
             Some(
-                ui::notice(
-                    palette,
-                    &format!("登录主账号后查看{}", follow_label(kind)),
-                    None,
-                )
-                .child(ui::button("follow-sign-in", "账号与登录", true).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        view.open_settings(OpenSettings::Section(Section::Accounts), window, cx);
-                    }),
-                )),
+                ui::notice(palette, &format!("登录主账号后查看{}", follow_label(kind)), None).child(
+                    ui::button("follow-sign-in", "账号与登录", true).on_click(cx.listener(
+                        |view, _, window, cx| {
+                            view.open_settings(OpenSettings::Section(Section::Accounts), window, cx);
+                        },
+                    )),
+                ),
             )
         } else if !has_items {
             let label = if self.pgc_library.updates_only {
@@ -926,48 +854,30 @@ impl MainView {
             .children(message)
     }
 
-    fn follow_controls(
-        &self,
-        kind: BrowseKind,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn follow_controls(&self, kind: BrowseKind, palette: Palette, cx: &Context<Self>) -> Div {
         let sort = self.pgc_library.sort;
         let filter = self.settings.pgc_follow_filter;
         let updates_only = self.pgc_library.updates_only;
         let list = self.pgc_library.list(kind);
         let tabs = sub_tab_bar(
             "follow-states",
-            FollowFilter::ALL
-                .into_iter()
-                .enumerate()
-                .map(|(index, option)| {
-                    let name = option.status().map_or("全部", status_label);
-                    let label = list.library().map_or_else(
-                        || name.to_owned(),
-                        |library| {
-                            let count = library
-                                .items
-                                .iter()
-                                .filter(|item| option.matches(item.status))
-                                .count();
-                            format!("{name} {count}")
-                        },
-                    );
-                    sub_tab(
-                        ("follow-status", index),
-                        label,
-                        None,
-                        option == filter,
-                        palette,
-                    )
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.pgc_follow_filter = option
-                        });
+            FollowFilter::ALL.into_iter().enumerate().map(|(index, option)| {
+                let name = option.status().map_or("全部", status_label);
+                let label = list.library().map_or_else(
+                    || name.to_owned(),
+                    |library| {
+                        let count =
+                            library.items.iter().filter(|item| option.matches(item.status)).count();
+                        format!("{name} {count}")
+                    },
+                );
+                sub_tab(("follow-status", index), label, None, option == filter, palette).on_click(
+                    cx.listener(move |view, _, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.pgc_follow_filter = option);
                         view.reset_follow_grid();
-                    }))
-                }),
+                    }),
+                )
+            }),
             palette,
             SubTabAlignment::Start,
         );
@@ -992,22 +902,19 @@ impl MainView {
             .label(sort_label(sort))
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                for option in [
-                    FollowSort::LastWatched,
-                    FollowSort::LastUpdated,
-                    FollowSort::FollowedAt,
-                ] {
+                for option in [FollowSort::LastWatched, FollowSort::LastUpdated, FollowSort::FollowedAt]
+                {
                     let view = view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(sort_label(option))
-                            .checked(sort == option)
-                            .on_click(move |_, _, cx| {
+                        PopupMenuItem::new(sort_label(option)).checked(sort == option).on_click(
+                            move |_, _, cx| {
                                 let _ = view.update(cx, |view, cx| {
                                     view.pgc_library.sort = option;
                                     view.reset_follow_grid();
                                     cx.notify();
                                 });
-                            }),
+                            },
+                        ),
                     );
                 }
                 menu
@@ -1107,13 +1014,7 @@ impl MainView {
                             .h(style.layout.title)
                             .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .w(relative(0.75))
-                                    .h(px(12. * scale))
-                                    .rounded_sm()
-                                    .bg(skeleton),
-                            ),
+                            .child(div().w(relative(0.75)).h(px(12. * scale)).rounded_sm().bg(skeleton)),
                     )
                     .child(
                         div()
@@ -1122,13 +1023,7 @@ impl MainView {
                             .h(style.layout.metadata)
                             .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .w(relative(0.5))
-                                    .h(px(10. * scale))
-                                    .rounded_sm()
-                                    .bg(skeleton),
-                            ),
+                            .child(div().w(relative(0.5)).h(px(10. * scale)).rounded_sm().bg(skeleton)),
                     )
             });
             return Some(
@@ -1149,10 +1044,7 @@ impl MainView {
         let overflow = px(content_width - pane_width).max(px(0.));
         let posters: Rc<[RailPoster]> = recent
             .iter()
-            .map(|item| RailPoster {
-                id: item.id,
-                url: item.card.cover.clone(),
-            })
+            .map(|item| RailPoster { id: item.id, url: item.card.cover.clone() })
             .collect();
         let prepared = Rc::new(OnceCell::new());
         let coordinate_row = canvas(
@@ -1180,9 +1072,7 @@ impl MainView {
                     let images = reveal_posters(
                         &mut reveal,
                         indices.clone(),
-                        posters[indices.clone()]
-                            .iter()
-                            .map(|poster| poster.url.as_deref()),
+                        posters[indices.clone()].iter().map(|poster| poster.url.as_deref()),
                         window,
                         cx,
                     );
@@ -1200,12 +1090,7 @@ impl MainView {
         let offset = -rail.offset().x;
         let arrows = [
             ("向左翻页", IconName::ChevronLeft, 1., offset > px(0.5)),
-            (
-                "向右翻页",
-                IconName::ChevronRight,
-                -1.,
-                overflow - offset > px(0.5),
-            ),
+            ("向右翻页", IconName::ChevronRight, -1., overflow - offset > px(0.5)),
         ]
         .into_iter()
         .filter(|(_, _, _, available)| *available)
@@ -1263,10 +1148,7 @@ impl MainView {
                                 div().flex_none().w(px(width)).child(Self::pgc_card(
                                     page,
                                     ("continue-following-card", item.id.get()),
-                                    &PgcCardPreview::Following(
-                                        item,
-                                        FollowCardPresentation::Compact,
-                                    ),
+                                    &PgcCardPreview::Following(item, FollowCardPresentation::Compact),
                                     cover,
                                     style,
                                     palette,
@@ -1380,9 +1262,7 @@ pub(super) fn follow_details(
         }
         return label;
     }
-    total
-        .or_else(|| item.card.details.first().cloned())
-        .unwrap_or_default()
+    total.or_else(|| item.card.details.first().cloned()).unwrap_or_default()
 }
 
 fn status_label(status: FollowStatus) -> &'static str {
@@ -1431,16 +1311,10 @@ mod tests {
             _: Option<HistoryPosition>,
             _: &HeaderValue,
         ) -> Result<PgcWatchPage, RequestError> {
-            self.0
-                .clone()
-                .map(|items| PgcWatchPage { items, next: None })
+            self.0.clone().map(|items| PgcWatchPage { items, next: None })
         }
 
-        fn pgc_recommendations(
-            &self,
-            _: BrowseKind,
-            _: NonZeroU32,
-        ) -> Result<CardPage, RequestError> {
+        fn pgc_recommendations(&self, _: BrowseKind, _: NonZeroU32) -> Result<CardPage, RequestError> {
             unreachable!()
         }
 
@@ -1496,10 +1370,7 @@ mod tests {
                         ongoing: true,
                         unread: false,
                         updated_at: None,
-                        position: Some(FollowPosition {
-                            episode: NonZeroU32::MIN,
-                            elapsed: None,
-                        }),
+                        position: Some(FollowPosition { episode: NonZeroU32::MIN, elapsed: None }),
                         watch: None,
                     }
                 })
@@ -1540,10 +1411,7 @@ mod tests {
     #[test]
     fn continue_rail_reserves_skeleton_while_loading_for_signed_in_users() {
         let mut list = FollowList::default();
-        assert!(matches!(
-            list.continue_watching_state(true, false),
-            ContinueWatching::Hidden
-        ));
+        assert!(matches!(list.continue_watching_state(true, false), ContinueWatching::Hidden));
         assert!(matches!(
             list.continue_watching_state(true, true),
             ContinueWatching::Loading(8)
@@ -1554,16 +1422,9 @@ mod tests {
             list.continue_watching_state(true, true),
             ContinueWatching::Loading(2)
         ));
-        assert!(matches!(
-            list.continue_watching_state(false, true),
-            ContinueWatching::Hidden
-        ));
+        assert!(matches!(list.continue_watching_state(false, true), ContinueWatching::Hidden));
 
-        list.finish_history(
-            BrowseKind::Anime,
-            pending,
-            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
-        );
+        list.finish_history(BrowseKind::Anime, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
         assert_eq!(continue_ids(&list), [2, 1]);
     }
 
@@ -1574,11 +1435,7 @@ mod tests {
         assert!(list.library().is_some());
         assert!(continue_ids(&list).is_empty());
 
-        list.finish_history(
-            BrowseKind::Anime,
-            pending,
-            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
-        );
+        list.finish_history(BrowseKind::Anime, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
         assert_eq!(continue_ids(&list), [2, 1]);
     }
 
@@ -1586,20 +1443,12 @@ mod tests {
     fn refresh_keeps_the_previous_merged_order_until_the_new_history_is_ready() {
         let mut list = FollowList::default();
         let pending = list.stage(library(&[1, 2]));
-        list.finish_history(
-            BrowseKind::Anime,
-            pending,
-            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
-        );
+        list.finish_history(BrowseKind::Anime, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
 
         let pending = list.stage(library(&[2, 3]));
         assert_eq!(continue_ids(&list), [2, 1]);
 
-        list.finish_history(
-            BrowseKind::Anime,
-            pending,
-            history(Ok(&[(2, 20), (3, 30)]), &[2, 3]),
-        );
+        list.finish_history(BrowseKind::Anime, pending, history(Ok(&[(2, 20), (3, 30)]), &[2, 3]));
         assert_eq!(continue_ids(&list), [3, 2]);
     }
 
@@ -1607,11 +1456,7 @@ mod tests {
     fn a_failed_history_refresh_preserves_the_last_merged_rail() {
         let mut list = FollowList::default();
         let pending = list.stage(library(&[1, 2]));
-        list.finish_history(
-            BrowseKind::Anime,
-            pending,
-            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
-        );
+        list.finish_history(BrowseKind::Anime, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
 
         let pending = list.stage(library(&[2, 3]));
         let error = RequestError::InvalidResponse("history unavailable".into());
@@ -1633,14 +1478,8 @@ mod tests {
         original.persist(&store, kind, 0);
 
         let mut reopened = FollowList::default();
-        assert_eq!(
-            reopened.begin(&store, kind, library(&[]).account, false),
-            (true, true)
-        );
-        assert!(matches!(
-            reopened.snapshot,
-            Some(FollowSnapshot::HistoryReady(_))
-        ));
+        assert_eq!(reopened.begin(&store, kind, library(&[]).account, false), (true, true));
+        assert!(matches!(reopened.snapshot, Some(FollowSnapshot::HistoryReady(_))));
         assert_eq!(continue_ids(&reopened), [2, 1]);
         let revision = reopened.cover_revision;
         let next = reopened.stage(library(&[1, 2]));
@@ -1664,36 +1503,18 @@ mod tests {
         list.finish_history(kind, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
         list.cache_revision = Some(0);
         list.persist(&store, kind, 0);
-        let change = FollowChange::new(
-            library(&[]).account,
-            NonZeroU64::MIN,
-            FollowStatus::Plan,
-            Some(kind),
-        );
+        let change =
+            FollowChange::new(library(&[]).account, NonZeroU64::MIN, FollowStatus::Plan, Some(kind));
         change.write_through(&store, 0);
         let mut reopened = FollowList::default();
-        assert_eq!(
-            reopened.begin(&store, kind, change.account, false),
-            (true, false)
-        );
-        assert_eq!(
-            reopened.library().unwrap().items[0].status,
-            FollowStatus::Plan
-        );
+        assert_eq!(reopened.begin(&store, kind, change.account, false), (true, false));
+        assert_eq!(reopened.library().unwrap().items[0].status, FollowStatus::Plan);
         assert_eq!(continue_ids(&reopened), [2]);
 
-        FollowChange::new(
-            change.account,
-            change.id,
-            FollowStatus::Watching,
-            Some(kind),
-        )
-        .write_through(&store, 0);
+        FollowChange::new(change.account, change.id, FollowStatus::Watching, Some(kind))
+            .write_through(&store, 0);
         let mut again = FollowList::default();
-        assert_eq!(
-            again.begin(&store, kind, change.account, false),
-            (true, false)
-        );
+        assert_eq!(again.begin(&store, kind, change.account, false), (true, false));
         assert_eq!(continue_ids(&again), [2, 1]);
     }
 

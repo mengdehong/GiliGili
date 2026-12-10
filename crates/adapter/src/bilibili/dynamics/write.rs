@@ -147,11 +147,9 @@ fn content_node(segment: Segment) -> Value {
         Segment::Mention(person) => node(format!("@{}", person.name), 2, person.id.to_string()),
         Segment::Topic(topic) => node(format!("#{}#", topic.name), 1, String::new()),
         Segment::Link { url, .. } => node(url.as_str(), 1, String::new()),
-        Segment::Lottery { label, url } => node(
-            url.as_ref().map_or(label.as_str(), url::Url::as_str),
-            1,
-            String::new(),
-        ),
+        Segment::Lottery { label, url } => {
+            node(url.as_ref().map_or(label.as_str(), url::Url::as_str), 1, String::new())
+        }
     }
 }
 
@@ -171,10 +169,7 @@ fn csrf(account: &Session) -> Result<&str, RequestError> {
         .ok_or_else(|| unavailable("当前登录缺少 CSRF 凭据，请重新登录。"))
 }
 
-fn comment_account(
-    account: &Session,
-    cookie: &HeaderValue,
-) -> Result<CommentAccount, RequestError> {
+fn comment_account(account: &Session, cookie: &HeaderValue) -> Result<CommentAccount, RequestError> {
     Ok(CommentAccount {
         cookie: cookie.clone(),
         csrf: csrf(account)?.into(),
@@ -217,18 +212,13 @@ impl DynamicWrite for Api {
         let query = [
             ("platform", "web"),
             ("csrf", csrf(account)?),
-            (
-                "x-bili-device-req-json",
-                r#"{"platform": "web", "device": "pc"}"#,
-            ),
+            ("x-bili-device-req-json", r#"{"platform": "web", "device": "pc"}"#),
             ("x-bili-web-req-json", r#"{"spm_id": "333.999"}"#),
         ];
         let payload = draft_payload(draft, &upload_id(account), app_meta(), false);
         let response: Option<PublishedDynamic> =
             self.dynamic_json("/x/dynamic/feed/create/dyn", cookie, SITE, query, payload)?;
-        Ok(response
-            .and_then(|data| data.dyn_id?.nonzero())
-            .map(DynamicId))
+        Ok(response.and_then(|data| data.dyn_id?.nonzero()).map(DynamicId))
     }
 
     fn edit_dynamic(
@@ -290,11 +280,7 @@ impl DynamicWrite for Api {
             ),
             DynamicAction::Delete => {
                 query.push(("platform", "web"));
-                (
-                    "/x/dynamic/feed/operate/remove",
-                    SITE,
-                    json!({ "dyn_id_str": id }),
-                )
+                ("/x/dynamic/feed/operate/remove", SITE, json!({ "dyn_id_str": id }))
             }
             DynamicAction::Pin(pin) => {
                 let endpoint = if pin {
@@ -316,11 +302,7 @@ impl DynamicWrite for Api {
                     json!({ "object_id": json!({ "dyn_id": id }).to_string(), "action": action }),
                 )
             }
-            DynamicAction::Report {
-                author,
-                reason,
-                detail,
-            } => {
+            DynamicAction::Report { author, reason, detail } => {
                 if !DYNAMIC_REPORT_REASONS.iter().any(|(id, _)| *id == reason) {
                     return Err(unavailable("请选择举报理由。"));
                 }

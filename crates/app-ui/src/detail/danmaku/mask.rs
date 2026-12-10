@@ -33,13 +33,10 @@ impl Mask {
         let Self::Ready(timeline) = self else {
             return [None, None];
         };
-        let mut segments = timeline
-            .segments
-            .values()
-            .filter_map(|segment| match segment {
-                SegmentLoad::Ready(segment) => Some(segment.clone()),
-                _ => None,
-            });
+        let mut segments = timeline.segments.values().filter_map(|segment| match segment {
+            SegmentLoad::Ready(segment) => Some(segment.clone()),
+            _ => None,
+        });
         std::array::from_fn(|_| segments.next())
     }
 }
@@ -58,12 +55,12 @@ impl DetailView {
                 let cookie = state.account.as_ref().ok().and_then(Account::cookie);
                 let api = self.api.clone();
                 let task = cx.spawn(async move |view, cx| {
-                    let result =
-                        cx.background_executor()
-                            .spawn(async move {
-                                api.danmaku().danmaku_mask(&video.bvid, video.cid, cookie.as_ref())
-                            })
-                            .await;
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            api.danmaku().danmaku_mask(&video.bvid, video.cid, cookie.as_ref())
+                        })
+                        .await;
                     let _ = view.update(cx, |view, cx| {
                         view.danmaku.mask = match result {
                             Ok(Some(track)) => Mask::Ready(Timeline {
@@ -81,9 +78,7 @@ impl DetailView {
             }
             Mask::Ready(timeline) => {
                 let indexes = timeline.track.segments_near(position);
-                timeline
-                    .segments
-                    .retain(|index, _| indexes.contains(&Some(*index)));
+                timeline.segments.retain(|index, _| indexes.contains(&Some(*index)));
                 for index in indexes.into_iter().flatten() {
                     timeline.segments.entry(index).or_insert_with(|| {
                         let track = timeline.track.clone();

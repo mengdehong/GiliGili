@@ -246,23 +246,18 @@ impl EpisodeHistory {
             .enumerate()
             .map(|(index, (episode, bvid))| {
                 let bvid = bvid.as_ref()?;
-                let local = activity
-                    .get(bvid)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| {
-                        let matched =
-                            match_episode(episode, Some(entry.part), entry.cid).or_else(|| {
-                                (entry.cid.is_none()
-                                    && episode.link.part.is_none()
-                                    && occurrences.get(bvid) == Some(&1))
-                                .then_some(EpisodeMatch::Video)
-                            })?;
-                        Some(Activity {
-                            rank: (entry.watched_at, Some(entry.recency), matched),
-                            completed: entry.progress == WatchProgress::Completed,
-                        })
-                    });
+                let local = activity.get(bvid).into_iter().flatten().filter_map(|entry| {
+                    let matched = match_episode(episode, Some(entry.part), entry.cid).or_else(|| {
+                        (entry.cid.is_none()
+                            && episode.link.part.is_none()
+                            && occurrences.get(bvid) == Some(&1))
+                        .then_some(EpisodeMatch::Video)
+                    })?;
+                    Some(Activity {
+                        rank: (entry.watched_at, Some(entry.recency), matched),
+                        completed: entry.progress == WatchProgress::Completed,
+                    })
+                });
                 let remote = cloud.get(bvid).into_iter().flatten().filter_map(|entry| {
                     let matched = match_episode(episode, entry.part, entry.cid)?;
                     Some(Activity {
@@ -282,10 +277,7 @@ impl EpisodeHistory {
                 })
             })
             .collect();
-        Ok(Self {
-            watched,
-            latest: latest.map(|(_, index)| index),
-        })
+        Ok(Self { watched, latest: latest.map(|(_, index)| index) })
     }
 
     pub fn latest(&self) -> Option<usize> {
@@ -350,30 +342,28 @@ impl ListAction {
                         return None;
                     };
                     let (recency, point) = resume_with_recency(bvid)?;
-                    episode
-                        .link
-                        .part
-                        .is_none_or(|part| part == point.part)
-                        .then_some((recency, episode.link.part.is_some(), index))
+                    episode.link.part.is_none_or(|part| part == point.part).then_some((
+                        recency,
+                        episode.link.part.is_some(),
+                        index,
+                    ))
                 })
                 .max_by_key(|&(recency, exact_part, _)| (recency, exact_part))
                 .map(|(_, _, index)| index)
         };
         let (index, order, from_beginning) = match self {
             Self::All => (0, Order::Forward, true),
-            Self::Continue => recent()
-                .map(|index| (index, Order::Forward, false))
-                .unwrap_or((0, Order::Forward, true)),
+            Self::Continue => {
+                recent()
+                    .map(|index| (index, Order::Forward, false))
+                    .unwrap_or((0, Order::Forward, true))
+            }
             Self::Reverse if reverse_from_first => (last, Order::Reverse, true),
             Self::Reverse => selected
                 .or_else(recent)
                 .map(|index| (index, Order::Reverse, false))
                 .unwrap_or((last, Order::Reverse, true)),
         };
-        Some(PlaylistStart {
-            index,
-            order,
-            from_beginning,
-        })
+        Some(PlaylistStart { index, order, from_beginning })
     }
 }

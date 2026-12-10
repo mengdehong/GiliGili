@@ -105,9 +105,7 @@ impl From<WireQuestion> for Question {
         } else if length > 0. {
             Schedule::Countdown { length }
         } else {
-            Schedule::End {
-                automatic: question.kind == 0,
-            }
+            Schedule::End { automatic: question.kind == 0 }
         };
         Self {
             title: question.title,
@@ -149,26 +147,17 @@ impl InteractiveVideo for Api {
         Ok((graph, node))
     }
 
-    fn interaction_node(
-        &self,
-        graph: &Graph,
-        edge: Option<NonZeroU64>,
-    ) -> Result<Node, RequestError> {
+    fn interaction_node(&self, graph: &Graph, edge: Option<NonZeroU64>) -> Result<Node, RequestError> {
         let referer = format!("{SITE}video/{}/", graph.bvid);
         let version = graph.version.to_string();
         let edge_id = edge.map(|id| id.to_string());
-        let mut query = vec![
-            ("bvid", graph.bvid.as_str()),
-            ("graph_version", version.as_str()),
-        ];
+        let mut query = vec![("bvid", graph.bvid.as_str()), ("graph_version", version.as_str())];
         if let Some(edge_id) = edge_id.as_deref() {
             query.push(("edge_id", edge_id));
         }
         let node: WireNode = self.get("/x/stein/edgeinfo_v2", &referer, &query)?;
         if edge.is_some_and(|edge| node.edge_id != edge) {
-            return Err(RequestError::Retryable(
-                "哔哩哔哩返回了其他互动节点。".into(),
-            ));
+            return Err(RequestError::Retryable("哔哩哔哩返回了其他互动节点。".into()));
         }
         Ok(node.into())
     }
@@ -230,17 +219,10 @@ mod tests {
                 .unwrap()
                 .into();
         assert!(matches!(end.timing(10.), Timing::End { automatic: false }));
-        let countdown: Question =
-            from_value::<WireQuestion>(json!({ "type": 1, "duration": 2000 }))
-                .unwrap()
-                .into();
-        assert!(matches!(
-            countdown.timing(10.),
-            Timing::Timed {
-                start: 8.,
-                deadline: 10.
-            }
-        ));
+        let countdown: Question = from_value::<WireQuestion>(json!({ "type": 1, "duration": 2000 }))
+            .unwrap()
+            .into();
+        assert!(matches!(countdown.timing(10.), Timing::Timed { start: 8., deadline: 10. }));
         let pause: Question = from_value::<WireQuestion>(
             json!({ "type": 4, "duration": 700, "pause_video": 1, "start_time_r": 3000 }),
         )

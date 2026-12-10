@@ -68,11 +68,7 @@ impl RuleDraft {
                 submit(view, window, cx);
             }
         });
-        Self {
-            kind,
-            input,
-            _input_events: input_events,
-        }
+        Self { kind, input, _input_events: input_events }
     }
 
     fn set_kind(&mut self, kind: RuleKind, window: &mut Window, cx: &mut App) {
@@ -131,11 +127,7 @@ impl RuleEditor {
     }
 
     pub(crate) fn discard_stale(&mut self, rules: &[Rule]) {
-        if self
-            .edit
-            .as_ref()
-            .is_some_and(|edit| !edit.is_current(rules))
-        {
+        if self.edit.as_ref().is_some_and(|edit| !edit.is_current(rules)) {
             self.edit = None;
         }
     }
@@ -149,8 +141,7 @@ impl MainView {
                 card,
                 label,
                 "",
-                self.settings_toggle(id, label, enabled, field, cx)
-                    .into_any_element(),
+                self.settings_toggle(id, label, enabled, field, cx).into_any_element(),
             )
         };
         let number = |card, kind: Numeric, id| {
@@ -297,28 +288,23 @@ impl MainView {
             .gap_1()
             .children(BLOCK_TYPES.map(|(kind, label)| {
                 let shown = !blocked.contains(&kind);
-                ui::chip(
-                    ("danmaku-default-type", kind as usize),
-                    label,
-                    shown,
-                    palette,
-                )
-                .secondary()
-                .outline()
-                .h(CONTROL_HEIGHT)
-                .w(rems(4.5))
-                .flex_none()
-                .accessibility_label(format!("显示{label}弹幕"))
-                .toggled(shown)
-                .when(shown, |button| button.icon(IconName::Check))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        let blocked = &mut settings.danmaku.blocked;
-                        if !blocked.remove(&kind) {
-                            blocked.insert(kind);
-                        }
-                    });
-                }))
+                ui::chip(("danmaku-default-type", kind as usize), label, shown, palette)
+                    .secondary()
+                    .outline()
+                    .h(CONTROL_HEIGHT)
+                    .w(rems(4.5))
+                    .flex_none()
+                    .accessibility_label(format!("显示{label}弹幕"))
+                    .toggled(shown)
+                    .when(shown, |button| button.icon(IconName::Check))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            let blocked = &mut settings.danmaku.blocked;
+                            if !blocked.remove(&kind) {
+                                blocked.insert(kind);
+                            }
+                        });
+                    }))
             }))
     }
 
@@ -341,9 +327,7 @@ impl MainView {
             },
             cx,
         )
-        .when(row_width < SEGMENTED_RULE_WIDTH, |choice| {
-            choice.dropdown(RULE_KIND_WIDTH)
-        });
+        .when(row_width < SEGMENTED_RULE_WIDTH, |choice| choice.dropdown(RULE_KIND_WIDTH));
         div()
             .w_full()
             .flex()
@@ -422,13 +406,7 @@ impl MainView {
             )
     }
 
-    fn danmaku_rule_row(
-        &self,
-        index: usize,
-        rule: &Rule,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn danmaku_rule_row(&self, index: usize, rule: &Rule, palette: Palette, cx: &Context<Self>) -> Div {
         let row = row_inset().flex().items_center().gap_2();
         let actions = div().flex().flex_none().gap_1();
         let content = if let Some(edit) = self
@@ -476,20 +454,16 @@ impl MainView {
                 )
                 .child(
                     actions
-                        .child(
-                            rule_icon("save-danmaku-rule", IconName::Check, "保存规则").on_click(
-                                cx.listener(|view, _, window, cx| {
-                                    view.save_danmaku_rule(window, cx);
-                                }),
-                            ),
-                        )
-                        .child(
-                            rule_icon("cancel-danmaku-rule", IconName::X, "取消编辑").on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.cancel_danmaku_rule(cx);
-                                }),
-                            ),
-                        ),
+                        .child(rule_icon("save-danmaku-rule", IconName::Check, "保存规则").on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.save_danmaku_rule(window, cx);
+                            }),
+                        ))
+                        .child(rule_icon("cancel-danmaku-rule", IconName::X, "取消编辑").on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.cancel_danmaku_rule(cx);
+                            }),
+                        )),
                 )
                 .into_any_element()
         } else {
@@ -549,10 +523,7 @@ impl MainView {
                 )
                 .into_any_element()
         };
-        div()
-            .border_t_1()
-            .border_color(control_border(cx))
-            .child(content)
+        div().border_t_1().border_color(control_border(cx)).child(content)
     }
 
     fn open_danmaku_rule(
@@ -569,11 +540,7 @@ impl MainView {
         let (kind, text) = rule_parts(rule);
         let draft = RuleDraft::new(kind, text, Self::save_danmaku_rule, window, cx);
         draft.input.update(cx, |input, cx| input.focus(window, cx));
-        self.danmaku_rule_editor.edit = Some(RuleEdit {
-            index,
-            original: rule.clone(),
-            draft,
-        });
+        self.danmaku_rule_editor.edit = Some(RuleEdit { index, original: rule.clone(), draft });
         cx.notify();
     }
 
@@ -584,13 +551,9 @@ impl MainView {
 
     fn add_danmaku_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rules = &cx.global::<CurrentSettings>().0.danmaku.rules;
-        let result = self
-            .danmaku_rule_editor
-            .add
-            .parse(rules, None, cx)
-            .and_then(|rule| {
-                self.try_edit_settings(window, cx, |settings| settings.danmaku.rules.push(rule))
-            });
+        let result = self.danmaku_rule_editor.add.parse(rules, None, cx).and_then(|rule| {
+            self.try_edit_settings(window, cx, |settings| settings.danmaku.rules.push(rule))
+        });
         match result {
             Ok(()) => {
                 self.danmaku_rule_editor.add.input.update(cx, |input, cx| {
@@ -656,9 +619,7 @@ impl MainView {
 const RULE_KIND_WIDTH: gpui_kit::Rems = rems(6.5);
 
 fn rule_icon(id: &'static str, icon: IconName, label: &'static str) -> Button {
-    icon_button(id, icon, label)
-        .w(CONTROL_HEIGHT)
-        .h(CONTROL_HEIGHT)
+    icon_button(id, icon, label).w(CONTROL_HEIGHT).h(CONTROL_HEIGHT)
 }
 
 fn rule_error(message: impl Into<gpui_kit::SharedString>, window: &mut Window, cx: &mut App) {

@@ -104,9 +104,7 @@ mod tests {
 
     #[test]
     fn invalid_current_version_is_rejected_before_request() {
-        let updates = ReleaseSource {
-            requested: Cell::new(false),
-        };
+        let updates = ReleaseSource { requested: Cell::new(false) };
 
         assert!(check_update(&updates, "invalid-version", None).is_err());
         assert!(!updates.requested.get());

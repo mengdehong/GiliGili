@@ -139,15 +139,7 @@ impl State {
     }
 
     fn insert(&mut self, slot: Slot, size: u64, expires: SystemTime, accessed: u64, on_disk: bool) {
-        self.entries.insert(
-            slot,
-            Entry {
-                size,
-                expires,
-                accessed,
-                on_disk,
-            },
-        );
+        self.entries.insert(slot, Entry { size, expires, accessed, on_disk });
         self.recency.insert(accessed, slot);
         self.expirations.insert((expires, slot));
         *self.kind_bytes(slot.key().kind) += size;
@@ -356,11 +348,7 @@ impl State {
     fn store(&mut self, generation: u64, key: Key, bytes: &[u8], expires: SystemTime) {
         let size = bytes.len() as u64;
         let now = SystemTime::now();
-        if generation != self.generation
-            || size == 0
-            || size > self.stats.max_bytes
-            || expires <= now
-        {
+        if generation != self.generation || size == 0 || size > self.stats.max_bytes || expires <= now {
             return;
         }
         let can_persist = self.persist_enabled && key.kind == Kind::Image && self.disk.is_some();
@@ -380,12 +368,7 @@ impl State {
         let accessed = self.next_access();
         let mut on_disk = false;
         if can_persist && let Some(disk) = &self.disk {
-            let record = Record {
-                key,
-                size,
-                expires,
-                last_accessed: accessed,
-            };
+            let record = Record { key, size, expires, last_accessed: accessed };
             match disk.put(&record, bytes) {
                 Ok(()) => on_disk = true,
                 Err(error) => self.disk_failed("写入", error),
@@ -465,16 +448,14 @@ impl PersistentCache {
     pub fn open_or_memory(max_bytes: u64) -> Arc<dyn ResponseCache> {
         let cache = Cache::new(max_bytes);
         let pending = cache.clone();
-        match thread::Builder::new()
-            .name("http-cache-open".into())
-            .spawn(move || {
-                let result = crate::paths::http_cache_dir()
-                    .map_err(io::Error::other)
-                    .and_then(|path| pending.open(&path, max_bytes));
-                if let Err(error) = result {
-                    report("初始化", &error);
-                }
-            }) {
+        match thread::Builder::new().name("http-cache-open".into()).spawn(move || {
+            let result = crate::paths::http_cache_dir()
+                .map_err(io::Error::other)
+                .and_then(|path| pending.open(&path, max_bytes));
+            if let Err(error) = result {
+                report("初始化", &error);
+            }
+        }) {
             Ok(_) => Arc::new(Self(cache)),
             Err(error) => {
                 report("初始化", &error);
@@ -633,10 +614,7 @@ mod tests {
         assert_eq!(cache.stats().disk_bytes, 7);
         assert_eq!(cache.stats().memory_bytes, 0);
         assert!(cache.lookup(network()).1.is_none());
-        assert_eq!(
-            cache.lookup(image(1)).1.as_deref(),
-            Some(b"picture".as_slice())
-        );
+        assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"picture".as_slice()));
         assert_eq!(cache.stats().memory_bytes, 7);
         assert_eq!(cache.stats().image_bytes, 7);
     }
@@ -653,10 +631,7 @@ mod tests {
         drop(cache);
         let index = rusqlite::Connection::open(dir.path().join("index.sqlite3")).unwrap();
         index
-            .execute(
-                "UPDATE entries SET expires_at = 1 WHERE key = ?1",
-                [image(1).digest()],
-            )
+            .execute("UPDATE entries SET expires_at = 1 WHERE key = ?1", [image(1).digest()])
             .unwrap();
         drop(index);
 
@@ -677,12 +652,7 @@ mod tests {
         cache.store(cache.generation(), image(1), b"picture", expires);
         assert!(cache.0.lock().lookup(image(1), expires).is_none());
         assert!(!expired.exists());
-        cache.store(
-            cache.generation(),
-            image(2),
-            b"expired",
-            SystemTime::UNIX_EPOCH,
-        );
+        cache.store(cache.generation(), image(2), b"expired", SystemTime::UNIX_EPOCH);
         assert_eq!(cache.stats().disk_bytes, 0);
         assert_eq!(cache.stats().memory_bytes, 0);
     }
@@ -833,10 +803,7 @@ mod tests {
         let private_request = cache.generation();
         store(&cache, image(1), b"private");
         store(&cache, image(2), b"private");
-        assert_eq!(
-            cache.lookup(image(1)).1.as_deref(),
-            Some(b"private".as_slice())
-        );
+        assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"private".as_slice()));
         assert_eq!(cache.stats().memory_bytes, 14);
         assert_eq!(cache.stats().disk_bytes, 6);
         assert!(!blob(&cache, image(2)).exists());
@@ -844,16 +811,10 @@ mod tests {
         cache.set_persist_enabled(true);
         cache.store(private_request, image(2), b"late private", expiry());
         assert!(cache.lookup(image(2)).1.is_none());
-        assert_eq!(
-            cache.lookup(image(1)).1.as_deref(),
-            Some(b"public".as_slice())
-        );
+        assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"public".as_slice()));
         drop(cache);
         let cache = PersistentCache::open(dir.path(), 32).unwrap();
-        assert_eq!(
-            cache.lookup(image(1)).1.as_deref(),
-            Some(b"public".as_slice())
-        );
+        assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"public".as_slice()));
         assert!(cache.lookup(image(2)).1.is_none());
     }
 
@@ -875,10 +836,7 @@ mod tests {
         assert!(cache.lookup(image(2)).1.is_none());
         assert_eq!(cache.stats().disk_bytes, 0);
         store(&cache, image(2), b"refetched");
-        assert_eq!(
-            cache.lookup(image(2)).1.as_deref(),
-            Some(b"refetched".as_slice())
-        );
+        assert_eq!(cache.lookup(image(2)).1.as_deref(), Some(b"refetched".as_slice()));
     }
 
     #[test]
@@ -920,10 +878,7 @@ mod tests {
         assert!(cache.lookup(image(1)).1.is_none());
         assert!(cache.lookup(network()).1.is_none());
         store(&cache, network(), b"fresh");
-        assert_eq!(
-            cache.lookup(network()).1.as_deref(),
-            Some(b"fresh".as_slice())
-        );
+        assert_eq!(cache.lookup(network()).1.as_deref(), Some(b"fresh".as_slice()));
     }
 
     #[test]
@@ -942,10 +897,7 @@ mod tests {
         let cache = Cache::new(16);
         assert!(cache.open(file.path(), 16).is_err());
         store(&cache, image(1), b"picture");
-        assert_eq!(
-            cache.lookup(image(1)).1.as_deref(),
-            Some(b"picture".as_slice())
-        );
+        assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"picture".as_slice()));
         assert_eq!(cache.stats().memory_bytes, 7);
         assert_eq!(cache.stats().disk_bytes, 0);
     }

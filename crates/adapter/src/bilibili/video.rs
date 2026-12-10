@@ -66,11 +66,7 @@ pub(super) struct WireStaff {
 
 impl From<WireStaff> for Staff {
     fn from(staff: WireStaff) -> Self {
-        Self {
-            mid: staff.mid,
-            name: staff.name,
-            role: staff.role,
-        }
+        Self { mid: staff.mid, name: staff.name, role: staff.role }
     }
 }
 
@@ -147,10 +143,7 @@ impl VerificationSignal {
         match serde_json::from_str::<VideoRejection>(data.get()) {
             Ok(rejection) => match rejection.ga_data {
                 Some(decision)
-                    if decision
-                        .decisions
-                        .iter()
-                        .any(|item| item == "verify_captcha_level2") =>
+                    if decision.decisions.iter().any(|item| item == "verify_captcha_level2") =>
                 {
                     Self::CaptchaLevel2
                 }
@@ -191,10 +184,7 @@ impl Api {
                 envelope.code
             );
         } else if envelope.code != 0 {
-            eprintln!(
-                "视频互动请求被拒绝（{endpoint}，错误码 {}）。",
-                envelope.code
-            );
+            eprintln!("视频互动请求被拒绝（{endpoint}，错误码 {}）。", envelope.code);
         }
         Envelope::decode(envelope)
     }
@@ -234,9 +224,7 @@ impl VideoActions for Api {
             &[("bvid", bvid.as_str()), ("cid", &cid.to_string())],
         )?;
         if data.total.trim().is_empty() {
-            return Err(RequestError::InvalidResponse(
-                "哔哩哔哩返回的同时在看人数为空。".into(),
-            ));
+            return Err(RequestError::InvalidResponse("哔哩哔哩返回的同时在看人数为空。".into()));
         }
         Ok(data.total)
     }
@@ -250,10 +238,7 @@ impl VideoActions for Api {
             .get_envelope(
                 "/x/web-interface/archive/relation",
                 &format!("{SITE}video/{}/", target.bvid),
-                [
-                    ("aid", target.aid.to_string()),
-                    ("bvid", target.bvid.to_string()),
-                ],
+                [("aid", target.aid.to_string()), ("bvid", target.bvid.to_string())],
                 Some(account.cookie),
             )?
             .into_data()?;
@@ -303,11 +288,7 @@ impl VideoActions for Api {
                 let access_key = account.access_key.ok_or_else(|| {
                     RequestError::Unavailable("点踩需要 App 登录凭据，请使用 App 扫码登录。".into())
                 })?;
-                self.web_dislike(
-                    access_key,
-                    target.aid,
-                    matches!(action, VoteAction::Undislike),
-                )?;
+                self.web_dislike(access_key, target.aid, matches!(action, VoteAction::Undislike))?;
             }
         }
         Ok(())
@@ -338,11 +319,9 @@ impl VideoActions for Api {
         match response.code {
             -104 => Err(RequestError::Unavailable("硬币余额不足。".into())),
             34005 => Err(RequestError::Unavailable("已达此视频的投币上限。".into())),
-            _ => Ok(response.checked()?.and_then(|receipt| {
-                serde_json::from_str::<CoinReceipt>(receipt.get())
-                    .ok()?
-                    .like
-            })),
+            _ => Ok(response
+                .checked()?
+                .and_then(|receipt| serde_json::from_str::<CoinReceipt>(receipt.get()).ok()?.like)),
         }
     }
 
@@ -421,10 +400,7 @@ mod tests {
             (r#"{"code":-401,"data":null}"#, VerificationSignal::Absent),
         ] {
             let wire: Envelope<Box<RawValue>> = serde_json::from_str(payload).unwrap();
-            assert_eq!(
-                VerificationSignal::from_data(wire.data.as_deref()),
-                expected
-            );
+            assert_eq!(VerificationSignal::from_data(wire.data.as_deref()), expected);
         }
     }
 }

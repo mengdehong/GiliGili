@@ -26,11 +26,7 @@ impl Authentication for Api {
         let started_at = Instant::now();
         let mut response = self.qr_request(
             QR_GENERATE,
-            [
-                ("local_id", "0"),
-                ("platform", "android"),
-                ("mobi_app", "android_hd"),
-            ],
+            [("local_id", "0"), ("platform", "android"), ("mobi_app", "android_hd")],
         )?;
         let qr: QrData = read_data(&mut response)?;
         let url = https_url(&qr.url)
@@ -39,11 +35,7 @@ impl Authentication for Api {
         if qr.auth_code.trim().is_empty() {
             return Err(AuthError::InvalidResponse);
         }
-        Ok(QrChallenge::new(
-            url,
-            qr.auth_code,
-            started_at + QR_VALIDITY,
-        ))
+        Ok(QrChallenge::new(url, qr.auth_code, started_at + QR_VALIDITY))
     }
 
     fn poll_qr(&self, challenge: &QrChallenge) -> Result<QrPoll, AuthError> {
@@ -66,11 +58,7 @@ impl Authentication for Api {
         self.verify_cookies(cookies, LoginMethod::Cookie)
     }
 
-    fn recheck_session(
-        &self,
-        session: &Session,
-        buvid: Option<&Buvid>,
-    ) -> Result<Session, AuthError> {
+    fn recheck_session(&self, session: &Session, buvid: Option<&Buvid>) -> Result<Session, AuthError> {
         let account = self.nav(session.cookie_header(buvid), session.account().method)?;
         if account.mid != session.account().mid {
             return Err(AuthError::AccountChanged);
@@ -110,16 +98,9 @@ impl Api {
         Ok(Session::new(account, cookies, None))
     }
 
-    fn verify_app_login(
-        &self,
-        token: AppToken,
-        cookie_info: AppCookies,
-    ) -> Result<Session, AuthError> {
+    fn verify_app_login(&self, token: AppToken, cookie_info: AppCookies) -> Result<Session, AuthError> {
         if token.access_token.is_empty()
-            || !token
-                .access_token
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic())
+            || !token.access_token.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return Err(AuthError::InvalidResponse);
         }
@@ -128,8 +109,8 @@ impl Api {
             .into_iter()
             .map(|cookie| format!("{}={}", cookie.name, cookie.value))
             .collect();
-        let cookies = Cookies::from_pairs(pairs.iter().map(String::as_str))
-            .ok_or(AuthError::InvalidResponse)?;
+        let cookies =
+            Cookies::from_pairs(pairs.iter().map(String::as_str)).ok_or(AuthError::InvalidResponse)?;
         let account = self.nav(cookies.header(None), LoginMethod::App)?;
         if account.mid != token.mid {
             return Err(AuthError::AccountChanged);
@@ -225,10 +206,7 @@ impl Nav {
         if !self.is_login {
             return Err(AuthError::Expired);
         }
-        let mid = self
-            .mid
-            .and_then(NonZeroU64::new)
-            .ok_or(AuthError::InvalidResponse)?;
+        let mid = self.mid.and_then(NonZeroU64::new).ok_or(AuthError::InvalidResponse)?;
         let name = self
             .uname
             .filter(|name| !name.trim().is_empty())
@@ -295,14 +273,8 @@ mod tests {
 
     #[test]
     fn poll_uses_the_app_login_status() {
-        assert!(matches!(
-            qr_pending(86039),
-            Ok(Some(QrPoll::WaitingForScan))
-        ));
-        assert!(matches!(
-            qr_pending(86090),
-            Ok(Some(QrPoll::WaitingForConfirmation))
-        ));
+        assert!(matches!(qr_pending(86039), Ok(Some(QrPoll::WaitingForScan))));
+        assert!(matches!(qr_pending(86090), Ok(Some(QrPoll::WaitingForConfirmation))));
         assert!(matches!(qr_pending(86038), Ok(Some(QrPoll::Expired))));
         assert!(matches!(qr_pending(0), Ok(None)));
         assert!(matches!(qr_pending(-352), Err(AuthError::RiskControl)));
@@ -311,17 +283,10 @@ mod tests {
     #[test]
     fn nav_rejects_signed_out_or_missing_account_data() {
         let signed_out: Nav = serde_json::from_str(r#"{"isLogin":false}"#).unwrap();
-        assert_eq!(
-            signed_out.into_account(LoginMethod::Cookie),
-            Err(AuthError::Expired)
-        );
+        assert_eq!(signed_out.into_account(LoginMethod::Cookie), Err(AuthError::Expired));
 
-        let malformed: Nav =
-            serde_json::from_str(r#"{"isLogin":true,"mid":0,"uname":"name"}"#).unwrap();
-        assert_eq!(
-            malformed.into_account(LoginMethod::App),
-            Err(AuthError::InvalidResponse)
-        );
+        let malformed: Nav = serde_json::from_str(r#"{"isLogin":true,"mid":0,"uname":"name"}"#).unwrap();
+        assert_eq!(malformed.into_account(LoginMethod::App), Err(AuthError::InvalidResponse));
 
         let signed_in: Nav =
             serde_json::from_str(r#"{"isLogin":true,"mid":123,"uname":"name"}"#).unwrap();

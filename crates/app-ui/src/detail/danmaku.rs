@@ -16,9 +16,7 @@ use app_core::{
     danmaku::{Danmaku, Index, Mode, UserHash, segment_index},
     links::Bvid,
 };
-use gpui_kit::{
-    App, AppContext, Context, Entity, IntoElement, Pixels, Size, Task, ViewElement, WeakEntity,
-};
+use gpui_kit::{App, AppContext, Context, Entity, IntoElement, Pixels, Size, Task, ViewElement, WeakEntity};
 use http::HeaderValue;
 use regex::Regex;
 
@@ -71,10 +69,7 @@ struct Account {
 impl Account {
     fn selected(api: &app_core::Application) -> Result<Self, String> {
         let (session, buvid) = api
-            .read_account(
-                Purpose::Main,
-                app_core::accounts::AccountScope::IncludeGuest,
-            )?
+            .read_account(Purpose::Main, app_core::accounts::AccountScope::IncludeGuest)?
             .require_saved("主账号已退出，请重新登录。")?;
         Ok(Self { session, buvid })
     }
@@ -156,20 +151,12 @@ impl Filter {
         if (cloud_level > 0 && row.weight < i32::from(cloud_level))
             || matches_type
             || row.user_hash.is_some_and(|user| self.users.contains(&user))
-            || state
-                .quick()
-                .is_some_and(|quick| quick.exact.contains(content))
+            || state.quick().is_some_and(|quick| quick.exact.contains(content))
         {
             return false;
         }
-        !self
-            .keywords
-            .iter()
-            .any(|keyword| content.contains(keyword))
-            && !self
-                .patterns
-                .iter()
-                .any(|pattern| pattern.is_match(content))
+        !self.keywords.iter().any(|keyword| content.contains(keyword))
+            && !self.patterns.iter().any(|pattern| pattern.is_match(content))
     }
 }
 
@@ -238,10 +225,7 @@ impl DanmakuState {
             quick: None,
             prefs_error: None,
             video: None,
-            account: Ok(Account {
-                session: None,
-                buvid: None,
-            }),
+            account: Ok(Account { session: None, buvid: None }),
             membership: None,
             membership_request: None,
             list: None,
@@ -286,9 +270,7 @@ impl DanmakuState {
     }
 
     fn merge(&self) -> bool {
-        self.quick()
-            .and_then(|quick| quick.merge)
-            .unwrap_or(self.prefs.merge)
+        self.quick().and_then(|quick| quick.merge).unwrap_or(self.prefs.merge)
     }
 
     fn avoid_subjects(&self) -> bool {
@@ -403,9 +385,8 @@ impl DanmakuState {
             line_height: f32::from(prefs.line_height) / 10.,
             opacity: f32::from(self.numeric(Numeric::Opacity, prefs.opacity)) / 100.,
             area: f32::from(self.numeric(Numeric::Area, prefs.area)) / 100.,
-            scroll_duration: f32::from(
-                self.numeric(Numeric::ScrollDuration, prefs.scroll_duration),
-            ) / 10.,
+            scroll_duration: f32::from(self.numeric(Numeric::ScrollDuration, prefs.scroll_duration))
+                / 10.,
             fixed_duration: f32::from(prefs.fixed_duration) / 10.,
             massive: prefs.massive,
             fixed_to_scroll: prefs.fixed_to_scroll,
@@ -455,12 +436,7 @@ impl DetailView {
         };
         if self.danmaku.video.as_ref() != Some(&video) {
             self.danmaku.reset(cx);
-            if self
-                .danmaku
-                .quick
-                .as_ref()
-                .is_some_and(|quick| quick.video != video)
-            {
+            if self.danmaku.quick.as_ref().is_some_and(|quick| quick.video != video) {
                 self.danmaku.quick = None;
             }
             self.danmaku.video = Some(video.clone());
@@ -473,11 +449,7 @@ impl DetailView {
 
     fn danmaku_quick_mut(&mut self, cx: &mut Context<Self>) -> Option<&mut QuickSettings> {
         let video = self.bind_danmaku(cx)?;
-        Some(
-            self.danmaku
-                .quick
-                .get_or_insert_with(|| QuickSettings::new(video)),
-        )
+        Some(self.danmaku.quick.get_or_insert_with(|| QuickSettings::new(video)))
     }
 
     pub(super) fn prefetch_danmaku_target(&mut self, position: Duration, cx: &mut Context<Self>) {
@@ -529,10 +501,7 @@ impl DetailView {
                         .and_then(|data| app.danmaku().decode_danmaku_segment(&data).ok())
                     {
                         for row in segment.comments {
-                            pages
-                                .entry(segment_index(row.position))
-                                .or_default()
-                                .push(row);
+                            pages.entry(segment_index(row.position)).or_default().push(row);
                         }
                     }
                     pages
@@ -578,27 +547,14 @@ impl DetailView {
         if !self.danmaku.prefs.enabled || self.danmaku.has_closed_danmaku() {
             return;
         }
-        if let Playback::Active {
-            status,
-            progress: Progress::Following,
-            ..
-        } = &self.playback
+        if let Playback::Active { status, progress: Progress::Following, .. } = &self.playback
             && let Some(position) = status.confirmed_position
         {
-            self.danmaku_at(
-                position,
-                Duration::try_from_secs_f64(status.duration).ok(),
-                cx,
-            );
+            self.danmaku_at(position, Duration::try_from_secs_f64(status.duration).ok(), cx);
         }
     }
 
-    fn danmaku_at(
-        &mut self,
-        position: Duration,
-        duration: Option<Duration>,
-        cx: &mut Context<Self>,
-    ) {
+    fn danmaku_at(&mut self, position: Duration, duration: Option<Duration>, cx: &mut Context<Self>) {
         let index = segment_index(position);
         if self.danmaku.timeline_page.replace(index) != Some(index) {
             self.danmaku.rebuild_cues();
@@ -613,19 +569,13 @@ impl DetailView {
             self.fetch_danmaku_segment(index - 1, SegmentRequest::Load, cx);
         }
         if offset >= SEGMENT_SECONDS - 15
-            && duration
-                .is_some_and(|duration| duration > Duration::from_secs(index * SEGMENT_SECONDS))
+            && duration.is_some_and(|duration| duration > Duration::from_secs(index * SEGMENT_SECONDS))
         {
             self.fetch_danmaku_segment(index + 1, SegmentRequest::Load, cx);
         }
     }
 
-    fn fetch_danmaku_segment(
-        &mut self,
-        index: u64,
-        request: SegmentRequest,
-        cx: &mut Context<Self>,
-    ) {
+    fn fetch_danmaku_segment(&mut self, index: u64, request: SegmentRequest, cx: &mut Context<Self>) {
         if !self.playback_kind().supports_online_danmaku() {
             return;
         }
@@ -688,19 +638,13 @@ impl DetailView {
                     view.fetch_danmaku_segment(index, SegmentRequest::Load, cx);
                     return;
                 }
-                if state
-                    .timeline_page
-                    .is_some_and(|page| page.abs_diff(index) <= 1)
-                {
+                if state.timeline_page.is_some_and(|page| page.abs_diff(index) <= 1) {
                     state.rebuild_cues();
                 }
                 cx.notify();
             });
         });
-        page.fetch = Fetch::Loading {
-            _task: task,
-            demanded: !prefetch,
-        };
+        page.fetch = Fetch::Loading { _task: task, demanded: !prefetch };
         cx.notify();
     }
 

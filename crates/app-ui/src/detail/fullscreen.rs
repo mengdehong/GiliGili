@@ -61,10 +61,7 @@ impl DetailView {
         FullscreenMode::active(self.fullscreen.mode, window)
     }
 
-    pub(crate) fn expanded_player_continuation(
-        &self,
-        window: &Window,
-    ) -> Option<PlayerContinuation> {
+    pub(crate) fn expanded_player_continuation(&self, window: &Window) -> Option<PlayerContinuation> {
         let fullscreen = if self.fullscreen.mode == Some(FullscreenMode::InApp) {
             Some(FullscreenMode::InApp)
         } else if window.is_fullscreen() && !window.is_fullscreen_transitioning() {
@@ -73,19 +70,13 @@ impl DetailView {
             None
         };
         let mode = if let Some(mode) = fullscreen {
-            ContinuationMode::Fullscreen {
-                mode,
-                theater: self.theater,
-            }
+            ContinuationMode::Fullscreen { mode, theater: self.theater }
         } else if self.is_theater(window) {
             ContinuationMode::Theater
         } else {
             return None;
         };
-        Some(PlayerContinuation {
-            mode,
-            sidebar: self.player_sidebar.continuation(),
-        })
+        Some(PlayerContinuation { mode, sidebar: self.player_sidebar.continuation() })
     }
 
     pub(crate) fn continue_expanded_player(
@@ -96,10 +87,7 @@ impl DetailView {
     ) {
         match continuation.mode {
             ContinuationMode::Fullscreen { mode, theater } => {
-                self.fullscreen = Fullscreen {
-                    mode: Some(mode),
-                    ..Fullscreen::default()
-                };
+                self.fullscreen = Fullscreen { mode: Some(mode), ..Fullscreen::default() };
                 self.theater = theater;
             }
             ContinuationMode::Theater => self.theater = true,
@@ -203,11 +191,7 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn exit_fullscreen_on_completion(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn exit_fullscreen_on_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.options.exit_fullscreen && self.is_player_fullscreen(window) {
             self.toggle_fullscreen(window, cx);
         }
@@ -238,9 +222,7 @@ impl DetailView {
         self.speed_hold = SpeedHold::Waiting {
             trigger,
             _timer: cx.spawn_in(window, async move |view, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(400))
-                    .await;
+                cx.background_executor().timer(Duration::from_millis(400)).await;
                 let _ = view.update_in(cx, |view, window, cx| {
                     if !view.controls_locked(window)
                         && let Playback::Active { player, status, .. } = &view.playback
@@ -268,9 +250,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> bool {
         match self.speed_hold {
-            SpeedHold::Waiting { trigger, .. } | SpeedHold::Applied(trigger)
-                if trigger == source =>
-            {
+            SpeedHold::Waiting { trigger, .. } | SpeedHold::Applied(trigger) if trigger == source => {
                 let applied = self.speed_hold.applied();
                 self.release_speed_hold(cx);
                 applied
@@ -282,9 +262,7 @@ impl DetailView {
     pub(super) fn release_speed_hold(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.speed_hold).applied() {
             if let Playback::Active { player, .. } = &self.playback {
-                player.send(Command::SetSpeed(
-                    f64::from(self.video_options().rate) / 100.,
-                ));
+                player.send(Command::SetSpeed(f64::from(self.video_options().rate) / 100.));
             }
             cx.notify();
         }
@@ -324,11 +302,7 @@ impl DetailView {
         }
     }
 
-    pub(super) fn fullscreen_button(
-        &self,
-        fullscreen: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn fullscreen_button(&self, fullscreen: bool, cx: &Context<Self>) -> impl IntoElement {
         let label = if fullscreen { "退出全屏" } else { "全屏" };
         self.control_icon(
             "toggle-fullscreen",
@@ -337,10 +311,9 @@ impl DetailView {
             (!fullscreen).then_some(crate::shortcuts::Shortcut::Fullscreen),
             cx,
         )
-        .when(
-            fullscreen && self.control_menu.active().is_none(),
-            |button| button.tooltip(chrome::EXIT_FULLSCREEN_TOOLTIP),
-        )
+        .when(fullscreen && self.control_menu.active().is_none(), |button| {
+            button.tooltip(chrome::EXIT_FULLSCREEN_TOOLTIP)
+        })
         .track_focus(&self.fullscreen_focus)
         .on_click(cx.listener(|view, event, window, cx| {
             crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);

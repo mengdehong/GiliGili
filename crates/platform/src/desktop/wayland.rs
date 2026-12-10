@@ -38,8 +38,7 @@ pub(super) fn activate(window: &Window, token: String) -> Result<(), Box<dyn Err
     };
     let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
     let connection = Connection::from_backend(backend);
-    let id =
-        unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast())? };
+    let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast())? };
     let surface = WlSurface::from_id(&connection, id)?;
     let (globals, queue) = registry_queue_init::<Activation>(&connection)?;
     let activation = globals.bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ());

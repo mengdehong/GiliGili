@@ -43,12 +43,7 @@ impl SpaceClient {
             request = request.header(header::AUTHORIZATION, format!("identify_v1 {access_key}"));
         }
         let mut response = request.send(frame).map_err(http_error)?;
-        let response_header = |name| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-        };
+        let response_header = |name| response.headers().get(name).and_then(|value| value.to_str().ok());
         if response_header("grpc-status") != Some("0") {
             let code = response_header("bili-status-code")
                 .and_then(|value| value.parse().ok())
@@ -67,9 +62,7 @@ impl SpaceClient {
                 (flag == 0 && u32::from_be_bytes(length) as usize == data.len()).then_some(data)
             })
             .and_then(|data| ArchiveSearchResult::decode(data).ok())
-            .ok_or_else(|| {
-                RequestError::Retryable("哔哩哔哩返回了无法读取的投稿搜索结果。".into())
-            })?;
+            .ok_or_else(|| RequestError::Retryable("哔哩哔哩返回了无法读取的投稿搜索结果。".into()))?;
         let items = response
             .archives
             .into_iter()
@@ -114,8 +107,8 @@ struct ArchiveSearchEntry {
 impl ArchiveSearchEntry {
     fn into_item(self) -> Option<ContentItem> {
         let archive = self.archive?;
-        let link = LinkTarget::parse(&self.uri)
-            .or_else(|| LinkTarget::parse(&format!("av{}", archive.aid)));
+        let link =
+            LinkTarget::parse(&self.uri).or_else(|| LinkTarget::parse(&format!("av{}", archive.aid)));
         Some(ContentItem {
             article_id: None,
             title: nonempty(&archive.title).unwrap_or(archive.title),

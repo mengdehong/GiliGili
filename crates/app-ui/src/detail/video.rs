@@ -281,11 +281,7 @@ impl DetailView {
             .px_2()
             .text_sm()
             .label("详情")
-            .accessibility_label(if details_open {
-                "收起详情"
-            } else {
-                "详情"
-            })
+            .accessibility_label(if details_open { "收起详情" } else { "详情" })
             .aria_expanded(details_open)
             .child(details_chevron(details_open))
             .track_focus(&action_buttons.details)
@@ -297,9 +293,7 @@ impl DetailView {
             .when(layout.inline, |row| row.flex_none().flex_nowrap())
             .children(
                 self.reaction_buttons(site, layout.compact, cx)
-                    .map(|reactions| {
-                        reactions.when(layout.inline, |row| row.flex_none().flex_nowrap())
-                    }),
+                    .map(|reactions| reactions.when(layout.inline, |row| row.flex_none().flex_nowrap())),
             )
             .child(
                 button_row()
@@ -321,14 +315,12 @@ impl DetailView {
     pub(super) fn video_feedback(&self) -> Option<Div> {
         let notices = [self.season_feedback(), self.tools.error.as_deref()];
         notices.iter().any(Option::is_some).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(notices.into_iter().flatten().map(|notice| {
-                    self.video_caption(notice)
-                        .text_color(rgb(self.palette.danger.ink))
-                }))
+            div().flex().flex_col().gap_1().children(
+                notices
+                    .into_iter()
+                    .flatten()
+                    .map(|notice| self.video_caption(notice).text_color(rgb(self.palette.danger.ink))),
+            )
         })
     }
 
@@ -340,20 +332,12 @@ impl DetailView {
                     .published_at
                     .and_then(|unix| i64::try_from(unix).ok())
                     .and_then(|unix| DateTime::from_timestamp(unix, 0))
-                    .map(|date| {
-                        date.with_timezone(&Local)
-                            .format("%Y-%m-%d %H:%M")
-                            .to_string()
-                    });
-                let part = self
-                    .interaction
-                    .active_title()
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        self.selected_part()
-                            .filter(|_| video.parts().len() > 1)
-                            .map(|part| format!("第 {part} P"))
-                    });
+                    .map(|date| date.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string());
+                let part = self.interaction.active_title().map(str::to_owned).or_else(|| {
+                    self.selected_part()
+                        .filter(|_| video.parts().len() > 1)
+                        .map(|part| format!("第 {part} P"))
+                });
                 let stats = video.stats.as_ref();
                 video_metadata_text(
                     published,
@@ -389,11 +373,7 @@ impl DetailView {
         })
     }
 
-    pub(super) fn video_owner_button(
-        &self,
-        role: &'static str,
-        cx: &Context<Self>,
-    ) -> Option<Button> {
+    pub(super) fn video_owner_button(&self, role: &'static str, cx: &Context<Self>) -> Option<Button> {
         let video = self.video()?;
         (!video.owner.trim().is_empty()).then(|| {
             let mut author = Button::new("up-owner")
@@ -462,28 +442,25 @@ impl DetailView {
 
     fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Option<Div> {
         let owner = self.video_owner_button("UP 主", cx);
-        let follow = video
-            .owner_id
-            .filter(|&owner| self.can_follow_owner(owner))
-            .map(|_| {
-                let following = self.owner_following();
-                let busy = self.owner_follow_pending();
-                ui::chip(
-                    "follow-owner",
-                    if following { "已关注" } else { "关注" },
-                    following,
-                    self.palette,
-                )
-                .flex_none()
-                .when(!following, |button| button.primary())
-                .disabled(busy)
-                .rounded(px(12.))
-                .toggled(following)
-                .on_click(cx.listener(|view, event, window, cx| {
-                    crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
-                    view.toggle_owner_follow(window, cx);
-                }))
-            });
+        let follow = video.owner_id.filter(|&owner| self.can_follow_owner(owner)).map(|_| {
+            let following = self.owner_following();
+            let busy = self.owner_follow_pending();
+            ui::chip(
+                "follow-owner",
+                if following { "已关注" } else { "关注" },
+                following,
+                self.palette,
+            )
+            .flex_none()
+            .when(!following, |button| button.primary())
+            .disabled(busy)
+            .rounded(px(12.))
+            .toggled(following)
+            .on_click(cx.listener(|view, event, window, cx| {
+                crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+                view.toggle_owner_follow(window, cx);
+            }))
+        });
         (owner.is_some() || follow.is_some()).then(|| {
             div()
                 .flex()
@@ -532,11 +509,7 @@ impl DetailView {
             .child(self.description(video.description.trim(), cx))
             .when(!video.staff.is_empty(), |panel| {
                 panel
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("联合投稿与制作人员"),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("联合投稿与制作人员"))
                     .child(button_row().children(video.staff.iter().enumerate().map(
                         |(index, staff)| {
                             let label = if staff.role.is_empty() {
@@ -551,12 +524,12 @@ impl DetailView {
             .children(self.tools.tags.as_ref().map(|tags| {
                 match tags {
                     Load::Loading => self.video_caption("正在读取标签…"),
-                    Load::Failed(error) => button_row()
-                        .child(self.video_caption(&error.to_string()))
-                        .child(
+                    Load::Failed(error) => {
+                        button_row().child(self.video_caption(&error.to_string())).child(
                             self.video_button("retry-tags", "重试标签", false)
                                 .on_click(cx.listener(|view, _, _, cx| view.load_video_tags(cx))),
-                        ),
+                        )
+                    }
                     Load::Ready(tags) => button_row().children(tags.iter().map(|tag| {
                         let name = tag.name.clone();
                         ui::soft_pill(
@@ -615,12 +588,9 @@ impl DetailView {
                 loop {
                     let request_bvid = bvid.clone();
                     let api = api.clone();
-                    let result =
-                        executor
-                            .spawn(async move {
-                                api.video_actions().video_online_total(&request_bvid, cid)
-                            })
-                            .await;
+                    let result = executor
+                        .spawn(async move { api.video_actions().video_online_total(&request_bvid, cid) })
+                        .await;
                     match result {
                         Ok(total) => {
                             if view
@@ -641,8 +611,9 @@ impl DetailView {
                             let reason = match error {
                                 RequestError::Retryable(_) => "请求失败",
                                 RequestError::InvalidResponse(_) => "响应格式有误",
-                                RequestError::Unavailable(_)
-                                | RequestError::PlaybackRestricted(_) => "服务不可用",
+                                RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => {
+                                    "服务不可用"
+                                }
                                 RequestError::SignIn(_) => "需要登录",
                             };
                             eprintln!("读取 {bvid}（CID {cid}）的在看人数失败。{reason}。");
@@ -721,9 +692,7 @@ impl DetailView {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
                 view.tools.copied_id = Some(id);
                 view.tools.copy_feedback = Some(cx.spawn(async move |view, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(950))
-                        .await;
+                    cx.background_executor().timer(Duration::from_millis(950)).await;
                     let _ = view.update(cx, |view, cx| {
                         view.tools.copied_id = None;
                         view.tools.copy_feedback = None;
@@ -734,12 +703,7 @@ impl DetailView {
             }))
     }
 
-    pub(super) fn copy_video_text(
-        &mut self,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn copy_video_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.player_hint(crate::ui::feedback::COPIED_LABEL, window, cx);
     }
@@ -775,8 +739,8 @@ impl DetailView {
                                 .catalog()
                                 .original_cover(&cover)
                                 .map_err(|error| error.to_string())?;
-                            let image = image::load_from_memory(&bytes)
-                                .map_err(|error| error.to_string())?;
+                            let image =
+                                image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
                             let directory = path.parent().ok_or("找不到保存目录。")?;
                             let mut file = tempfile::NamedTempFile::new_in(directory)
                                 .map_err(|error| error.to_string())?;
@@ -831,19 +795,12 @@ impl DetailView {
 
     pub(super) fn share_position(&self) -> Option<Duration> {
         match &self.playback {
-            Playback::Active { status, .. } if !self.video()?.interactive => {
-                status.confirmed_position
-            }
+            Playback::Active { status, .. } if !self.video()?.interactive => status.confirmed_position,
             _ => None,
         }
     }
 
-    fn video_button(
-        &self,
-        id: impl Into<gpui_kit::ElementId>,
-        label: &str,
-        selected: bool,
-    ) -> Button {
+    fn video_button(&self, id: impl Into<gpui_kit::ElementId>, label: &str, selected: bool) -> Button {
         ui::button(id, label, selected)
     }
 
@@ -904,9 +861,7 @@ fn button_row() -> Div {
 }
 
 fn video_icon(name: &str, size: f32) -> Icon {
-    Icon::empty()
-        .path(format!("iconoir/{name}.svg"))
-        .size(px(size))
+    Icon::empty().path(format!("iconoir/{name}.svg")).size(px(size))
 }
 
 #[cfg(test)]
@@ -958,9 +913,6 @@ mod tests {
             video_metadata_text(None, None, Some(0), Some("分支 B".into())).as_deref(),
             Some("0 弹幕 · 分支 B")
         );
-        assert_eq!(
-            video_metadata_text(None, None, None, Some("  ".into())),
-            None
-        );
+        assert_eq!(video_metadata_text(None, None, None, Some("  ".into())), None);
     }
 }

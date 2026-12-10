@@ -1,8 +1,6 @@
 use std::{collections::HashSet, fmt, fs::OpenOptions, io, num::NonZeroU64, path::Path};
 
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use app_core::accounts::{
@@ -196,23 +194,12 @@ impl AccountStore {
                 "SELECT name, method, cookie, access_key FROM accounts
                     LEFT JOIN app_sessions USING (mid) WHERE mid = ?",
                 [mid.to_string()],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get(3)?,
-                    ))
-                },
+                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?)),
             )
             .optional()?;
         row.map(|(name, method, cookie, access_key)| {
             Ok(Session::new(
-                Account {
-                    mid,
-                    name,
-                    method: decode_method(method)?,
-                },
+                Account { mid, name, method: decode_method(method)? },
                 Cookies::parse(&cookie).ok_or(StoreError::InvalidData)?,
                 access_key,
             ))
@@ -227,9 +214,7 @@ impl AccountStore {
             |row| row.get(0),
         )?;
         match mid {
-            Some(mid) => Ok(Identity::Saved(
-                mid.parse().map_err(|_| StoreError::InvalidData)?,
-            )),
+            Some(mid) => Ok(Identity::Saved(mid.parse().map_err(|_| StoreError::InvalidData)?)),
             None => Ok(Identity::Guest),
         }
     }
@@ -281,16 +266,9 @@ impl AccountStore {
                 *mid = Some(selected);
             }
         }
-        let guest_buvid = self
-            .buvid(Identity::Guest)?
-            .map(|id| id.as_str().to_owned());
+        let guest_buvid = self.buvid(Identity::Guest)?.map(|id| id.as_str().to_owned());
         transaction.commit()?;
-        AccountBackupData {
-            accounts,
-            purposes,
-            guest_buvid,
-        }
-        .try_into()
+        AccountBackupData { accounts, purposes, guest_buvid }.try_into()
     }
 
     pub fn restore_backup(&mut self, backup: &AccountBackup) -> Result<(), StoreError> {
@@ -299,12 +277,7 @@ impl AccountStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute("DELETE FROM accounts", [])?;
         for entry in &backup.0.accounts {
-            save_session(
-                &transaction,
-                &entry.account,
-                &entry.cookies,
-                entry.access_key.as_deref(),
-            )?;
+            save_session(&transaction, &entry.account, &entry.cookies, entry.access_key.as_deref())?;
             transaction.execute(
                 "UPDATE accounts SET buvid = ?1 WHERE mid = ?2",
                 params![entry.buvid, entry.account.mid.to_string()],
@@ -316,10 +289,7 @@ impl AccountStore {
                 params![mid.map(|mid| mid.to_string()), purpose_id(purpose)],
             )?;
         }
-        transaction.execute(
-            "UPDATE guest SET buvid = ? WHERE id = 1",
-            [&backup.0.guest_buvid],
-        )?;
+        transaction.execute("UPDATE guest SET buvid = ? WHERE id = 1", [&backup.0.guest_buvid])?;
         transaction.commit()?;
         Ok(())
     }
@@ -334,10 +304,7 @@ impl AccountStore {
     pub fn forget_session(&self, session: &Session) -> Result<bool, StoreError> {
         let removed = self.connection.execute(
             "DELETE FROM accounts WHERE mid = ? AND cookie = ?",
-            params![
-                session.account().mid.to_string(),
-                session.cookies().encoded(None)
-            ],
+            params![session.account().mid.to_string(), session.cookies().encoded(None)],
         )?;
         Ok(removed != 0)
     }
@@ -350,11 +317,9 @@ impl AccountStore {
             }
             Identity::Saved(mid) => self
                 .connection
-                .query_row(
-                    "SELECT buvid FROM accounts WHERE mid = ?",
-                    [mid.to_string()],
-                    |row| row.get(0),
-                )
+                .query_row("SELECT buvid FROM accounts WHERE mid = ?", [mid.to_string()], |row| {
+                    row.get(0)
+                })
                 .optional()?
                 .ok_or(StoreError::UnknownAccount)?,
         };
@@ -398,12 +363,7 @@ fn save_session(
             VALUES (?1, ?2, ?3, ?4)
             ON CONFLICT (mid) DO UPDATE SET
                 name = excluded.name, method = excluded.method, cookie = excluded.cookie",
-        params![
-            mid,
-            account.name,
-            method_id(account.method),
-            cookies.encoded(None)
-        ],
+        params![mid, account.name, method_id(account.method), cookies.encoded(None)],
     )?;
     if let Some(access_key) = access_key {
         connection.execute(
@@ -497,27 +457,19 @@ impl Accounts for AccountStore {
     fn preview_login(&self, request: LoginRequest) -> Result<LoginAssignment, String> {
         request.assignment(self, || {
             self.connection
-                .query_row("SELECT NOT EXISTS (SELECT 1 FROM accounts)", [], |row| {
-                    row.get(0)
-                })
+                .query_row("SELECT NOT EXISTS (SELECT 1 FROM accounts)", [], |row| row.get(0))
                 .map_err(|error| StoreError::from(error).to_string())
         })
     }
 
     fn login(&self, request: LoginRequest, session: &Session) -> Result<LoginOutcome, String> {
         let database_error = |error| StoreError::from(error).to_string();
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
-                .map_err(database_error)?;
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(database_error)?;
         request.validate_session(self, session)?;
         let assignment = self.preview_login(request)?;
-        save_session(
-            &transaction,
-            session.account(),
-            session.cookies(),
-            session.access_key(),
-        )
-        .map_err(|error| error.to_string())?;
+        save_session(&transaction, session.account(), session.cookies(), session.access_key())
+            .map_err(|error| error.to_string())?;
         let identity = Identity::Saved(session.account().mid);
         match assignment {
             LoginAssignment::Preserve => Ok(()),
@@ -574,24 +526,14 @@ mod tests {
         let second = qr_session(2);
         assert!(!store.login(add, &second).unwrap().bound_guest_history);
         let other = Identity::Saved(second.account().mid);
-        store
-            .switch(Purpose::Recommendations, Identity::Guest)
-            .unwrap();
+        store.switch(Purpose::Recommendations, Identity::Guest).unwrap();
         store.switch(Purpose::Playback, other).unwrap();
         assert_eq!(store.selected(Purpose::History).unwrap(), identity);
         store.switch(Purpose::History, Identity::Guest).unwrap();
         assert!(!store.preview_login(add).unwrap().binds_guest_history());
         assert!(!store.login(add, &first).unwrap().bound_guest_history);
-        assert!(
-            !store
-                .login(add, &qr_session(3))
-                .unwrap()
-                .bound_guest_history
-        );
-        assert_eq!(
-            store.selected(Purpose::Recommendations).unwrap(),
-            Identity::Guest
-        );
+        assert!(!store.login(add, &qr_session(3)).unwrap().bound_guest_history);
+        assert_eq!(store.selected(Purpose::Recommendations).unwrap(), Identity::Guest);
         assert_eq!(store.selected(Purpose::Playback).unwrap(), other);
         assert_eq!(store.selected(Purpose::Main).unwrap(), identity);
         assert_eq!(store.selected(Purpose::History).unwrap(), Identity::Guest);
@@ -602,8 +544,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = AccountStore::open(directory.path().join("accounts.sqlite3")).unwrap();
         let first = qr_session(1);
-        let request =
-            LoginRequest::ForPurpose(LoginTarget::for_account(Purpose::Recommendations, None));
+        let request = LoginRequest::ForPurpose(LoginTarget::for_account(Purpose::Recommendations, None));
         assert!(store.preview_login(request).unwrap().binds_guest_history());
         assert!(store.login(request, &first).unwrap().bound_guest_history);
 
@@ -631,11 +572,7 @@ mod tests {
             Identity::Saved(second.account().mid)
         );
         for purpose in [Purpose::Main, Purpose::Recommendations, Purpose::Playback] {
-            assert_eq!(
-                store.selected(purpose).unwrap(),
-                first_identity,
-                "{purpose:?}"
-            );
+            assert_eq!(store.selected(purpose).unwrap(), first_identity, "{purpose:?}");
         }
 
         let third = qr_session(3);
@@ -658,9 +595,7 @@ mod tests {
         store.login(LoginRequest::Add, &history).unwrap();
         store.login(LoginRequest::Add, &other).unwrap();
         store.switch_all(other_identity).unwrap();
-        store
-            .switch(Purpose::History, Identity::Saved(history_uid))
-            .unwrap();
+        store.switch(Purpose::History, Identity::Saved(history_uid)).unwrap();
 
         assert!(store.forget(history_uid).unwrap());
         assert_eq!(store.selected(Purpose::History).unwrap(), Identity::Guest);
@@ -719,23 +654,16 @@ mod tests {
         store.login(LoginRequest::Add, &account).unwrap();
         store.login(LoginRequest::Add, &second).unwrap();
         store.switch_all(identity).unwrap();
-        store
-            .switch(Purpose::Recommendations, Identity::Guest)
-            .unwrap();
+        store.switch(Purpose::Recommendations, Identity::Guest).unwrap();
         store.switch(Purpose::Playback, other).unwrap();
         let device = Buvid::parse("saved-id").unwrap();
         let guest_device = Buvid::parse("guest-id").unwrap();
         store.set_buvid(identity, Some(&device)).unwrap();
-        store
-            .set_buvid(Identity::Guest, Some(&guest_device))
-            .unwrap();
+        store.set_buvid(Identity::Guest, Some(&guest_device)).unwrap();
         let account = session(u64::MAX, "renamed", "new");
         let refresh = LoginRequest::Refresh(account.account().mid);
         let purpose = |purpose| {
-            LoginRequest::ForPurpose(LoginTarget::for_account(
-                purpose,
-                Some(account.account().mid),
-            ))
+            LoginRequest::ForPurpose(LoginTarget::for_account(purpose, Some(account.account().mid)))
         };
         for request in [refresh, purpose(Purpose::Main)] {
             assert_eq!(
@@ -744,9 +672,7 @@ mod tests {
             );
         }
         assert_eq!(
-            store
-                .login(purpose(Purpose::Playback), &account)
-                .unwrap_err(),
+            store.login(purpose(Purpose::Playback), &account).unwrap_err(),
             "账号用途已切换，请返回原页面重试。"
         );
         assert!(!store.preview_login(refresh).unwrap().binds_guest_history());

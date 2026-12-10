@@ -7,9 +7,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    API, Conversation, ConversationId, Flag, Inbox, InboxCursor, InboxEntry, InboxMenu,
-    InboxPosition, MessagesClient, ReadReceipt, RequestError, SessionGroup, VC, WireMessage,
-    conversation_query, image_url, number, unavailable, web_fields, wire_number,
+    API, Conversation, ConversationId, Flag, Inbox, InboxCursor, InboxEntry, InboxMenu, InboxPosition,
+    MessagesClient, ReadReceipt, RequestError, SessionGroup, VC, WireMessage, conversation_query,
+    image_url, number, unavailable, web_fields, wire_number,
 };
 
 const SESSIONS: &str = "/session_svr/v1/session_svr";
@@ -46,8 +46,7 @@ impl MessagesClient {
         let receive_group = setting(&preferences, "should_receive_group");
         let unfollow_fold = setting(&preferences, "show_unfollowed_msg");
         let dustbin_fold = setting(&preferences, "ai_intercept");
-        let page =
-            self.web_sessions(group, end, 20, !receive_group || group_fold, unfollow_fold)?;
+        let page = self.web_sessions(group, end, 20, !receive_group || group_fold, unfollow_fold)?;
         let sessions = page.session_list.unwrap_or_default();
         let next = page
             .has_more
@@ -76,10 +75,7 @@ impl MessagesClient {
             ];
             for (group, _) in enabled.into_iter().filter(|(_, enabled)| *enabled) {
                 let sessions = self.web_sessions(group, None, 1, group_fold, unfollow_fold)?;
-                if let Some(session) = sessions
-                    .session_list
-                    .and_then(|items| items.into_iter().next())
-                {
+                if let Some(session) = sessions.session_list.and_then(|items| items.into_iter().next()) {
                     entries.push(InboxEntry::Group {
                         group,
                         title: group.title().into(),
@@ -225,12 +221,7 @@ impl MessagesClient {
             return self.app_group_action("ClearUnread", group);
         }
         if group == SessionGroup::DUSTBIN {
-            return self.post(
-                VC,
-                &format!("{SESSIONS}/batch_update_dustbin_ack"),
-                [],
-                false,
-            );
+            return self.post(VC, &format!("{SESSIONS}/batch_update_dustbin_ack"), [], false);
         }
         Err(unavailable("服务器未提供此列表的一键已读操作。"))
     }
@@ -340,10 +331,7 @@ impl WebSession {
         } else {
             ConversationId::Direct(uid)
         };
-        let card = self
-            .account_info
-            .as_ref()
-            .or_else(|| users.get(&uid.to_string()));
+        let card = self.account_info.as_ref().or_else(|| users.get(&uid.to_string()));
         let (name, avatar) = if group {
             (self.group_name.as_ref(), self.group_cover.as_ref())
         } else {

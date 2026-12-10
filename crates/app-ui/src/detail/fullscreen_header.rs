@@ -18,16 +18,13 @@ fn title_with_suffix(title: &str, suffix: Option<&str>) -> String {
 }
 
 fn preview_title(title: Option<&str>, id: &VideoId) -> String {
-    title
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map_or_else(
-            || match id {
-                VideoId::Bv(bvid) => bvid.to_string(),
-                VideoId::Av(aid) => format!("av{aid}"),
-            },
-            str::to_owned,
-        )
+    title.map(str::trim).filter(|title| !title.is_empty()).map_or_else(
+        || match id {
+            VideoId::Bv(bvid) => bvid.to_string(),
+            VideoId::Av(aid) => format!("av{aid}"),
+        },
+        str::to_owned,
+    )
 }
 
 impl DetailView {
@@ -93,10 +90,7 @@ mod tests {
 
     #[test]
     fn playback_titles_append_only_distinct_nonempty_suffixes() {
-        assert_eq!(
-            title_with_suffix("作品名", Some("分集名")),
-            "作品名 · 分集名"
-        );
+        assert_eq!(title_with_suffix("作品名", Some("分集名")), "作品名 · 分集名");
         assert_eq!(title_with_suffix("视频名", Some("视频名")), "视频名");
         assert_eq!(title_with_suffix("视频名", Some("  ")), "视频名");
     }

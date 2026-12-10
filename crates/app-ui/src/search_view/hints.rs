@@ -20,10 +20,7 @@ struct GlobalBrowseHints(Entity<BrowseHints>);
 impl Global for GlobalBrowseHints {}
 
 pub(super) enum BrowseHint<T> {
-    Loading {
-        snapshot: Option<T>,
-        _request: Task<()>,
-    },
+    Loading { snapshot: Option<T>, _request: Task<()> },
     Ready(T),
     Failed(Option<T>),
 }
@@ -97,13 +94,7 @@ impl BrowseHints {
                 .read(cx)
                 .default_candidate()
                 .map_or(fallback, |candidate| candidate.label.as_str());
-            if word
-                != observed_input
-                    .read(cx)
-                    .presentation()
-                    .placeholder()
-                    .as_str()
-            {
+            if word != observed_input.read(cx).presentation().placeholder().as_str() {
                 let placeholder = word.to_owned();
                 observed_input.update(cx, |input, cx| {
                     input.set_placeholder(placeholder, window, cx);
@@ -117,10 +108,7 @@ impl BrowseHints {
     pub(super) fn default_candidate(&self) -> Option<&SearchDefault> {
         match self.default.as_ref()? {
             BrowseHint::Ready(candidate)
-            | BrowseHint::Loading {
-                snapshot: Some(candidate),
-                ..
-            }
+            | BrowseHint::Loading { snapshot: Some(candidate), .. }
             | BrowseHint::Failed(Some(candidate)) => candidate.as_ref(),
             _ => None,
         }
@@ -171,9 +159,7 @@ impl BrowseHints {
         {
             return;
         }
-        let previous = self
-            .default_candidate()
-            .map(|candidate| candidate.label.clone());
+        let previous = self.default_candidate().map(|candidate| candidate.label.clone());
         self.load(
             SearchHint::Default,
             |hints| &mut hints.default,
@@ -228,30 +214,30 @@ impl BrowseHints {
         let anonymous = self.account == SearchAccount::Incognito;
         let previous = slot(self).take().and_then(BrowseHint::into_snapshot);
         let request = cx.spawn(async move |hints, cx| {
-            let response = cx
-                .background_executor()
-                .spawn(async move {
-                    api.search_cookie(anonymous)
-                        .and_then(|cookie| read(api.search(), cookie.as_ref()))
-                        .inspect_err(|error| {
-                            let operation = match hint {
-                                SearchHint::Hot => "无法加载热门搜索",
-                                SearchHint::Discovery => "无法加载搜索发现",
-                                SearchHint::Default => "无法加载默认搜索词",
-                                SearchHint::Suggestions => unreachable!(),
-                            };
-                            let kind = match error {
-                                RequestError::Retryable(_) => "Retryable",
-                                RequestError::InvalidResponse(_) => "InvalidResponse",
-                                RequestError::Unavailable(_)
-                                | RequestError::PlaybackRestricted(_) => "Unavailable",
-                                RequestError::SignIn(_) => "SignIn",
-                            };
-                            local.record_error(operation, kind);
-                        })
-                        .ok()
-                })
-                .await;
+            let response =
+                cx.background_executor()
+                    .spawn(async move {
+                        api.search_cookie(anonymous)
+                            .and_then(|cookie| read(api.search(), cookie.as_ref()))
+                            .inspect_err(|error| {
+                                let operation = match hint {
+                                    SearchHint::Hot => "无法加载热门搜索",
+                                    SearchHint::Discovery => "无法加载搜索发现",
+                                    SearchHint::Default => "无法加载默认搜索词",
+                                    SearchHint::Suggestions => unreachable!(),
+                                };
+                                let kind = match error {
+                                    RequestError::Retryable(_) => "Retryable",
+                                    RequestError::InvalidResponse(_) => "InvalidResponse",
+                                    RequestError::Unavailable(_)
+                                    | RequestError::PlaybackRestricted(_) => "Unavailable",
+                                    RequestError::SignIn(_) => "SignIn",
+                                };
+                                local.record_error(operation, kind);
+                            })
+                            .ok()
+                    })
+                    .await;
             let _ = hints.update(cx, |hints, cx| {
                 let state = slot(hints);
                 let snapshot = state.take().and_then(BrowseHint::into_snapshot);
@@ -259,9 +245,6 @@ impl BrowseHints {
                 cx.notify();
             });
         });
-        *slot(self) = Some(BrowseHint::Loading {
-            snapshot: previous,
-            _request: request,
-        });
+        *slot(self) = Some(BrowseHint::Loading { snapshot: previous, _request: request });
     }
 }

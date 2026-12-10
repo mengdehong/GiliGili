@@ -30,12 +30,7 @@ impl Sample {
         part_duration: impl FnOnce() -> Option<Duration>,
     ) -> Self {
         let (position, duration) = match playback {
-            Playback::Active {
-                status,
-                progress,
-                initial,
-                ..
-            } => {
+            Playback::Active { status, progress, initial, .. } => {
                 if status.phase != Phase::Loading || initial.position.is_none() {
                     return Self::from((status, progress));
                 }
@@ -165,8 +160,7 @@ impl ProgressViews {
         let visible = self.visible;
         let accent = self.accent;
         self.track.update(cx, |track, cx| {
-            let width =
-                f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
+            let width = f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
             let changed = track.paint.update(sample.fraction(), width, visible, force);
             if track.seekable != sample.seekable || track.accent != accent || changed {
                 track.seekable = sample.seekable;
@@ -330,26 +324,20 @@ impl Render for ProgressTime {
             .whitespace_nowrap()
             .child(div().text_color(white().opacity(0.92)).child(position))
             .when(!self.compact, |time| {
-                time.child(div().text_color(white().opacity(0.30)).child("/"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(white().opacity(0.55))
-                            .child(duration),
-                    )
+                time.child(div().text_color(white().opacity(0.30)).child("/")).child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(white().opacity(0.55))
+                        .child(duration),
+                )
             })
     }
 }
 
 fn display_time(seconds: u64, hours: bool) -> String {
     if hours {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
+        format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
     } else {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
     }
@@ -371,21 +359,13 @@ impl Default for ProgressMeter {
 
 impl Render for ProgressMeter {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let height = if self.style == ProgressStyle::Thin {
-            2.
-        } else {
-            4.
-        };
-        div()
-            .w_full()
-            .h(px(height))
-            .bg(rgb(player_color::TRACK))
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(self.paint.fraction))
-                    .bg(rgb(player_color::INK)),
-            )
+        let height = if self.style == ProgressStyle::Thin { 2. } else { 4. };
+        div().w_full().h(px(height)).bg(rgb(player_color::TRACK)).child(
+            div()
+                .h_full()
+                .w(relative(self.paint.fraction))
+                .bg(rgb(player_color::INK)),
+        )
     }
 }
 
@@ -399,8 +379,7 @@ impl DetailView {
         }
         let sample = Sample::for_playback(
             &self.playback,
-            self.return_playback
-                .and_then(|resume| resume.start.position),
+            self.return_playback.and_then(|resume| resume.start.position),
             || {
                 let Load::Ready(video) = &self.detail else {
                     return None;
@@ -428,10 +407,9 @@ impl DetailView {
             controls.progress.sync_watched(self, window, cx);
         });
         self.progress_meter.update(cx, |meter_view, cx| {
-            let moved =
-                meter_view
-                    .paint
-                    .update(sample.fraction(), width * scale, meter, meter && force);
+            let moved = meter_view
+                .paint
+                .update(sample.fraction(), width * scale, meter, meter && force);
             if moved || meter_view.style != style {
                 meter_view.style = style;
                 cx.notify();
@@ -453,10 +431,9 @@ mod tests {
         };
         let duration = || Some(Duration::from_secs(212));
         let mut time = TimeLabel::default();
-        for (playback, resume_position) in [
-            (Playback::Idle, start.position),
-            (Playback::Resolving(start), None),
-        ] {
+        for (playback, resume_position) in
+            [(Playback::Idle, start.position), (Playback::Resolving(start), None)]
+        {
             let sample = Sample::for_playback(&playback, resume_position, duration);
             time.update(sample);
             assert_eq!((time.position, time.duration), (29, 212));

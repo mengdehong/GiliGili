@@ -41,12 +41,7 @@ pub struct SpaceClient {
 impl SpaceClient {
     pub(super) fn new(api: Api, session: Option<Session>, buvid: Option<Buvid>) -> Self {
         let cookie = account_cookie(session.as_ref(), buvid.as_ref());
-        Self {
-            api,
-            session,
-            cookie,
-            buvid,
-        }
+        Self { api, session, cookie, buvid }
     }
 
     fn auth(&self) -> Result<&Session, RequestError> {
@@ -105,12 +100,8 @@ impl SpaceClient {
             .header(header::ACCEPT, "application/json");
         request = if app_host {
             let access = self.session.as_ref().and_then(Session::access_key);
-            let params = sign_app_query(
-                query
-                    .iter()
-                    .copied()
-                    .chain(access.map(|key| ("access_key", key))),
-            )?;
+            let params =
+                sign_app_query(query.iter().copied().chain(access.map(|key| ("access_key", key))))?;
             request.query_pairs(params)
         } else {
             request.query_pairs(query.iter().copied())
@@ -128,11 +119,7 @@ impl SpaceClient {
         if !app_host && let Some(cookie) = &self.cookie {
             request = request.header(header::COOKIE, cookie);
         }
-        request
-            .call()
-            .map_err(http_error)?
-            .read_json()
-            .map_err(http_error)
+        request.call().map_err(http_error)?.read_json().map_err(http_error)
     }
 
     fn get_wbi<T: DeserializeOwned>(
@@ -142,10 +129,7 @@ impl SpaceClient {
         query: impl IntoIterator<Item = (&'static str, String)>,
     ) -> Result<T, RequestError> {
         let query = self.api.sign_wbi_query(query, self.cookie.as_ref())?;
-        let query: Vec<_> = query
-            .iter()
-            .map(|(&name, value)| (name, value.as_str()))
-            .collect();
+        let query: Vec<_> = query.iter().map(|(&name, value)| (name, value.as_str())).collect();
         self.get_for(endpoint, referer, &query)
     }
 }
@@ -171,11 +155,7 @@ fn response_data<T>(response: Envelope<T>) -> Result<T, RequestError> {
 }
 
 impl SpaceSession for SpaceClient {
-    fn relationship(
-        &self,
-        owner: NonZeroU64,
-        target: NonZeroU64,
-    ) -> Result<Relationship, RequestError> {
+    fn relationship(&self, owner: NonZeroU64, target: NonZeroU64) -> Result<Relationship, RequestError> {
         Self::relationship(self, owner, target)
     }
 
@@ -245,10 +225,7 @@ impl SpaceSession for SpaceClient {
 
     fn add_watch_later(&self, video: &VideoId) -> Result<(), RequestError> {
         let csrf = self.csrf()?;
-        let cookie = self
-            .cookie
-            .as_ref()
-            .expect("signed-in space clients have a cookie");
+        let cookie = self.cookie.as_ref().expect("signed-in space clients have a cookie");
         self.api.watch_later(cookie, csrf, video)
     }
 }

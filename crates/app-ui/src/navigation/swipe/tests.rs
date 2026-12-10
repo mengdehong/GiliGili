@@ -18,11 +18,7 @@ fn step(swipe: &mut HistorySwipe, phase: TouchPhase, x: f32, y: f32) -> Option<U
 }
 
 fn preview(direction: Direction, distance: f32, armed: bool) -> Preview {
-    Preview {
-        direction,
-        distance: px(distance),
-        armed,
-    }
+    Preview { direction, distance: px(distance), armed }
 }
 
 #[test]
@@ -36,11 +32,7 @@ fn reveals_on_first_horizontal_pixel_and_waits_for_diagonal_intent() {
     assert_eq!(step(&mut swipe, Moved, 2., 1.), None);
     assert_eq!(
         step(&mut swipe, Moved, 1., 0.),
-        Some(Update::Following(Some(preview(
-            Direction::Back,
-            11.,
-            false
-        ))))
+        Some(Update::Following(Some(preview(Direction::Back, 11., false))))
     );
     assert_eq!(step(&mut swipe, Started, 7., 8.), None);
     assert_eq!(step(&mut swipe, Moved, 0., 1.), None);
@@ -56,10 +48,7 @@ fn arms_at_fifty_holds_above_forty_two_and_confirms_once() {
         step(&mut swipe, Started, 49., 0.),
         Some(Update::Following(Some(preview(back, 49., false))))
     );
-    assert_eq!(
-        step(&mut swipe, Moved, 1., 0.),
-        Some(Update::Armed(preview(back, 50., true)))
-    );
+    assert_eq!(step(&mut swipe, Moved, 1., 0.), Some(Update::Armed(preview(back, 50., true))));
     assert_eq!(
         step(&mut swipe, Moved, -7., 0.),
         Some(Update::Following(Some(preview(back, 43., true))))
@@ -126,10 +115,7 @@ fn only_previews_and_arms_directions_with_history() {
     );
     let ended = event(Ended, 0., 0.);
     swipe.capture(&ended);
-    assert_eq!(
-        swipe.observe(&ended, true, |_| false),
-        Some(Update::Cancelled)
-    );
+    assert_eq!(swipe.observe(&ended, true, |_| false), Some(Update::Cancelled));
     assert!(!swipe.suppress_momentum);
 }
 
@@ -157,10 +143,7 @@ fn leaves_owned_and_interrupted_sequences_with_content() {
     let mut modified = event(Moved, 0., 0.);
     modified.modifiers.shift = true;
     swipe.capture(&modified);
-    assert_eq!(
-        swipe.observe(&modified, true, |_| true),
-        Some(Update::Cancelled)
-    );
+    assert_eq!(swipe.observe(&modified, true, |_| true), Some(Update::Cancelled));
     assert_eq!(step(&mut swipe, Ended, 0., 0.), None);
 }
 

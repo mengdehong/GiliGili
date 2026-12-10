@@ -6,11 +6,7 @@ use app_core::{
 };
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, HighlightStyle,
-    IntoElement, Stateful, StyledText, Window,
-    accesskit::Role,
-    div,
-    prelude::*,
-    px, rems, rgb,
+    IntoElement, Stateful, StyledText, Window, accesskit::Role, div, prelude::*, px, rems, rgb,
 };
 
 use crate::{
@@ -81,10 +77,8 @@ impl SearchView {
         ]
         .into_iter()
         .filter_map(|kind| {
-            let mut items: Vec<_> = items
-                .clone()
-                .filter(|(_, item)| CardKind::of(item) == kind)
-                .collect();
+            let mut items: Vec<_> =
+                items.clone().filter(|(_, item)| CardKind::of(item) == kind).collect();
             if items.is_empty() {
                 return None;
             }
@@ -104,34 +98,29 @@ impl SearchView {
                     CardKind::User => Some("相关用户"),
                 })
                 .flatten();
-            let more =
-                match (kind, combined) {
-                    (CardKind::User, true) => {
-                        items.truncate(1);
-                        Some(Category::User)
-                    }
-                    (CardKind::Season, true) => {
-                        let limit = usize::from(grid.columns) * 2;
-                        let more = items.get(limit).or_else(|| items.get(limit - 1)).and_then(
-                            |(_, item)| match &item.kind {
+            let more = match (kind, combined) {
+                (CardKind::User, true) => {
+                    items.truncate(1);
+                    Some(Category::User)
+                }
+                (CardKind::Season, true) => {
+                    let limit = usize::from(grid.columns) * 2;
+                    let more =
+                        items.get(limit).or_else(|| items.get(limit - 1)).and_then(|(_, item)| {
+                            match &item.kind {
                                 SearchKind::Season(season) => Some(match season.category {
                                     BrowseKind::Anime => Category::Bangumi,
                                     BrowseKind::Film => Category::Film,
                                 }),
                                 _ => None,
-                            },
-                        );
-                        items.truncate(limit);
-                        more
-                    }
-                    _ => None,
-                };
-            Some(ResultGroup {
-                grid,
-                heading,
-                more,
-                items,
-            })
+                            }
+                        });
+                    items.truncate(limit);
+                    more
+                }
+                _ => None,
+            };
+            Some(ResultGroup { grid, heading, more, items })
         })
         .collect();
         let keyboard = &results.ready.keyboard;
@@ -172,15 +161,14 @@ impl SearchView {
                         }
                     })
                     .children(group.items.into_iter().map(|(index, item)| {
-                        let focus =
-                            interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
+                        let focus = interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
                         let keyword = &results.key.keyword;
                         let selected = active == Some(index);
                         let tile = VideoTile::new(grid.width, scale, window);
                         match &item.kind {
-                            SearchKind::Video(video) => self.video_result(
-                                index, item, video, tile, keyword, focus, selected, cx,
-                            ),
+                            SearchKind::Video(video) => {
+                                self.video_result(index, item, video, tile, keyword, focus, selected, cx)
+                            }
                             SearchKind::Article { subtitle } => {
                                 self.result_row(index, item, subtitle, keyword, focus, selected, cx)
                             }
@@ -214,12 +202,7 @@ impl SearchView {
                         )
                         .children(more)
                 });
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(heading)
-                    .child(section)
+                div().flex().flex_col().gap_2().children(heading).child(section)
             }))
     }
 
@@ -229,15 +212,7 @@ impl SearchView {
             title.to_owned(),
             match_ranges(title, keyword)
                 .into_iter()
-                .map(|range| {
-                    (
-                        range,
-                        HighlightStyle {
-                            color: Some(color),
-                            ..Default::default()
-                        },
-                    )
-                })
+                .map(|range| (range, HighlightStyle { color: Some(color), ..Default::default() }))
                 .collect(),
             Vec::new(),
         )
@@ -290,8 +265,7 @@ impl SearchView {
         };
         let card = match &item.kind {
             SearchKind::User(user) => {
-                let avatar_size =
-                    rems(if combined { 4.0 } else { 3.3 }).to_pixels(window.rem_size());
+                let avatar_size = rems(if combined { 4.0 } else { 3.3 }).to_pixels(window.rem_size());
                 let profile = div()
                     .flex()
                     .items_center()
@@ -340,11 +314,10 @@ impl SearchView {
                 };
                 let cover_height = cover_width * (4. / 3.);
                 let size = ui::cover_size(cover_width, cover_height, window.scale_factor());
-                let cover =
-                    ui::sized_cover_with_radius(item.cover.as_ref(), size, px(7. * tile.scale))
-                        .flex_none()
-                        .w(cover_width)
-                        .h(cover_height);
+                let cover = ui::sized_cover_with_radius(item.cover.as_ref(), size, px(7. * tile.scale))
+                    .flex_none()
+                    .w(cover_width)
+                    .h(cover_height);
                 let badge = self.season_badge(season);
                 let metadata = self.card_metadata(season_metadata(season));
                 let follow = focus
@@ -439,9 +412,7 @@ impl SearchView {
             SearchKind::Live(live) => {
                 let cover = tile
                     .cover(item.cover.as_deref(), None, None)
-                    .when(live.is_live == Some(true), |cover| {
-                        cover.child(self.live_badge(cx))
-                    })
+                    .when(live.is_live == Some(true), |cover| cover.child(self.live_badge(cx)))
                     .when(live.is_live == Some(false), |cover| {
                         cover.child(div().absolute().top_2().left_2().child(ui::badge(
                             palette,
@@ -478,8 +449,7 @@ impl SearchView {
             .min_w_0()
             .w_full()
             .when(selected, |card| card.child(selection_outline(palette)));
-        self.open_card(card, index, item, focus, cx)
-            .into_any_element()
+        self.open_card(card, index, item, focus, cx).into_any_element()
     }
 
     fn card_metadata(&self, values: impl IntoIterator<Item = String>) -> Div {
@@ -549,10 +519,7 @@ impl SearchView {
 }
 
 pub(super) fn card_action(id: &'static str, child: impl IntoElement) -> Stateful<Div> {
-    div()
-        .id(id)
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(child)
+    div().id(id).on_click(|_, _, cx| cx.stop_propagation()).child(child)
 }
 
 fn season_metadata(season: &SearchSeason) -> impl Iterator<Item = String> {

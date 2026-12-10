@@ -15,8 +15,7 @@ use app_core::{
     live_interaction::Shields,
 };
 use gpui_kit::{
-    Context, Div, FontWeight, IntoElement, Task, Window, component::WindowExt, div, prelude::*, px,
-    rgb,
+    Context, Div, FontWeight, IntoElement, Task, Window, component::WindowExt, div, prelude::*, px, rgb,
 };
 
 use crate::{
@@ -89,10 +88,9 @@ impl LiveView {
             return;
         }
         self.messages.error = None;
-        let events =
-            crate::application(cx)
-                .live_events()
-                .live_events(room, account.uid, account.cookie);
+        let events = crate::application(cx)
+            .live_events()
+            .live_events(room, account.uid, account.cookie);
         self.messages.listener = Some(cx.spawn_in(window, async move |view, cx| {
             while let Ok(first) = events.recv().await {
                 let batch = collect_message_batch(
@@ -191,11 +189,7 @@ impl LiveView {
         self.edit_display(|prefs| prefs.danmaku = !prefs.danmaku, cx);
     }
 
-    pub(super) fn edit_display(
-        &mut self,
-        edit: impl FnOnce(&mut LiveDisplay),
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn edit_display(&mut self, edit: impl FnOnce(&mut LiveDisplay), cx: &mut Context<Self>) {
         self.chat.follow_tail();
         let prefs = &mut self.prefs.live_display;
         let super_chat = prefs.super_chat;
@@ -242,32 +236,26 @@ impl LiveView {
             return None;
         }
         let prefs = self.prefs.live_display;
-        self.visible_chats(SystemTime::now())
-            .next_back()
-            .map(|chat| {
-                div()
-                    .absolute()
-                    .right_3()
-                    .top(px(crate::ui::player::FULLSCREEN_HEADER_HEIGHT + 8.))
-                    .w(px(
-                        f32::from(prefs.super_chat_width).min((width - 24.).max(1.))
-                    ))
-                    .opacity(f32::from(prefs.super_chat_opacity) / 100.)
-                    .child(self.super_chat_card(chat))
-            })
+        self.visible_chats(SystemTime::now()).next_back().map(|chat| {
+            div()
+                .absolute()
+                .right_3()
+                .top(px(crate::ui::player::FULLSCREEN_HEADER_HEIGHT + 8.))
+                .w(px(f32::from(prefs.super_chat_width).min((width - 24.).max(1.))))
+                .opacity(f32::from(prefs.super_chat_opacity) / 100.)
+                .child(self.super_chat_card(chat))
+        })
     }
 
-    pub(super) fn visible_chats(
-        &self,
-        now: SystemTime,
-    ) -> impl DoubleEndedIterator<Item = &SuperChat> {
-        self.messages.super_chats.iter().filter(move |chat| {
-            match self.prefs.live_display.super_chat {
+    pub(super) fn visible_chats(&self, now: SystemTime) -> impl DoubleEndedIterator<Item = &SuperChat> {
+        self.messages
+            .super_chats
+            .iter()
+            .filter(move |chat| match self.prefs.live_display.super_chat {
                 SuperChatDisplay::Keep => true,
                 SuperChatDisplay::Active => chat.expires_at > now,
                 SuperChatDisplay::Hidden => false,
-            }
-        })
+            })
     }
 
     fn super_chat_card(&self, chat: &SuperChat) -> Div {
@@ -343,10 +331,7 @@ impl LiveView {
                 view.messages.export.take();
                 match result {
                     Some(Ok(path)) => {
-                        window.push_notification(
-                            format!("SuperChat 已保存到 {}", path.display()),
-                            cx,
-                        );
+                        window.push_notification(format!("SuperChat 已保存到 {}", path.display()), cx);
                     }
                     Some(Err(error)) => window.push_notification(error, cx),
                     None => {}
@@ -366,9 +351,7 @@ impl SuperChatTime {
     }
 
     fn seconds(&self) -> u64 {
-        self.0
-            .as_secs()
-            .saturating_add(u64::from(self.0.subsec_nanos() > 0))
+        self.0.as_secs().saturating_add(u64::from(self.0.subsec_nanos() > 0))
     }
 
     pub(super) fn label(&self) -> String {
@@ -382,11 +365,7 @@ impl SuperChatTime {
 
     fn next_tick(self) -> Duration {
         let until = self.seconds() - 1;
-        let boundary = if until >= 60 {
-            (until / 60) * 60
-        } else {
-            until
-        };
+        let boundary = if until >= 60 { (until / 60) * 60 } else { until };
         (self.0 - Duration::from_secs(boundary)).max(Duration::from_millis(1))
     }
 }
@@ -412,10 +391,7 @@ impl LiveView {
 impl Messages {
     fn set_room(&mut self, room: NonZeroU64) {
         if self.room != Some(room) {
-            *self = Self {
-                room: Some(room),
-                ..Self::default()
-            };
+            *self = Self { room: Some(room), ..Self::default() };
         }
     }
 
@@ -443,11 +419,7 @@ impl Messages {
                 .iter()
                 .cloned()
                 .enumerate()
-                .map(|(id, message)| ChatRow {
-                    id,
-                    message,
-                    position: None,
-                })
+                .map(|(id, message)| ChatRow { id, message, position: None })
                 .collect(),
             next_id: messages.len(),
             ..Self::default()
@@ -505,19 +477,11 @@ impl Messages {
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.rows.push_back(ChatRow {
-            id,
-            message,
-            position,
-        });
+        self.rows.push_back(ChatRow { id, message, position });
     }
 
     fn upsert_super_chat(&mut self, chat: SuperChat) {
-        if let Some(current) = self
-            .super_chats
-            .iter_mut()
-            .find(|current| current.id == chat.id)
-        {
+        if let Some(current) = self.super_chats.iter_mut().find(|current| current.id == chat.id) {
             *current = chat;
         } else {
             if self.super_chats.len() == 60 {
@@ -659,13 +623,7 @@ mod tests {
                 .map(|(id, message)| (id, message.text.as_str()))
                 .eq([(0, "old"), (1, "new")])
         );
-        assert!(
-            messages
-                .cues
-                .iter()
-                .map(|cue| cue.text.as_str())
-                .eq(["new"])
-        );
+        assert!(messages.cues.iter().map(|cue| cue.text.as_str()).eq(["new"]));
 
         messages.stop_events(Some(room));
         assert_eq!(messages.chat(None).count(), 2);

@@ -7,8 +7,7 @@ use crate::{
         player::{
             input::PressedKeys,
             pip::{
-                PipAction, PipContent, PipKeyResult, PipPlayback, PipSource, PipTimeline,
-                PlayerWindow,
+                PipAction, PipContent, PipKeyResult, PipPlayback, PipSource, PipTimeline, PlayerWindow,
             },
             volume::VolumeAction,
         },
@@ -29,11 +28,10 @@ use super::{DetailView, MediaCommand, Phase, Playback, TrackCommand};
 impl DetailView {
     pub(super) fn player_pin_button(&self, cx: &Context<Self>) -> Option<Button> {
         let label = self.player_window.parent_pin_label(cx)?;
-        let pin =
-            ui::button("pin-player", label, false).on_click(cx.listener(|view, _, window, cx| {
-                view.close_control_panel();
-                view.toggle_player_pin(window, cx);
-            }));
+        let pin = ui::button("pin-player", label, false).on_click(cx.listener(|view, _, window, cx| {
+            view.close_control_panel();
+            view.toggle_player_pin(window, cx);
+        }));
         Some(self.menu_row(pin, "arrow-up", None, cx))
     }
 
@@ -138,23 +136,11 @@ impl DetailView {
         output: FrameOutput<'_>,
         cx: &App,
     ) -> Div {
-        let Playback::Active {
-            player,
-            status,
-            progress,
-            ..
-        } = &self.playback
-        else {
+        let Playback::Active { player, status, progress, .. } = &self.playback else {
             return div().size_full();
         };
-        let (frame, picture) = render_frame(
-            player.as_ref(),
-            fit,
-            status.display_size,
-            &self.frame,
-            available,
-            output,
-        );
+        let (frame, picture) =
+            render_frame(player.as_ref(), fit, status.display_size, &self.frame, available, output);
         div()
             .size_full()
             .relative()
@@ -206,9 +192,7 @@ impl PipSource for DetailView {
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent {
         let waiting = self.interaction_waiting();
         let (playback, volume, timeline) = match &self.playback {
-            Playback::Active {
-                status, progress, ..
-            } => (
+            Playback::Active { status, progress, .. } => (
                 match status.phase {
                     Phase::Playing | Phase::Buffering if !waiting => Some(PipPlayback::Playing),
                     Phase::Paused | Phase::Ended if !waiting => Some(PipPlayback::Paused),
@@ -262,9 +246,7 @@ impl PipSource for DetailView {
             }
             PipAction::ToggleDanmaku => self.toggle_danmaku(cx),
             PipAction::ToggleMute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
-            PipAction::VolumeStep(delta) => {
-                self.on_volume_action(VolumeAction::Step(delta), window, cx)
-            }
+            PipAction::VolumeStep(delta) => self.on_volume_action(VolumeAction::Step(delta), window, cx),
             _ => {}
         }
     }
@@ -285,9 +267,7 @@ impl PipSource for DetailView {
                 PipKeyResult::Handled
             }
             Shortcut::ComposeDanmaku
-                if !event.is_held
-                    && !self.playback_kind().is_offline()
-                    && !self.media.audio_only =>
+                if !event.is_held && !self.playback_kind().is_offline() && !self.media.audio_only =>
             {
                 PipKeyResult::RestoreParent
             }
@@ -297,9 +277,8 @@ impl PipSource for DetailView {
                 let event = event.clone();
                 cx.defer(move |cx| {
                     let _ = parent.update(cx, |_, window, cx| {
-                        let _ = entity.update(cx, |view, cx| {
-                            view.playback_key(shortcut, &event, window, cx)
-                        });
+                        let _ = entity
+                            .update(cx, |view, cx| view.playback_key(shortcut, &event, window, cx));
                     });
                 });
                 PipKeyResult::Handled
@@ -314,12 +293,7 @@ impl PipSource for DetailView {
         &mut self.pressed_keys
     }
 
-    fn pip_key_up(
-        &mut self,
-        event: &KeyUpEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn pip_key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.on_key_up(event, window, cx)
     }
 

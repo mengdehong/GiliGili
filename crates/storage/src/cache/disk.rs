@@ -55,11 +55,7 @@ impl Disk {
             }
             result => result.map_err(io::Error::other)?,
         };
-        let mut disk = Self {
-            connection,
-            blobs,
-            _lock: lock,
-        };
+        let mut disk = Self { connection, blobs, _lock: lock };
         let records = disk.reconcile(max_bytes)?;
         Ok((disk, records))
     }
@@ -109,10 +105,7 @@ impl Disk {
             total -= record.size;
             obsolete.push(record.key);
         }
-        let files = retained
-            .iter()
-            .map(|record| self.path(record.key))
-            .collect();
+        let files = retained.iter().map(|record| self.path(record.key)).collect();
         sweep(&self.blobs, &files)?;
         if !obsolete.is_empty() {
             let transaction = self.connection.transaction().map_err(io::Error::other)?;
@@ -131,9 +124,7 @@ impl Disk {
 
     pub(super) fn put(&self, record: &Record, bytes: &[u8]) -> io::Result<()> {
         let path = self.path(record.key);
-        let bucket = path
-            .parent()
-            .ok_or_else(|| io::Error::other("missing blob bucket"))?;
+        let bucket = path.parent().ok_or_else(|| io::Error::other("missing blob bucket"))?;
         directory(&self.blobs)?;
         directory(bucket)?;
         let mut file = NamedTempFile::new_in(bucket)?;
@@ -233,10 +224,7 @@ fn open_index(root: &Path) -> rusqlite::Result<Connection> {
 }
 
 pub(super) fn timestamp(time: SystemTime) -> u64 {
-    let millis = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+    let millis = time.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
     millis.min(i64::MAX as u128) as u64
 }
 
@@ -253,10 +241,7 @@ fn blob_path(blobs: &Path, key: Key) -> PathBuf {
 fn directory(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     if !fs::symlink_metadata(path)?.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "redirected cache directory",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "redirected cache directory"));
     }
     Ok(())
 }
@@ -388,10 +373,7 @@ fn remove_empty_dir(path: &Path) -> io::Result<()> {
     }
     match fs::remove_dir(path) {
         Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound
-            ) =>
+            if matches!(error.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound) =>
         {
             Ok(())
         }

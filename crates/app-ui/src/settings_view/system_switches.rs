@@ -22,14 +22,8 @@ pub(super) enum Setting {
 
 enum Status {
     Ready(bool),
-    Pending {
-        checked: bool,
-        _task: Task<()>,
-    },
-    Failed {
-        change: Option<bool>,
-        message: String,
-    },
+    Pending { checked: bool, _task: Task<()> },
+    Failed { change: Option<bool>, message: String },
 }
 
 #[derive(Default)]
@@ -86,10 +80,7 @@ impl Setting {
                             self.refresh(*change, cx);
                         }
                     });
-                return (
-                    Some(message.clone().into_any_element()),
-                    retry.into_any_element(),
-                );
+                return (Some(message.clone().into_any_element()), retry.into_any_element());
             }
         };
         let control = settings_switch(self.id(), self.title(), present, cx)
@@ -103,9 +94,7 @@ impl Setting {
             });
         let description = match self {
             Self::DesktopShortcut => None,
-            Self::LinkProtocol => {
-                Some("允许系统用 GiliGili 打开 bilibili:// 链接".into_any_element())
-            }
+            Self::LinkProtocol => Some("允许系统用 GiliGili 打开 bilibili:// 链接".into_any_element()),
         };
         (description, control.into_any_element())
     }
@@ -127,19 +116,13 @@ impl Setting {
         };
         let data = local_data(cx);
         let task = cx.spawn(async move |cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { self.sync(change) })
-                .await;
+            let result = cx.background_executor().spawn(async move { self.sync(change) }).await;
             let status = match result {
                 Ok(present) => Status::Ready(present),
                 Err(error) => {
                     let operation = format!("无法{operation}{}", self.title());
                     data.record_error(&operation, &error.to_string());
-                    Status::Failed {
-                        change,
-                        message: format!("{operation}。{error}"),
-                    }
+                    Status::Failed { change, message: format!("{operation}。{error}") }
                 }
             };
             cx.update(|cx| {

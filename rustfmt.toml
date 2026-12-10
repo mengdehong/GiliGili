@@ -1,0 +1,11 @@
+edition = "2024"
+style_edition = "2024"
+max_width = 105
+fn_call_width = 78
+fn_params_layout = "Tall"
+struct_lit_width = 50
+struct_variant_width = 48
+array_width = 72
+chain_width = 72
+reorder_imports = false
+reorder_modules = false

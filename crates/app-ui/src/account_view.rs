@@ -62,9 +62,7 @@ impl AccountChanges {
     }
 
     pub(crate) fn notify(cx: &mut App, purpose: Option<Purpose>) {
-        Self::publish(cx, true, |item| {
-            purpose.is_none_or(|purpose| purpose == item)
-        });
+        Self::publish(cx, true, |item| purpose.is_none_or(|purpose| purpose == item));
     }
 
     pub(crate) fn switch(
@@ -157,18 +155,13 @@ impl AccountOption {
                     .flex()
                     .flex_col()
                     .child(div().truncate().child(self.name.clone()))
-                    .children(
-                        self.membership
-                            .as_ref()
-                            .filter(|_| show_membership)
-                            .map(|label| {
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(rgb(self.palette.muted))
-                                    .child(label.clone())
-                            }),
-                    ),
+                    .children(self.membership.as_ref().filter(|_| show_membership).map(|label| {
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(self.palette.muted))
+                            .child(label.clone())
+                    })),
             )
     }
 }
@@ -194,9 +187,7 @@ impl SearchableListItem for AccountOption {
 }
 
 pub(crate) fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
-    summary.map_or(Membership::Unknown, |profile| {
-        profile.membership.at(chrono::Utc::now())
-    })
+    summary.map_or(Membership::Unknown, |profile| profile.membership.at(chrono::Utc::now()))
 }
 
 pub(crate) fn membership_label(membership: Membership) -> String {
@@ -213,10 +204,7 @@ pub(crate) fn membership_label(membership: Membership) -> String {
             expires_at.map_or_else(
                 || tier.to_owned(),
                 |date| {
-                    format!(
-                        "{tier} · {} 到期",
-                        date.with_timezone(&chrono::Local).format("%Y-%m-%d")
-                    )
+                    format!("{tier} · {} 到期", date.with_timezone(&chrono::Local).format("%Y-%m-%d"))
                 },
             )
         }
@@ -236,9 +224,7 @@ pub(crate) fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -
         .text_color(rgb(palette.accent))
         .child(match url {
             Some(url) => ui::avatar(Some(url)).into_any_element(),
-            None => Icon::new(IconName::User)
-                .size(diameter * 0.56)
-                .into_any_element(),
+            None => Icon::new(IconName::User).size(diameter * 0.56).into_any_element(),
         })
 }
 
@@ -288,9 +274,7 @@ pub(crate) fn offer_login<T: 'static>(
     });
     cx.spawn_in(window, async move |view, cx| {
         if prompt.recv().await == Ok(true) {
-            let _ = view.update_in(cx, |_, window, cx| {
-                login_and_resume(target, window, cx, resume)
-            });
+            let _ = view.update_in(cx, |_, window, cx| login_and_resume(target, window, cx, resume));
         }
     })
     .detach();
@@ -369,9 +353,7 @@ pub(crate) fn login_button<T: 'static>(
         button: Button::new(id).primary().label("重新登录"),
         login: Box::new(move |window, cx| {
             let target = LoginTarget::selected(&crate::application(cx), purpose)?;
-            let _ = view.update(cx, |_, cx| {
-                login_and_resume(target, window, cx, resume.clone())
-            });
+            let _ = view.update(cx, |_, cx| login_and_resume(target, window, cx, resume.clone()));
             Ok(())
         }),
     }
@@ -473,10 +455,7 @@ impl AccountView {
         self.notice = None;
         let api = crate::application(cx);
         let task = cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { run(api) })
-                .await;
+            let result = cx.background_executor().spawn(async move { run(api) }).await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.pending = None;
                 finish(this, result, window, cx);
@@ -496,8 +475,7 @@ impl AccountView {
     }
 
     fn profiles_revision(cx: &App) -> u64 {
-        cx.try_global::<AccountChanges>()
-            .map_or(0, |changes| changes.profiles)
+        cx.try_global::<AccountChanges>().map_or(0, |changes| changes.profiles)
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -589,10 +567,7 @@ impl AccountView {
         cx: &mut Context<Self>,
     ) {
         let saved = Self::with_accounts(cx, |store| {
-            Ok((
-                store.session(account.mid)?,
-                store.buvid(Identity::Saved(account.mid))?,
-            ))
+            Ok((store.session(account.mid)?, store.buvid(Identity::Saved(account.mid))?))
         });
         let (session, buvid) = match saved {
             Ok((Some(session), buvid)) => (session, buvid),
@@ -634,11 +609,7 @@ impl AccountView {
                 "正在检查登录状态…",
                 window,
                 cx,
-                move |api| {
-                    api.authentication()
-                        .recheck_session(&session, buvid.as_ref())
-                        .map(drop)
-                },
+                move |api| api.authentication().recheck_session(&session, buvid.as_ref()).map(drop),
                 move |this, result, _, _| {
                     let failed = result.is_err();
                     let message = match result {
@@ -792,9 +763,7 @@ impl AccountView {
         let identity = account.map_or(Identity::Guest, |account| Identity::Saved(account.mid));
         let summary = self.summary(identity);
         let url = summary.and_then(|summary| summary.avatar.as_ref());
-        let name = account
-            .map_or(ANONYMOUS, |account| account.name.as_str())
-            .to_owned();
+        let name = account.map_or(ANONYMOUS, |account| account.name.as_str()).to_owned();
         let details = match account {
             Some(account) => {
                 let uid = account.mid;
@@ -821,20 +790,18 @@ impl AccountView {
                 let account = account.cloned();
                 move |menu, _, _| {
                     let device = weak.clone();
-                    let menu = menu.item(PopupMenuItem::new("设备标识").on_click(
-                        move |_, window, cx| {
-                            let _ = device
-                                .update(cx, |view, cx| view.edit_device(identity, window, cx));
-                        },
-                    ));
+                    let menu =
+                        menu.item(PopupMenuItem::new("设备标识").on_click(move |_, window, cx| {
+                            let _ = device.update(cx, |view, cx| view.edit_device(identity, window, cx));
+                        }));
                     let Some(account) = account.as_ref() else {
                         return menu;
                     };
                     let menu = if main != identity {
                         let promote = weak.clone();
                         menu.item(PopupMenuItem::new("设为主账号").on_click(move |_, _, cx| {
-                            let _ = promote
-                                .update(cx, |view, cx| view.switch(Purpose::Main, identity, cx));
+                            let _ =
+                                promote.update(cx, |view, cx| view.switch(Purpose::Main, identity, cx));
                         }))
                     } else {
                         menu
@@ -843,18 +810,14 @@ impl AccountView {
                     let to_check = account.clone();
                     let uid = account.mid;
                     [false, true].into_iter().fold(
-                        menu.item(
-                            PopupMenuItem::new("刷新会话").on_click(move |_, window, cx| {
-                                login::open(LoginIntent::Refresh(uid), window, cx);
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::new("检查登录").on_click(move |_, window, cx| {
-                                let _ = check.update(cx, |view, cx| {
-                                    view.check_or_logout(to_check.clone(), false, window, cx)
-                                });
-                            }),
-                        ),
+                        menu.item(PopupMenuItem::new("刷新会话").on_click(move |_, window, cx| {
+                            login::open(LoginIntent::Refresh(uid), window, cx);
+                        }))
+                        .item(PopupMenuItem::new("检查登录").on_click(move |_, window, cx| {
+                            let _ = check.update(cx, |view, cx| {
+                                view.check_or_logout(to_check.clone(), false, window, cx)
+                            });
+                        })),
                         |menu, logout| {
                             let weak = weak.clone();
                             let account = account.clone();
@@ -898,16 +861,10 @@ impl AccountView {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(name),
-                                    )
+                                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
                                     .child(hint(details, cx).truncate())
                                     .children(account.map(|_| {
-                                        hint(membership_label(membership_status(summary)), cx)
-                                            .truncate()
+                                        hint(membership_label(membership_status(summary)), cx).truncate()
                                     })),
                             ),
                     )
@@ -918,9 +875,8 @@ impl AccountView {
                             .gap_2()
                             .flex_none()
                             .children(
-                                (account.is_some() && identity == main).then(|| {
-                                    ui::badge(palette, "主账号", Some(palette.info), true)
-                                }),
+                                (account.is_some() && identity == main)
+                                    .then(|| ui::badge(palette, "主账号", Some(palette.info), true)),
                             )
                             .child(more),
                     ),
@@ -928,19 +884,13 @@ impl AccountView {
             .children(
                 account
                     .and_then(|account| {
-                        self.row_notice
-                            .as_ref()
-                            .filter(|(uid, _, _)| *uid == account.mid)
+                        self.row_notice.as_ref().filter(|(uid, _, _)| *uid == account.mid)
                     })
                     .map(|(_, text, error)| {
                         ui::badge(
                             palette,
                             text.clone(),
-                            Some(if *error {
-                                palette.danger
-                            } else {
-                                palette.success
-                            }),
+                            Some(if *error { palette.danger } else { palette.success }),
                             true,
                         )
                     }),
@@ -958,9 +908,11 @@ impl AccountView {
                                 .min_w(px(160.))
                                 .child(Input::new(&self.device_input).disabled(busy)),
                         )
-                        .child(button("generate-buvid", "随机生成", false, busy).on_click(
-                            cx.listener(|this, _, window, cx| this.random_device(window, cx)),
-                        ))
+                        .child(
+                            button("generate-buvid", "随机生成", false, busy).on_click(
+                                cx.listener(|this, _, window, cx| this.random_device(window, cx)),
+                            ),
+                        )
                         .child(button("save-buvid", "保存", true, busy).on_click(
                             cx.listener(move |this, _, _, cx| this.save_device(identity, cx)),
                         )),
@@ -1024,9 +976,7 @@ impl Render for AccountView {
                         || ElementId::from("guest-account"),
                         |account| ("saved-account", account.mid.get()).into(),
                     );
-                    div()
-                        .id(id)
-                        .child(self.account_row(account, main, palette, cx))
+                    div().id(id).child(self.account_row(account, main, palette, cx))
                 });
                 let options = std::iter::once(AccountOption {
                     identity: Identity::Guest,
@@ -1040,48 +990,32 @@ impl Render for AccountView {
                     AccountOption {
                         identity,
                         name: account.name.clone().into(),
-                        avatar_url: self
-                            .summary(identity)
-                            .and_then(|profile| profile.avatar.clone()),
-                        membership: Some(membership_label(membership_status(
-                            self.summary(identity),
-                        ))),
+                        avatar_url: self.summary(identity).and_then(|profile| profile.avatar.clone()),
+                        membership: Some(membership_label(membership_status(self.summary(identity)))),
                         palette,
                     }
                 }))
                 .collect::<Vec<_>>();
-                let purposes = snapshot
-                    .assignments
-                    .iter()
-                    .copied()
-                    .map(|(purpose, current)| {
-                        SettingRow::new(
-                            purpose.label(),
-                            self.purpose_picker(
-                                purpose,
-                                snapshot.label(current),
-                                options.clone(),
-                                current,
-                                cx,
-                            ),
-                        )
-                        .description(Some(purpose.description().into_any_element()))
-                        .render(cx)
-                    });
-                root.child(section(
-                    "已保存账号",
-                    Some(add_account.into_any_element()),
-                    account_rows,
-                    cx,
-                ))
-                .child(section("账号用途", None, purposes, cx))
+                let purposes = snapshot.assignments.iter().copied().map(|(purpose, current)| {
+                    SettingRow::new(
+                        purpose.label(),
+                        self.purpose_picker(
+                            purpose,
+                            snapshot.label(current),
+                            options.clone(),
+                            current,
+                            cx,
+                        ),
+                    )
+                    .description(Some(purpose.description().into_any_element()))
+                    .render(cx)
+                });
+                root.child(section("已保存账号", Some(add_account.into_any_element()), account_rows, cx))
+                    .child(section("账号用途", None, purposes, cx))
             }
-            Err(error) => root.child(ui::status(
-                palette,
-                ui::Notice::Error,
-                "无法读取账号",
-                Some(error),
-            )),
+            Err(error) => {
+                root.child(ui::status(palette, ui::Notice::Error, "无法读取账号", Some(error)))
+            }
         }
     }
 }
@@ -1136,20 +1070,14 @@ mod tests {
             );
             assert_eq!(profile.summary.ready(), Some(&summary()));
             assert_eq!(
-                profile.summary.begin(
-                    LoadMode::Refresh,
-                    || snapshot.read(&store),
-                    |summary| summary
-                ),
+                profile
+                    .summary
+                    .begin(LoadMode::Refresh, || snapshot.read(&store), |summary| summary),
                 (false, true)
             );
             assert!(!profile.summary.track(Task::ready(())));
             assert!(!profile.summary.finish(Ok(summary())));
-            assert!(
-                !profile
-                    .summary
-                    .finish(Err(RequestError::Retryable("offline".into())))
-            );
+            assert!(!profile.summary.finish(Err(RequestError::Retryable("offline".into()))));
             assert_eq!(profile.summary.ready(), Some(&summary()));
             assert!(
                 snapshots::account_profile(NonZeroU64::new(2).unwrap())

@@ -38,10 +38,7 @@ impl LiveView {
         Some(LiveSnapshot {
             room: self.room,
             info: self.info.clone()?,
-            anchor: self
-                .anchor
-                .as_ref()
-                .and_then(|anchor| anchor.profile.clone()),
+            anchor: self.anchor.as_ref().and_then(|anchor| anchor.profile.clone()),
             chat_rows: self.messages.retained_chat(self.chat.shields()),
         })
     }
@@ -53,14 +50,8 @@ fn string_bytes(value: Option<&String>) -> usize {
 
 fn message_bytes(message: &LiveDanmaku) -> usize {
     message.text.capacity()
-        + message
-            .sender
-            .as_ref()
-            .map_or(0, |sender| sender.name.capacity())
-        + message
-            .medal
-            .as_ref()
-            .map_or(0, |medal| medal.name.capacity())
+        + message.sender.as_ref().map_or(0, |sender| sender.name.capacity())
+        + message.medal.as_ref().map_or(0, |medal| medal.name.capacity())
         + message.image.as_ref().map_or(0, |url| url.as_str().len())
         + message.emotes.capacity() * size_of::<(String, url::Url)>()
         + message
@@ -69,8 +60,5 @@ fn message_bytes(message: &LiveDanmaku) -> usize {
             .map(|(text, url)| text.capacity() + url.as_str().len())
             .sum::<usize>()
         + string_bytes(message.id.as_ref())
-        + message
-            .reply_to
-            .as_ref()
-            .map_or(0, |sender| sender.name.capacity())
+        + message.reply_to.as_ref().map_or(0, |sender| sender.name.capacity())
 }

@@ -44,8 +44,7 @@ pub fn set_protocol_enabled(enabled: bool) -> io::Result<bool> {
         }
         protocol.set_value(URL_PROTOCOL, &"")?;
         open.set_value("", &expected)?;
-    } else if let Some(protocol) =
-        optional(user.open_subkey_with_flags(PROTOCOL, KEY_READ | KEY_WRITE))?
+    } else if let Some(protocol) = optional(user.open_subkey_with_flags(PROTOCOL, KEY_READ | KEY_WRITE))?
         && owns_command(&protocol, &expected)?
     {
         let open = protocol.open_subkey_with_flags(OPEN_COMMAND, KEY_WRITE)?;
@@ -62,12 +61,7 @@ pub fn set_protocol_enabled(enabled: bool) -> io::Result<bool> {
         delete_empty(&user, PROTOCOL)?;
     }
     unsafe {
-        SHChangeNotify(
-            SHCNE_ASSOCCHANGED as i32,
-            SHCNF_IDLIST,
-            ptr::null(),
-            ptr::null(),
-        );
+        SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null());
     }
     protocol_enabled()
 }

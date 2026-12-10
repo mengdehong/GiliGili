@@ -43,11 +43,7 @@ impl Cue {
 
 pub fn render(mut cues: Vec<Cue>, format: TextFormat) -> String {
     cues.retain(|cue| !cue.text.is_empty());
-    cues.sort_by(|left, right| {
-        left.from
-            .partial_cmp(&right.from)
-            .expect("cue times are finite")
-    });
+    cues.sort_by(|left, right| left.from.partial_cmp(&right.from).expect("cue times are finite"));
     let (mut output, separator) = match format {
         TextFormat::WebVtt => (String::from("WEBVTT\n\n"), '.'),
         TextFormat::Srt => (String::new(), ','),
@@ -59,10 +55,7 @@ pub fn render(mut cues: Vec<Cue>, format: TextFormat) -> String {
         let start = timestamp(cue.start_ms, separator);
         let end = timestamp(cue.end_ms, separator);
         let text = if format == TextFormat::WebVtt {
-            cue.text
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
+            cue.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
         } else {
             cue.text
         };

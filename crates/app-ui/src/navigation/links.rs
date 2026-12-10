@@ -15,8 +15,8 @@ use app_core::{
 use gpui_kit::{Context, Window};
 
 use crate::{
-    MainView, application, browser, dynamics_view::Screen as DynamicsScreen, favorites_view,
-    live_view, space_view::SpaceSubpage,
+    MainView, application, browser, dynamics_view::Screen as DynamicsScreen, favorites_view, live_view,
+    space_view::SpaceSubpage,
 };
 
 use super::{Destination, Library, MineTab, Page, Route, Subpage};
@@ -38,8 +38,7 @@ pub(crate) enum SeasonOpen {
 impl PlaybackLink {
     fn from_url(url: &url::Url) -> Option<Self> {
         live_view::room_from_url(url).map(Self::Live).or_else(|| {
-            SeasonLink::from_url(url)
-                .map(|link| Self::Season(link, VideoLink::playback_offset(url)))
+            SeasonLink::from_url(url).map(|link| Self::Season(link, VideoLink::playback_offset(url)))
         })
     }
 }
@@ -140,9 +139,9 @@ impl MainView {
             let _ = view.update_in(cx, |view, window, cx| {
                 view.link_request.take();
                 view.link_status = None;
-                if !target.is_ok_and(|target| {
-                    view.open_resolved_link_target(&target, playback, window, cx)
-                }) {
+                if !target
+                    .is_ok_and(|target| view.open_resolved_link_target(&target, playback, window, cx))
+                {
                     browser::open(original.as_str(), cx);
                 }
                 cx.notify();
@@ -180,15 +179,7 @@ impl MainView {
                 );
             }
             LinkTarget::VideoComment(link, anchor) => {
-                self.open_detail(
-                    link.clone(),
-                    None,
-                    None,
-                    Some(*anchor),
-                    playback.play_now,
-                    window,
-                    cx,
-                );
+                self.open_detail(link.clone(), None, None, Some(*anchor), playback.play_now, window, cx);
             }
             LinkTarget::Page(url) => {
                 let Some(page) = NativePageLink::from_url(url) else {
@@ -204,11 +195,9 @@ impl MainView {
                     NativePageLink::Article(source) => {
                         self.open_article(source, CommentAnchor::parse(url), window, cx)
                     }
-                    NativePageLink::Album(id) => self.open_dynamics(
-                        DynamicsScreen::Post(DetailTarget::Album(id)),
-                        window,
-                        cx,
-                    ),
+                    NativePageLink::Album(id) => {
+                        self.open_dynamics(DynamicsScreen::Post(DetailTarget::Album(id)), window, cx)
+                    }
                     NativePageLink::Comments(source) => {
                         self.open_comments(source, url.clone(), window, cx)
                     }
@@ -221,22 +210,13 @@ impl MainView {
 
     fn open_page_link(&mut self, link: PageLink, window: &mut Window, cx: &mut Context<Self>) {
         match link {
-            PageLink::Topic(id) => self.open_dynamics(
-                DynamicsScreen::Topic(Topic {
-                    id,
-                    name: String::new(),
-                }),
-                window,
-                cx,
-            ),
-            PageLink::SpaceCollection { uid, id } => {
-                self.open_space_collection(uid, id, window, cx)
+            PageLink::Topic(id) => {
+                self.open_dynamics(DynamicsScreen::Topic(Topic { id, name: String::new() }), window, cx)
             }
-            PageLink::WatchLater => self.open_page(
-                Page::Mine(MineTab::Library(Library::WatchLater)),
-                window,
-                cx,
-            ),
+            PageLink::SpaceCollection { uid, id } => self.open_space_collection(uid, id, window, cx),
+            PageLink::WatchLater => {
+                self.open_page(Page::Mine(MineTab::Library(Library::WatchLater)), window, cx)
+            }
             PageLink::History => {
                 self.open_page(Page::Mine(MineTab::Library(Library::History)), window, cx)
             }
@@ -259,29 +239,19 @@ impl MainView {
         use favorites_view::DetailOrigin;
 
         let (id, title, origin) = match id {
-            CollectionId::Season(id) => (
-                SubscriptionId::Season(id),
-                "视频合集",
-                DetailOrigin::Member(uid),
-            ),
-            CollectionId::SubscribedSeason(id) => (
-                SubscriptionId::Season(id),
-                "视频合集",
-                DetailOrigin::Subscription,
-            ),
+            CollectionId::Season(id) => {
+                (SubscriptionId::Season(id), "视频合集", DetailOrigin::Member(uid))
+            }
+            CollectionId::SubscribedSeason(id) => {
+                (SubscriptionId::Season(id), "视频合集", DetailOrigin::Subscription)
+            }
             CollectionId::Favorite(id) => return self.open_favorite_folder(id, window, cx),
             CollectionId::Series(_) | CollectionId::Article(_) => {
                 let (section, kind, title) = match id {
-                    CollectionId::Series(_) => (
-                        SpaceSection::Collections,
-                        ContentKind::Collections,
-                        "视频系列",
-                    ),
-                    _ => (
-                        SpaceSection::Articles,
-                        ContentKind::ArticleCollections,
-                        "专栏文集",
-                    ),
+                    CollectionId::Series(_) => {
+                        (SpaceSection::Collections, ContentKind::Collections, "视频系列")
+                    }
+                    _ => (SpaceSection::Articles, ContentKind::ArticleCollections, "专栏文集"),
                 };
                 self.open_space_at(
                     SpaceLink { uid, section },
@@ -298,22 +268,13 @@ impl MainView {
             }
         };
         self.open_favorites(
-            favorites_view::Location::Detail {
-                id,
-                title: title.into(),
-                origin,
-            },
+            favorites_view::Location::Detail { id, title: title.into(), origin },
             window,
             cx,
         );
     }
 
-    fn open_favorite_folder(
-        &mut self,
-        id: NonZeroU64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_favorite_folder(&mut self, id: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
         self.open_favorites(
             favorites_view::Location::Detail {
                 id: SubscriptionId::Folder(id),
@@ -325,12 +286,7 @@ impl MainView {
         );
     }
 
-    pub(crate) fn open_space(
-        &mut self,
-        link: SpaceLink,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_space(&mut self, link: SpaceLink, window: &mut Window, cx: &mut Context<Self>) {
         self.open_space_at(link, None, window, cx);
     }
 
@@ -342,28 +298,19 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let subpage = subpage.map(Subpage::Space);
-        if matches!(self.history.current(), Route::Space { view, .. } if view.read(cx).link() == link)
-        {
+        if matches!(self.history.current(), Route::Space { view, .. } if view.read(cx).link() == link) {
             if let Some(subpage) = subpage {
                 self.open_subpage(subpage, window, cx);
                 return;
             }
-            if !matches!(
-                self.history.subpage(),
-                Some(Subpage::Space(SpaceSubpage::Collection { .. }))
-            ) {
+            if !matches!(self.history.subpage(), Some(Subpage::Space(SpaceSubpage::Collection { .. }))) {
                 return;
             }
         }
         self.leave_current(window, cx);
         let (view, events) = Self::space_view(link, false, window, cx);
-        self.history.push_at(
-            Route::Space {
-                view,
-                _events: Rc::new(events),
-            },
-            subpage,
-        );
+        self.history
+            .push_at(Route::Space { view, _events: Rc::new(events) }, subpage);
         self.show_current(window, cx);
     }
 
@@ -394,11 +341,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_pending_link(cx);
-        let name = if source.is_course() {
-            "课堂"
-        } else {
-            "作品"
-        };
+        let name = if source.is_course() { "课堂" } else { "作品" };
         self.link_status = Some(format!("正在打开{name}…"));
         let api = crate::application(cx);
         self.link_request = Some(cx.spawn_in(window, async move |view, cx| {

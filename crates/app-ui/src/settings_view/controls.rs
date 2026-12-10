@@ -21,8 +21,7 @@ use crate::{
     MainView,
     preferences::Settings,
     ui::settings::{
-        CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, control_border, hint, inset_input,
-        settings_switch,
+        CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, control_border, hint, inset_input, settings_switch,
     },
 };
 
@@ -31,12 +30,7 @@ pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: 
     inset_input(state, cx).suffix(hint(unit, cx).pr_2())
 }
 
-pub(super) fn field(
-    label: impl IntoElement,
-    help: Option<&'static str>,
-    input: Input,
-    cx: &App,
-) -> Div {
+pub(super) fn field(label: impl IntoElement, help: Option<&'static str>, input: Input, cx: &App) -> Div {
     div()
         .min_w_0()
         .flex()
@@ -215,10 +209,9 @@ pub(super) fn choice<T: Clone + Eq + 'static, V: 'static>(
     SettingsChoice::new(
         id,
         title,
-        options.into_iter().map(|(value, label)| Choice {
-            value,
-            label: label.into(),
-        }),
+        options
+            .into_iter()
+            .map(|(value, label)| Choice { value, label: label.into() }),
         current,
         change,
         cx,
@@ -279,18 +272,11 @@ where
     I::Value: 'static,
 {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let index = self
-            .items
-            .iter()
-            .position(|item| item.value() == &self.current);
+        let index = self.items.iter().position(|item| item.value() == &self.current);
         if matches!(self.presentation, ChoicePresentation::Adaptive)
             && (2..=4).contains(&self.items.len())
         {
-            let labels = self
-                .items
-                .iter()
-                .map(SearchableListItem::title)
-                .collect::<Vec<_>>();
+            let labels = self.items.iter().map(SearchableListItem::title).collect::<Vec<_>>();
             return segmented_control(
                 self.id,
                 labels,
@@ -337,9 +323,7 @@ where
             picker.update(cx, |picker, _| picker.items = self.items.clone());
         }
         if select.read(cx).selected_value() != selected {
-            select.update(cx, |select, cx| {
-                select.set_selected_value(&self.current, window, cx)
-            });
+            select.update(cx, |select, cx| select.set_selected_value(&self.current, window, cx));
         }
         div()
             .w(width)
@@ -350,9 +334,7 @@ where
                     .accessibility_label(self.title)
                     .placeholder(self.placeholder)
                     .when(searchable, |select| select.search_placeholder("搜索字体"))
-                    .when(self.muted, |select| {
-                        select.text_color(cx.theme().muted_foreground)
-                    })
+                    .when(self.muted, |select| select.text_color(cx.theme().muted_foreground))
                     .bg(cx.theme().background)
                     .border_color(control_border(cx))
                     .h(CONTROL_HEIGHT)

@@ -142,10 +142,7 @@ mod tests {
     fn different_part_episode_account_or_guest_option_fetches_the_confirmed_catalog() {
         let early = request();
         for confirmed in [
-            CatalogRequest {
-                cid: NonZeroU64::new(2).unwrap(),
-                ..early.clone()
-            },
+            CatalogRequest { cid: NonZeroU64::new(2).unwrap(), ..early.clone() },
             CatalogRequest {
                 episode: Some(PlaybackEpisode::Bangumi(NonZeroU64::MIN)),
                 ..early.clone()
@@ -157,10 +154,7 @@ mod tests {
                 },
                 ..early.clone()
             },
-            CatalogRequest {
-                guest_1080: true,
-                ..early.clone()
-            },
+            CatalogRequest { guest_1080: true, ..early.clone() },
         ] {
             assert!(matches!(
                 selected(early.clone(), confirmed, RequestError::Unavailable("prefetched".into())),

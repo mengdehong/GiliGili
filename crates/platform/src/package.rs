@@ -74,10 +74,7 @@ pub(crate) fn registered_exe() -> Option<(RegKey, PathBuf)> {
 
 pub(crate) fn require_unpacked() -> io::Result<()> {
     if is_packaged()? {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "此操作由 Windows 应用包管理。",
-        ))
+        Err(io::Error::new(io::ErrorKind::Unsupported, "此操作由 Windows 应用包管理。"))
     } else {
         Ok(())
     }

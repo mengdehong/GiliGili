@@ -29,11 +29,7 @@ impl<T> Playlist<T> {
             return None;
         }
 
-        Some(Self {
-            entries,
-            current_index: start_index,
-            order,
-        })
+        Some(Self { entries, current_index: start_index, order })
     }
 
     pub fn entries(&self) -> &[T] {
@@ -134,10 +130,7 @@ mod tests {
             assert_eq!(queue.previous_item(), Some(&"video"));
             assert_eq!(queue.on_finished(EndBehavior::Advance), Some(&"video"));
             assert_eq!(queue.on_finished(EndBehavior::Advance), Some(&"video"));
-            assert_eq!(
-                queue.on_finished(EndBehavior::Advance),
-                Some(&"recommendation")
-            );
+            assert_eq!(queue.on_finished(EndBehavior::Advance), Some(&"recommendation"));
             assert_eq!(queue.on_finished(EndBehavior::Advance), None);
         }
     }

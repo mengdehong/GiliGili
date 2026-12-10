@@ -17,9 +17,7 @@ use serde_json::Value;
 
 use super::{SpaceClient, checked, endpoint_url};
 use crate::bilibili::network::ResponseRead;
-use crate::bilibili::{
-    Envelope, RequestError, SITE, api_error, http_error, signing::sign_app_query,
-};
+use crate::bilibili::{Envelope, RequestError, SITE, api_error, http_error, signing::sign_app_query};
 
 const ACCOUNT_SETTINGS: &str = "https://account.bilibili.com/account/setting";
 const LOGIN_DEVICES: &str = "https://passport.bilibili.com/x/safecenter/user_login_devices";
@@ -39,17 +37,10 @@ impl OwnSpace {
         struct Records<T> {
             list: Option<Vec<T>>,
         }
-        let records: Records<T> = self.0.get_for(
-            path,
-            ACCOUNT_SETTINGS,
-            &[("jsonp", "jsonp"), ("web_location", "333.33")],
-        )?;
-        Ok(records
-            .list
-            .unwrap_or_default()
-            .into_iter()
-            .map(Into::into)
-            .collect())
+        let records: Records<T> =
+            self.0
+                .get_for(path, ACCOUNT_SETTINGS, &[("jsonp", "jsonp"), ("web_location", "333.33")])?;
+        Ok(records.list.unwrap_or_default().into_iter().map(Into::into).collect())
     }
 
     fn post_account<T: serde::de::DeserializeOwned>(
@@ -58,11 +49,7 @@ impl OwnSpace {
         form: &[(&str, &str)],
     ) -> Result<Envelope<T>, RequestError> {
         let csrf = self.0.csrf()?;
-        let cookie = self
-            .0
-            .cookie
-            .as_ref()
-            .expect("authenticated space client has a cookie");
+        let cookie = self.0.cookie.as_ref().expect("authenticated space client has a cookie");
         self.0
             .api
             .transport
@@ -208,9 +195,7 @@ impl OwnSpaceSession for OwnSpace {
             return Err(RequestError::SignIn("请重新登录此账号。".into()));
         }
         if summary.mid != Some(owner.get()) {
-            return Err(RequestError::InvalidResponse(
-                "返回的资料与账号不匹配。".into(),
-            ));
+            return Err(RequestError::InvalidResponse("返回的资料与账号不匹配。".into()));
         }
         let avatar = summary
             .face
@@ -229,9 +214,7 @@ impl OwnSpaceSession for OwnSpace {
             }),
             avatar,
             level: summary.level_info.and_then(|level| level.current_level),
-            coin_balance: summary
-                .money
-                .and_then(app_core::space::account::CoinBalance::new),
+            coin_balance: summary.money.and_then(app_core::space::account::CoinBalance::new),
         })
     }
 
@@ -278,11 +261,7 @@ impl OwnSpaceSession for OwnSpace {
 
     fn upload_avatar(&self, path: &Path) -> Result<(), RequestError> {
         let csrf = self.0.csrf()?;
-        let cookie = self
-            .0
-            .cookie
-            .as_ref()
-            .expect("authenticated space client has a cookie");
+        let cookie = self.0.cookie.as_ref().expect("authenticated space client has a cookie");
         let avatar = avatar_image(path)?;
         let part = Part::bytes(avatar)
             .file_name("avatar.png")
@@ -325,21 +304,14 @@ impl OwnSpaceSession for OwnSpace {
                 if flag > 1 {
                     return None;
                 }
-                Some(PrivacySetting {
-                    key,
-                    enabled: (flag == 1) != inverted,
-                })
+                Some(PrivacySetting { key, enabled: (flag == 1) != inverted })
             })
             .collect())
     }
 
     fn save_privacy(&self, settings: &[PrivacySetting]) -> Result<(), RequestError> {
         let csrf = self.0.csrf()?;
-        let cookie = self
-            .0
-            .cookie
-            .as_ref()
-            .expect("authenticated space client has a cookie");
+        let cookie = self.0.cookie.as_ref().expect("authenticated space client has a cookie");
         let space = format!("{}/{}", super::SPACE, self.0.auth()?.account().mid);
         let fields = settings.iter().map(|setting| {
             let (field, inverted) = privacy_spec(setting.key);
@@ -373,13 +345,14 @@ impl OwnSpaceSession for OwnSpace {
             .access_key()
             .ok_or_else(|| invalid("查看登录设备需要哔哩哔哩 App 登录凭据，请使用扫码登录。"))?;
         let csrf = self.0.csrf()?;
-        let buvid =
-            match &self.0.buvid {
-                Some(id) => id.clone(),
-                None => self.0.api.random_buvid().map_err(|error| {
-                    RequestError::Retryable(format!("无法获取设备标识。{error}"))
-                })?,
-            };
+        let buvid = match &self.0.buvid {
+            Some(id) => id.clone(),
+            None => self
+                .0
+                .api
+                .random_buvid()
+                .map_err(|error| RequestError::Retryable(format!("无法获取设备标识。{error}")))?,
+        };
         let signed = sign_app_query([
             ("access_key", access_key),
             ("local_id", buvid.as_str()),
@@ -389,18 +362,11 @@ impl OwnSpaceSession for OwnSpace {
             ("csrf", csrf),
             ("mobi_app", "android_hd"),
             ("platform", "android"),
-            (
-                "statistics",
-                r#"{"appId":5,"platform":3,"version":"2.0.1","abtest":""}"#,
-            ),
+            ("statistics", r#"{"appId":5,"platform":3,"version":"2.0.1","abtest":""}"#),
         ])?;
-        let query: Vec<_> = signed
-            .iter()
-            .map(|(&key, value)| (key, value.as_str()))
-            .collect();
+        let query: Vec<_> = signed.iter().map(|(&key, value)| (key, value.as_str())).collect();
         let mut response: Envelope<Devices> =
-            self.0
-                .get_response(LOGIN_DEVICES, ACCOUNT_SETTINGS, &query, true)?;
+            self.0.get_response(LOGIN_DEVICES, ACCOUNT_SETTINGS, &query, true)?;
         response.message = None;
         Ok(super::response_data(response)?
             .devices
@@ -431,10 +397,7 @@ struct WireProfile {
 }
 impl From<WireProfile> for Profile {
     fn from(value: WireProfile) -> Self {
-        Self {
-            fields: value.fields.into(),
-            face: value.face,
-        }
+        Self { fields: value.fields.into(), face: value.face }
     }
 }
 
@@ -545,21 +508,12 @@ mod tests {
                 expires_at: DateTime::from_timestamp_millis(1900000000000),
             }
         );
-        assert_eq!(
-            decode(serde_json::json!({"type": 1, "status": 0})),
-            Membership::Expired
-        );
-        assert_eq!(
-            decode(serde_json::json!({"type": 0, "status": 0})),
-            Membership::Inactive
-        );
+        assert_eq!(decode(serde_json::json!({"type": 1, "status": 0})), Membership::Expired);
+        assert_eq!(decode(serde_json::json!({"type": 0, "status": 0})), Membership::Inactive);
         assert_eq!(decode(serde_json::json!({"type": 2})), Membership::Unknown);
         assert_eq!(
             decode(serde_json::json!({"type": 1, "status": 1, "due_date": -1})),
-            Membership::Active {
-                tier: MembershipTier::Monthly,
-                expires_at: None
-            }
+            Membership::Active { tier: MembershipTier::Monthly, expires_at: None }
         );
     }
 }

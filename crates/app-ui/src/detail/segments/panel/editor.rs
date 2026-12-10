@@ -71,20 +71,17 @@ impl DetailView {
             .child(
                 buttons()
                     .child(
-                        Button::new("add-segment-draft")
-                            .outline()
-                            .label("添加片段")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.add_segment_draft(window, cx)
-                            })),
+                        Button::new("add-segment-draft").outline().label("添加片段").on_click(
+                            cx.listener(|view, _, window, cx| view.add_segment_draft(window, cx)),
+                        ),
                     )
                     .child(
                         Button::new("review-segment-draft")
                             .primary()
                             .label("检查并提交")
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.review_segments(duration, cx)
-                            })),
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| view.review_segments(duration, cx)),
+                            ),
                     )
                     .when(self.previewing_segment(), |row| {
                         row.child(
@@ -129,25 +126,19 @@ impl DetailView {
             .dropdown_menu(move |mut menu, _, _| {
                 for category in Category::ALL {
                     let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(category.label()).on_click(
-                        move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                if let Some(draft) = view
-                                    .segments
-                                    .panel
-                                    .drafts
-                                    .iter_mut()
-                                    .find(|draft| draft.id == id)
-                                {
-                                    draft.category = category;
-                                    if !category.actions().contains(&draft.action) {
-                                        draft.action = category.actions()[0];
-                                    }
-                                    cx.notify();
+                    menu = menu.item(PopupMenuItem::new(category.label()).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if let Some(draft) =
+                                view.segments.panel.drafts.iter_mut().find(|draft| draft.id == id)
+                            {
+                                draft.category = category;
+                                if !category.actions().contains(&draft.action) {
+                                    draft.action = category.actions()[0];
                                 }
-                            });
-                        },
-                    ));
+                                cx.notify();
+                            }
+                        });
+                    }));
                 }
                 menu.max_h(px(224.)).scrollable(true)
             });
@@ -160,23 +151,17 @@ impl DetailView {
             .dropdown_menu(move |mut menu, _, _| {
                 for &action in category.actions() {
                     let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(action.label()).on_click(
-                        move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                if let Some(draft) = view
-                                    .segments
-                                    .panel
-                                    .drafts
-                                    .iter_mut()
-                                    .find(|draft| draft.id == id)
-                                    && draft.category.actions().contains(&action)
-                                {
-                                    draft.action = action;
-                                    cx.notify();
-                                }
-                            });
-                        },
-                    ));
+                    menu = menu.item(PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if let Some(draft) =
+                                view.segments.panel.drafts.iter_mut().find(|draft| draft.id == id)
+                                && draft.category.actions().contains(&action)
+                            {
+                                draft.action = action;
+                                cx.notify();
+                            }
+                        });
+                    }));
                 }
                 menu
             });
@@ -194,14 +179,9 @@ impl DetailView {
                     .child(div().text_sm().child(format!("片段 {}", index + 1)))
                     .child(category_button)
                     .child(action_button)
-                    .child(
-                        Button::new("preview-draft")
-                            .outline()
-                            .label("预览片段")
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.preview_draft(id, duration, cx)
-                            })),
-                    )
+                    .child(Button::new("preview-draft").outline().label("预览片段").on_click(
+                        cx.listener(move |view, _, _, cx| view.preview_draft(id, duration, cx)),
+                    ))
                     .child(
                         Button::new("remove-draft")
                             .outline()
@@ -214,11 +194,7 @@ impl DetailView {
                     ),
             )
             .when(action == Action::Full, |row| {
-                row.child(
-                    div()
-                        .text_sm()
-                        .child(describe_time(Behavior::Full, duration)),
-                )
+                row.child(div().text_sm().child(describe_time(Behavior::Full, duration)))
             })
             .when(action != Action::Full, |row| {
                 row.child(self.draft_time(draft, Boundary::Start, cx))
@@ -228,12 +204,7 @@ impl DetailView {
             })
     }
 
-    fn draft_time(
-        &self,
-        draft: &Draft,
-        boundary: Boundary,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn draft_time(&self, draft: &Draft, boundary: Boundary, cx: &Context<Self>) -> impl IntoElement {
         let (field, label, input) = match boundary {
             Boundary::Start => ("start", "开始时间", &draft.start),
             Boundary::End => ("end", "结束时间", &draft.end),
@@ -305,10 +276,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Playback::Active {
-            status, progress, ..
-        } = &self.playback
-        else {
+        let Playback::Active { status, progress, .. } = &self.playback else {
             return;
         };
         let value = match fill {
@@ -316,43 +284,28 @@ impl DetailView {
             Fill::End => status.duration,
             Fill::Current => {
                 if !matches!(progress, Progress::Following) || status.confirmed_position.is_none() {
-                    self.segments.panel.feedback = Some(RequestError::Unavailable(
-                        "请等待播放位置确认后再填入当前位置。".into(),
-                    ));
+                    self.segments.panel.feedback =
+                        Some(RequestError::Unavailable("请等待播放位置确认后再填入当前位置。".into()));
                     cx.notify();
                     return;
                 }
                 status.position
             }
         };
-        let Some(draft) = self
-            .segments
-            .panel
-            .drafts
-            .iter()
-            .find(|draft| draft.id == id)
-        else {
+        let Some(draft) = self.segments.panel.drafts.iter().find(|draft| draft.id == id) else {
             return;
         };
         let input = match boundary {
             Boundary::Start => &draft.start,
             Boundary::End => &draft.end,
         };
-        input.update(cx, |input, cx| {
-            input.set_value(format_time(value), window, cx)
-        });
+        input.update(cx, |input, cx| input.set_value(format_time(value), window, cx));
         self.segments.panel.feedback = None;
         cx.notify();
     }
 
     fn preview_draft(&mut self, id: usize, duration: f64, cx: &mut Context<Self>) {
-        let Some(index) = self
-            .segments
-            .panel
-            .drafts
-            .iter()
-            .position(|draft| draft.id == id)
-        else {
+        let Some(index) = self.segments.panel.drafts.iter().position(|draft| draft.id == id) else {
             return;
         };
         let spec = match self.segments.panel.drafts[index].spec(index, duration, cx) {
@@ -392,9 +345,7 @@ impl DetailView {
                 panel.feedback = None;
                 panel.confirmation = Some(Write::Submit(segments));
             }
-            Ok(_) => {
-                panel.feedback = Some(RequestError::Unavailable("请先添加要提交的片段。".into()))
-            }
+            Ok(_) => panel.feedback = Some(RequestError::Unavailable("请先添加要提交的片段。".into())),
             Err(error) => panel.feedback = Some(error),
         }
         cx.notify();

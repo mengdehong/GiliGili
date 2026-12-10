@@ -98,15 +98,11 @@ impl WireHeatResponse {
         let data = match self {
             Self::Modular { modules } => {
                 let allow_unnamed = modules.len() == 1;
-                let Some(module) =
-                    modules
-                        .into_iter()
-                        .find(|module| match module.name.as_deref() {
-                            Some("pbp") => true,
-                            None => allow_unnamed,
-                            _ => false,
-                        })
-                else {
+                let Some(module) = modules.into_iter().find(|module| match module.name.as_deref() {
+                    Some("pbp") => true,
+                    None => allow_unnamed,
+                    _ => false,
+                }) else {
                     return Ok(None);
                 };
                 let params: WireHeatParams =
@@ -138,11 +134,7 @@ fn chapters(data: &Value) -> Vec<Chapter> {
             let end = point["to"].as_f64()?;
             let title = point["content"].as_str()?.trim();
             (point["type"].as_u64() == Some(2) && start >= 0. && end > start && !title.is_empty())
-                .then(|| Chapter {
-                    start,
-                    end,
-                    title: title.to_owned(),
-                })
+                .then(|| Chapter { start, end, title: title.to_owned() })
         })
         .take(128)
         .collect();
@@ -192,11 +184,7 @@ impl VideoShot {
         if times.is_empty() || !times.is_sorted() {
             return None;
         }
-        let sheets = self
-            .image
-            .iter()
-            .map(|url| timeline_asset_url(url))
-            .collect();
+        let sheets = self.image.iter().map(|url| timeline_asset_url(url)).collect();
         Some(Storyboard::new(sheets, times, grid))
     }
 }
@@ -248,12 +236,7 @@ mod tests {
             flat
         );
         assert_eq!(flat.interval(), 3.);
-        assert_eq!(
-            flat,
-            Heatmap::normalize(3., vec![0., 36., 18., 9.])
-                .unwrap()
-                .unwrap()
-        );
+        assert_eq!(flat, Heatmap::normalize(3., vec![0., 36., 18., 9.]).unwrap().unwrap());
     }
 
     #[test]

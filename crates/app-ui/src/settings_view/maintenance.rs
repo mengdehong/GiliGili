@@ -56,28 +56,13 @@ impl MaintenanceSettings {
             .any(|label| label.contains(query))
     }
 
-    pub(crate) fn new(
-        settings: &Settings,
-        window: &mut Window,
-        cx: &mut Context<MainView>,
-    ) -> Self {
+    pub(crate) fn new(settings: &Settings, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let network = &settings.network;
         let proxy = settings_input(&proxy_address(network), "主机:端口", false, window, cx);
         let retries = settings_input(&network.retry_count.to_string(), "0", false, window, cx);
-        let retry_delay = settings_input(
-            &network.retry_delay_ms.to_string(),
-            "500",
-            false,
-            window,
-            cx,
-        );
-        let cache_limit = settings_input(
-            &(network.cache_max_bytes / MIB).to_string(),
-            "MiB",
-            false,
-            window,
-            cx,
-        );
+        let retry_delay = settings_input(&network.retry_delay_ms.to_string(), "500", false, window, cx);
+        let cache_limit =
+            settings_input(&(network.cache_max_bytes / MIB).to_string(), "MiB", false, window, cx);
         let network_events = [&proxy, &retries, &retry_delay].map(|input| {
             cx.subscribe(input, |view, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -93,12 +78,7 @@ impl MaintenanceSettings {
             }
         });
         let [proxy_events, retries_events, retry_delay_events] = network_events;
-        let draft_events = [
-            proxy_events,
-            retries_events,
-            retry_delay_events,
-            cache_events,
-        ];
+        let draft_events = [proxy_events, retries_events, retry_delay_events, cache_events];
         Self {
             cache_path: CachePathEditor::new(window, cx),
             proxy,
@@ -171,26 +151,16 @@ impl MainView {
                     .child(retry_delay),
             )
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(fields)
-            .child(action_footer(
-                Some(form_status(
-                    changed,
-                    opts.network_error.as_deref(),
-                    "未修改",
-                    cx,
-                )),
-                choices([Button::new("save-network")
-                    .secondary()
-                    .outline()
-                    .small()
-                    .label("保存配置")
-                    .disabled(!changed || DataSettings::busy(cx))
-                    .on_click(cx.listener(|view, _, window, cx| view.save_network(window, cx)))]),
-            ))
+        div().flex().flex_col().gap_3().child(fields).child(action_footer(
+            Some(form_status(changed, opts.network_error.as_deref(), "未修改", cx)),
+            choices([Button::new("save-network")
+                .secondary()
+                .outline()
+                .small()
+                .label("保存配置")
+                .disabled(!changed || DataSettings::busy(cx))
+                .on_click(cx.listener(|view, _, window, cx| view.save_network(window, cx)))]),
+        ))
     }
 
     pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> (Div, Div) {
@@ -200,10 +170,7 @@ impl MainView {
         let usage = div()
             .flex()
             .flex_col()
-            .child(format!(
-                "已解码图片 {}",
-                ui::format_bytes(ui::decoded_image_cache_bytes(cx)),
-            ))
+            .child(format!("已解码图片 {}", ui::format_bytes(ui::decoded_image_cache_bytes(cx)),))
             .child(format!(
                 "HTTP 已用 {} / {}（两层重复内容只计一次）",
                 ui::format_bytes(stats.image_bytes + stats.network_bytes),
@@ -355,9 +322,7 @@ impl MainView {
         div()
             .child(
                 SettingRow::new(LOG_TITLE, actions)
-                    .description(Some(
-                        format!("记录异常与崩溃信息（{size}）").into_any_element(),
-                    ))
+                    .description(Some(format!("记录异常与崩溃信息（{size}）").into_any_element()))
                     .render(cx),
             )
             .when(opts.log.is_some() || opts.log_error.is_some(), |row| {
@@ -388,12 +353,7 @@ impl MainView {
             let proxy = if proxy.trim().is_empty() {
                 None
             } else {
-                Some(
-                    proxy
-                        .trim()
-                        .parse()
-                        .map_err(|_| "请输入有效的 HTTP 代理主机和端口。")?,
-                )
+                Some(proxy.trim().parse().map_err(|_| "请输入有效的 HTTP 代理主机和端口。")?)
             };
             let retry_count = self
                 .maintenance
@@ -405,10 +365,7 @@ impl MainView {
                 .ok()
                 .filter(|&count| count <= NetworkPrefs::MAX_RETRY_COUNT)
                 .ok_or_else(|| {
-                    format!(
-                        "重试次数应在 0 至 {} 次之间。",
-                        NetworkPrefs::MAX_RETRY_COUNT
-                    )
+                    format!("重试次数应在 0 至 {} 次之间。", NetworkPrefs::MAX_RETRY_COUNT)
                 })?;
             let retry_delay_ms = self
                 .maintenance
@@ -420,10 +377,7 @@ impl MainView {
                 .ok()
                 .filter(|&delay| delay <= NetworkPrefs::MAX_RETRY_DELAY_MS)
                 .ok_or_else(|| {
-                    format!(
-                        "重试间隔应在 0 至 {} 毫秒之间。",
-                        NetworkPrefs::MAX_RETRY_DELAY_MS
-                    )
+                    format!("重试间隔应在 0 至 {} 毫秒之间。", NetworkPrefs::MAX_RETRY_DELAY_MS)
                 })?;
             Ok::<_, String>((proxy, retry_count, retry_delay_ms))
         })();
@@ -502,9 +456,5 @@ fn set_draft(
 }
 
 fn proxy_address(prefs: &NetworkPrefs) -> String {
-    prefs
-        .proxy
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default()
+    prefs.proxy.as_ref().map(ToString::to_string).unwrap_or_default()
 }

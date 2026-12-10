@@ -4,9 +4,7 @@ use app_core::{
     comments::Source as CommentSource,
     links::{LinkTarget, VideoId},
     messages::{ShareCard, ShareSource},
-    space::content::{
-        ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab, VideoMetadata,
-    },
+    space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab, VideoMetadata},
 };
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
@@ -37,9 +35,7 @@ use crate::{
     },
 };
 
-use super::{
-    Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage, SpaceView, search_label,
-};
+use super::{Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage, SpaceView, search_label};
 
 const AVATAR_SIZE: f32 = 80.;
 const HEADER_PADDING: f32 = 16.;
@@ -69,13 +65,7 @@ impl Render for SpaceView {
             .px(px(self.layout.inset))
             .pt(px(18.))
             .pb_4()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(self.layout.width))
-                    .mx_auto()
-                    .child(page),
-            )
+            .child(div().w_full().max_w(px(self.layout.width)).mx_auto().child(page))
     }
 }
 
@@ -104,11 +94,7 @@ impl SpaceView {
                     .flex()
                     .flex_col()
                     .child(self.header(profile, own, window, cx))
-                    .children(
-                        self.relations
-                            .as_ref()
-                            .map(|relations| relations.view.clone()),
-                    ),
+                    .children(self.relations.as_ref().map(|relations| relations.view.clone())),
             )
             .child(
                 underline_tabs("space-tabs")
@@ -135,30 +121,22 @@ impl SpaceView {
                             .unwrap_or_default();
                         let selected = matches!(self.panel, Panel::Account);
                         row.child(
-                            underline_tab("own-space-account", "空间管理", selected, self.palette)
-                                .when(!selected, |tab| {
+                            underline_tab("own-space-account", "空间管理", selected, self.palette).when(
+                                !selected,
+                                |tab| {
                                     tab.on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Account(
                                             section,
                                         )));
                                     }))
-                                }),
+                                },
+                            ),
                         )
                     }),
             )
-            .when(self.unavailable_tab, |view| {
-                view.child(self.muted("此用户空间未开放该栏目"))
-            })
-            .children(
-                self.profile_notice
-                    .as_ref()
-                    .map(|error| self.muted(error.to_string())),
-            )
-            .children(
-                self.later_notice
-                    .as_ref()
-                    .map(|notice| self.muted(notice.clone())),
-            )
+            .when(self.unavailable_tab, |view| view.child(self.muted("此用户空间未开放该栏目")))
+            .children(self.profile_notice.as_ref().map(|error| self.muted(error.to_string())))
+            .children(self.later_notice.as_ref().map(|notice| self.muted(notice.clone())))
             .child(about)
     }
 
@@ -175,19 +153,13 @@ impl SpaceView {
                         .w_full()
                         .h(px(136. * scale))
                         .child(ui::original_image(banner, ObjectFit::Cover))
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(px(36. * scale))
-                                .bg(linear_gradient(
-                                    0.,
-                                    linear_color_stop(rgb(self.palette.surface).opacity(0.7), 0.),
-                                    linear_color_stop(transparent_black(), 1.),
-                                )),
-                        ),
+                        .child(div().absolute().left_0().right_0().bottom_0().h(px(36. * scale)).bg(
+                            linear_gradient(
+                                0.,
+                                linear_color_stop(rgb(self.palette.surface).opacity(0.7), 0.),
+                                linear_color_stop(transparent_black(), 1.),
+                            ),
+                        )),
                 )
             })
             .child(
@@ -205,9 +177,9 @@ impl SpaceView {
                             .child(self.identity(profile, own, cx))
                             .child(self.header_actions(profile.uid, window, cx)),
                     )
-                    .child(metrics.when(!narrow, |row| {
-                        row.pl(px((AVATAR_SIZE + IDENTITY_GAP) * scale))
-                    })),
+                    .child(
+                        metrics.when(!narrow, |row| row.pl(px((AVATAR_SIZE + IDENTITY_GAP) * scale))),
+                    ),
             )
     }
 
@@ -246,18 +218,8 @@ impl SpaceView {
         } else {
             row.children(
                 [
-                    (
-                        "space-followings",
-                        "关注",
-                        profile.following,
-                        OwnRelationsTab::Following,
-                    ),
-                    (
-                        "space-fans",
-                        "粉丝",
-                        profile.followers,
-                        OwnRelationsTab::Fans,
-                    ),
+                    ("space-followings", "关注", profile.following, OwnRelationsTab::Following),
+                    ("space-fans", "粉丝", profile.followers, OwnRelationsTab::Fans),
                 ]
                 .map(|(id, label, count, tab)| {
                     profile_metric(id, label, count, false, self.palette).on_click(cx.listener(
@@ -413,27 +375,20 @@ impl SpaceView {
                     .iter()
                     .find(|tab| tab.sections.contains(&kind))
                     .map_or(SpaceTab::Home, |tab| tab.kind);
-                let heading = self
-                    .flow()
-                    .justify_between()
-                    .child(self.heading(kind.label()))
-                    .child(
-                        Button::new(("space-view-all", kind as usize))
-                            .ghost()
-                            .label("查看全部")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
-                                    tab,
-                                    kind,
-                                }));
-                            })),
-                    );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(heading)
-                    .child(self.items(tab, kind, &items[..items.len().min(preview_count)], cx))
+                let heading = self.flow().justify_between().child(self.heading(kind.label())).child(
+                    Button::new(("space-view-all", kind as usize))
+                        .ghost()
+                        .label("查看全部")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab, kind }));
+                        })),
+                );
+                div().flex().flex_col().gap_2().child(heading).child(self.items(
+                    tab,
+                    kind,
+                    &items[..items.len().min(preview_count)],
+                    cx,
+                ))
             }))
     }
 
@@ -461,11 +416,7 @@ impl SpaceView {
                             self.flow().flex_none().child(self.heading("直播间")).child(
                                 ui::badge(
                                     self.palette,
-                                    if live.online {
-                                        "直播中"
-                                    } else {
-                                        "未开播"
-                                    },
+                                    if live.online { "直播中" } else { "未开播" },
                                     live.online.then_some(self.palette.danger),
                                     false,
                                 )
@@ -497,63 +448,41 @@ impl SpaceView {
                         .flex_col()
                         .gap_2()
                         .when(live.is_some(), |list| {
-                            list.border_t_1()
-                                .border_color(rgb(self.palette.border))
-                                .pt_3()
+                            list.border_t_1().border_color(rgb(self.palette.border)).pt_3()
                         })
                         .child(self.heading("直播预约"))
-                        .children(
-                            profile
-                                .reservations
-                                .iter()
-                                .enumerate()
-                                .map(|(index, item)| {
+                        .children(profile.reservations.iter().enumerate().map(|(index, item)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(
-                                                    div().line_clamp(2).child(item.title.clone()),
-                                                )
-                                                .children(
-                                                    item.time
-                                                        .as_ref()
-                                                        .map(|time| self.muted(time.clone())),
-                                                ),
-                                        )
-                                        .children(item.url.clone().map(|url| {
-                                            Button::new(("space-reservation", index))
-                                                .ghost()
-                                                .small()
-                                                .flex_none()
-                                                .label("查看预约")
-                                                .child(
-                                                    Icon::new(IconName::ExternalLink)
-                                                        .size(px(14. * scale)),
-                                                )
-                                                .on_click(cx.listener(move |_, _, _, cx| {
-                                                    cx.emit(SpaceEvent::Content(LinkTarget::Page(
-                                                        url.clone(),
-                                                    )));
-                                                }))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().line_clamp(2).child(item.title.clone()))
+                                        .children(
+                                            item.time.as_ref().map(|time| self.muted(time.clone())),
+                                        ),
+                                )
+                                .children(item.url.clone().map(|url| {
+                                    Button::new(("space-reservation", index))
+                                        .ghost()
+                                        .small()
+                                        .flex_none()
+                                        .label("查看预约")
+                                        .child(Icon::new(IconName::ExternalLink).size(px(14. * scale)))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(SpaceEvent::Content(LinkTarget::Page(url.clone())));
                                         }))
-                                }),
-                        ),
+                                }))
+                        })),
                 )
             },
         ))
     }
 
-    fn content_controls(
-        &self,
-        sections: &[ContentKind],
-        content: &Content,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn content_controls(&self, sections: &[ContentKind], content: &Content, cx: &Context<Self>) -> Div {
         let kind = content.kind;
         let tab = content.tab;
         let playlist = content.playlist_scope().map(|tooltip| {
@@ -575,10 +504,7 @@ impl SpaceView {
                         .icon(IconName::ArrowLeft)
                         .label("返回列表")
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
-                                tab,
-                                kind,
-                            }));
+                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab, kind }));
                         })),
                 )
                 .child(self.heading(title.clone()))
@@ -600,10 +526,7 @@ impl SpaceView {
                 .on_click(cx.listener(move |_, &index: &usize, _, cx| {
                     let section = sections[index];
                     if kind != section {
-                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
-                            tab,
-                            kind: section,
-                        }));
+                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab, kind: section }));
                     }
                 }));
 
@@ -630,18 +553,14 @@ impl SpaceView {
             );
         }
         if sections.len() > 1 {
-            self.flow()
-                .children(sections.iter().copied().map(|section| {
-                    Button::new(("space-section", section as usize))
-                        .label(section.label())
-                        .selected(section == kind)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
-                                tab,
-                                kind: section,
-                            }));
-                        }))
-                }))
+            self.flow().children(sections.iter().copied().map(|section| {
+                Button::new(("space-section", section as usize))
+                    .label(section.label())
+                    .selected(section == kind)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab, kind: section }));
+                    }))
+            }))
         } else {
             self.flow()
                 .child(self.heading(kind.label()))
@@ -654,20 +573,17 @@ impl SpaceView {
         let tab = content.tab;
         let entry = profile.tabs.iter().find(|entry| entry.kind == tab);
         let controls = self.content_controls(
-            entry
-                .map(|entry| entry.sections.as_slice())
-                .unwrap_or_default(),
+            entry.map(|entry| entry.sections.as_slice()).unwrap_or_default(),
             content,
             cx,
         );
         let results = match &content.data {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
-            Read::Failed(error) => ui::notice(self.palette, "加载失败", Some(&error.to_string()))
-                .child(
-                    Button::new("retry-space-content")
-                        .label("重试")
-                        .on_click(cx.listener(|view, _, _, cx| view.load_content(cx))),
-                ),
+            Read::Failed(error) => ui::notice(self.palette, "加载失败", Some(&error.to_string())).child(
+                Button::new("retry-space-content")
+                    .label("重试")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_content(cx))),
+            ),
             Read::Ready(page) if page.items.is_empty() => {
                 let message = if content.keyword.is_empty() {
                     "暂无内容"
@@ -683,9 +599,7 @@ impl SpaceView {
         let playlist_notice = match &content.playlist {
             PlaylistPreparation::Idle => None,
             PlaylistPreparation::Loading { .. } => Some(self.muted("正在整理播放列表…")),
-            PlaylistPreparation::Failed(error) => {
-                Some(self.muted(format!("播放列表加载失败。{error}")))
-            }
+            PlaylistPreparation::Failed(error) => Some(self.muted(format!("播放列表加载失败。{error}"))),
             PlaylistPreparation::Empty => Some(self.muted("此列表没有可播放的视频")),
         };
         div()
@@ -695,34 +609,27 @@ impl SpaceView {
             .child(controls)
             .children(playlist_notice)
             .when(
-                tab != SpaceTab::Uploads
-                    && content.collection.is_none()
-                    && search_label(kind).is_some(),
+                tab != SpaceTab::Uploads && content.collection.is_none() && search_label(kind).is_some(),
                 |panel| panel.child(search_input(&self.input, cx)),
             )
-            .when(
-                kind == ContentKind::Collections && content.collection.is_none(),
-                |panel| {
-                    let collections = entry
-                        .map(|entry| entry.collections.as_slice())
-                        .unwrap_or_default();
-                    if collections.is_empty() {
-                        return panel;
-                    }
-                    panel.child(self.flow().children(collections.iter().enumerate().map(
-                        |(index, (title, id))| {
-                            let id = *id;
-                            let title = title.clone();
-                            Button::new(("space-collection-shortcut", index))
-                                .ghost()
-                                .label(title.clone())
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.select_collection(tab, kind, id, &title, cx)
-                                }))
-                        },
-                    )))
-                },
-            )
+            .when(kind == ContentKind::Collections && content.collection.is_none(), |panel| {
+                let collections = entry.map(|entry| entry.collections.as_slice()).unwrap_or_default();
+                if collections.is_empty() {
+                    return panel;
+                }
+                panel.child(self.flow().children(collections.iter().enumerate().map(
+                    |(index, (title, id))| {
+                        let id = *id;
+                        let title = title.clone();
+                        Button::new(("space-collection-shortcut", index))
+                            .ghost()
+                            .label(title.clone())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.select_collection(tab, kind, id, &title, cx)
+                            }))
+                    },
+                )))
+            })
             .child(results)
             .when(next || number > 1, |panel| {
                 panel.child(
@@ -745,13 +652,7 @@ impl SpaceView {
             })
     }
 
-    fn items(
-        &self,
-        tab: SpaceTab,
-        kind: ContentKind,
-        items: &[ContentItem],
-        cx: &Context<Self>,
-    ) -> Div {
+    fn items(&self, tab: SpaceTab, kind: ContentKind, items: &[ContentItem], cx: &Context<Self>) -> Div {
         let grid = self.layout.grid;
         let cover_height = px((grid.width * 9. / 16.).min(200. * self.layout.scale));
         let now = Utc::now();
@@ -769,10 +670,9 @@ impl SpaceView {
                     let accent = self.palette.accent;
                     let share = share_card(kind, item);
                     let creator = match (kind, &self.profile) {
-                        (
-                            ContentKind::Videos | ContentKind::ChargingVideos,
-                            Load::Ready(profile),
-                        ) => VideoCreator::known(Some(profile.uid), &profile.name),
+                        (ContentKind::Videos | ContentKind::ChargingVideos, Load::Ready(profile)) => {
+                            VideoCreator::known(Some(profile.uid), &profile.name)
+                        }
                         _ => None,
                     };
                     let video = match &target {
@@ -781,10 +681,9 @@ impl SpaceView {
                         }
                         _ => None,
                     };
-                    let upload_video =
-                        matches!(kind, ContentKind::Videos | ContentKind::ChargingVideos)
-                            || (tab == SpaceTab::Uploads
-                                && matches!(&target, ItemTarget::Link(LinkTarget::Video(_))));
+                    let upload_video = matches!(kind, ContentKind::Videos | ContentKind::ChargingVideos)
+                        || (tab == SpaceTab::Uploads
+                            && matches!(&target, ItemTarget::Link(LinkTarget::Video(_))));
                     let metadata = item.video_metadata.as_ref().filter(|_| upload_video);
                     let cover = if upload_video {
                         Some(div().relative().w_full().aspect_ratio(16. / 9.).child(
@@ -822,8 +721,7 @@ impl SpaceView {
                                         .child(title.clone()),
                                 )
                                 .children(
-                                    metadata
-                                        .and_then(|metadata| self.video_metadata(metadata, now)),
+                                    metadata.and_then(|metadata| self.video_metadata(metadata, now)),
                                 )
                                 .when(!item.description.is_empty() && !upload_video, |body| {
                                     body.child(self.muted(item.description.clone()).line_clamp(3))
@@ -854,9 +752,7 @@ impl SpaceView {
                         .id(("space-item", index))
                         .min_w_0()
                         .overflow_hidden()
-                        .when(collection, |card| {
-                            card.bg(rgb(self.palette.chrome).opacity(0.5))
-                        })
+                        .when(collection, |card| card.bg(rgb(self.palette.chrome).opacity(0.5)))
                         .when(clickable, |card| {
                             card.hover(move |card| card.bg(hover).border_color(border))
                         })
@@ -868,32 +764,25 @@ impl SpaceView {
                             } else {
                                 "查看图片"
                             };
-                            card.child(
-                                self.flow().px_2().pb_2().child(
-                                    Button::new("space-open-gallery")
-                                        .ghost()
-                                        .label(label)
-                                        .on_click(move |_, window, cx| {
-                                            OpenLightbox {
-                                                pictures: photos.clone(),
-                                                index: 0,
-                                                presentation: PicturePresentation::Window,
-                                            }
-                                            .open(window, cx);
-                                        }),
+                            card.child(self.flow().px_2().pb_2().child(
+                                Button::new("space-open-gallery").ghost().label(label).on_click(
+                                    move |_, window, cx| {
+                                        OpenLightbox {
+                                            pictures: photos.clone(),
+                                            index: 0,
+                                            presentation: PicturePresentation::Window,
+                                        }
+                                        .open(window, cx);
+                                    },
                                 ),
-                            )
+                            ))
                         })
                 })),
         )
     }
 
     fn video_metadata(&self, metadata: &VideoMetadata, now: DateTime<Utc>) -> Option<Div> {
-        let VideoMetadata {
-            views,
-            published_at,
-            ..
-        } = *metadata;
+        let VideoMetadata { views, published_at, .. } = *metadata;
         if views.is_none() && published_at.is_none() {
             return None;
         }
@@ -914,9 +803,7 @@ impl SpaceView {
                         .child(Icon::new(IconName::Play).size(px(12. * self.layout.scale)))
                         .child(ui::abbreviated_count(views))
                 }))
-                .when(views.is_some() && published_at.is_some(), |row| {
-                    row.child("·")
-                })
+                .when(views.is_some() && published_at.is_some(), |row| row.child("·"))
                 .children(published_at.map(|date| published_label(date, now))),
         )
     }
@@ -953,9 +840,7 @@ impl SpaceView {
 
     fn medal_panel(&self, medals: &Read<Vec<Medal>>, cx: &Context<Self>) -> Div {
         let list = match medals {
-            Read::Idle | Read::Loading { .. } => {
-                ui::notice(self.palette, "正在加载粉丝勋章…", None)
-            }
+            Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载粉丝勋章…", None),
             Read::Failed(error) => {
                 ui::notice(self.palette, "粉丝勋章加载失败", Some(&error.to_string())).child(
                     Button::new("retry-space-medals")
@@ -963,23 +848,19 @@ impl SpaceView {
                         .on_click(cx.listener(|view, _, _, cx| view.load_medals(cx))),
                 )
             }
-            Read::Ready(medals) if medals.is_empty() => {
-                ui::notice(self.palette, "暂无粉丝勋章", None)
-            }
+            Read::Ready(medals) if medals.is_empty() => ui::notice(self.palette, "暂无粉丝勋章", None),
             Read::Ready(medals) => {
-                self.flow()
-                    .children(medals.iter().enumerate().map(|(index, medal)| {
-                        let named = format!("{} · {} 级", medal.name, medal.level);
-                        let badge = Button::new(("space-medal", index))
-                            .label(named)
-                            .disabled(medal.user.is_none());
-                        match medal.user {
-                            Some(uid) => badge.on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Profile(uid))),
-                            ),
-                            None => badge,
-                        }
-                    }))
+                self.flow().children(medals.iter().enumerate().map(|(index, medal)| {
+                    let named = format!("{} · {} 级", medal.name, medal.level);
+                    let badge = Button::new(("space-medal", index))
+                        .label(named)
+                        .disabled(medal.user.is_none());
+                    match medal.user {
+                        Some(uid) => badge
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Profile(uid)))),
+                        None => badge,
+                    }
+                }))
             }
         };
         div()
@@ -1009,10 +890,7 @@ impl SpaceView {
     }
 
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
-        div()
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .child(text.into())
+        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
     }
 }
 
@@ -1049,9 +927,7 @@ fn share_card(kind: ContentKind, item: &ContentItem) -> Option<ShareCard> {
     }
     let source = match CommentSource::from_url(url)? {
         CommentSource::Article(id) => ShareSource::Article(id),
-        CommentSource::Dynamic(_) => item
-            .article_id
-            .map_or(ShareSource::Dynamic, ShareSource::Article),
+        CommentSource::Dynamic(_) => item.article_id.map_or(ShareSource::Dynamic, ShareSource::Article),
         _ => return None,
     };
     Some(ShareCard {

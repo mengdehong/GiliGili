@@ -104,12 +104,7 @@ impl VideoTile {
             }))
     }
 
-    pub(crate) fn title(
-        self,
-        title: impl Into<SharedString>,
-        height: Pixels,
-        palette: Palette,
-    ) -> Div {
+    pub(crate) fn title(self, title: impl Into<SharedString>, height: Pixels, palette: Palette) -> Div {
         self.title_container(height, palette).child(title.into())
     }
 

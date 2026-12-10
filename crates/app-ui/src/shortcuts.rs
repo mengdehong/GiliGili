@@ -3,9 +3,7 @@ use std::{
     mem,
 };
 
-use gpui_kit::{
-    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem, Window,
-};
+use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem, Window};
 use platform::desktop::Quit;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -173,9 +171,7 @@ const ADVANCED: &[ShortcutSpec] = &[
 ];
 
 pub(crate) fn player_shortcuts() -> impl Iterator<Item = ShortcutSpec> {
-    PLAYER_GROUPS
-        .iter()
-        .flat_map(|(_, group)| group.iter().copied())
+    PLAYER_GROUPS.iter().flat_map(|(_, group)| group.iter().copied())
 }
 
 const BACK: &str = if cfg!(target_os = "macos") {
@@ -252,47 +248,27 @@ const APPLICATION: &[ApplicationShortcut] = &[
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (
-            Shortcut::FirstPrimary,
-            "切换到第 1 个主入口",
-            &["secondary-1"],
-        ),
+        spec: (Shortcut::FirstPrimary, "切换到第 1 个主入口", &["secondary-1"]),
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::First)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (
-            Shortcut::SecondPrimary,
-            "切换到第 2 个主入口",
-            &["secondary-2"],
-        ),
+        spec: (Shortcut::SecondPrimary, "切换到第 2 个主入口", &["secondary-2"]),
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Second)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (
-            Shortcut::ThirdPrimary,
-            "切换到第 3 个主入口",
-            &["secondary-3"],
-        ),
+        spec: (Shortcut::ThirdPrimary, "切换到第 3 个主入口", &["secondary-3"]),
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Third)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (
-            Shortcut::FourthPrimary,
-            "切换到第 4 个主入口",
-            &["secondary-4"],
-        ),
+        spec: (Shortcut::FourthPrimary, "切换到第 4 个主入口", &["secondary-4"]),
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Fourth)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (
-            Shortcut::FifthPrimary,
-            "切换到第 5 个主入口",
-            &["secondary-5"],
-        ),
+        spec: (Shortcut::FifthPrimary, "切换到第 5 个主入口", &["secondary-5"]),
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Fifth)),
         context: "Global",
     },
@@ -309,11 +285,7 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     #[cfg(target_os = "macos")]
     ApplicationShortcut {
-        spec: (
-            Shortcut::OpenLocalFile,
-            "打开本地视频",
-            &["shift-secondary-o"],
-        ),
+        spec: (Shortcut::OpenLocalFile, "打开本地视频", &["shift-secondary-o"]),
         action: || Box::new(AppMenuCommand::OpenFile),
         context: "Global",
     },
@@ -337,11 +309,7 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     #[cfg(target_os = "macos")]
     ApplicationShortcut {
-        spec: (
-            Shortcut::ToggleWindowFullscreen,
-            "切换窗口全屏",
-            &["ctrl-secondary-f"],
-        ),
+        spec: (Shortcut::ToggleWindowFullscreen, "切换窗口全屏", &["ctrl-secondary-f"]),
         action: || Box::new(AppMenuCommand::Fullscreen),
         context: "Global",
     },
@@ -353,20 +321,12 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     #[cfg(target_os = "macos")]
     ApplicationShortcut {
-        spec: (
-            Shortcut::HideOtherApps,
-            "隐藏其他应用",
-            &["alt-secondary-h"],
-        ),
+        spec: (Shortcut::HideOtherApps, "隐藏其他应用", &["alt-secondary-h"]),
         action: || Box::new(AppMenuCommand::HideOthers),
         context: "Root",
     },
     ApplicationShortcut {
-        spec: (
-            Shortcut::ScaleUp,
-            "放大界面",
-            &["secondary-=", "secondary-+"],
-        ),
+        spec: (Shortcut::ScaleUp, "放大界面", &["secondary-=", "secondary-+"]),
         action: || Box::new(AdjustInterfaceScale::Increase),
         context: "Global",
     },
@@ -381,11 +341,7 @@ const APPLICATION: &[ApplicationShortcut] = &[
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (
-            Shortcut::ToggleSidebar,
-            "展开／收起左侧导航栏",
-            &["secondary-\\"],
-        ),
+        spec: (Shortcut::ToggleSidebar, "展开／收起左侧导航栏", &["secondary-\\"]),
         action: || Box::new(ToggleSidebar),
         context: "Global",
     },
@@ -553,12 +509,7 @@ impl FixedShortcut {
             FixedScope::CommentReplies => FixedAction::Comment(CommentCommand::ToggleReplies),
             _ => FixedAction::None,
         };
-        Self {
-            label,
-            keys,
-            scope,
-            action,
-        }
+        Self { label, keys, scope, action }
     }
 
     const fn action(mut self, action: FixedAction) -> Self {
@@ -580,11 +531,9 @@ impl FixedShortcut {
             FixedAction::DanmakuStyle => (Box::new(ShowDanmakuStyle), DANMAKU_INPUT_CONTEXT, false),
             FixedAction::SendDanmaku => (Box::new(SendDanmaku), DANMAKU_FIELD_CONTEXT, false),
             FixedAction::SendComment => (Box::new(SendComment), COMMENT_INPUT_CONTEXT, false),
-            FixedAction::Comment(CommentCommand::ToggleReplies) => (
-                Box::new(CommentCommand::ToggleReplies),
-                COMMENT_REPLIES_CONTEXT,
-                true,
-            ),
+            FixedAction::Comment(CommentCommand::ToggleReplies) => {
+                (Box::new(CommentCommand::ToggleReplies), COMMENT_REPLIES_CONTEXT, true)
+            }
             FixedAction::Comment(action) => (Box::new(action), "CommentList", true),
             FixedAction::Sidebar(action) => (Box::new(action), "RightSidebar", true),
             FixedAction::Grid(command) => (Box::new(NavigateGrid(command)), "Grid", true),
@@ -631,88 +580,31 @@ pub(crate) const SEND_COMMENT_SHORTCUT: FixedShortcut = FixedShortcut::new(
 pub(crate) const FIXED: &[FixedShortcut] = &[
     FixedShortcut::new("关闭当前面板／退出全屏", &[DISMISS], FixedScope::System)
         .action(FixedAction::Dismiss),
-    FixedShortcut::new("搜索设置", &[SEARCH], FixedScope::Settings)
-        .action(FixedAction::SettingsSearch),
+    FixedShortcut::new("搜索设置", &[SEARCH], FixedScope::Settings).action(FixedAction::SettingsSearch),
     FixedShortcut::new("下一个控件", &["tab"], FixedScope::System),
     FixedShortcut::new("上一个控件", &["shift-tab"], FixedScope::System),
     FixedShortcut::new("复制", &[COPY], FixedScope::System),
-    FixedShortcut::new(
-        "切换到第 1 个顶部标签",
-        &["alt-1"],
-        FixedScope::Tabs(TabCommand::Position(0)),
-    ),
-    FixedShortcut::new(
-        "切换到第 2 个顶部标签",
-        &["alt-2"],
-        FixedScope::Tabs(TabCommand::Position(1)),
-    ),
-    FixedShortcut::new(
-        "切换到第 3 个顶部标签",
-        &["alt-3"],
-        FixedScope::Tabs(TabCommand::Position(2)),
-    ),
-    FixedShortcut::new(
-        "切换到第 4 个顶部标签",
-        &["alt-4"],
-        FixedScope::Tabs(TabCommand::Position(3)),
-    ),
-    FixedShortcut::new(
-        "切换到第 5 个顶部标签",
-        &["alt-5"],
-        FixedScope::Tabs(TabCommand::Position(4)),
-    ),
-    FixedShortcut::new(
-        "切换到第 6 个顶部标签",
-        &["alt-6"],
-        FixedScope::Tabs(TabCommand::Position(5)),
-    ),
+    FixedShortcut::new("切换到第 1 个顶部标签", &["alt-1"], FixedScope::Tabs(TabCommand::Position(0))),
+    FixedShortcut::new("切换到第 2 个顶部标签", &["alt-2"], FixedScope::Tabs(TabCommand::Position(1))),
+    FixedShortcut::new("切换到第 3 个顶部标签", &["alt-3"], FixedScope::Tabs(TabCommand::Position(2))),
+    FixedShortcut::new("切换到第 4 个顶部标签", &["alt-4"], FixedScope::Tabs(TabCommand::Position(3))),
+    FixedShortcut::new("切换到第 5 个顶部标签", &["alt-5"], FixedScope::Tabs(TabCommand::Position(4))),
+    FixedShortcut::new("切换到第 6 个顶部标签", &["alt-6"], FixedScope::Tabs(TabCommand::Position(5))),
     FixedShortcut::new("下一个顶部标签", &["ctrl-tab"], FixedScope::Tabs(NEXT_TAB)),
-    FixedShortcut::new(
-        "上一个顶部标签",
-        &["ctrl-shift-tab"],
-        FixedScope::Tabs(PREVIOUS_TAB),
-    ),
-    FixedShortcut::new(
-        "向左选卡片",
-        &["left", "h"],
-        FixedScope::Grid(GridCommand::Left),
-    ),
-    FixedShortcut::new(
-        "向下选卡片",
-        &["down", "j"],
-        FixedScope::Grid(GridCommand::Down),
-    ),
-    FixedShortcut::new(
-        "向上选卡片",
-        &["up", "k"],
-        FixedScope::Grid(GridCommand::Up),
-    ),
-    FixedShortcut::new(
-        "向右选卡片",
-        &["right", "l"],
-        FixedScope::Grid(GridCommand::Right),
-    ),
+    FixedShortcut::new("上一个顶部标签", &["ctrl-shift-tab"], FixedScope::Tabs(PREVIOUS_TAB)),
+    FixedShortcut::new("向左选卡片", &["left", "h"], FixedScope::Grid(GridCommand::Left)),
+    FixedShortcut::new("向下选卡片", &["down", "j"], FixedScope::Grid(GridCommand::Down)),
+    FixedShortcut::new("向上选卡片", &["up", "k"], FixedScope::Grid(GridCommand::Up)),
+    FixedShortcut::new("向右选卡片", &["right", "l"], FixedScope::Grid(GridCommand::Right)),
     FixedShortcut::new("打开卡片", &["enter"], FixedScope::Grid(GridCommand::Open)),
     FixedShortcut::new(
         "在新窗口打开卡片",
         &["shift-enter"],
         FixedScope::Grid(GridCommand::OpenInNewWindow),
     ),
-    FixedShortcut::new(
-        "上一个分区",
-        &["["],
-        FixedScope::Grid(GridCommand::PreviousCategory),
-    ),
-    FixedShortcut::new(
-        "下一个分区",
-        &["]"],
-        FixedScope::Grid(GridCommand::NextCategory),
-    ),
-    FixedShortcut::new(
-        "返回顶部",
-        &["home", "g g"],
-        FixedScope::Grid(GridCommand::Top),
-    ),
+    FixedShortcut::new("上一个分区", &["["], FixedScope::Grid(GridCommand::PreviousCategory)),
+    FixedShortcut::new("下一个分区", &["]"], FixedScope::Grid(GridCommand::NextCategory)),
+    FixedShortcut::new("返回顶部", &["home", "g g"], FixedScope::Grid(GridCommand::Top)),
     FixedShortcut::new("下一个播放区块", &["f6"], FixedScope::PlayerPage)
         .action(FixedAction::Region(false)),
     FixedShortcut::new("上一个播放区块", &["shift-f6"], FixedScope::PlayerPage)
@@ -742,12 +634,8 @@ pub(crate) const FIXED: &[FixedShortcut] = &[
         .action(FixedAction::PaneSeek(SeekInPlayerList::Backward)),
     FixedShortcut::new("在列表中快进", &["shift-right"], FixedScope::PanePlayback)
         .action(FixedAction::PaneSeek(SeekInPlayerList::Forward)),
-    FixedShortcut::new(
-        "输入弹幕时打开样式",
-        &["secondary-t"],
-        FixedScope::DanmakuInput,
-    )
-    .action(FixedAction::DanmakuStyle),
+    FixedShortcut::new("输入弹幕时打开样式", &["secondary-t"], FixedScope::DanmakuInput)
+        .action(FixedAction::DanmakuStyle),
     SEND_DANMAKU_SHORTCUT,
     FixedShortcut::new(
         "跳到播放列表",
@@ -769,21 +657,13 @@ pub(crate) const FIXED: &[FixedShortcut] = &[
         .action(FixedAction::Sidebar(SidebarCommand::NextTab)),
     FixedShortcut::new("播放选中视频／定位弹幕", &["enter"], FixedScope::Sidebar)
         .action(FixedAction::Sidebar(SidebarCommand::Open)),
-    FixedShortcut::new(
-        "添加推荐视频到播放列表",
-        &["shift-enter"],
-        FixedScope::Sidebar,
-    )
-    .action(FixedAction::Sidebar(SidebarCommand::Enqueue)),
+    FixedShortcut::new("添加推荐视频到播放列表", &["shift-enter"], FixedScope::Sidebar)
+        .action(FixedAction::Sidebar(SidebarCommand::Enqueue)),
     FixedShortcut::new("上一条评论", &["up", "k"], FixedScope::Comments)
         .action(FixedAction::Comment(CommentCommand::Previous)),
     FixedShortcut::new("下一条评论", &["down", "j"], FixedScope::Comments)
         .action(FixedAction::Comment(CommentCommand::Next)),
-    FixedShortcut::new(
-        "展开／收起楼中楼",
-        &["shift-enter"],
-        FixedScope::CommentReplies,
-    ),
+    FixedShortcut::new("展开／收起楼中楼", &["shift-enter"], FixedScope::CommentReplies),
     FixedShortcut::new("查看评论图片", &["enter"], FixedScope::Comments)
         .action(FixedAction::Comment(CommentCommand::OpenPicture)),
     FixedShortcut::new("写评论", &["/"], FixedScope::Comments)
@@ -808,8 +688,7 @@ fn scoped_binding(
     cx: &App,
 ) -> KeyBinding {
     let predicate = context_predicate(context, protect_input);
-    KeyBinding::load(key, action, Some(predicate.into()), false, None, cx)
-        .expect("快捷键已通过验证")
+    KeyBinding::load(key, action, Some(predicate.into()), false, None, cx).expect("快捷键已通过验证")
 }
 
 fn context_predicate(context: &str, protect_input: bool) -> KeyBindingContextPredicate {
@@ -819,8 +698,7 @@ fn context_predicate(context: &str, protect_input: bool) -> KeyBindingContextPre
 }
 
 pub(crate) fn bind_application_keys(cx: &mut App) {
-    let playback_popover =
-        KeyBinding::new(PLAYBACK_SPACE, gpui_kit::NoAction, Some(PLAYBACK_POPOVER));
+    let playback_popover = KeyBinding::new(PLAYBACK_SPACE, gpui_kit::NoAction, Some(PLAYBACK_POPOVER));
     let fixed = FIXED
         .iter()
         .filter_map(|shortcut| shortcut.binding().map(|binding| (shortcut, binding)))
@@ -862,35 +740,20 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             bindings.extend(native_binding_keys(key).map(|key| {
                 if matches!(
                     action,
-                    Shortcut::Quit
-                        | Shortcut::HideApp
-                        | Shortcut::HideOtherApps
-                        | Shortcut::CloseWindow
+                    Shortcut::Quit | Shortcut::HideApp | Shortcut::HideOtherApps | Shortcut::CloseWindow
                 ) && !protect_input
                 {
                     KeyBinding::load(&key, (shortcut.action)(), None, false, None, cx)
                         .expect("快捷键已通过验证")
                 } else {
-                    scoped_binding(
-                        &key,
-                        (shortcut.action)(),
-                        shortcut.context,
-                        protect_input,
-                        cx,
-                    )
+                    scoped_binding(&key, (shortcut.action)(), shortcut.context, protect_input, cx)
                 }
             }));
         }
     }
     for (shortcut, (action, context, protect_input)) in fixed {
         for key in overrides.fixed_keys(shortcut).flat_map(native_binding_keys) {
-            bindings.push(scoped_binding(
-                &key,
-                action.boxed_clone(),
-                context,
-                protect_input,
-                cx,
-            ));
+            bindings.push(scoped_binding(&key, action.boxed_clone(), context, protect_input, cx));
         }
     }
     bindings.push(playback_popover);
@@ -910,10 +773,7 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             Shortcut::Stats => MenuAction::Stats,
             _ => continue,
         };
-        for key in overrides
-            .keys(shortcut, defaults)
-            .flat_map(native_binding_keys)
-        {
+        for key in overrides.keys(shortcut, defaults).flat_map(native_binding_keys) {
             let binding = KeyBinding::load(&key, Box::new(action), None, false, None, cx)
                 .expect("快捷键已通过验证");
             bindings.push(binding.for_menu());
@@ -949,21 +809,15 @@ impl ShortcutBindings {
         let custom = self.0.get(&action);
         let defaults = if custom.is_some() { &[] } else { defaults };
         let custom = custom.and_then(|key| key.as_deref());
-        custom
-            .into_iter()
-            .chain(defaults.iter().copied().filter(|key| {
-                !self
-                    .0
-                    .values()
-                    .flatten()
-                    .any(|custom| same_key(custom, key))
-            }))
+        custom.into_iter().chain(
+            defaults
+                .iter()
+                .copied()
+                .filter(|key| !self.0.values().flatten().any(|custom| same_key(custom, key))),
+        )
     }
 
-    pub(crate) fn fixed_keys(
-        &self,
-        fixed: &FixedShortcut,
-    ) -> impl Iterator<Item = &'static str> + '_ {
+    pub(crate) fn fixed_keys(&self, fixed: &FixedShortcut) -> impl Iterator<Item = &'static str> + '_ {
         let keys = fixed.keys;
         let overlapping = self
             .0
@@ -972,10 +826,9 @@ impl ShortcutBindings {
             .filter_map(|(_, key)| key.as_deref())
             .collect::<Vec<_>>();
         keys.iter().copied().filter(move |key| {
-            !overlapping.iter().any(|custom| {
-                key.split_whitespace()
-                    .any(|stroke| same_key(custom, stroke))
-            })
+            !overlapping
+                .iter()
+                .any(|custom| key.split_whitespace().any(|stroke| same_key(custom, stroke)))
         })
     }
 
@@ -1014,13 +867,12 @@ impl ShortcutBindings {
                 .then_some(fixed.label)
             })
             .or_else(|| {
-                player_shortcuts().chain(application_shortcuts()).find_map(
-                    |(other, label, defaults)| {
-                        (other != action
-                            && self.keys(other, defaults).any(|bound| same_key(key, bound)))
-                        .then_some(label)
-                    },
-                )
+                player_shortcuts()
+                    .chain(application_shortcuts())
+                    .find_map(|(other, label, defaults)| {
+                        (other != action && self.keys(other, defaults).any(|bound| same_key(key, bound)))
+                            .then_some(label)
+                    })
             })
             .or_else(|| (!player && matches!(key, "space" | "enter")).then_some("激活当前控件"))
     }
@@ -1120,26 +972,19 @@ pub(crate) fn canonical_key(event: &Keystroke) -> Option<String> {
     Some(key.unparse(OperatingSystem::Mac))
 }
 
-const SHIFTED_DEFAULTS: &[(&str, &str)] =
-    &[("!", "1"), ("@", "2"), ("?", "/"), ("|", "\\"), ("+", "=")];
+const SHIFTED_DEFAULTS: &[(&str, &str)] = &[("!", "1"), ("@", "2"), ("?", "/"), ("|", "\\"), ("+", "=")];
 
 fn native_binding_keys(key: &str) -> impl Iterator<Item = String> {
-    let alias = Keystroke::parse_with_os(key, HOST_OS)
-        .ok()
-        .and_then(|mut stroke| {
-            let shifted = stroke.modifiers.shift;
-            let alias = SHIFTED_DEFAULTS.iter().find_map(|&(symbol, key)| {
-                let (source, target) = if shifted {
-                    (key, symbol)
-                } else {
-                    (symbol, key)
-                };
-                (stroke.key == source).then_some(target)
-            })?;
-            stroke.key = alias.to_owned();
-            stroke.modifiers.shift = !shifted;
-            Some(stroke.unparse(OperatingSystem::Mac))
-        });
+    let alias = Keystroke::parse_with_os(key, HOST_OS).ok().and_then(|mut stroke| {
+        let shifted = stroke.modifiers.shift;
+        let alias = SHIFTED_DEFAULTS.iter().find_map(|&(symbol, key)| {
+            let (source, target) = if shifted { (key, symbol) } else { (symbol, key) };
+            (stroke.key == source).then_some(target)
+        })?;
+        stroke.key = alias.to_owned();
+        stroke.modifiers.shift = !shifted;
+        Some(stroke.unparse(OperatingSystem::Mac))
+    });
     std::iter::once(key.to_owned()).chain(alias)
 }
 
@@ -1185,10 +1030,7 @@ pub(crate) fn dismiss_key(event: &Keystroke) -> bool {
 }
 
 pub(crate) fn has_context(window: &Window, name: &str) -> bool {
-    window
-        .context_stack()
-        .iter()
-        .any(|context| context.contains(name))
+    window.context_stack().iter().any(|context| context.contains(name))
 }
 
 #[cfg(test)]
@@ -1260,11 +1102,7 @@ mod tests {
         }
 
         stack = page.to_vec();
-        stack.extend([
-            context("PlayerControls"),
-            context("DanmakuInput"),
-            context("Input"),
-        ]);
+        stack.extend([context("PlayerControls"), context("DanmakuInput"), context("Input")]);
         assert!(can_style.depth_of(&stack).is_some());
         assert!(can_seek.depth_of(&stack).is_none());
         stack.push(context("PopoverContent"));
@@ -1302,10 +1140,7 @@ mod tests {
                 assert!(jump.depth_of(std::slice::from_ref(&page)).is_none());
                 let stack = [page.clone(), sidebar.clone()];
                 let move_depth = move_pane.depth_of(&stack).unwrap();
-                assert!(
-                    jump.depth_of(&stack)
-                        .is_some_and(|depth| depth > move_depth)
-                );
+                assert!(jump.depth_of(&stack).is_some_and(|depth| depth > move_depth));
                 let stack = [page.clone(), sidebar.clone(), input.clone()];
                 assert!(jump.depth_of(&stack).is_none());
             }
@@ -1325,18 +1160,10 @@ mod tests {
 
         let predicate = context_predicate(context, protect_input);
         let comments = KeyContext::parse("CommentList PlayerLists").unwrap();
-        assert!(
-            predicate
-                .depth_of(std::slice::from_ref(&comments))
-                .is_none()
-        );
+        assert!(predicate.depth_of(std::slice::from_ref(&comments)).is_none());
         let mut with_replies = comments;
         with_replies.add(COMMENT_REPLIES_CONTEXT);
-        assert!(
-            predicate
-                .depth_of(std::slice::from_ref(&with_replies))
-                .is_some()
-        );
+        assert!(predicate.depth_of(std::slice::from_ref(&with_replies)).is_some());
         for blocked in ["Input", "PopoverContent"] {
             let stack = [with_replies.clone(), KeyContext::parse(blocked).unwrap()];
             assert!(predicate.depth_of(&stack).is_none());
@@ -1356,18 +1183,8 @@ mod tests {
         let space = [Keystroke::parse(PLAYBACK_SPACE).unwrap()];
         let popover = KeyContext::parse("Popover").unwrap();
         let player = KeyContext::parse("Global PlayerPage").unwrap();
-        assert!(
-            !bindings
-                .bindings_for_input(&space, &[popover.clone()])
-                .0
-                .is_empty()
-        );
-        assert!(
-            bindings
-                .bindings_for_input(&space, &[player, popover])
-                .0
-                .is_empty()
-        );
+        assert!(!bindings.bindings_for_input(&space, &[popover.clone()]).0.is_empty());
+        assert!(bindings.bindings_for_input(&space, &[player, popover]).0.is_empty());
     }
 
     #[test]
@@ -1381,25 +1198,13 @@ mod tests {
         let composer = KeyContext::parse(DANMAKU_INPUT_CONTEXT).unwrap();
         let input = KeyContext::parse("Input").unwrap();
         let popover = KeyContext::parse("PopoverContent").unwrap();
-        assert!(
-            predicate
-                .depth_of(&[player.clone(), input.clone()])
-                .is_none()
-        );
-        assert!(
-            predicate
-                .depth_of(&[player.clone(), composer.clone()])
-                .is_none()
-        );
+        assert!(predicate.depth_of(&[player.clone(), input.clone()]).is_none());
+        assert!(predicate.depth_of(&[player.clone(), composer.clone()]).is_none());
         assert_eq!(
             predicate.depth_of(&[player.clone(), composer.clone(), input.clone()]),
             Some(3)
         );
-        assert!(
-            predicate
-                .depth_of(&[player, composer, input, popover])
-                .is_none()
-        );
+        assert!(predicate.depth_of(&[player, composer, input, popover]).is_none());
     }
 
     #[test]
@@ -1420,21 +1225,13 @@ mod tests {
         let input = KeyContext::parse("Input").unwrap();
         let composer = KeyContext::parse(COMMENT_INPUT_CONTEXT).unwrap();
         let popover = KeyContext::parse("PopoverContent").unwrap();
-        assert!(
-            predicate
-                .depth_of(&[comments.clone(), input.clone()])
-                .is_none()
-        );
+        assert!(predicate.depth_of(&[comments.clone(), input.clone()]).is_none());
         assert!(
             predicate
                 .depth_of(&[comments.clone(), composer.clone(), input.clone()])
                 .is_some()
         );
-        assert!(
-            predicate
-                .depth_of(&[comments, composer, input, popover])
-                .is_none()
-        );
+        assert!(predicate.depth_of(&[comments, composer, input, popover]).is_none());
     }
 
     #[test]
@@ -1442,17 +1239,11 @@ mod tests {
         let (shortcut, _, keys) = application_shortcuts()
             .find(|(shortcut, _, _)| *shortcut == Shortcut::FifthPrimary)
             .unwrap();
-        assert_eq!(
-            shortcut.primary_position(),
-            Some(PrimaryNavigationPosition::Fifth),
-        );
+        assert_eq!(shortcut.primary_position(), Some(PrimaryNavigationPosition::Fifth),);
         let [key] = keys else {
             panic!("expected one default binding");
         };
-        for (os, native) in [
-            (OperatingSystem::Mac, "cmd-5"),
-            (OperatingSystem::Linux, "ctrl-5"),
-        ] {
+        for (os, native) in [(OperatingSystem::Mac, "cmd-5"), (OperatingSystem::Linux, "ctrl-5")] {
             assert_eq!(
                 Keystroke::parse_with_os(key, os).unwrap(),
                 Keystroke::parse_with_os(native, os).unwrap()
@@ -1465,10 +1256,7 @@ mod tests {
         let mut bindings = ShortcutBindings::default();
         bindings.unbind(Shortcut::Help);
         assert!(bindings.is_modified(Shortcut::Help));
-        assert_eq!(
-            serde_json::to_string(&bindings).unwrap(),
-            r#"{"help":null}"#
-        );
+        assert_eq!(serde_json::to_string(&bindings).unwrap(), r#"{"help":null}"#);
 
         let mut bindings: ShortcutBindings = serde_json::from_str(r#"{"help":null}"#).unwrap();
         bindings.normalize();
@@ -1477,10 +1265,7 @@ mod tests {
 
         bindings.reset(Shortcut::Help);
         assert!(!bindings.is_modified(Shortcut::Help));
-        assert_eq!(
-            bindings.keys(Shortcut::Help, &["shift-/"]).next(),
-            Some("shift-/")
-        );
+        assert_eq!(bindings.keys(Shortcut::Help, &["shift-/"]).next(), Some("shift-/"));
     }
 
     #[test]
@@ -1488,25 +1273,14 @@ mod tests {
         let mut bindings: ShortcutBindings =
             serde_json::from_str(r#"{"home":"alt-h","skip_or_compose":"y","mute":null}"#).unwrap();
         bindings.normalize();
-        assert_eq!(
-            bindings
-                .keys(Shortcut::FirstPrimary, &["secondary-1"])
-                .next(),
-            Some("alt-h")
-        );
-        assert_eq!(
-            bindings.keys(Shortcut::ComposeDanmaku, &["/"]).next(),
-            Some("y")
-        );
+        assert_eq!(bindings.keys(Shortcut::FirstPrimary, &["secondary-1"]).next(), Some("alt-h"));
+        assert_eq!(bindings.keys(Shortcut::ComposeDanmaku, &["/"]).next(), Some("y"));
 
         bindings.assign(Shortcut::FirstPrimary, "secondary-1".to_owned());
         bindings.assign(Shortcut::Mute, "m".to_owned());
         assert!(!bindings.is_modified(Shortcut::FirstPrimary));
         assert!(!bindings.is_modified(Shortcut::Mute));
-        assert_eq!(
-            serde_json::to_string(&bindings).unwrap(),
-            r#"{"compose_danmaku":"y"}"#
-        );
+        assert_eq!(serde_json::to_string(&bindings).unwrap(), r#"{"compose_danmaku":"y"}"#);
     }
 
     #[test]
@@ -1522,10 +1296,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["h"]
         );
-        assert_eq!(
-            bindings.keys(Shortcut::Like, &["q"]).collect::<Vec<_>>(),
-            ["y"]
-        );
+        assert_eq!(bindings.keys(Shortcut::Like, &["q"]).collect::<Vec<_>>(), ["y"]);
         assert_eq!(
             bindings.keys(Shortcut::PlayPause, &[PLAYBACK_SPACE]).next(),
             Some(PLAYBACK_SPACE)
@@ -1547,10 +1318,7 @@ mod tests {
 
         let saved = r#"{"fullscreen_sidebar":"shift-b"}"#;
         let bindings: ShortcutBindings = serde_json::from_str(saved).unwrap();
-        assert_eq!(
-            bindings.keys(Shortcut::PlayerSidebar, defaults).next(),
-            Some("shift-b")
-        );
+        assert_eq!(bindings.keys(Shortcut::PlayerSidebar, defaults).next(), Some("shift-b"));
         assert_eq!(serde_json::to_string(&bindings).unwrap(), saved);
     }
 
@@ -1566,10 +1334,7 @@ mod tests {
         ] {
             let saved = format!(r#"{{"{retired}":"s","mute":"b"}}"#);
             let bindings: ShortcutBindings = serde_json::from_str(&saved).unwrap();
-            assert_eq!(
-                bindings.keys(Shortcut::Screenshot, &["s"]).next(),
-                Some("s")
-            );
+            assert_eq!(bindings.keys(Shortcut::Screenshot, &["s"]).next(), Some("s"));
             assert_eq!(serde_json::to_string(&bindings).unwrap(), r#"{"mute":"b"}"#);
         }
     }

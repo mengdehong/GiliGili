@@ -28,39 +28,29 @@ impl SeekInput {
                 view.submit_seek(window, cx);
             }
         });
-        Self {
-            input,
-            error: None,
-            _events: events,
-        }
+        Self { input, error: None, _events: events }
     }
 }
 
 impl DetailView {
     pub(super) fn seek_button(&self, cx: &Context<Self>) -> Button {
-        ui::button("timestamp-jump", "跳转到时间", false).on_click(cx.listener(
-            |view, _, window, cx| {
-                view.control_menu
-                    .replace_content(super::chrome::ControlPanel::Seek);
-                view.seek_input.error = None;
-                if let Playback::Active {
-                    status, progress, ..
-                } = &view.playback
-                {
-                    let current = format_time(progress.position(status.position));
-                    view.seek_input.input.update(cx, |input, cx| {
-                        input.set_value(current, window, cx);
-                        input.focus(window, cx);
-                    });
-                } else {
-                    window.focus(&view.focus, cx);
-                }
-                if window.is_fullscreen() {
-                    view.show_controls(window, cx);
-                }
-                cx.notify();
-            },
-        ))
+        ui::button("timestamp-jump", "跳转到时间", false).on_click(cx.listener(|view, _, window, cx| {
+            view.control_menu.replace_content(super::chrome::ControlPanel::Seek);
+            view.seek_input.error = None;
+            if let Playback::Active { status, progress, .. } = &view.playback {
+                let current = format_time(progress.position(status.position));
+                view.seek_input.input.update(cx, |input, cx| {
+                    input.set_value(current, window, cx);
+                    input.focus(window, cx);
+                });
+            } else {
+                window.focus(&view.focus, cx);
+            }
+            if window.is_fullscreen() {
+                view.show_controls(window, cx);
+            }
+            cx.notify();
+        }))
     }
 
     pub(super) fn seek_editor(&self, cx: &Context<Self>) -> Div {
@@ -74,12 +64,11 @@ impl DetailView {
                 ui::button("submit-timestamp", "跳转", true)
                     .on_click(cx.listener(|view, _, window, cx| view.submit_seek(window, cx))),
             )
-            .children(self.seek_input.error.map(|error| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.ink))
-                    .child(error)
-            }))
+            .children(
+                self.seek_input
+                    .error
+                    .map(|error| div().text_sm().text_color(rgb(self.palette.ink)).child(error)),
+            )
     }
 
     fn submit_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -118,9 +107,7 @@ pub(super) fn format_time(position: f64) -> String {
     if fraction == 0 {
         clock
     } else {
-        format!("{clock}.{fraction:03}")
-            .trim_end_matches('0')
-            .to_owned()
+        format!("{clock}.{fraction:03}").trim_end_matches('0').to_owned()
     }
 }
 

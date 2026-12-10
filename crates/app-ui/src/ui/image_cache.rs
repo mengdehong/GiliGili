@@ -190,11 +190,7 @@ impl ImageCache {
             .1
             .clone();
         let image = cx.peek_asset::<CoverImage>(&source).flatten()?;
-        Self::claim(
-            &ImageKey::Cover(source),
-            window.window_handle().window_id(),
-            cx,
-        );
+        Self::claim(&ImageKey::Cover(source), window.window_handle().window_id(), cx);
         Some(image)
     }
 
@@ -250,10 +246,7 @@ impl ImageCache {
         }
         let scene_read = entry.scene_read.clone();
         let claims = cache.windows.entry(id).or_default();
-        entry.last_visit = claims.visit.map(|visit| VisitKey {
-            window: id,
-            id: visit,
-        });
+        entry.last_visit = claims.visit.map(|visit| VisitKey { window: id, id: visit });
         if !claims.images.contains(key) {
             claims.images.insert(key.clone());
         }
@@ -263,10 +256,7 @@ impl ImageCache {
     fn loaded(key: &ImageKey, bytes: Option<usize>, cx: &mut App) {
         let cache = cx.global_mut::<Self>();
         cache.pending -= 1;
-        let claimed = cache
-            .windows
-            .values()
-            .any(|claims| claims.images.contains(key));
+        let claimed = cache.windows.values().any(|claims| claims.images.contains(key));
         let entry = cache.entries.get_mut(key).unwrap();
         entry.status = bytes.map_or(Status::Failed, Status::Ready);
         if bytes.is_none() {
@@ -293,10 +283,7 @@ impl ImageCache {
     fn trim(cx: &mut App, window: Option<&mut Window>, cancel_inactive: bool) {
         let cache = cx.global::<Self>();
         let active = |key: &ImageKey, entry: &Entry| {
-            cache
-                .windows
-                .values()
-                .any(|claims| claims.images.contains(key))
+            cache.windows.values().any(|claims| claims.images.contains(key))
                 || cx.is_read_without_view(entry.scene_read.entity_id())
         };
         let mut evicted = Vec::new();
@@ -408,10 +395,7 @@ pub(crate) fn release_visit_images(visit: VisitKey, cx: &mut App) {
         .iter()
         .filter_map(|(key, entry)| {
             (entry.last_visit == Some(visit)
-                && !cache
-                    .windows
-                    .values()
-                    .any(|claims| claims.images.contains(key))
+                && !cache.windows.values().any(|claims| claims.images.contains(key))
                 && !cx.is_read_without_view(entry.scene_read.entity_id()))
             .then(|| key.clone())
         })
@@ -445,15 +429,8 @@ mod tests {
         let old = Instant::now();
         let newer = old + Duration::from_secs(1);
         let newest = newer + Duration::from_secs(1);
-        let entries = vec![
-            (newest, 7, "thumbnail"),
-            (old, 4, "cover"),
-            (newer, 6, "avatar"),
-        ];
-        assert_eq!(
-            evict_lru(entries, 10).collect::<Vec<_>>(),
-            ["cover", "avatar"]
-        );
+        let entries = vec![(newest, 7, "thumbnail"), (old, 4, "cover"), (newer, 6, "avatar")];
+        assert_eq!(evict_lru(entries, 10).collect::<Vec<_>>(), ["cover", "avatar"]);
     }
 
     #[test]
@@ -465,15 +442,9 @@ mod tests {
         second.begin_frame(2, ImageClaimScope::Visit);
         first.images.insert(key.clone());
         second.images.insert(key.clone());
-        assert!(matches!(
-            first.begin_frame(2, ImageClaimScope::Visit),
-            ClaimChange::None
-        ));
+        assert!(matches!(first.begin_frame(2, ImageClaimScope::Visit), ClaimChange::None));
         assert!(first.images.contains(&key));
-        assert!(matches!(
-            first.begin_frame(3, ImageClaimScope::Visit),
-            ClaimChange::NewVisit
-        ));
+        assert!(matches!(first.begin_frame(3, ImageClaimScope::Visit), ClaimChange::NewVisit));
         assert!(!first.images.contains(&key));
         assert!(second.images.contains(&key));
     }
@@ -496,23 +467,15 @@ mod tests {
                 .collect();
             for start in (0..=keys.len() - 16).step_by(8).chain([0]) {
                 claims.begin_frame(1, scope);
-                claims
-                    .images
-                    .extend(keys[start..start + 16].iter().cloned());
+                claims.images.extend(keys[start..start + 16].iter().cloned());
                 assert_eq!(claims.images.len(), 16);
                 assert!(claims.images.contains(&keys[start]));
             }
             assert!(!claims.images.contains(keys.last().unwrap()));
         }
-        let home = PageState::list(
-            Page::Home(HomeTab::Recommend),
-            ScrollHandle::new(),
-            PageContent::Plain,
-        );
-        assert!(matches!(
-            ImageClaimScope::for_route(&home),
-            ImageClaimScope::Visit
-        ));
+        let home =
+            PageState::list(Page::Home(HomeTab::Recommend), ScrollHandle::new(), PageContent::Plain);
+        assert!(matches!(ImageClaimScope::for_route(&home), ImageClaimScope::Visit));
     }
 
     #[test]
@@ -523,8 +486,7 @@ mod tests {
         claims.begin_frame(3, ImageClaimScope::Frame);
         claims.images.extend([first.clone(), second.clone()]);
 
-        let ClaimChange::PreviousFrame(previous) = claims.begin_frame(3, ImageClaimScope::Frame)
-        else {
+        let ClaimChange::PreviousFrame(previous) = claims.begin_frame(3, ImageClaimScope::Frame) else {
             panic!("expected claims from the preceding frame");
         };
         claims.images.insert(second.clone());

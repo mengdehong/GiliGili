@@ -126,10 +126,7 @@ impl Updates {
     pub fn channel() -> (Self, Reporter) {
         let (sender, changed) = async_channel::bounded(1);
         let latest = Arc::new(Mutex::new(PendingUpdate::default()));
-        let reporter = Reporter {
-            changed: sender,
-            latest: latest.clone(),
-        };
+        let reporter = Reporter { changed: sender, latest: latest.clone() };
         (
             Self {
                 changed: Some(changed),
@@ -174,8 +171,7 @@ impl Updates {
                 });
             };
             received.ok()?;
-            let PendingUpdate { update, attempt } =
-                std::mem::take(&mut *self.latest.lock().unwrap());
+            let PendingUpdate { update, attempt } = std::mem::take(&mut *self.latest.lock().unwrap());
             if let Some(status) = &update.status
                 && status.phase != Phase::Loading
             {
@@ -288,10 +284,7 @@ mod tests {
     #[test]
     fn discarding_a_reporter_removes_queued_and_future_updates() {
         let (mut updates, reporter) = Updates::channel();
-        let status = Status {
-            phase: Phase::Playing,
-            ..Status::default()
-        };
+        let status = Status { phase: Phase::Playing, ..Status::default() };
 
         reporter.publish(Some(status.clone()), None);
         reporter.discard();
@@ -310,13 +303,7 @@ mod tests {
 
         reporter.begin_attempt();
         assert!(updates.next().now_or_never().is_none());
-        reporter.publish(
-            Some(Status {
-                phase: Phase::Playing,
-                ..Status::default()
-            }),
-            None,
-        );
+        reporter.publish(Some(Status { phase: Phase::Playing, ..Status::default() }), None);
 
         let update = updates.next().now_or_never().unwrap().unwrap();
         assert!(matches!(update.status.unwrap().phase, Phase::Playing));
@@ -505,8 +492,7 @@ pub enum VideoSync {
 }
 
 impl VideoSync {
-    pub const ALL: [(Self, &'static str); 2] =
-        [(Self::Audio, "以音频为准"), (Self::Desync, "不校正")];
+    pub const ALL: [(Self, &'static str); 2] = [(Self::Audio, "以音频为准"), (Self::Desync, "不校正")];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -516,22 +502,14 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub const VOD: Self = Self {
-        mib: 64,
-        seconds: 30,
-    };
-    pub const LIVE: Self = Self {
-        mib: 32,
-        seconds: 5,
-    };
+    pub const VOD: Self = Self { mib: 64, seconds: 30 };
+    pub const LIVE: Self = Self { mib: 32, seconds: 5 };
     pub const MIB_RANGE: (u16, u16, u16) = (8, 512, 8);
     pub const SECONDS_RANGE: (u16, u16, u16) = (1, 300, 1);
 
     pub fn normalize(&mut self) {
         self.mib = self.mib.clamp(Self::MIB_RANGE.0, Self::MIB_RANGE.1);
-        self.seconds = self
-            .seconds
-            .clamp(Self::SECONDS_RANGE.0, Self::SECONDS_RANGE.1);
+        self.seconds = self.seconds.clamp(Self::SECONDS_RANGE.0, Self::SECONDS_RANGE.1);
     }
 }
 
@@ -543,10 +521,7 @@ pub struct Volume {
 
 impl Default for Volume {
     fn default() -> Self {
-        Self {
-            level: 100,
-            limit: 100,
-        }
+        Self { level: 100, limit: 100 }
     }
 }
 
@@ -752,9 +727,7 @@ impl SubtitlePolicy {
         tracks
             .position(|automatic| !automatic)
             .map(|index| index + 1)
-            .or_else(|| {
-                (self == Self::PreferManual || self == Self::WhenMuted && muted).then_some(0)
-            })
+            .or_else(|| (self == Self::PreferManual || self == Self::WhenMuted && muted).then_some(0))
     }
 }
 
@@ -803,9 +776,7 @@ impl SubtitleOptions {
         self.fullscreen_size = self
             .fullscreen_size
             .clamp(Self::FULLSCREEN_SIZE_RANGE.0, Self::FULLSCREEN_SIZE_RANGE.1);
-        self.weight = self
-            .weight
-            .clamp(Self::WEIGHT_RANGE.0, Self::WEIGHT_RANGE.1);
+        self.weight = self.weight.clamp(Self::WEIGHT_RANGE.0, Self::WEIGHT_RANGE.1);
         self.outline = self.outline.min(Self::MAX_OUTLINE);
         self.opacity = self.opacity.min(Self::MAX_OPACITY);
         self.side_margin = self.side_margin.min(Self::MAX_MARGIN);

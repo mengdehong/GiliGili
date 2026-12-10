@@ -1,6 +1,6 @@
 use gpui_kit::{
-    Context, CursorStyle, Div, FontWeight, MouseButton, MouseMoveEvent, SharedString, Stateful,
-    Window, div, prelude::*, px, rgb, rgba,
+    Context, CursorStyle, Div, FontWeight, MouseButton, MouseMoveEvent, SharedString, Stateful, Window,
+    div, prelude::*, px, rgb, rgba,
 };
 use media_core::playback::SubtitleOptions;
 
@@ -15,13 +15,7 @@ impl DetailView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let text = SharedString::from(
-            self.subtitles
-                .status(status)?
-                .subtitle_text
-                .as_ref()?
-                .clone(),
-        );
+        let text = SharedString::from(self.subtitles.status(status)?.subtitle_text.as_ref()?.clone());
         if self.subtitles.active.is_none() || self.media.audio_only {
             return None;
         }
@@ -59,11 +53,7 @@ impl DetailView {
         )
     }
 
-    pub(in crate::detail) fn move_subtitle(
-        &mut self,
-        event: &MouseMoveEvent,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::detail) fn move_subtitle(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.finish_subtitle_drag(cx);
             return;

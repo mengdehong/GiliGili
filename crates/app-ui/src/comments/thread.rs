@@ -105,12 +105,7 @@ impl Thread {
         (data.next.filter(|_| scan), selection)
     }
 
-    pub(super) fn layout_rows(
-        &self,
-        rows: &[Row<'_>],
-        keyboard_reveal: Option<Id>,
-        rem_size: Pixels,
-    ) {
+    pub(super) fn layout_rows(&self, rows: &[Row<'_>], keyboard_reveal: Option<Id>, rem_size: Pixels) {
         if self
             .list_rem_size
             .replace(Some(rem_size))
@@ -125,8 +120,7 @@ impl Thread {
             .take_while(|(id, row)| **id == row.comment.id)
             .count();
         if unchanged != order.len() || unchanged != rows.len() {
-            self.list
-                .splice(unchanged..order.len(), rows.len() - unchanged);
+            self.list.splice(unchanged..order.len(), rows.len() - unchanged);
             order.truncate(unchanged);
             order.extend(rows[unchanged..].iter().map(|row| row.comment.id));
         }
@@ -137,10 +131,7 @@ impl Thread {
             if selected.is_none() && self.list.bounds_for_item(item_ix).is_some() {
                 self.list.scroll_to_reveal_item(item_ix);
             } else {
-                self.list.scroll_to(ListOffset {
-                    item_ix,
-                    offset_in_item: px(0.),
-                });
+                self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
             }
         }
     }
@@ -150,22 +141,14 @@ impl Thread {
             return Vec::new();
         };
         let context = matches!(self.mode, ThreadMode::Context(_));
-        let mut items: Vec<_> = replies
-            .items
-            .iter()
-            .filter(|row| context || visible(row))
-            .collect();
+        let mut items: Vec<_> = replies.items.iter().filter(|row| context || visible(row)).collect();
         if self.sort == Sort::Hot {
             items.sort_by_key(|item| self.sort.reply_order(item));
         }
         match self.mode {
             ThreadMode::List => items
                 .into_iter()
-                .map(|comment| Row {
-                    comment,
-                    depth: 0,
-                    branch: false,
-                })
+                .map(|comment| Row { comment, depth: 0, branch: false })
                 .collect(),
             ThreadMode::Tree => self.tree_rows(items, fold_depth),
             ThreadMode::Context(id) => {
@@ -177,11 +160,7 @@ impl Thread {
                     && let Some(&comment) = by_id.get(&id)
                 {
                     if visible(comment) {
-                        rows.push(Row {
-                            comment,
-                            depth: 1,
-                            branch: false,
-                        });
+                        rows.push(Row { comment, depth: 1, branch: false });
                     }
                     current = comment.parent;
                 }
@@ -216,15 +195,10 @@ impl Thread {
                     .filter(|items| items.iter().any(|child| !seen.contains(&child.id)));
                 let branch = kids.is_some() && fold_depth != 0 && depth == fold_depth;
                 if visible {
-                    rows.push(Row {
-                        comment,
-                        depth,
-                        branch,
-                    });
+                    rows.push(Row { comment, depth, branch });
                 }
                 if let Some(kids) = kids {
-                    let show_kids =
-                        visible && (!branch || self.open_branches.contains(&comment.id));
+                    let show_kids = visible && (!branch || self.open_branches.contains(&comment.id));
                     stack.extend(kids.iter().rev().map(|&kid| (kid, depth + 1, show_kids)));
                 }
             }
@@ -286,9 +260,7 @@ impl CommentsView {
                 let cookie = cookie.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(
-                        async move { api.comments().replies(subject, root, page, cookie.as_ref()) },
-                    )
+                    .spawn(async move { api.comments().replies(subject, root, page, cookie.as_ref()) })
                     .await;
                 let next = view
                     .update(cx, |view, cx| {
@@ -362,10 +334,7 @@ mod tests {
     fn posted_reply_stays_selected_when_the_server_page_is_stale() {
         let root = row(Id::MIN, None);
         let posted = row(Id::new(2).unwrap(), Some(root.id));
-        let mut thread = Thread::new(
-            root.id,
-            Some(ThreadTarget::Posted(Box::new(posted.clone()))),
-        );
+        let mut thread = Thread::new(root.id, Some(ThreadTarget::Posted(Box::new(posted.clone()))));
 
         let (_, selection) = thread.receive_page(
             NonZeroU32::MIN,
@@ -380,11 +349,7 @@ mod tests {
 
         thread.receive_page(
             NonZeroU32::new(2).unwrap(),
-            Replies {
-                root,
-                items: vec![posted],
-                next: None,
-            },
+            Replies { root, items: vec![posted], next: None },
         );
         assert_eq!(thread.rows(0, |_| true).len(), 1);
     }

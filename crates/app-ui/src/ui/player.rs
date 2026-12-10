@@ -13,8 +13,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Context, Div, ElementId, FontWeight, PathBuilder, Pixels, SharedString, Stateful, Task,
-    Window,
+    App, Context, Div, ElementId, FontWeight, PathBuilder, Pixels, SharedString, Stateful, Task, Window,
     assets::IconName,
     base::motion::{Presence, PresenceSample, Transition},
     black, canvas,
@@ -118,12 +117,11 @@ pub(crate) fn stage(height: f32, embedded: bool) -> Div {
 }
 
 pub(crate) fn poster(cover: impl IntoElement) -> Div {
-    div().absolute().inset_0().child(cover).child(
-        div()
-            .absolute()
-            .inset_0()
-            .bg(rgb(color::CANVAS).opacity(0.36)),
-    )
+    div()
+        .absolute()
+        .inset_0()
+        .child(cover)
+        .child(div().absolute().inset_0().bg(rgb(color::CANVAS).opacity(0.36)))
 }
 
 pub(crate) fn audio_card(
@@ -154,12 +152,10 @@ pub(crate) fn audio_card(
                 .flex_col()
                 .gap_1()
                 .child(div().text_sm().text_color(rgb(palette.muted)).child(label))
-                .children(title.map(|title| {
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_clamp(2)
-                        .child(title)
-                })),
+                .children(
+                    title
+                        .map(|title| div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(title)),
+                ),
         )
 }
 
@@ -218,13 +214,7 @@ pub(crate) fn sidebar_tool_button(
 }
 
 pub(crate) fn control_row() -> Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    div().flex_1().min_h_0().flex().items_center().justify_between().gap_2()
 }
 
 pub(crate) fn control_group() -> Div {
@@ -237,11 +227,7 @@ pub(crate) fn menu_row(button: Button, icon: &'static str) -> Button {
         .small()
         .w_full()
         .justify_start()
-        .icon(
-            Icon::empty()
-                .path(format!("iconoir/{icon}.svg"))
-                .size(px(16.)),
-        )
+        .icon(Icon::empty().path(format!("iconoir/{icon}.svg")).size(px(16.)))
         .child(div().flex_1())
 }
 
@@ -260,13 +246,14 @@ pub(crate) fn menu_choice(
         .justify_start()
         .toggled(selected)
         .selected(selected)
-        .when(selected, |row| {
-            row.bg(accent.opacity(0.09)).text_color(rgb(palette.ink))
-        })
+        .when(selected, |row| row.bg(accent.opacity(0.09)).text_color(rgb(palette.ink)))
         .child(content.flex_1().min_w_0())
-        .child(div().flex_none().w(px(14.)).children(
-            selected.then(|| Icon::new(IconName::Check).size(px(14.)).text_color(accent)),
-        ))
+        .child(
+            div()
+                .flex_none()
+                .w(px(14.))
+                .children(selected.then(|| Icon::new(IconName::Check).size(px(14.)).text_color(accent))),
+        )
 }
 
 pub(crate) fn popover_scroll(id: &'static str, width: f32, height: f32) -> Stateful<Div> {
@@ -279,11 +266,7 @@ pub(crate) fn popover_scroll(id: &'static str, width: f32, height: f32) -> State
         .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
-pub(crate) fn text_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> Button {
+pub(crate) fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     control(id, CONTROL_SIZE, cx).label(label)
 }
 
@@ -311,9 +294,7 @@ pub(crate) fn icon_control(
 }
 
 fn control_glyph(icon: &'static str) -> Icon {
-    Icon::empty()
-        .path(format!("iconoir/{icon}.svg"))
-        .size(px(16.))
+    Icon::empty().path(format!("iconoir/{icon}.svg")).size(px(16.))
 }
 
 fn control(id: impl Into<ElementId>, size: f32, cx: &App) -> Button {
@@ -515,8 +496,7 @@ impl gpui_kit::RenderOnce for Waiting {
                     -TAU / 4.
                 } else {
                     window.request_animation_frame();
-                    TAU * (elapsed.as_secs_f32() / WAIT_SPINNER_PERIOD.as_secs_f32()).fract()
-                        - TAU / 4.
+                    TAU * (elapsed.as_secs_f32() / WAIT_SPINNER_PERIOD.as_secs_f32()).fract() - TAU / 4.
                 };
                 div()
                     .flex()
@@ -566,14 +546,8 @@ mod tests {
 
     #[test]
     fn start_and_rebuffering_use_distinct_labels() {
-        assert_eq!(
-            Waiting::video(&Phase::Buffering, true, None).0.as_deref(),
-            Some("加载中")
-        );
-        assert_eq!(
-            Waiting::video(&Phase::Buffering, false, None).0.as_deref(),
-            Some("缓冲中")
-        );
+        assert_eq!(Waiting::video(&Phase::Buffering, true, None).0.as_deref(), Some("加载中"));
+        assert_eq!(Waiting::video(&Phase::Buffering, false, None).0.as_deref(), Some("缓冲中"));
         assert!(Waiting::video(&Phase::Playing, false, None).0.is_none());
     }
 
@@ -581,21 +555,13 @@ mod tests {
     fn a_quality_switch_uses_its_target_until_the_first_frame() {
         let target = SharedString::from("4K");
         assert_eq!(
-            Waiting::video(&Phase::Buffering, true, Some(&target))
-                .0
-                .as_deref(),
+            Waiting::video(&Phase::Buffering, true, Some(&target)).0.as_deref(),
             Some("切换 4K")
         );
         assert_eq!(
-            Waiting::video(&Phase::Buffering, false, Some(&target))
-                .0
-                .as_deref(),
+            Waiting::video(&Phase::Buffering, false, Some(&target)).0.as_deref(),
             Some("缓冲中")
         );
-        assert!(
-            Waiting::video(&Phase::Ended, true, Some(&target))
-                .0
-                .is_none()
-        );
+        assert!(Waiting::video(&Phase::Ended, true, Some(&target)).0.is_none());
     }
 }

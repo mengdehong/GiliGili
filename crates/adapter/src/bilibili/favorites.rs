@@ -54,12 +54,7 @@ impl Api {
             ]);
         }
         let data: FolderList = self
-            .get_envelope(
-                "/x/v3/fav/folder/created/list-all",
-                SITE,
-                query,
-                Some(cookie),
-            )?
+            .get_envelope("/x/v3/fav/folder/created/list-all", SITE, query, Some(cookie))?
             .into_data()?;
         Ok(data
             .list
@@ -108,11 +103,7 @@ impl Api {
 }
 
 fn joined<T: ToString>(items: &[T]) -> String {
-    items
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    items.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
 }
 
 #[derive(Deserialize)]
@@ -148,11 +139,10 @@ impl WireFolder {
                 .media_id
                 .and_then(NonZeroU64::new)
                 .or_else(|| self.id.and_then(NonZeroU64::new))?,
-            owner: self.mid.and_then(NonZeroU64::new).or_else(|| {
-                self.upper
-                    .and_then(|upper| upper.mid)
-                    .and_then(NonZeroU64::new)
-            }),
+            owner: self
+                .mid
+                .and_then(NonZeroU64::new)
+                .or_else(|| self.upper.and_then(|upper| upper.mid).and_then(NonZeroU64::new)),
             title: self.title.unwrap_or_else(|| "未命名收藏夹".into()),
             intro: self.intro.unwrap_or_default(),
             cover: self
@@ -180,11 +170,7 @@ impl WireFolder {
             ),
             _ => return None,
         };
-        Some(Subscription {
-            id,
-            folder: self.folder()?,
-            available,
-        })
+        Some(Subscription { id, folder: self.folder()?, available })
     }
 }
 
@@ -215,13 +201,7 @@ impl WireFavoritePage {
         } else {
             self.has_more.unwrap_or(more_by_count)
         };
-        FavoritePage {
-            complete,
-            total,
-            items,
-            info,
-            has_more,
-        }
+        FavoritePage { complete, total, items, info, has_more }
     }
 }
 
@@ -263,15 +243,8 @@ impl WireResource {
             match kind {
                 Some(ResourceKind::Audio) => aid.map(|id| page_target("audio/au", id)),
                 Some(ResourceKind::Episode) => {
-                    let episode = self
-                        .ogv
-                        .as_ref()
-                        .and_then(|ogv| ogv.ep_id)
-                        .and_then(NonZeroU64::new);
-                    let season = self
-                        .ogv
-                        .and_then(|ogv| ogv.season_id)
-                        .and_then(NonZeroU64::new);
+                    let episode = self.ogv.as_ref().and_then(|ogv| ogv.ep_id).and_then(NonZeroU64::new);
+                    let season = self.ogv.and_then(|ogv| ogv.season_id).and_then(NonZeroU64::new);
                     episode
                         .or(aid)
                         .map(|id| page_target("bangumi/play/ep", id))
@@ -308,11 +281,7 @@ fn video_target(bvid: Option<String>, aid: Option<NonZeroU64>) -> Option<LinkTar
         .and_then(Bvid::parse)
         .map(VideoId::Bv)
         .or_else(|| aid.map(VideoId::Av))?;
-    Some(LinkTarget::Video(VideoLink {
-        id,
-        part: None,
-        start: None,
-    }))
+    Some(LinkTarget::Video(VideoLink { id, part: None, start: None }))
 }
 
 fn page_target(path: &str, id: NonZeroU64) -> LinkTarget {
@@ -476,16 +445,11 @@ impl Favorites for Api {
         draft: FolderDraft,
     ) -> Result<Folder, RequestError> {
         let mut fields = Vec::new();
-        let (title, intro, cover) =
-            if let Some(folder) = folder.filter(|folder| folder.is_default()) {
-                (
-                    folder.title.clone(),
-                    folder.intro.clone(),
-                    folder.cover.clone(),
-                )
-            } else {
-                (draft.title, draft.intro, draft.cover)
-            };
+        let (title, intro, cover) = if let Some(folder) = folder.filter(|folder| folder.is_default()) {
+            (folder.title.clone(), folder.intro.clone(), folder.cover.clone())
+        } else {
+            (draft.title, draft.intro, draft.cover)
+        };
         if title.trim().is_empty() || title.chars().count() > 20 || intro.chars().count() > 200 {
             return Err(RequestError::Unavailable(
                 "名称须为 1–20 个字符，简介最多 200 个字符。".into(),
@@ -506,9 +470,9 @@ impl Favorites for Api {
             let created: WireFolder = self
                 .web_post_envelope("/x/v3/fav/folder/add", account.cookie, csrf, fields, [])?
                 .into_data()?;
-            let mut saved = created.folder().ok_or_else(|| {
-                RequestError::InvalidResponse("新建收藏夹未返回有效编号。".into())
-            })?;
+            let mut saved = created
+                .folder()
+                .ok_or_else(|| RequestError::InvalidResponse("新建收藏夹未返回有效编号。".into()))?;
             saved.owner = Some(account.mid);
             saved.default_folder = false;
             saved
@@ -560,10 +524,7 @@ impl Favorites for Api {
             "/x/v3/fav/folder/del",
             account.cookie,
             account.csrf()?,
-            [
-                ("media_ids", folder.to_string()),
-                ("platform", "web".into()),
-            ],
+            [("media_ids", folder.to_string()), ("platform", "web".into())],
             [],
         )
     }
@@ -587,11 +548,7 @@ impl Favorites for Api {
         account: &VideoAccount<'_>,
         folders: &[NonZeroU64],
     ) -> Result<(), RequestError> {
-        self.post_favorite_sort(
-            "/x/v3/fav/folder/sort",
-            account,
-            [("sort", joined(folders))],
-        )
+        self.post_favorite_sort("/x/v3/fav/folder/sort", account, [("sort", joined(folders))])
     }
 
     fn sort_favorite_resources(
@@ -605,9 +562,7 @@ impl Favorites for Api {
         }
         let sort = ResourceMove::plan(order)
             .map(|movement| {
-                let after = movement
-                    .after
-                    .map_or_else(|| "0:0".into(), |id| resource_key(&id));
+                let after = movement.after.map_or_else(|| "0:0".into(), |id| resource_key(&id));
                 format!("{after}:{}", resource_key(&movement.resource))
             })
             .collect::<Vec<_>>()
@@ -776,14 +731,11 @@ mod tests {
                     .take(applied)
                     .chain(ResourceMove::plan(&desired))
                 {
-                    let index = current
-                        .iter()
-                        .position(|id| *id == movement.resource)
-                        .unwrap();
+                    let index = current.iter().position(|id| *id == movement.resource).unwrap();
                     current.remove(index);
-                    let index = movement.after.map_or(0, |after| {
-                        current.iter().position(|id| *id == after).unwrap() + 1
-                    });
+                    let index = movement
+                        .after
+                        .map_or(0, |after| current.iter().position(|id| *id == after).unwrap() + 1);
                     current.insert(index, movement.resource);
                 }
                 assert_eq!(current, desired);

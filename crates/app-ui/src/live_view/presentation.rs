@@ -240,11 +240,7 @@ impl LiveView {
         cx.notify();
     }
 
-    pub(super) fn close_expanded_chat(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn close_expanded_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.expanded_chat.open {
             return false;
         }
@@ -267,17 +263,11 @@ impl LiveView {
         } else {
             "显示直播聊天"
         };
-        live_icon(
-            "live-chat-toggle",
-            "panel-right",
-            label,
-            Some(Shortcut::PlayerSidebar),
-            cx,
-        )
-        .selected(open)
-        .aria_expanded(open)
-        .track_focus(&self.expanded_chat.toggle)
-        .on_click(cx.listener(|view, _, window, cx| view.toggle_expanded_chat(window, cx)))
+        live_icon("live-chat-toggle", "panel-right", label, Some(Shortcut::PlayerSidebar), cx)
+            .selected(open)
+            .aria_expanded(open)
+            .track_focus(&self.expanded_chat.toggle)
+            .on_click(cx.listener(|view, _, window, cx| view.toggle_expanded_chat(window, cx)))
     }
 
     pub(super) fn expanded_chat_layout(
@@ -292,20 +282,12 @@ impl LiveView {
         let reveal = transition(
             (ElementId::View(cx.entity_id()), "live-chat-slide"),
             if open { 1. } else { 0. },
-            Transition::new(if available {
-                CHAT_SLIDE
-            } else {
-                Duration::ZERO
-            }),
+            Transition::new(if available { CHAT_SLIDE } else { Duration::ZERO }),
             window,
             cx,
         );
         (open || reveal > 0.).then(|| {
-            let default = cx
-                .global::<crate::CurrentSettings>()
-                .0
-                .media
-                .player_sidebar_width;
+            let default = cx.global::<crate::CurrentSettings>().0.media.player_sidebar_width;
             let preferred = self
                 .expanded_chat
                 .preferred_width
@@ -376,9 +358,7 @@ impl LiveView {
     }
 
     pub(super) fn controls_shown(&self, window: &Window) -> bool {
-        self.overlay.visibility.shown()
-            && !self.controls_locked
-            && !window.is_fullscreen_transitioning()
+        self.overlay.visibility.shown() && !self.controls_locked && !window.is_fullscreen_transitioning()
     }
 
     pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -408,9 +388,7 @@ impl LiveView {
             self.overlay.reset();
             return false;
         }
-        let playback = self
-            .active()
-            .map(|active| (&active.status.phase, active.paused));
+        let playback = self.active().map(|active| (&active.status.phase, active.paused));
         let held = stream_holds_controls(self.audio_only, playback)
             || window.is_window_active()
                 && (self.overlay.strip_hovered
@@ -423,12 +401,10 @@ impl LiveView {
                 && !self.focus.is_focused(window);
         let now = cx.background_executor().now();
         let shown = self.overlay.visibility.shown();
-        self.overlay.visibility = self.overlay.visibility.update(
-            held,
-            reveal,
-            now,
-            player::control_delay(self.long_controls),
-        );
+        self.overlay.visibility =
+            self.overlay
+                .visibility
+                .update(held, reveal, now, player::control_delay(self.long_controls));
         if let Visibility::Grace(deadline) = self.overlay.visibility {
             if self.overlay.wake.is_none() {
                 self.overlay.wake = Some(cx.spawn_in(window, async move |view, cx| {
@@ -464,11 +440,13 @@ impl LiveView {
             return scope;
         }
         if self.controls_locked {
-            return scope.child(footer.child(div().flex().justify_end().p_2().child(
-                player::vod::text_button("live-unlock-controls", "解锁控件", cx).on_click(
-                    cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)),
+            return scope.child(footer.child(
+                div().flex().justify_end().p_2().child(
+                    player::vod::text_button("live-unlock-controls", "解锁控件", cx).on_click(
+                        cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)),
+                    ),
                 ),
-            )));
+            ));
         }
         let immediate =
             window.last_input_was_keyboard() && self.controls_focus.contains_focused(window, cx);
@@ -501,9 +479,7 @@ impl LiveView {
             .children(fullscreen.then(|| {
                 let back = live_icon("live-fullscreen-back", "arrow-left", "退出全屏", None, cx)
                     .tooltip(player::EXIT_FULLSCREEN_TOOLTIP)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)),
-                    );
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)));
                 player::FullscreenHeader {
                     title: self.title(),
                     owner: self.anchor_name(),
@@ -557,14 +533,8 @@ mod tests {
 
     #[test]
     fn hiding_the_offline_or_error_notice_keeps_the_room_status() {
-        assert_eq!(
-            RoomStatus::for_playback(&State::Idle),
-            RoomStatus::Connecting
-        );
-        for state in [
-            State::Offline,
-            State::Failed(RequestError::Unavailable("断开".into())),
-        ] {
+        assert_eq!(RoomStatus::for_playback(&State::Idle), RoomStatus::Connecting);
+        for state in [State::Offline, State::Failed(RequestError::Unavailable("断开".into()))] {
             let status = RoomStatus::for_playback(&state);
             assert_eq!(RoomStatus::for_playback(&State::Dismissed(status)), status);
             assert!(matches!(status, RoomStatus::Offline | RoomStatus::Failed));
@@ -579,10 +549,7 @@ mod tests {
         }
         assert!(stream_holds_controls(false, Some((&Phase::Playing, true))));
         assert!(stream_holds_controls(true, Some((&Phase::Playing, false))));
-        assert!(!stream_holds_controls(
-            false,
-            Some((&Phase::Playing, false))
-        ));
+        assert!(!stream_holds_controls(false, Some((&Phase::Playing, false))));
     }
 
     #[test]

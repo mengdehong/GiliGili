@@ -24,12 +24,7 @@ use super::{Command, Metadata, Playback, Snapshot, Source};
 
 const TICKS_PER_SECOND: u32 = 10_000_000;
 
-pub(super) fn start(
-    source: impl Source,
-    changes: Receiver<()>,
-    window: &Window,
-    cx: &App,
-) -> Task<()> {
+pub(super) fn start(source: impl Source, changes: Receiver<()>, window: &Window, cx: &App) -> Task<()> {
     let hwnd = HasWindowHandle::window_handle(window)
         .ok()
         .and_then(|handle| match handle.as_raw() {
@@ -86,15 +81,11 @@ impl<S: Source> Commands<S> {
 
 impl<S: Source> Session<S> {
     fn new(hwnd: HWND, source: S) -> Result<Self> {
-        let interop =
-            factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
+        let interop = factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
         let controls: SystemMediaTransportControls = unsafe { interop.GetForWindow(hwnd)? };
         let mut session = Self {
             controls,
-            commands: Arc::new(Mutex::new(Commands {
-                source,
-                track: None,
-            })),
+            commands: Arc::new(Mutex::new(Commands { source, track: None })),
             button: None,
             position: None,
             previous: None,
@@ -125,8 +116,7 @@ impl<S: Source> Session<S> {
                     if ticks >= 0
                         && let Ok(commands) = commands.lock()
                     {
-                        commands
-                            .dispatch(Command::SeekTo(ticks as f64 / f64::from(TICKS_PER_SECOND)));
+                        commands.dispatch(Command::SeekTo(ticks as f64 / f64::from(TICKS_PER_SECOND)));
                     }
                     Ok(())
                 },
@@ -231,11 +221,7 @@ impl<S: Source> Session<S> {
         let seekable = snapshot.can_seek();
         properties.SetStartTime(TimeSpan::default())?;
         properties.SetEndTime(end)?;
-        properties.SetMinSeekTime(if seekable {
-            TimeSpan::default()
-        } else {
-            position
-        })?;
+        properties.SetMinSeekTime(if seekable { TimeSpan::default() } else { position })?;
         properties.SetMaxSeekTime(if seekable { end } else { position })?;
         properties.SetPosition(position)?;
         self.controls.UpdateTimelineProperties(&properties)

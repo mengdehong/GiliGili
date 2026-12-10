@@ -64,10 +64,7 @@ impl<'a> ExportLayout<'a> {
         let line_height = (size * 1.45).ceil();
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height));
         buffer.set_wrap(Wrap::WordOrGlyph);
-        buffer.set_size(
-            Some((WIDTH - MARGIN - x) as f32),
-            Some((MAX_HEIGHT - y) as f32 + line_height),
-        );
+        buffer.set_size(Some((WIDTH - MARGIN - x) as f32), Some((MAX_HEIGHT - y) as f32 + line_height));
         buffer.set_text(text, &Attrs::new().weight(weight), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.fonts, false);
         let height = buffer
@@ -75,12 +72,7 @@ impl<'a> ExportLayout<'a> {
             .last()
             .map_or(0, |run| (run.line_top + run.line_height).ceil() as u32);
         self.advance(height)?;
-        self.text.push(ExportText {
-            x,
-            y,
-            buffer,
-            color,
-        });
+        self.text.push(ExportText { x, y, buffer, color });
         Ok(())
     }
 
@@ -138,11 +130,7 @@ pub(crate) fn save_png_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn render_image(
-    title: &str,
-    rows: &[ExportRow],
-    footer: Option<&str>,
-) -> Result<RgbaImage, String> {
+fn render_image(title: &str, rows: &[ExportRow], footer: Option<&str>) -> Result<RgbaImage, String> {
     if rows.is_empty() {
         return Err("没有可保存的内容。".into());
     }
@@ -184,11 +172,8 @@ fn render_image(
     }
     let mut cache = SwashCache::new();
     for mut text in layout.text {
-        text.buffer.draw(
-            &mut layout.fonts,
-            &mut cache,
-            text.color,
-            |x, y, width, height, color| {
+        text.buffer
+            .draw(&mut layout.fonts, &mut cache, text.color, |x, y, width, height, color| {
                 let pixel = Rgba([color.r(), color.g(), color.b(), color.a()]);
                 let left = (text.x as i32 + x).max(0) as u32;
                 let top = (text.y as i32 + y).max(0) as u32;
@@ -199,8 +184,7 @@ fn render_image(
                         image.get_pixel_mut(column, row).blend(&pixel);
                     }
                 }
-            },
-        );
+            });
     }
     for (photo, x, y, width, height) in layout.photos {
         if photo.dimensions() == (width, height) {
@@ -215,19 +199,11 @@ fn render_image(
 
 fn write_png(writer: impl Write, image: &RgbaImage) -> Result<(), String> {
     PngEncoder::new(writer)
-        .write_image(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            ExtendedColorType::Rgba8,
-        )
+        .write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8)
         .map_err(|error| format!("无法编码 PNG 图片：{error}"))
 }
 
-fn persist_png(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> Result<(), String>,
-) -> Result<(), String> {
+fn persist_png(path: &Path, write: impl FnOnce(&mut File) -> Result<(), String>) -> Result<(), String> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

@@ -4,9 +4,7 @@ use gpui_kit::{
     AsyncWindowContext, Context, Div, Entity, EntityId, ObjectFit, Pixels, RenderImage, Size,
     WeakEntity, Window, canvas, div, img, prelude::*, px, size,
 };
-use media_core::playback::{
-    BgraImage, Frame, PictureFit, Player, SharedFrame, StartupStage, StartupTrace,
-};
+use media_core::playback::{BgraImage, Frame, PictureFit, Player, SharedFrame, StartupStage, StartupTrace};
 use smallvec::smallvec;
 
 mod preview;
@@ -31,16 +29,12 @@ pub(crate) struct RenderedFrame {
 impl RenderedFrame {
     fn new(frame: Frame) -> Self {
         let (image, shared) = match frame {
-            Frame::Pixels(pixels) => (
-                RenderImage::new(smallvec![image::Frame::new(pixels.into_bgra())]),
-                None,
-            ),
+            Frame::Pixels(pixels) => {
+                (RenderImage::new(smallvec![image::Frame::new(pixels.into_bgra())]), None)
+            }
             Frame::Shared(frame) => (RenderImage::from_video_frame(frame.clone()), Some(frame)),
         };
-        Self {
-            image: Arc::new(image),
-            shared,
-        }
+        Self { image: Arc::new(image), shared }
     }
 
     pub(crate) fn capture(
@@ -101,12 +95,7 @@ struct FirstPaint {
 }
 
 impl VideoFrame {
-    pub(crate) fn replace(
-        &mut self,
-        frame: Option<Frame>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn replace(&mut self, frame: Option<Frame>, window: &mut Window, cx: &mut Context<Self>) {
         if frame.is_none() {
             self.clear(Some(window), cx);
             return;
@@ -134,12 +123,7 @@ impl VideoFrame {
         cx.notify();
     }
 
-    fn swap_image(
-        &mut self,
-        new: Option<RenderedFrame>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn swap_image(&mut self, new: Option<RenderedFrame>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(old) = std::mem::replace(&mut self.current, new) {
             cx.drop_image(old.image, Some(window));
         }
@@ -160,11 +144,7 @@ impl VideoFrame {
     }
 
     pub(crate) fn track_first_paint(&mut self, trace: Option<StartupTrace>, owner: EntityId) {
-        self.first_paint = Some(Rc::new(FirstPaint {
-            trace,
-            owner,
-            scheduled: Cell::default(),
-        }));
+        self.first_paint = Some(Rc::new(FirstPaint { trace, owner, scheduled: Cell::default() }));
     }
 
     pub(crate) fn end_first_paint(&mut self, stage: StartupStage) {
@@ -183,11 +163,11 @@ impl Render for VideoFrame {
         div()
             .relative()
             .size_full()
-            .children(self.current.as_ref().map(|frame| {
-                img(frame.image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Fill)
-            }))
+            .children(
+                self.current
+                    .as_ref()
+                    .map(|frame| img(frame.image.clone()).size_full().object_fit(ObjectFit::Fill)),
+            )
             .children(self.first_paint.clone().map(|paint| {
                 canvas(
                     |_, _, _| (),
@@ -257,12 +237,7 @@ pub(crate) fn render_frame(
     )
 }
 
-fn video_layout(
-    mode: PictureFit,
-    stage: [f32; 2],
-    display: Option<[u32; 2]>,
-    scale: f32,
-) -> (f32, f32) {
+fn video_layout(mode: PictureFit, stage: [f32; 2], display: Option<[u32; 2]>, scale: f32) -> (f32, f32) {
     let [width, height] = stage;
     let [source_width, source_height] = display.unwrap_or([640, 360]);
     let source_width = (source_width as f32 / scale).max(1.);

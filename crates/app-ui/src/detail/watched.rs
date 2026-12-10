@@ -30,9 +30,7 @@ impl PlaybackItem {
                 modified: metadata.modified().ok()?,
             })
         })();
-        version.map_or(Self::UnversionedFile, |file| {
-            Self::Versioned(WatchedMedia::File(file))
-        })
+        version.map_or(Self::UnversionedFile, |file| Self::Versioned(WatchedMedia::File(file)))
     }
 }
 
@@ -83,10 +81,7 @@ pub(super) struct WatchedPlayback {
 impl WatchedPlayback {
     pub(super) fn select(&mut self, item: PlaybackItem) {
         if self.item.as_ref() != Some(&item) {
-            *self = Self {
-                item: Some(item),
-                ..Self::default()
-            };
+            *self = Self { item: Some(item), ..Self::default() };
         }
     }
 
@@ -193,10 +188,9 @@ impl WatchedPlayback {
         if self.scope != Some(scope) {
             return &[];
         }
-        self.persisted.as_ref().map_or_else(
-            || self.session.ranges(),
-            |persisted| persisted.visible.as_slice(),
-        )
+        self.persisted
+            .as_ref()
+            .map_or_else(|| self.session.ranges(), |persisted| persisted.visible.as_slice())
     }
 
     fn save(
@@ -204,11 +198,7 @@ impl WatchedPlayback {
         scope: Scope,
         force: bool,
         now: Instant,
-        merge: impl FnOnce(
-            &WatchedKey,
-            WatchedRevision,
-            &WatchedIntervals,
-        ) -> Result<WatchedSave, String>,
+        merge: impl FnOnce(&WatchedKey, WatchedRevision, &WatchedIntervals) -> Result<WatchedSave, String>,
     ) -> Result<(), String> {
         if scope.private || self.scope != Some(scope) {
             return Ok(());
@@ -353,13 +343,7 @@ mod tests {
         watched.select(PlaybackItem::UnversionedFile);
         watched.observe(&playing(0.), false);
         watched.observe(&playing(0.1), false);
-        watched.observe(
-            &Status {
-                confirmed_position: None,
-                ..playing(0.15)
-            },
-            false,
-        );
+        watched.observe(&Status { confirmed_position: None, ..playing(0.15) }, false);
         watched.observe(&playing(0.2), true);
         watched.observe(&playing(0.25), true);
         watched.observe(&playing(0.3), false);
@@ -408,13 +392,7 @@ mod tests {
         assert!(watched.session.ranges().is_empty());
         watched.observe(&playing(0.1), false);
         for _ in 0..2 {
-            watched.observe(
-                &Status {
-                    phase: Phase::Paused,
-                    ..playing(0.125)
-                },
-                false,
-            );
+            watched.observe(&Status { phase: Phase::Paused, ..playing(0.125) }, false);
         }
         assert_eq!(intervals(&watched), vec![(0., 0.125)]);
         watched.observe(&playing(0.125), false);
@@ -452,24 +430,12 @@ mod tests {
         );
         assert_eq!(intervals(&watched), vec![(0., 0.025)]);
         for position in [0.1, 0.2, 0.3] {
-            watched.observe(
-                &Status {
-                    seek_revision: 1,
-                    ..playing(position)
-                },
-                false,
-            );
+            watched.observe(&Status { seek_revision: 1, ..playing(position) }, false);
         }
         assert_eq!(intervals(&watched), vec![(0., 0.025), (0.1, 0.3)]);
 
         for position in [0., 0.1, 0.2, 0.3] {
-            watched.observe(
-                &Status {
-                    seek_revision: 2,
-                    ..playing(position)
-                },
-                false,
-            );
+            watched.observe(&Status { seek_revision: 2, ..playing(position) }, false);
         }
         assert_eq!(intervals(&watched), vec![(0., 0.3)]);
     }
@@ -479,11 +445,7 @@ mod tests {
     }
 
     fn public() -> Scope {
-        Scope {
-            private: false,
-            account: 0,
-            clear: 0,
-        }
+        Scope { private: false, account: 0, clear: 0 }
     }
 
     fn loaded(watched: &mut WatchedPlayback, scope: Scope, saved: &[TimeRange]) {
@@ -498,14 +460,8 @@ mod tests {
                     intervals.insert(range);
                 }
                 Ok((
-                    WatchedKey {
-                        identity: Identity::Guest,
-                        media,
-                    },
-                    WatchedCoverage {
-                        revision: WatchedRevision(scope.clear),
-                        intervals,
-                    },
+                    WatchedKey { identity: Identity::Guest, media },
+                    WatchedCoverage { revision: WatchedRevision(scope.clear), intervals },
                 ))
             })
             .unwrap();
@@ -517,11 +473,7 @@ mod tests {
         watched.select(part(10));
         let scope = public();
         let now = Instant::now();
-        assert!(
-            watched
-                .bind(scope, now, |_| Err("read failed".into()))
-                .is_err()
-        );
+        assert!(watched.bind(scope, now, |_| Err("read failed".into())).is_err());
         let due = now + SAVE_INTERVAL;
         watched
             .bind(scope, due - Duration::from_millis(1), |_| unreachable!())
@@ -556,19 +508,12 @@ mod tests {
 
         watched.observe(&playing(2.), false);
         watched.observe(&playing(2.1), false);
-        watched
-            .save(scope, true, due, |_, _, _| unreachable!())
-            .unwrap();
+        watched.save(scope, true, due, |_, _, _| unreachable!()).unwrap();
 
         watched.observe(&playing(10.), false);
         watched.observe(&playing(10.2), false);
         watched
-            .save(
-                scope,
-                false,
-                due - Duration::from_millis(1),
-                |_, _, _| unreachable!(),
-            )
+            .save(scope, false, due - Duration::from_millis(1), |_, _, _| unreachable!())
             .unwrap();
         watched
             .save(scope, false, due, |key, revision, pending| {
@@ -596,19 +541,14 @@ mod tests {
         let mut watched = WatchedPlayback::default();
         watched.select(part(10));
         let public = public();
-        let private = Scope {
-            private: true,
-            ..public
-        };
+        let private = Scope { private: true, ..public };
         let saved = [range(0., 1.)];
         loaded(&mut watched, public, &saved);
 
         watched.observe(&playing(5.), false);
         watched.observe(&playing(5.2), false);
         assert!(watched.ranges(private).is_empty());
-        watched
-            .bind(private, Instant::now(), |_| unreachable!())
-            .unwrap();
+        watched.bind(private, Instant::now(), |_| unreachable!()).unwrap();
         assert!(watched.ranges(private).is_empty());
 
         watched.observe(&playing(10.), false);
@@ -631,14 +571,8 @@ mod tests {
         let mut watched = WatchedPlayback::default();
         watched.select(part(10));
         let original = public();
-        let switched = Scope {
-            account: 1,
-            ..original
-        };
-        let cleared = Scope {
-            clear: 1,
-            ..switched
-        };
+        let switched = Scope { account: 1, ..original };
+        let cleared = Scope { clear: 1, ..switched };
         for (from, to) in [(original, switched), (switched, cleared)] {
             loaded(&mut watched, from, &[range(0., 1.)]);
             watched.observe(&playing(10.), false);

@@ -29,10 +29,7 @@ pub struct SnapshotPolicy {
 
 impl SnapshotPolicy {
     const fn new(fresh_for: Duration, max_stale: Duration) -> Self {
-        Self {
-            fresh_for,
-            max_stale,
-        }
+        Self { fresh_for, max_stale }
     }
 
     pub fn classify<T>(self, age: Duration, value: T) -> SnapshotLookup<T> {
@@ -174,13 +171,7 @@ pub fn write_json<T: Serialize>(
 pub(crate) struct NoSnapshots;
 
 impl SnapshotStore for NoSnapshots {
-    fn read(
-        &self,
-        _: SnapshotScope,
-        _: &str,
-        _: u32,
-        _: SnapshotPolicy,
-    ) -> SnapshotLookup<Vec<u8>> {
+    fn read(&self, _: SnapshotScope, _: &str, _: u32, _: SnapshotPolicy) -> SnapshotLookup<Vec<u8>> {
         SnapshotLookup::Miss
     }
 
@@ -237,26 +228,13 @@ impl<T> Snapshot<T> {
 
 impl<T: DeserializeOwned> Snapshot<T> {
     pub fn read(self, store: &dyn SnapshotStore) -> SnapshotLookup<T> {
-        read_json(
-            store,
-            self.scope,
-            self.key,
-            self.schema_version,
-            self.policy,
-        )
+        read_json(store, self.scope, self.key, self.schema_version, self.policy)
     }
 }
 
 impl<T: Serialize> Snapshot<T> {
     pub fn write(self, store: &dyn SnapshotStore, value: &T) -> SnapshotWrite {
-        write_json(
-            store,
-            self.scope,
-            self.key,
-            self.schema_version,
-            value,
-            self.policy.max_stale,
-        )
+        write_json(store, self.scope, self.key, self.schema_version, value, self.policy.max_stale)
     }
 
     pub fn write_at(self, store: &dyn SnapshotStore, revision: u64, value: &T) -> SnapshotWrite {
@@ -291,16 +269,10 @@ pub const fn featured(kind: BrowseKind) -> Snapshot<CardPage> {
 }
 
 pub const SCHEDULE: Snapshot<Vec<AirDay>> = Snapshot::public("anime-schedule", 1, DIRECTORY);
-pub const WEEKLY_ISSUES: Snapshot<Vec<WeeklyIssue>> = Snapshot::public(
-    "weekly-issues",
-    2,
-    SnapshotPolicy::new(Duration::from_hours(2), WEEK),
-);
-pub const LIVE_AREAS: Snapshot<Vec<LiveArea>> = Snapshot::public(
-    "live-areas",
-    1,
-    SnapshotPolicy::new(Duration::from_hours(6), WEEK),
-);
+pub const WEEKLY_ISSUES: Snapshot<Vec<WeeklyIssue>> =
+    Snapshot::public("weekly-issues", 2, SnapshotPolicy::new(Duration::from_hours(2), WEEK));
+pub const LIVE_AREAS: Snapshot<Vec<LiveArea>> =
+    Snapshot::public("live-areas", 1, SnapshotPolicy::new(Duration::from_hours(6), WEEK));
 
 pub const fn index_filters(category: IndexCategory) -> Snapshot<IndexFilters> {
     Snapshot::public(
@@ -375,11 +347,7 @@ pub const fn ranking(category: RankCategory) -> Snapshot<FeedPage> {
 }
 
 pub const fn classics() -> Snapshot<FeedPage> {
-    Snapshot::public(
-        "classics",
-        1,
-        SnapshotPolicy::new(Duration::from_mins(30), DAY),
-    )
+    Snapshot::public("classics", 1, SnapshotPolicy::new(Duration::from_mins(30), DAY))
 }
 
 pub const fn followed_authors(uid: NonZeroU64) -> Snapshot<DynamicsPage<FollowedAuthor>> {
@@ -419,18 +387,9 @@ mod tests {
         let fresh = Duration::from_mins(mins);
         let tick = Duration::from_secs(1);
         assert_eq!(snapshot.scope, scope);
-        assert_eq!(
-            snapshot.policy.classify(fresh - tick, ()),
-            SnapshotLookup::Fresh(())
-        );
-        assert_eq!(
-            snapshot.policy.classify(fresh, ()),
-            SnapshotLookup::Stale(())
-        );
-        assert_eq!(
-            snapshot.policy.classify(max - tick, ()),
-            SnapshotLookup::Stale(())
-        );
+        assert_eq!(snapshot.policy.classify(fresh - tick, ()), SnapshotLookup::Fresh(()));
+        assert_eq!(snapshot.policy.classify(fresh, ()), SnapshotLookup::Stale(()));
+        assert_eq!(snapshot.policy.classify(max - tick, ()), SnapshotLookup::Stale(()));
         assert_eq!(snapshot.policy.classify(max, ()), SnapshotLookup::Miss);
     }
 

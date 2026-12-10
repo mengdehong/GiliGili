@@ -32,12 +32,7 @@ fn reloaded_download_keeps_its_account() {
     let mut queue = Queue::open(root).unwrap();
     let account = Identity::Saved(NonZeroU64::new(42).unwrap());
     queue
-        .enqueue(
-            vec![episode(1)],
-            Options::Audio { audio_quality: 80 },
-            account,
-            root,
-        )
+        .enqueue(vec![episode(1)], Options::Audio { audio_quality: 80 }, account, root)
         .unwrap();
     drop(queue);
 
@@ -59,14 +54,8 @@ fn missing_cached_media_can_be_restored_without_losing_position() {
     let directory = tempdir().unwrap();
     let root = directory.path();
     let mut queue = Queue::open(root).unwrap();
-    let options = Options::Video {
-        video: 16,
-        audio: None,
-        play_info: false,
-    };
-    queue
-        .enqueue(vec![episode(1)], options, Identity::Guest, root)
-        .unwrap();
+    let options = Options::Video { video: 16, audio: None, play_info: false };
+    queue.enqueue(vec![episode(1)], options, Identity::Guest, root).unwrap();
     let mut entry = queue.entries()[0].clone();
     entry.state = State::Complete;
     entry.position_ms = 750;
@@ -85,10 +74,7 @@ fn missing_cached_media_can_be_restored_without_losing_position() {
     );
 
     fs::rename(&track, &moved).unwrap();
-    assert_eq!(
-        LocalFiles.media_availability(&entry),
-        MediaAvailability::Incomplete
-    );
+    assert_eq!(LocalFiles.media_availability(&entry), MediaAvailability::Incomplete);
     assert!(matches!(
         LocalFiles.media(&entry),
         Err(error) if error.kind() == io::ErrorKind::NotFound
@@ -108,10 +94,7 @@ fn missing_cached_media_can_be_restored_without_losing_position() {
     assert!(LocalFiles.media(saved).is_ok());
 
     fs::write(&track, b"mp").unwrap();
-    assert_eq!(
-        LocalFiles.media_availability(saved),
-        MediaAvailability::Incomplete
-    );
+    assert_eq!(LocalFiles.media_availability(saved), MediaAvailability::Incomplete);
     fs::write(&track, b"mp4").unwrap();
     fs::write(&manifest, b"{").unwrap();
     assert!(matches!(
@@ -119,10 +102,7 @@ fn missing_cached_media_can_be_restored_without_losing_position() {
         MediaAvailability::ReadError(_)
     ));
     fs::remove_file(&manifest).unwrap();
-    assert_eq!(
-        LocalFiles.media_availability(saved),
-        MediaAvailability::Incomplete
-    );
+    assert_eq!(LocalFiles.media_availability(saved), MediaAvailability::Incomplete);
     fs::write(&manifest, contents).unwrap();
     assert_eq!(
         LocalFiles.media_availability(saved),
@@ -146,14 +126,8 @@ fn paused_work_and_active_removal_survive_reopen() -> Result<(), String> {
     let episodes = [episode(1), episode(2)];
     let options = Options::Audio { audio_quality: 80 };
     let mut queue: Box<dyn QueueStore> = Box::new(Queue::open(root)?);
-    assert_eq!(
-        queue.enqueue(episodes.to_vec(), options, Identity::Guest, root)?,
-        2
-    );
-    assert_eq!(
-        queue.enqueue(episodes.to_vec(), options, Identity::Guest, root)?,
-        0
-    );
+    assert_eq!(queue.enqueue(episodes.to_vec(), options, Identity::Guest, root)?, 2);
+    assert_eq!(queue.enqueue(episodes.to_vec(), options, Identity::Guest, root)?, 0);
     let first = queue.entries()[0].key();
     let second = queue.entries()[1].key();
     let mut scheduler = Scheduler::default();

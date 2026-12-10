@@ -17,9 +17,7 @@ use super::{
     comments::{Subject, SubjectKind},
     dynamics::{
         DynamicId,
-        read::response::{
-            array, asset, comment_subject, flag, ident, matching_item, number, person,
-        },
+        read::response::{array, asset, comment_subject, flag, ident, matching_item, number, person},
     },
     video::VideoAccount,
 };
@@ -122,11 +120,7 @@ impl Articles for Api {
     }
 }
 
-fn read_document(
-    data: &Value,
-    info: Option<&Value>,
-    id: NonZeroU64,
-) -> Result<Article, RequestError> {
+fn read_document(data: &Value, info: Option<&Value>, id: NonZeroU64) -> Result<Article, RequestError> {
     if ident(&data["id"]) != Some(id) {
         return Err(missing_body());
     }
@@ -160,17 +154,13 @@ fn read_document(
         dynamic: ident(&data["dyn_id_str"])
             .or_else(|| ident(&data["opus"]["opus_id"]))
             .map(DynamicId),
-        subject: Some(Subject {
-            kind: SubjectKind::Article,
-            oid: id,
-        }),
+        subject: Some(Subject { kind: SubjectKind::Article, oid: id }),
         album_id: None,
         comments: number(&stats["reply"]),
         comments_closed: false,
-        likes: data["is_like"].as_bool().map(|active| Toggle {
-            active,
-            count: number(&stats["like"]),
-        }),
+        likes: data["is_like"]
+            .as_bool()
+            .map(|active| Toggle { active, count: number(&stats["like"]) }),
         favorites: info.and_then(|info| {
             Some(Toggle {
                 active: info["favorite"].as_bool()?,
@@ -185,11 +175,7 @@ fn read_document(
 
 fn opus_document(item: &Value, id: NonZeroU64) -> Result<Article, RequestError> {
     let modules = array(&item["modules"]);
-    let module = |key| {
-        modules
-            .iter()
-            .find_map(|value| value.get(key).filter(|v| !v.is_null()))
-    };
+    let module = |key| modules.iter().find_map(|value| value.get(key).filter(|v| !v.is_null()));
     if let Some(blocked) = module("module_blocked") {
         let error = text(&blocked["hint"]["message"])
             .or_else(|| text(&blocked["desc"]))
@@ -200,16 +186,8 @@ fn opus_document(item: &Value, id: NonZeroU64) -> Result<Article, RequestError> 
     let mut blocks = Vec::new();
     for module in modules {
         let album = &module["module_top"]["display"]["album"]["pics"];
-        blocks.extend(
-            array(album)
-                .iter()
-                .filter_map(body::photo)
-                .map(ArticleBlock::Image),
-        );
-        blocks.extend(body::paragraphs(
-            &module["module_content"]["paragraphs"],
-            &source.url(),
-        ));
+        blocks.extend(array(album).iter().filter_map(body::photo).map(ArticleBlock::Image));
+        blocks.extend(body::paragraphs(&module["module_content"]["paragraphs"], &source.url()));
     }
     if blocks.is_empty() {
         return Err(missing_body());
@@ -220,12 +198,8 @@ fn opus_document(item: &Value, id: NonZeroU64) -> Result<Article, RequestError> 
     let stat = module("module_stat").unwrap_or(&Value::Null);
     let toggle = |value: &Value| {
         let active = value["status"].as_bool()?;
-        (!flag(&value["disabled"]) && !flag(&value["forbidden"]) && !flag(&value["hidden"])).then(
-            || Toggle {
-                active,
-                count: number(&value["count"]),
-            },
-        )
+        (!flag(&value["disabled"]) && !flag(&value["forbidden"]) && !flag(&value["hidden"]))
+            .then(|| Toggle { active, count: number(&value["count"]) })
     };
     let summary = body::summary(&blocks);
     let title = module("module_title").and_then(|title| text(&title["text"]));
@@ -319,27 +293,18 @@ mod tests {
                 oid: NonZeroU64::new(42).unwrap()
             }
         );
-        assert_eq!(
-            article.share_card().unwrap().source,
-            ShareSource::Article(subject.oid)
-        );
+        assert_eq!(article.share_card().unwrap().source, ShareSource::Article(subject.oid));
         let [
             ArticleBlock::Text { spans: before, .. },
             ArticleBlock::Image(motion),
             ArticleBlock::Image(_),
-            ArticleBlock::Text {
-                kind: TextKind::Heading,
-                spans: after,
-            },
+            ArticleBlock::Text { kind: TextKind::Heading, spans: after },
         ] = article.blocks.as_slice()
         else {
             panic!("expected text, two images, and a heading");
         };
         assert_eq!(before[0].text, "前文");
-        assert_eq!(
-            motion.motion.as_ref().map(Url::as_str),
-            Some("https://i0.hdslb.com/a.mp4")
-        );
+        assert_eq!(motion.motion.as_ref().map(Url::as_str), Some("https://i0.hdslb.com/a.mp4"));
         assert_eq!(after[0].text, "后文");
     }
 

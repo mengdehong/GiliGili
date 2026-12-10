@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use app_core::dynamics::{
-    DynamicAttachments, DynamicId, Reservation, ReservationControl, ReservationDraft,
-    ReservationUpdate, VOTE_OPTIONS, VoteDraft,
+    DynamicAttachments, DynamicId, Reservation, ReservationControl, ReservationDraft, ReservationUpdate,
+    VOTE_OPTIONS, VoteDraft,
 };
 use chrono::Utc;
 use http::HeaderValue;
@@ -11,9 +11,7 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 use super::{WireId, comment_account, csrf, unavailable};
-use crate::bilibili::{
-    Api, Envelope, RequestError, SITE, accounts::Session, comments::Picture, http_error,
-};
+use crate::bilibili::{Api, Envelope, RequestError, SITE, accounts::Session, comments::Picture, http_error};
 
 fn vote_payload(vote: VoteDraft, publisher: NonZeroU64, now: i64) -> Value {
     let with_pictures = vote.options.iter().any(|option| option.picture.is_some());
@@ -68,13 +66,8 @@ impl DynamicAttachments for Api {
         let now = Utc::now().timestamp();
         draft.validate_at(now)?;
         let payload = vote_payload(draft, account.account().mid, now);
-        let data: Option<CreatedVote> = self.dynamic_json(
-            "/x/vote/create",
-            cookie,
-            SITE,
-            [("csrf", csrf(account)?)],
-            payload,
-        )?;
+        let data: Option<CreatedVote> =
+            self.dynamic_json("/x/vote/create", cookie, SITE, [("csrf", csrf(account)?)], payload)?;
         data.and_then(|data| data.vote_id.nonzero())
             .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回投票编号。".into()))
     }

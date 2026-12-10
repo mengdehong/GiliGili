@@ -130,10 +130,7 @@ impl ActionState {
     }
 
     fn owner_follow_pending(&self) -> bool {
-        matches!(
-            self.owner_follow.request,
-            OwnerFollowRequest::Writing { .. }
-        )
+        matches!(self.owner_follow.request, OwnerFollowRequest::Writing { .. })
     }
 }
 
@@ -213,15 +210,12 @@ impl Change {
                     _ if relation.vote == Vote::Dislike => VoteAction::Undislike,
                     _ => VoteAction::Dislike,
                 };
-                api.video_actions()
-                    .set_video_vote(target, account, action)?;
+                api.video_actions().set_video_vote(target, account, action)?;
                 relation.vote = action.vote();
                 None
             }
             Self::Coin { amount, also_like } => {
-                let liked = api
-                    .video_actions()
-                    .coin_video(target, account, amount, also_like)?;
+                let liked = api.video_actions().coin_video(target, account, amount, also_like)?;
                 relation.coins += amount.count();
                 if also_like {
                     if let Some(true) = liked {
@@ -268,9 +262,7 @@ impl Change {
                 let folder = folders
                     .iter()
                     .find(|folder| folder.id == default)
-                    .ok_or_else(|| {
-                        RequestError::Unavailable("默认收藏夹已移除，请重新选择。".into())
-                    })?;
+                    .ok_or_else(|| RequestError::Unavailable("默认收藏夹已移除，请重新选择。".into()))?;
                 let message = if folder.contains_video {
                     api.video_actions()
                         .set_video_folders(target, account, &[], &[default])?;
@@ -298,20 +290,12 @@ impl Change {
                     Some(status) => !status,
                     None => !api.favorites().is_favorite_subscription(account, id)?,
                 };
-                api.favorites()
-                    .set_favorite_subscription(account, id, subscribed)?;
+                api.favorites().set_favorite_subscription(account, id, subscribed)?;
                 relation.season_favored = Some(subscribed);
                 None
             }
-            Self::Folders {
-                add,
-                remove,
-                favorited,
-                summary,
-                ..
-            } => {
-                api.video_actions()
-                    .set_video_folders(target, account, &add, &remove)?;
+            Self::Folders { add, remove, favorited, summary, .. } => {
+                api.video_actions().set_video_folders(target, account, &add, &remove)?;
                 relation.favorited = favorited;
                 close_panel = true;
                 Some(Feedback::Favorite(summary))
@@ -402,11 +386,7 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn refresh_coin_relation(
-        &mut self,
-        identity: VideoIdentity,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn refresh_coin_relation(&mut self, identity: VideoIdentity, cx: &mut Context<Self>) {
         if !matches!(self.tools.actions.viewer, Viewer::Signed { mid, state: Load::Loading } if mid == identity.mid())
         {
             self.load_video_relation(identity, cx);
@@ -418,10 +398,7 @@ impl DetailView {
             return;
         };
         let mid = identity.mid();
-        self.tools.actions.viewer = Viewer::Signed {
-            mid,
-            state: Load::Loading,
-        };
+        self.tools.actions.viewer = Viewer::Signed { mid, state: Load::Loading };
         let api = self.api.clone();
         let episode = self.bangumi_episode();
         let collection = self.collection_id();
@@ -445,10 +422,7 @@ impl DetailView {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.actions.relation_request = None;
-                view.tools.actions.viewer = Viewer::Signed {
-                    mid,
-                    state: result.into(),
-                };
+                view.tools.actions.viewer = Viewer::Signed { mid, state: result.into() };
                 cx.notify();
             });
         }));
@@ -457,10 +431,7 @@ impl DetailView {
 
     pub(super) fn relation(&self) -> Option<Relation> {
         match self.tools.actions.viewer {
-            Viewer::Signed {
-                state: Load::Ready(relation),
-                ..
-            } => Some(relation),
+            Viewer::Signed { state: Load::Ready(relation), .. } => Some(relation),
             _ => None,
         }
     }
@@ -497,12 +468,8 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tools
-            .actions
-            .reactions
-            .show(ReactionEffect::Rejected(reaction));
-        let mut toast =
-            Notification::error(error.to_string()).delivery(NotificationDelivery::InApp);
+        self.tools.actions.reactions.show(ReactionEffect::Rejected(reaction));
+        let mut toast = Notification::error(error.to_string()).delivery(NotificationDelivery::InApp);
         if error.needs_sign_in() {
             toast = toast.action(|_, _, _| {
                 Button::new("reaction-sign-in")
@@ -512,9 +479,7 @@ impl DetailView {
                             &crate::application(cx),
                             Purpose::Main,
                         ) {
-                            Ok(target) => {
-                                crate::account_view::login_for_purpose(target, window, cx)
-                            }
+                            Ok(target) => crate::account_view::login_for_purpose(target, window, cx),
                             Err(error) => window.push_notification(error, cx),
                         }
                     })
@@ -561,10 +526,9 @@ impl DetailView {
             return self.show_video_error("主账号已切换，请重新选择。", cx);
         }
         let previous = match &self.tools.actions.viewer {
-            Viewer::Signed {
-                mid: loaded,
-                state: Load::Ready(relation),
-            } if *loaded == mid => Some(*relation),
+            Viewer::Signed { mid: loaded, state: Load::Ready(relation) } if *loaded == mid => {
+                Some(*relation)
+            }
             _ => None,
         };
         if previous.is_none() && change.needs_relation() {
@@ -600,17 +564,17 @@ impl DetailView {
         let reaction = change.pending_reaction(previous);
         if let Some(PendingReaction::Like(vote)) = reaction {
             let previous_count = self.video().and_then(|video| video.stats.as_ref()?.likes);
-            self.tools.actions.reactions.show(ReactionEffect::Like {
-                selected: vote == Vote::Like,
-                previous_count,
-            });
+            self.tools
+                .actions
+                .reactions
+                .show(ReactionEffect::Like { selected: vote == Vote::Like, previous_count });
         }
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    change.apply(&api, &target, &identity.account(), previous, episode)
-                })
+                .spawn(
+                    async move { change.apply(&api, &target, &identity.account(), previous, episode) },
+                )
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.tools.actions.change_request = None;
@@ -626,10 +590,8 @@ impl DetailView {
                                 apply_stats(stats, before, after);
                             }
                             if same_account {
-                                view.tools.actions.viewer = Viewer::Signed {
-                                    mid,
-                                    state: Load::Ready(after),
-                                };
+                                view.tools.actions.viewer =
+                                    Viewer::Signed { mid, state: Load::Ready(after) };
                             }
                         }
                         if receipt.relation.is_none() || !same_account {
@@ -659,12 +621,7 @@ impl DetailView {
                                     }
                                 }
                                 Feedback::Favorite(message) => {
-                                    view.show_reaction_notice(
-                                        site,
-                                        Reaction::Favorite,
-                                        message,
-                                        cx,
-                                    );
+                                    view.show_reaction_notice(site, Reaction::Favorite, message, cx);
                                 }
                                 Feedback::Toast(message) => window.push_notification(message, cx),
                                 Feedback::Triple(feedback) => {
@@ -674,10 +631,7 @@ impl DetailView {
                                         feedback.message(),
                                         cx,
                                     );
-                                    view.tools
-                                        .actions
-                                        .reactions
-                                        .show(ReactionEffect::Triple(feedback));
+                                    view.tools.actions.reactions.show(ReactionEffect::Triple(feedback));
                                 }
                             }
                         }
@@ -693,10 +647,7 @@ impl DetailView {
                 cx.notify();
             });
         });
-        self.tools.actions.change_request = Some(PendingChange {
-            reaction,
-            _task: task,
-        });
+        self.tools.actions.change_request = Some(PendingChange { reaction, _task: task });
         cx.notify();
     }
 
@@ -704,10 +655,7 @@ impl DetailView {
         self.dislike_control(false, cx)
     }
 
-    pub(in crate::detail) fn fullscreen_dislike_button(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<Button> {
+    pub(in crate::detail) fn fullscreen_dislike_button(&self, cx: &Context<Self>) -> Option<Button> {
         self.dislike_control(true, cx)
     }
 
@@ -724,9 +672,7 @@ impl DetailView {
             self.tool_button("video-dislike", "thumbs-down", label, disliked)
                 .when(show_label, |button| button.label(label))
                 .disabled(busy)
-                .when(busy && !disliked, |button| {
-                    button.text_color(cx.theme().secondary_foreground)
-                })
+                .when(busy && !disliked, |button| button.text_color(cx.theme().secondary_foreground))
                 .toggled(disliked)
                 .on_click(cx.listener(|view, event, window, cx| {
                     crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
@@ -735,9 +681,7 @@ impl DetailView {
         )
     }
 
-    pub(super) fn collection_subscription_option(
-        &self,
-    ) -> Option<(NonZeroU64, bool, &'static str)> {
+    pub(super) fn collection_subscription_option(&self) -> Option<(NonZeroU64, bool, &'static str)> {
         let season = self.collection_id()?;
         let subscribed = self.relation().and_then(|relation| relation.season_favored);
         let label = match subscribed {
@@ -760,11 +704,7 @@ impl DetailView {
         )
     }
 
-    pub(in crate::detail) fn add_to_watch_later(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::detail) fn add_to_watch_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_video_change(Change::WatchLater, window, cx);
     }
 
@@ -774,10 +714,7 @@ impl DetailView {
         };
         if self.playback_kind() != crate::detail::PlaybackKind::Vod
             || owner == mid
-            || !matches!(
-                self.tools.actions.owner_follow.request,
-                OwnerFollowRequest::Idle
-            )
+            || !matches!(self.tools.actions.owner_follow.request, OwnerFollowRequest::Idle)
         {
             return;
         }
@@ -791,10 +728,7 @@ impl DetailView {
                     if client.uid() != Some(mid) {
                         return None;
                     }
-                    client
-                        .relationship(mid, owner)
-                        .ok()
-                        .map(|relation| relation.follows())
+                    client.relationship(mid, owner).ok().map(|relation| relation.follows())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -888,8 +822,7 @@ impl DetailView {
                             }
                         }
                         Err(error) => window.push_notification(
-                            Notification::error(error.to_string())
-                                .delivery(NotificationDelivery::InApp),
+                            Notification::error(error.to_string()).delivery(NotificationDelivery::InApp),
                             cx,
                         ),
                     }
@@ -936,11 +869,7 @@ fn apply_stats(stats: &mut VideoStats, from: Relation, to: Relation) {
         u8::from(to.vote == Vote::Like),
     );
     stats.coins = adjusted_count(stats.coins, from.coins, to.coins);
-    stats.favorites = adjusted_count(
-        stats.favorites,
-        u8::from(from.favorited),
-        u8::from(to.favorited),
-    );
+    stats.favorites = adjusted_count(stats.favorites, u8::from(from.favorited), u8::from(to.favorited));
 }
 
 fn adjusted_count(value: Option<u64>, from: u8, to: u8) -> Option<u64> {
@@ -964,11 +893,7 @@ mod tests {
             }),
             ..ActionState::default()
         };
-        assert_eq!(
-            actions.owner_follow_pending(),
-            false,
-            "点赞请求不应禁用关注"
-        );
+        assert_eq!(actions.owner_follow_pending(), false, "点赞请求不应禁用关注");
     }
 
     #[test]
@@ -985,10 +910,7 @@ mod tests {
     fn like_preview_uses_the_same_count_as_the_confirmed_change() {
         let before = Relation::default();
         let optimistic = VoteAction::toggle_like(before.vote).vote();
-        let after = Relation {
-            vote: optimistic,
-            ..before
-        };
+        let after = Relation { vote: optimistic, ..before };
         let mut stats = VideoStats {
             views: None,
             danmaku: None,

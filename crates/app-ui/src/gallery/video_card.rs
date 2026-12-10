@@ -9,8 +9,8 @@ use app_core::{
     video::VideoTarget,
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, Element, IntoElement, RenderOnce, Stateful,
-    WeakEntity, Window,
+    AnyElement, App, ClickEvent, Context, Div, Element, IntoElement, RenderOnce, Stateful, WeakEntity,
+    Window,
     component::{
         Disableable, WindowExt,
         button::Button,
@@ -38,10 +38,7 @@ pub(crate) struct VideoCreator {
 
 impl VideoCreator {
     pub(crate) fn known(id: Option<NonZeroU64>, name: &str) -> Option<Self> {
-        Some(Self {
-            id: id?,
-            name: name.to_owned(),
-        })
+        Some(Self { id: id?, name: name.to_owned() })
     }
 }
 
@@ -150,27 +147,17 @@ impl VideoCardMenu {
         let Some(video) = video else {
             return card.context_menu(extra).into_any_element();
         };
-        CardMenu {
-            card,
-            video,
-            extra: Box::new(extra),
-        }
-        .into_any_element()
+        CardMenu { card, video, extra: Box::new(extra) }.into_any_element()
     }
 
     pub(crate) fn items(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
         let menu = if let Some(play) = &self.play {
             let play = play.clone();
-            menu.item(
-                PopupMenuItem::new("播放").on_click(move |event, window, cx| {
-                    play(event, window, cx);
-                }),
-            )
+            menu.item(PopupMenuItem::new("播放").on_click(move |event, window, cx| {
+                play(event, window, cx);
+            }))
         } else {
-            menu.menu(
-                "播放",
-                Box::new(VideoCardAction::Play(self.link.clone(), self.anchor)),
-            )
+            menu.menu("播放", Box::new(VideoCardAction::Play(self.link.clone(), self.anchor)))
         };
         let link = self.link.to_url().to_string();
         let revision = AccountChanges::revision(cx, Purpose::Main);
@@ -198,10 +185,7 @@ impl VideoCardMenu {
             .item(crate::ui::feedback::copy_text_item("复制链接", link))
             .menu(
                 "本地屏蔽 UP 主",
-                Box::new(VideoCardAction::Block(
-                    self.link.id.clone(),
-                    self.creator.clone(),
-                )),
+                Box::new(VideoCardAction::Block(self.link.id.clone(), self.creator.clone())),
             );
         if let Some(cover) = &self.cover {
             menu.separator()
@@ -258,15 +242,9 @@ impl VideoCardWrite {
                 let folders = api.video_actions().video_folders(&target, &account)?;
                 match preferred_folder {
                     Some(id) => {
-                        let folder =
-                            folders
-                                .iter()
-                                .find(|folder| folder.id == id)
-                                .ok_or_else(|| {
-                                    RequestError::Unavailable(
-                                        "默认收藏夹已移除，请重新选择。".into(),
-                                    )
-                                })?;
+                        let folder = folders.iter().find(|folder| folder.id == id).ok_or_else(|| {
+                            RequestError::Unavailable("默认收藏夹已移除，请重新选择。".into())
+                        })?;
                         Self::add_to_folder(api, &target, &account, folder)
                     }
                     None => Ok(WriteResult::ChooseFolder(target, folders)),
@@ -291,10 +269,7 @@ impl VideoCardWrite {
     ) -> Result<WriteResult, RequestError> {
         if !folder.contains_video {
             if folder.is_full() {
-                return Err(RequestError::Unavailable(format!(
-                    "收藏夹「{}」已满。",
-                    folder.title
-                )));
+                return Err(RequestError::Unavailable(format!("收藏夹「{}」已满。", folder.title)));
             }
             api.video_actions()
                 .set_video_folders(target, account, &[folder.id], &[])?;
@@ -375,13 +350,7 @@ impl MainView {
             .settings
             .video
             .quick_favorite
-            .then(|| {
-                self.settings
-                    .video
-                    .default_folders
-                    .get(&identity.mid())
-                    .copied()
-            })
+            .then(|| self.settings.video.default_folders.get(&identity.mid()).copied())
             .flatten();
         let api = crate::application(cx);
         let revision = AccountChanges::revision(cx, Purpose::Main);
@@ -404,9 +373,7 @@ impl MainView {
                         }
                     }
                     Ok(WriteResult::ChooseFolder(target, folders)) => {
-                        view.choose_video_card_folder(
-                            target, folders, revision, feedback, window, cx,
-                        );
+                        view.choose_video_card_folder(target, folders, revision, feedback, window, cx);
                     }
                     Err(error) if error.needs_sign_in() => {
                         offer_login(target, window, cx, move |view, window, cx| {
@@ -484,14 +451,11 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = cx
-            .global::<crate::LocalHistory>()
-            .store()
-            .and_then(|store| {
-                store
-                    .block_author(creator.id, &creator.name)
-                    .map_err(|error| error.to_string())
-            });
+        let result = cx.global::<crate::LocalHistory>().store().and_then(|store| {
+            store
+                .block_author(creator.id, &creator.name)
+                .map_err(|error| error.to_string())
+        });
         match result {
             Ok(()) => {
                 self.refresh_local_blocks(cx);

@@ -40,14 +40,11 @@ impl RichText {
             }
         }
         let input = cx.new(|cx| {
-            let mut input =
-                TextareaState::new(window, cx)
-                    .auto_grow(4, 10)
-                    .placeholder(if repost {
-                        "转发留言选填"
-                    } else {
-                        "分享你的动态…"
-                    });
+            let mut input = TextareaState::new(window, cx).auto_grow(4, 10).placeholder(if repost {
+                "转发留言选填"
+            } else {
+                "分享你的动态…"
+            });
             input.set_value(value, window, cx);
             input
         });
@@ -122,11 +119,7 @@ pub(super) fn as_comment(body: &[Segment]) -> Result<NewComment, String> {
             _ => None,
         })
         .collect::<BTreeMap<_, _>>();
-    Ok(NewComment {
-        message,
-        mentions,
-        ..Default::default()
-    })
+    Ok(NewComment { message, mentions, ..Default::default() })
 }
 
 pub(super) fn plain_text(body: &[Segment]) -> String {

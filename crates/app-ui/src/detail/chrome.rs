@@ -1,6 +1,6 @@
 use gpui_kit::{
-    Anchor, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle,
-    SharedString, WeakEntity, Window,
+    Anchor, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, SharedString,
+    WeakEntity, Window,
     base::{ElementExt, actions::Cancel},
     component::{
         Disableable, Icon, Selectable,
@@ -112,26 +112,16 @@ impl KeyboardPicker {
         view: &DetailView,
         cx: &Context<DetailView>,
     ) -> Button {
-        player::menu_choice(
-            ("keyboard-picker-choice", index),
-            selected,
-            view.palette.player(),
-            content,
-        )
-        .when(index == self.index, |row| {
-            row.border_1()
-                .border_color(rgb(view.palette.player().accent))
-        })
-        .on_click(
-            cx.listener(move |view, _, window, cx| view.confirm_keyboard_picker(index, window, cx)),
-        )
+        player::menu_choice(("keyboard-picker-choice", index), selected, view.palette.player(), content)
+            .when(index == self.index, |row| {
+                row.border_1().border_color(rgb(view.palette.player().accent))
+            })
+            .on_click(
+                cx.listener(move |view, _, window, cx| view.confirm_keyboard_picker(index, window, cx)),
+            )
     }
 
-    pub(in crate::detail) fn rows(
-        &self,
-        rows: impl IntoIterator<Item = Button>,
-        height: f32,
-    ) -> Div {
+    pub(in crate::detail) fn rows(&self, rows: impl IntoIterator<Item = Button>, height: f32) -> Div {
         div().child(
             player::popover_scroll("player-keyboard-options", 280., height * 0.55)
                 .w_full()
@@ -163,10 +153,7 @@ impl MenuPanel for ControlPanel {
 
 impl ControlPanel {
     fn opens_on_hover(self) -> bool {
-        matches!(
-            self,
-            Self::Quality | Self::Speed | Self::Subtitles | Self::Tools
-        )
+        matches!(self, Self::Quality | Self::Speed | Self::Subtitles | Self::Tools)
     }
 }
 
@@ -206,14 +193,7 @@ impl Render for ControlStrip {
                     Playback::Active { status, .. } => Some(status),
                     _ => None,
                 };
-                detail.controls(
-                    active,
-                    &self.progress,
-                    self.width,
-                    self.fullscreen,
-                    window,
-                    cx,
-                )
+                detail.controls(active, &self.progress, self.width, self.fullscreen, window, cx)
             })
             .unwrap_or_else(|_| div())
     }
@@ -326,8 +306,7 @@ impl DetailView {
         strip
             .when_some(strip_bounds, |strip, measured| {
                 strip.on_prepaint(move |bounds, window, cx| {
-                    let changed =
-                        measured.update(cx, |value, _| value.replace(bounds) != Some(bounds));
+                    let changed = measured.update(cx, |value, _| value.replace(bounds) != Some(bounds));
                     if changed && danmaku_open {
                         window.request_animation_frame();
                     }
@@ -342,31 +321,19 @@ impl DetailView {
                 player::control_row()
                     .h(px(vod::CONTROL_SIZE))
                     .flex_none()
-                    .px(if docked {
-                        DOCK_ROW_INSET
-                    } else {
-                        CONTROL_ROW_INSET
-                    })
+                    .px(if docked { DOCK_ROW_INSET } else { CONTROL_ROW_INSET })
                     .when(docked || layout == ControlLayout::Medium, |row| row.gap_1())
                     .child(
                         player::control_group()
                             .flex_shrink_1()
                             .min_w_0()
                             .child(
-                                self.control_icon(
-                                    "toggle",
-                                    icon,
-                                    label,
-                                    Some(Shortcut::PlayPause),
-                                    cx,
-                                )
-                                .disabled(matches!(self.playback, super::Playback::Resolving(_)))
-                                .on_click(cx.listener(
-                                    |view, event, window, cx| {
+                                self.control_icon("toggle", icon, label, Some(Shortcut::PlayPause), cx)
+                                    .disabled(matches!(self.playback, super::Playback::Resolving(_)))
+                                    .on_click(cx.listener(|view, event, window, cx| {
                                         focus_after_pointer(event, &view.focus, window, cx);
                                         view.toggle(window, cx);
-                                    },
-                                )),
+                                    })),
                             )
                             .child(progress.time.clone())
                             .when(
@@ -374,31 +341,20 @@ impl DetailView {
                                     && (self.options.show_interactions
                                         || self.reaction_popover_open(ActionSite::Fullscreen)),
                                 |row| {
-                                    row.children(self.reaction_buttons(
-                                        ActionSite::Fullscreen,
-                                        true,
-                                        cx,
-                                    ))
+                                    row.children(self.reaction_buttons(ActionSite::Fullscreen, true, cx))
                                 },
                             ),
                     )
                     .children(danmaku)
                     .child(
                         player::control_group()
-                            .when(docked || layout == ControlLayout::Medium, |row| {
-                                row.gap(px(2.))
-                            })
+                            .when(docked || layout == ControlLayout::Medium, |row| row.gap(px(2.)))
                             .when(!compact, |row| {
-                                let quality_width = if layout == ControlLayout::Medium {
-                                    64.
-                                } else {
-                                    92.
-                                };
+                                let quality_width =
+                                    if layout == ControlLayout::Medium { 64. } else { 92. };
                                 row.children(self.stream_menu(popup_width, quality_width, cx))
                                     .child(self.speed_menu(popup_width, cx))
-                                    .when(video, |row| {
-                                        row.child(self.subtitle_menu(popup_width, cx))
-                                    })
+                                    .when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
                                     .when(!docked, |row| {
                                         row.child(
                                             div()
@@ -410,14 +366,7 @@ impl DetailView {
                                     })
                             })
                             .child(self.volume_menu(popup_width, cx))
-                            .child(self.tools_menu(
-                                active,
-                                fullscreen,
-                                popup_width,
-                                layout,
-                                window,
-                                cx,
-                            ))
+                            .child(self.tools_menu(active, fullscreen, popup_width, layout, window, cx))
                             .when(!compact && video && !fullscreen, |row| {
                                 row.child(
                                     self.control_icon(
@@ -463,9 +412,7 @@ impl DetailView {
                                 )
                             })
                             .children(self.player_sidebar_button(window, cx))
-                            .when(video, |row| {
-                                row.child(self.fullscreen_button(fullscreen, cx))
-                            }),
+                            .when(video, |row| row.child(self.fullscreen_button(fullscreen, cx))),
                     ),
             )
     }
@@ -518,9 +465,8 @@ impl DetailView {
             self.refresh_playback_memberships(cx);
         }
         if panel == ControlPanel::Timer {
-            self.timer.update(cx, |timer, cx| {
-                timer.set_layout(self.palette.player(), false, cx)
-            });
+            self.timer
+                .update(cx, |timer, cx| timer.set_layout(self.palette.player(), false, cx));
         }
         self.show_controls(window, cx);
         cx.notify();
@@ -702,26 +648,19 @@ impl DetailView {
                 popover.anchor(Anchor::BottomLeft)
             })
             .when(
-                panel == ControlPanel::Tools
-                    && self.control_menu.active() == Some(ControlPanel::Info),
+                panel == ControlPanel::Tools && self.control_menu.active() == Some(ControlPanel::Info),
                 |popover| popover.offset(INFO_POPOVER_OFFSET),
             )
-            .when(track_focus, |popover| {
-                popover.track_focus(&self.control_picker_focus)
-            });
+            .when(track_focus, |popover| popover.track_focus(&self.control_picker_focus));
         let content = content.map(|content| {
             div()
                 .id("control-popover-scroll")
                 .w(px(width))
                 .max_w_full()
                 .when(!keyboard, |content| {
-                    content
-                        .max_h(px(self.content_height * 0.55))
-                        .overflow_y_scroll()
+                    content.max_h(px(self.content_height * 0.55)).overflow_y_scroll()
                 })
-                .when(track_focus, |content| {
-                    content.track_focus(&self.control_picker_focus)
-                })
+                .when(track_focus, |content| content.track_focus(&self.control_picker_focus))
                 .when(keyboard, |content| {
                     content
                         .on_key_down(cx.listener(Self::keyboard_picker_key))
@@ -772,38 +711,30 @@ impl DetailView {
         content: Option<(Bounds<Pixels>, Div)>,
         cx: &Context<Self>,
     ) -> Popover {
-        self.control_popup(
-            "danmaku-settings-popover",
-            ControlPanel::DanmakuSettings,
-            trigger,
-            cx,
-        )
-        .when_some(content, |popover, (strip, content)| {
-            let boundary = Bounds::from_corners(
-                point(strip.left() + DANMAKU_POPOVER_INSET, px(0.)),
-                point(
-                    strip.right() - DANMAKU_POPOVER_INSET,
-                    strip.top() - DANMAKU_POPOVER_GAP,
-                ),
-            );
-            let max_height =
-                boundary.size.height - 2. * DANMAKU_POPOVER_PADDING - DANMAKU_POPOVER_GAP;
-            popover
-                .boundary(boundary)
-                .offset(px(0.))
-                .w(DANMAKU_POPOVER_WIDTH.min(boundary.size.width))
-                .p(DANMAKU_POPOVER_PADDING)
-                .rounded(px(8.))
-                .child(
-                    div()
-                        .id("danmaku-settings-scroll")
-                        .w_full()
-                        .max_h(max_height.max(px(0.)))
-                        .overflow_y_scroll()
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .child(content),
-                )
-        })
+        self.control_popup("danmaku-settings-popover", ControlPanel::DanmakuSettings, trigger, cx)
+            .when_some(content, |popover, (strip, content)| {
+                let boundary = Bounds::from_corners(
+                    point(strip.left() + DANMAKU_POPOVER_INSET, px(0.)),
+                    point(strip.right() - DANMAKU_POPOVER_INSET, strip.top() - DANMAKU_POPOVER_GAP),
+                );
+                let max_height =
+                    boundary.size.height - 2. * DANMAKU_POPOVER_PADDING - DANMAKU_POPOVER_GAP;
+                popover
+                    .boundary(boundary)
+                    .offset(px(0.))
+                    .w(DANMAKU_POPOVER_WIDTH.min(boundary.size.width))
+                    .p(DANMAKU_POPOVER_PADDING)
+                    .rounded(px(8.))
+                    .child(
+                        div()
+                            .id("danmaku-settings-scroll")
+                            .w_full()
+                            .max_h(max_height.max(px(0.)))
+                            .overflow_y_scroll()
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .child(content),
+                    )
+            })
     }
 
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {

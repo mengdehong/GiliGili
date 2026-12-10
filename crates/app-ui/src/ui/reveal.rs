@@ -36,12 +36,10 @@ impl CoverReveal {
     pub(crate) fn retain_shown(&mut self, previous: impl IntoIterator<Item = Option<usize>>) {
         self.covers = previous
             .into_iter()
-            .map(
-                |index| match index.and_then(|index| self.covers.get(index)) {
-                    Some(Cover::Shown) => Cover::Shown,
-                    _ => Cover::Waiting(None),
-                },
-            )
+            .map(|index| match index.and_then(|index| self.covers.get(index)) {
+                Some(Cover::Shown) => Cover::Shown,
+                _ => Cover::Waiting(None),
+            })
             .collect();
         self.next_row_at = None;
         self.wake = None;

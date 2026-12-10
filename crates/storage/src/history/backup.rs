@@ -1,6 +1,4 @@
-use app_core::history::{
-    CommentHistory, HistoryResult, PlaybackHistory, PlayerPreferences, SearchRecords,
-};
+use app_core::history::{CommentHistory, HistoryResult, PlaybackHistory, PlayerPreferences, SearchRecords};
 use std::{
     collections::{BTreeSet, HashSet},
     num::NonZeroU64,
@@ -31,10 +29,7 @@ struct ArchivedPlaybackSettings {
 
 impl From<PlaybackSettings> for ArchivedPlaybackSettings {
     fn from(settings: PlaybackSettings) -> Self {
-        Self {
-            double_click_seek: true,
-            settings,
-        }
+        Self { double_click_seek: true, settings }
     }
 }
 
@@ -182,8 +177,7 @@ impl HistoryStore {
         let transaction = self.connection.unchecked_transaction()?;
         transaction.execute("DELETE FROM search_history", [])?;
         {
-            let mut insert =
-                transaction.prepare("INSERT INTO search_history (term) VALUES (?1)")?;
+            let mut insert = transaction.prepare("INSERT INTO search_history (term) VALUES (?1)")?;
             for term in history.0.iter().rev() {
                 insert.execute([term])?;
             }
@@ -202,9 +196,8 @@ impl HistoryStore {
 
     pub fn restore_blacklist(&self, list: &LocalBlacklist) -> HistoryResult<()> {
         let transaction = self.connection.unchecked_transaction()?;
-        transaction.execute_batch(
-            "DELETE FROM blocked_comment_authors; DELETE FROM search_blocked_users;",
-        )?;
+        transaction
+            .execute_batch("DELETE FROM blocked_comment_authors; DELETE FROM search_blocked_users;")?;
         for author in &list.blocked_authors {
             self.block_author(author.uid, author.name())?;
         }

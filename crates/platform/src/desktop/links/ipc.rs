@@ -53,10 +53,7 @@ impl TryFrom<Handoff> for Activation {
                         .to_str()
                         .is_some_and(|text| text.len() <= MAX_PATH_BYTES && !text.contains('\0'))
                 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "无法识别本地视频路径",
-                    ));
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "无法识别本地视频路径"));
                 }
                 Some(Target::LocalVideo(path))
             }
@@ -108,22 +105,20 @@ pub fn start() -> io::Result<Startup> {
     })?;
     let name = socket_name()?.to_ns_name::<GenericNamespaced>()?;
     let runtime = Builder::new_current_thread().enable_all().build()?;
-    let listener = match runtime
-        .block_on(async { ListenerOptions::new().name(name.clone()).create_tokio() })
-    {
-        Ok(listener) => listener,
-        Err(error) if address_in_use(&error) => {
-            let handoff = Handoff {
-                target,
-                #[cfg(target_os = "linux")]
-                token: env::var("XDG_ACTIVATION_TOKEN").ok().filter(valid_token),
-            };
-            runtime
-                .block_on(async { timeout(HANDOFF_TIMEOUT, forward(name, handoff)).await })??;
-            return Ok(Startup::Forwarded);
-        }
-        Err(error) => return Err(error),
-    };
+    let listener =
+        match runtime.block_on(async { ListenerOptions::new().name(name.clone()).create_tokio() }) {
+            Ok(listener) => listener,
+            Err(error) if address_in_use(&error) => {
+                let handoff = Handoff {
+                    target,
+                    #[cfg(target_os = "linux")]
+                    token: env::var("XDG_ACTIVATION_TOKEN").ok().filter(valid_token),
+                };
+                runtime.block_on(async { timeout(HANDOFF_TIMEOUT, forward(name, handoff)).await })??;
+                return Ok(Startup::Forwarded);
+            }
+            Err(error) => return Err(error),
+        };
 
     let (sender, receiver) = async_channel::bounded(32);
     sender.try_send(activation).expect("new activation channel");
@@ -152,10 +147,7 @@ async fn forward(name: interprocess::local_socket::Name<'_>, handoff: Handoff) -
     stream.write_all(&frame).await?;
     match stream.read_u8().await? {
         ACCEPTED => Ok(()),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "主窗口拒绝了打开请求",
-        )),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "主窗口拒绝了打开请求")),
     }
 }
 
@@ -170,10 +162,7 @@ async fn receive(stream: &mut Stream, sender: &Sender<Activation>) -> io::Result
         .strip_suffix(b"\n")
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "无效的打开请求"))?;
     let activation = Activation::try_from(serde_json::from_slice::<Handoff>(frame)?)?;
-    sender
-        .send(activation)
-        .await
-        .map_err(|_| io::ErrorKind::BrokenPipe)?;
+    sender.send(activation).await.map_err(|_| io::ErrorKind::BrokenPipe)?;
     stream.write_u8(ACCEPTED).await
 }
 
@@ -194,11 +183,7 @@ fn socket_name() -> io::Result<String> {
     session.update(b"\0");
     session.update(display.as_encoded_bytes());
     session.update(b"\0");
-    session.update(
-        env::var_os("WAYLAND_DISPLAY")
-            .unwrap_or_default()
-            .as_encoded_bytes(),
-    );
+    session.update(env::var_os("WAYLAND_DISPLAY").unwrap_or_default().as_encoded_bytes());
     Ok(format!("giligili.{uid}.{:x}.links", session.finalize()))
 }
 
@@ -235,10 +220,7 @@ fn session_id(pid: u32) -> io::Result<u32> {
 
 #[cfg(windows)]
 fn verify_peer(stream: &Stream) -> io::Result<()> {
-    let pid = stream
-        .peer_creds()?
-        .pid()
-        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let pid = stream.peer_creds()?.pid().ok_or(io::ErrorKind::PermissionDenied)?;
     if session_id(pid)? == session_id(std::process::id())? {
         Ok(())
     } else {
@@ -267,8 +249,7 @@ pub fn register_protocol() -> io::Result<()> {
     )?;
     let app = DesktopAppInfo::from_filename(path)
         .ok_or_else(|| io::Error::other("系统无法读取 GiliGili 的桌面入口"))?;
-    app.set_as_default_for_type(BILIBILI_HANDLER)
-        .map_err(io::Error::other)
+    app.set_as_default_for_type(BILIBILI_HANDLER).map_err(io::Error::other)
 }
 
 #[cfg(target_os = "linux")]

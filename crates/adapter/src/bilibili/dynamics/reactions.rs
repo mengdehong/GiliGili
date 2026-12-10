@@ -36,12 +36,7 @@ impl Api {
             request = request.header(header::AUTHORIZATION, format!("identify_v1 {access_key}"));
         }
         let mut response = request.send(frame).map_err(http_error)?;
-        let response_header = |name| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-        };
+        let response_header = |name| response.headers().get(name).and_then(|value| value.to_str().ok());
         if response_header("grpc-status") != Some("0") {
             if let Some(code) = response_header("bili-status-code")
                 .and_then(|value| value.parse().ok())
@@ -52,8 +47,7 @@ impl Api {
             return Err(invalid_response());
         }
         let body = response.read_bytes(2 * 1024 * 1024).map_err(http_error)?;
-        let ([flag, size @ ..], payload) =
-            body.split_first_chunk::<5>().ok_or_else(invalid_response)?;
+        let ([flag, size @ ..], payload) = body.split_first_chunk::<5>().ok_or_else(invalid_response)?;
         if *flag != 0 || u32::from_be_bytes(*size) as usize != payload.len() {
             return Err(invalid_response());
         }
@@ -272,19 +266,15 @@ impl DynamicReactions for Api {
         };
         let response: LikeResponse = self.dynamic_reaction_rpc(
             "LikeList",
-            LikeRequest {
-                dynamic_id: id.0.to_string(),
-                uid_offset,
-                page,
-            },
+            LikeRequest { dynamic_id: id.0.to_string(), uid_offset, page },
             access_key,
         )?;
         let next = response
             .has_more
             .then(|| {
                 let last = response.users.last()?;
-                let mid = NonZeroU64::new(last.mid)
-                    .or_else(|| NonZeroU64::new(last.info.as_ref()?.mid))?;
+                let mid =
+                    NonZeroU64::new(last.mid).or_else(|| NonZeroU64::new(last.info.as_ref()?.mid))?;
                 Some(format!("{}:{mid}", page.checked_add(1)?))
             })
             .flatten();
@@ -320,16 +310,11 @@ impl DynamicReactions for Api {
             },
             access_key,
         )?;
-        let next = (result.has_more
-            && !result.offset.is_empty()
-            && Some(result.offset.as_str()) != offset)
-            .then_some(result.offset);
+        let next =
+            (result.has_more && !result.offset.is_empty() && Some(result.offset.as_str()) != offset)
+                .then_some(result.offset);
         Ok(Page {
-            items: result
-                .items
-                .into_iter()
-                .filter_map(RepostItem::reaction)
-                .collect(),
+            items: result.items.into_iter().filter_map(RepostItem::reaction).collect(),
             next,
         })
     }

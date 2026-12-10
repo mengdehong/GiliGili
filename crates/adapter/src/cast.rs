@@ -63,12 +63,7 @@ impl Receiver for ChromecastReceiver {
         title: &str,
         position: f64,
     ) -> Result<Box<dyn ReceiverPlayback>, String> {
-        Ok(Box::new(chromecast::Session::start(
-            self.0.clone(),
-            media,
-            title,
-            position,
-        )?))
+        Ok(Box::new(chromecast::Session::start(self.0.clone(), media, title, position)?))
     }
 }
 

@@ -47,9 +47,7 @@ impl SessionSlot {
     pub(super) fn acquire(&self, reporter: &Reporter) -> Option<NativeSession<'_>> {
         let mut state = self
             .released
-            .wait_while(self.state.lock().unwrap(), |state| {
-                state.native && !reporter.is_closed()
-            })
+            .wait_while(self.state.lock().unwrap(), |state| state.native && !reporter.is_closed())
             .unwrap();
         if reporter.is_closed() {
             return None;
@@ -69,11 +67,7 @@ impl SessionSlot {
 
     pub(super) fn stop(&self, thread: ThreadId) {
         let mut state = self.state.lock().unwrap();
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|session| session.owns(thread))
-        {
+        if state.active.as_ref().is_some_and(|session| session.owns(thread)) {
             self.retire(&mut state);
         }
     }

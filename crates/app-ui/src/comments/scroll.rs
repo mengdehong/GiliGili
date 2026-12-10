@@ -62,20 +62,14 @@ impl Target {
 #[derive(Clone)]
 pub(super) enum Anchor {
     Area(ScrollAnchor),
-    List {
-        list: ListState,
-        top: Rc<Cell<Option<Pixels>>>,
-    },
+    List { list: ListState, top: Rc<Cell<Option<Pixels>>> },
 }
 
 impl Anchor {
     pub(super) fn new(target: &Target) -> Self {
         match target {
             Target::Area(handle) => Self::Area(ScrollAnchor::for_handle(handle.clone())),
-            Target::List(list) => Self::List {
-                list: list.clone(),
-                top: Rc::new(Cell::new(None)),
-            },
+            Target::List(list) => Self::List { list: list.clone(), top: Rc::new(Cell::new(None)) },
         }
     }
 
@@ -117,16 +111,10 @@ mod tests {
     fn returning_from_a_thread_restores_the_dynamic_row_and_local_offset() {
         let list = ListState::new(80, ListAlignment::Top, px(160.));
         let target = Target::List(list.clone());
-        let original = ListOffset {
-            item_ix: 31,
-            offset_in_item: px(245.),
-        };
+        let original = ListOffset { item_ix: 31, offset_in_item: px(245.) };
         list.scroll_to(original);
         let saved = target.position();
-        list.scroll_to(ListOffset {
-            item_ix: 31,
-            offset_in_item: px(740.),
-        });
+        list.scroll_to(ListOffset { item_ix: 31, offset_in_item: px(740.) });
         target.restore(saved);
         assert_eq!(list.logical_scroll_top(), original);
     }

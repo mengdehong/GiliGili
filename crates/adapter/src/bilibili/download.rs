@@ -19,8 +19,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use url::Url;
 
 use super::{
-    API, Api, Detail, Flag, Page, RequestError, SITE, Season, SeasonEpisode, api_error,
-    canonical_bvid, cover_url, http_error, https_url,
+    API, Api, Detail, Flag, Page, RequestError, SITE, Season, SeasonEpisode, api_error, canonical_bvid,
+    cover_url, http_error, https_url,
     links::{Bvid, VideoId, VideoLink},
     pgc::{PlaybackEpisode, SeasonCatalog, SeasonLink},
     segments::pgc_kind,
@@ -73,19 +73,12 @@ impl Downloads for Api {
             return Ok(streams);
         }
 
-        playback = self.request_playback(
-            playback_id,
-            quality,
-            PlaybackFormat::Progressive,
-            true,
-            cookie,
-        )?;
+        playback =
+            self.request_playback(playback_id, quality, PlaybackFormat::Progressive, true, cookie)?;
         playback.check_download_access()?;
         let mut fallback = playback.streams(episode.duration_ms, &referer);
         if fallback.video.is_empty() {
-            return Err(RequestError::Unavailable(
-                "哔哩哔哩未提供可缓存的视频流。".into(),
-            ));
+            return Err(RequestError::Unavailable("哔哩哔哩未提供可缓存的视频流。".into()));
         }
         fallback.volume = fallback.volume.or(streams.volume);
         if fallback.clips.is_empty() {
@@ -111,12 +104,7 @@ impl app_core::cast::Casting for Api {
         quality: u32,
         cookie: Option<&HeaderValue>,
     ) -> Result<Media, RequestError> {
-        let id = PlaybackId {
-            bvid,
-            cid,
-            episode,
-            translation: None,
-        };
+        let id = PlaybackId { bvid, cid, episode, translation: None };
         let mut playback =
             self.request_playback(id, quality, PlaybackFormat::Progressive, false, cookie)?;
         playback.check_access()?;
@@ -131,8 +119,8 @@ impl app_core::cast::Casting for Api {
                 .min_by_key(|entry| (entry.id > quality, entry.id.abs_diff(quality)))
                 .and_then(|entry| entry.tracks.into_iter().next())
         };
-        let track = track
-            .ok_or_else(|| RequestError::Unavailable("此视频没有可投屏的 MP4 播放流。".into()))?;
+        let track =
+            track.ok_or_else(|| RequestError::Unavailable("此视频没有可投屏的 MP4 播放流。".into()))?;
         Ok(Media {
             candidates: track
                 .urls
@@ -156,20 +144,16 @@ impl OfflineDownloads for Api {
         let mut data = Vec::new();
         for index in 1..=episode.duration_ms.div_ceil(360_000).max(1) {
             let index = index.to_string();
-            let mut query = vec![
-                ("type", "1"),
-                ("oid", cid.as_str()),
-                ("segment_index", index.as_str()),
-            ];
+            let mut query =
+                vec![("type", "1"), ("oid", cid.as_str()), ("segment_index", index.as_str())];
             if let Some(aid) = aid.as_deref() {
                 query.push(("pid", aid));
             }
             let mut response =
                 self.authenticated_response(API, "/x/v2/dm/web/seg.so", &referer, &query, cookie)?;
             let bytes = response.read_bytes(4 * 1024 * 1024).map_err(http_error)?;
-            super::danmaku::decode_segment(&bytes).map_err(|_| {
-                RequestError::InvalidResponse("哔哩哔哩返回的弹幕格式无效。".into())
-            })?;
+            super::danmaku::decode_segment(&bytes)
+                .map_err(|_| RequestError::InvalidResponse("哔哩哔哩返回的弹幕格式无效。".into()))?;
             data.extend(bytes);
         }
         Ok(data)
@@ -195,21 +179,12 @@ impl OfflineDownloads for Api {
             data.view_points
                 .unwrap_or_default()
                 .into_iter()
-                .filter_map(|point| {
-                    marker(point.from, point.to, point.content.unwrap_or_default())
-                }),
+                .filter_map(|point| marker(point.from, point.to, point.content.unwrap_or_default())),
         );
-        Ok(PlayInfo {
-            subtitles,
-            chapters,
-        })
+        Ok(PlayInfo { subtitles, chapters })
     }
 
-    fn download_sponsor(
-        &self,
-        server: &Url,
-        episode: &Episode,
-    ) -> Result<Vec<Marker>, RequestError> {
+    fn download_sponsor(&self, server: &Url, episode: &Episode) -> Result<Vec<Marker>, RequestError> {
         if episode.episode_id.is_some() {
             return Ok(Vec::new());
         }
@@ -259,10 +234,7 @@ impl OfflineDownloads for Api {
 }
 
 fn episode_referer(episode: &Episode) -> String {
-    playback_referer(
-        &episode.bvid,
-        episode.episode_id.map(PlaybackEpisode::Bangumi),
-    )
+    playback_referer(&episode.bvid, episode.episode_id.map(PlaybackEpisode::Bangumi))
 }
 
 impl Api {
@@ -272,30 +244,16 @@ impl Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<Catalog, RequestError> {
         let detail = self.download_detail(&link.id, cookie)?;
-        if detail
-            .redirect_url
-            .as_ref()
-            .is_some_and(|url| !url.is_empty())
-        {
+        if detail.redirect_url.as_ref().is_some_and(|url| !url.is_empty()) {
             let episode = detail.redirected_episode().ok_or_else(|| {
                 RequestError::Unavailable("此视频需要跳转到哔哩哔哩的其他页面。".into())
             })?;
             return self.download_catalog(&Source::Episode(episode), cookie);
         }
-        if detail
-            .rights
-            .as_ref()
-            .is_some_and(|rights| rights.download == Some(0))
-        {
-            return Err(RequestError::Unavailable(
-                "哔哩哔哩限制了此视频的缓存。".into(),
-            ));
+        if detail.rights.as_ref().is_some_and(|rights| rights.download == Some(0)) {
+            return Err(RequestError::Unavailable("哔哩哔哩限制了此视频的缓存。".into()));
         }
-        if detail
-            .rights
-            .as_ref()
-            .is_some_and(|rights| rights.is_stein_gate != 0)
-        {
+        if detail.rights.as_ref().is_some_and(|rights| rights.is_stein_gate != 0) {
             return Err(RequestError::Unavailable("暂不支持缓存互动视频。".into()));
         }
         if cookie.is_none() {
@@ -320,8 +278,7 @@ impl Api {
                 ("aid", aid.as_str())
             }
         };
-        let detail: Detail =
-            self.download_get("/x/web-interface/view", SITE, &[parameter], cookie)?;
+        let detail: Detail = self.download_get("/x/web-interface/view", SITE, &[parameter], cookie)?;
         let matches = match id {
             VideoId::Bv(bvid) => detail.bvid == bvid.as_str(),
             VideoId::Av(aid) => detail.aid == Some(aid.get()),
@@ -402,15 +359,10 @@ impl Api {
             if id.translation.is_some() {
                 query.push(("web_location", "1315873"));
                 let signed = self.sign_wbi_query(
-                    query
-                        .into_iter()
-                        .map(|(key, value)| (key, value.to_owned())),
+                    query.into_iter().map(|(key, value)| (key, value.to_owned())),
                     cookie,
                 )?;
-                let signed: Vec<_> = signed
-                    .iter()
-                    .map(|(key, value)| (*key, value.as_str()))
-                    .collect();
+                let signed: Vec<_> = signed.iter().map(|(key, value)| (*key, value.as_str())).collect();
                 return self.authenticated_envelope(
                     API,
                     "/x/player/wbi/playurl",
@@ -508,11 +460,7 @@ impl<T> AuthenticatedEnvelope<T> {
 
 const PGC_ACCESS_DENIED: i32 = -10403;
 
-fn online_error(
-    episode: Option<PlaybackEpisode>,
-    code: i32,
-    message: Option<String>,
-) -> RequestError {
+fn online_error(episode: Option<PlaybackEpisode>, code: i32, message: Option<String>) -> RequestError {
     let restriction = match (episode, code) {
         (Some(PlaybackEpisode::Bangumi(_)), PGC_ACCESS_DENIED) => PlaybackRestriction::Unspecified,
         (Some(_), 87008) => PlaybackRestriction::Purchase,
@@ -578,11 +526,7 @@ fn video_catalog(detail: &Detail, part: NonZeroU32) -> Result<Catalog, RequestEr
         .find(|episode| episode.part == part)
         .map(|episode| episode.cid)
         .ok_or_else(|| RequestError::Unavailable(format!("此视频没有可缓存的第 {part} P。")))?;
-    let groups = detail
-        .ugc_season
-        .as_ref()
-        .map(collection_groups)
-        .unwrap_or_default();
+    let groups = detail.ugc_season.as_ref().map(collection_groups).unwrap_or_default();
     Catalog::new(pages, groups, (&bvid, cid)).ok_or_else(missing_data)
 }
 
@@ -603,12 +547,7 @@ fn collection_groups(season: &Season) -> Vec<(String, Vec<Episode>)> {
         let mut archives: Vec<Vec<Episode>> = Vec::new();
         let mut archive_indices = HashMap::new();
         let mut seen = HashSet::new();
-        for mut episode in section
-            .episodes
-            .iter()
-            .flatten()
-            .flat_map(collection_entry_parts)
-        {
+        for mut episode in section.episodes.iter().flatten().flat_map(collection_entry_parts) {
             let key = (episode.bvid.clone(), episode.cid);
             if !seen.insert(key.clone()) {
                 continue;
@@ -620,23 +559,17 @@ fn collection_groups(season: &Season) -> Vec<(String, Vec<Episode>)> {
                 title: group_title.to_owned(),
                 order: *orders.entry(key).or_insert(next_order),
             });
-            let index = *archive_indices
-                .entry(episode.bvid.clone())
-                .or_insert_with(|| {
-                    archives.push(Vec::new());
-                    archives.len() - 1
-                });
+            let index = *archive_indices.entry(episode.bvid.clone()).or_insert_with(|| {
+                archives.push(Vec::new());
+                archives.len() - 1
+            });
             archives[index].push(episode);
         }
         for archive in &mut archives {
             archive.sort_by_key(|episode| episode.part);
         }
         if archives.len() == 1 {
-            groups.extend(
-                archives
-                    .into_iter()
-                    .map(|episodes| (title.to_owned(), episodes)),
-            );
+            groups.extend(archives.into_iter().map(|episodes| (title.to_owned(), episodes)));
             continue;
         }
         let mut singles = Vec::new();
@@ -816,11 +749,7 @@ impl Playback {
                         .watch_progress
                         .as_ref()
                 })
-                .and_then(|progress| {
-                    progress
-                        .current_watch_progress
-                        .or(progress.current_progress)
-                })
+                .and_then(|progress| progress.current_watch_progress.or(progress.current_progress))
         }?;
         u64::try_from(millis)
             .ok()
@@ -840,9 +769,7 @@ impl Playback {
     fn check_download_access(&mut self) -> Result<(), RequestError> {
         self.check_access()?;
         if self.preview() {
-            return Err(RequestError::Unavailable(
-                "哔哩哔哩只提供此视频的试看内容。".into(),
-            ));
+            return Err(RequestError::Unavailable("哔哩哔哩只提供此视频的试看内容。".into()));
         }
         Ok(())
     }
@@ -885,10 +812,7 @@ impl Playback {
             {
                 self.dash = None;
                 self.durls = None;
-                return Ok(PlaybackAccess::Preview {
-                    restriction,
-                    limit: Some(limit),
-                });
+                return Ok(PlaybackAccess::Preview { restriction, limit: Some(limit) });
             }
             return if code == PGC_ACCESS_DENIED && restriction != PlaybackRestriction::Unspecified {
                 Err(RequestError::PlaybackRestricted(restriction))
@@ -917,28 +841,21 @@ impl Playback {
     }
 
     fn error_codes(&self) -> impl Iterator<Item = i32> + use<> {
-        self.error_code
-            .into_iter()
-            .chain(self.code)
-            .filter(|&code| code != 0)
+        self.error_code.into_iter().chain(self.code).filter(|&code| code != 0)
     }
 
     fn preview_duration(&self) -> Option<Duration> {
         self.quality.filter(|&quality| quality > 0)?;
-        let millis = self
-            .durl
-            .as_deref()?
-            .iter()
-            .try_fold(0_u64, |total, segment| {
-                let length = segment.length.filter(|&length| length > 0)?;
-                segment
-                    .url
-                    .iter()
-                    .chain(segment.backup_url.iter().flatten())
-                    .any(|url| public_https_url(url).is_some())
-                    .then_some(())?;
-                total.checked_add(length)
-            })?;
+        let millis = self.durl.as_deref()?.iter().try_fold(0_u64, |total, segment| {
+            let length = segment.length.filter(|&length| length > 0)?;
+            segment
+                .url
+                .iter()
+                .chain(segment.backup_url.iter().flatten())
+                .any(|url| public_https_url(url).is_some())
+                .then_some(())?;
+            total.checked_add(length)
+        })?;
         NonZeroU64::new(millis).map(|millis| Duration::from_millis(millis.get()))
     }
 
@@ -975,12 +892,7 @@ impl Playback {
         let duration_ms = self
             .timelength
             .filter(|&duration| duration > 0)
-            .or_else(|| {
-                self.dash
-                    .as_ref()?
-                    .duration
-                    .map(|seconds| seconds.saturating_mul(1000))
-            })
+            .or_else(|| self.dash.as_ref()?.duration.map(|seconds| seconds.saturating_mul(1000)))
             .unwrap_or(duration_ms);
         let labels = self.labels();
         let mut video = Vec::new();
@@ -1009,19 +921,14 @@ impl Playback {
             video.dedup_by_key(|quality| quality.id);
         }
 
-        let clips = sorted_markers(
-            self.clip_info_list
-                .into_iter()
-                .flatten()
-                .filter_map(|clip| {
-                    let title = match clip.kind() {
-                        Some(PgcKind::Opening) => "片头",
-                        Some(PgcKind::Ending) => "片尾",
-                        None => "片段",
-                    };
-                    marker(clip.start, clip.end, title.to_owned())
-                }),
-        );
+        let clips = sorted_markers(self.clip_info_list.into_iter().flatten().filter_map(|clip| {
+            let title = match clip.kind() {
+                Some(PgcKind::Opening) => "片头",
+                Some(PgcKind::Ending) => "片尾",
+                None => "片段",
+            };
+            marker(clip.start, clip.end, title.to_owned())
+        }));
         Streams {
             video,
             audio,
@@ -1137,11 +1044,7 @@ fn dash_qualities(
             } else {
                 audio_label(id)
             };
-            Some(Quality {
-                id,
-                label,
-                tracks: vec![track?],
-            })
+            Some(Quality { id, label, tracks: vec![track?] })
         })
         .collect()
 }
@@ -1202,18 +1105,12 @@ impl ProgressiveQuality {
             .into_iter()
             .enumerate()
             .map(|(index, segment)| {
-                let urls = stream_urls(
-                    segment
-                        .url
-                        .into_iter()
-                        .chain(segment.backup_url.into_iter().flatten()),
-                );
+                let urls =
+                    stream_urls(segment.url.into_iter().chain(segment.backup_url.into_iter().flatten()));
                 let url = urls.first()?;
                 let content_id = segment
                     .md5
-                    .filter(|md5| {
-                        md5.len() == 32 && md5.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
+                    .filter(|md5| md5.len() == 32 && md5.bytes().all(|byte| byte.is_ascii_hexdigit()))
                     .unwrap_or_else(|| track_filename(url));
                 Some(Track {
                     urls,
@@ -1257,18 +1154,14 @@ pub(super) fn video_label(labels: &BTreeMap<u32, String>, id: u32) -> String {
         .filter(|label| !label.is_empty())
         .cloned()
         .unwrap_or_else(|| {
-            VideoQuality::from_code(id).map_or_else(
-                || format!("画质 {id}"),
-                |quality| quality.label().to_owned(),
-            )
+            VideoQuality::from_code(id)
+                .map_or_else(|| format!("画质 {id}"), |quality| quality.label().to_owned())
         })
 }
 
 pub(super) fn audio_label(id: u32) -> String {
-    AudioQuality::from_code(id).map_or_else(
-        || format!("音质 {id}"),
-        |quality| quality.label().to_owned(),
-    )
+    AudioQuality::from_code(id)
+        .map_or_else(|| format!("音质 {id}"), |quality| quality.label().to_owned())
 }
 
 #[derive(Deserialize)]

@@ -2,8 +2,8 @@ use std::{collections::HashSet, num::NonZeroU64};
 
 use app_core::favorites::{FavoriteResource, Folder, ResourceId, ResourceKind};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId,
-    LayoutId, Pixels, Window,
+    AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Window,
     base::{Transition, TransitionState, animation::ease_in_out_cubic},
     component::ActiveTheme,
     point, px,
@@ -86,11 +86,7 @@ impl<T: OrderItem> OrderList<T> {
     pub(super) fn new(mut items: Vec<T>) -> Self {
         let mut ids = HashSet::with_capacity(items.len());
         items.retain(|item| ids.insert(item.key().element_id()));
-        Self {
-            items,
-            revision: 0,
-            reveal: None,
-        }
+        Self { items, revision: 0, reveal: None }
     }
 
     pub(super) fn destination(&self, index: usize, direction: Direction) -> Option<usize> {
@@ -189,29 +185,24 @@ impl Element for OrderRow {
         cx: &mut App,
     ) {
         let y = bounds.origin.y - window.pixel_snap_point(window.element_offset()).y;
-        let offset =
-            window.with_element_state(id.unwrap(), |position: Option<RowPosition>, window| {
-                let mut position = position.unwrap_or_else(|| RowPosition {
-                    revision: self.revision,
-                    y,
-                    target: px(0.),
-                    transition: TransitionState::default(),
-                });
-                if position.revision != self.revision {
-                    position.target += y - position.y;
-                    position.revision = self.revision;
-                }
-                position.y = y;
-                let policy = Transition::new(cx.theme().motion_tokens().duration_fast)
-                    .ease(ease_in_out_cubic);
-                let sample = position
-                    .transition
-                    .sample(position.target, policy, window, cx);
-                (sample.value - position.target, position)
+        let offset = window.with_element_state(id.unwrap(), |position: Option<RowPosition>, window| {
+            let mut position = position.unwrap_or_else(|| RowPosition {
+                revision: self.revision,
+                y,
+                target: px(0.),
+                transition: TransitionState::default(),
             });
-        window.with_element_offset(point(px(0.), offset), |window| {
-            self.child.prepaint(window, cx)
+            if position.revision != self.revision {
+                position.target += y - position.y;
+                position.revision = self.revision;
+            }
+            position.y = y;
+            let policy =
+                Transition::new(cx.theme().motion_tokens().duration_fast).ease(ease_in_out_cubic);
+            let sample = position.transition.sample(position.target, policy, window, cx);
+            (sample.value - position.target, position)
         });
+        window.with_element_offset(point(px(0.), offset), |window| self.child.prepaint(window, cx));
     }
 
     fn paint(

@@ -57,8 +57,7 @@ impl LiveView {
         let Some(anchor) = &mut self.anchor else {
             return;
         };
-        let initial_sync =
-            matches!(anchor.following, Load::Loading) && anchor.follow_request.is_none();
+        let initial_sync = matches!(anchor.following, Load::Loading) && anchor.follow_request.is_none();
         if (initial_sync || anchor.profile.is_none()) && anchor.profile_request.is_none() {
             let api = crate::application(cx);
             anchor.profile_request = Some(cx.spawn(async move |view, cx| {
@@ -73,9 +72,7 @@ impl LiveView {
                         anchor.profile_request = None;
                         if let Ok(profile) = result {
                             if let super::State::Active(active) = &view.state {
-                                active
-                                    .media_track
-                                    .update_artist(profile.name.as_str().into());
+                                active.media_track.update_artist(profile.name.as_str().into());
                             }
                             anchor.profile = Some(Profile {
                                 name: profile.name,
@@ -115,10 +112,7 @@ impl LiveView {
                     Ok(if relationship.blocked() {
                         Following::Unavailable
                     } else {
-                        Following::Signed {
-                            account,
-                            follows: relationship.follows(),
-                        }
+                        Following::Signed { account, follows: relationship.follows() }
                     })
                 })
                 .await;
@@ -166,10 +160,8 @@ impl LiveView {
                     anchor.follow_request = None;
                     match result {
                         Ok(()) => {
-                            anchor.following = Load::Ready(Following::Signed {
-                                account,
-                                follows: !follows,
-                            })
+                            anchor.following =
+                                Load::Ready(Following::Signed { account, follows: !follows })
                         }
                         Err(error) => window.push_notification(error.to_string(), cx),
                     }

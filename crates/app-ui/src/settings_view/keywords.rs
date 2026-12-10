@@ -33,29 +33,21 @@ impl KeywordInput {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let events =
-            cx.subscribe_in(
-                &input,
-                window,
-                move |view, input, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => {
-                        let value = input.read(cx).value();
-                        if !value.trim().is_empty() && submit(view, &value, window, cx) {
-                            input.update(cx, |input, cx| input.set_value("", window, cx));
-                        }
+            cx.subscribe_in(&input, window, move |view, input, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let value = input.read(cx).value();
+                    if !value.trim().is_empty() && submit(view, &value, window, cx) {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                },
-            );
-        Self {
-            input,
-            _events: events,
-        }
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            });
+        Self { input, _events: events }
     }
 
     pub(super) fn clear(&self, window: &mut Window, cx: &mut Context<MainView>) {
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     pub(super) fn value(&self, cx: &Context<MainView>) -> SharedString {
@@ -84,11 +76,7 @@ impl KeywordInput {
                         .flex_basis(rems(13.))
                         .min_w_0()
                         .max_w_full()
-                        .child(
-                            inset_input(&self.input, cx)
-                                .accessibility_id(id)
-                                .disabled(busy),
-                        ),
+                        .child(inset_input(&self.input, cx).accessibility_id(id).disabled(busy)),
                 )
                 .children(words.iter().enumerate().map(|(index, word)| {
                     let word = word.clone();

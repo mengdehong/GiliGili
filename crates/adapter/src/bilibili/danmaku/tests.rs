@@ -109,10 +109,7 @@ fn distinguishes_empty_closed_and_malformed_responses() {
     for bytes in [&b""[..], b"\x10\x02"] {
         assert_eq!(
             decode_segment(bytes).unwrap(),
-            Segment {
-                closed: false,
-                comments: Vec::new(),
-            },
+            Segment { closed: false, comments: Vec::new() },
         );
     }
     assert!(decode_segment(b"\x10\x01").unwrap().closed);
@@ -124,28 +121,16 @@ fn distinguishes_empty_closed_and_malformed_responses() {
 fn decodes_index_segment_count_and_closed_state() {
     assert_eq!(
         decode_index(b"\x22\x06\x08\xc0\xfc\x15\x10\x09").unwrap(),
-        Index {
-            segments: 9,
-            closed: false,
-        },
+        Index { segments: 9, closed: false },
     );
-    assert_eq!(
-        decode_index(b"\x08\x01").unwrap(),
-        Index {
-            segments: 0,
-            closed: true,
-        },
-    );
+    assert_eq!(decode_index(b"\x08\x01").unwrap(), Index { segments: 0, closed: true },);
     assert!(decode_index(b"\x22\x02\x10").is_err());
 }
 
 #[test]
 fn counts_six_minute_segments_from_one() {
     assert_eq!(segment_index(Duration::ZERO), 1);
-    assert_eq!(
-        segment_index(Duration::from_secs(360) - Duration::from_nanos(1)),
-        1,
-    );
+    assert_eq!(segment_index(Duration::from_secs(360) - Duration::from_nanos(1)), 1,);
     assert_eq!(segment_index(Duration::from_secs(360)), 2);
     assert_eq!(segment_index(Duration::from_secs(720)), 3);
 }

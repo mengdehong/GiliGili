@@ -140,9 +140,7 @@ enum ResultsVisitState {
 impl ResultsVisitState {
     fn capture(state: &ResultsState) -> Self {
         match state {
-            ResultsState::Waiting(page) | ResultsState::Loading { page, .. } => {
-                Self::Waiting(*page)
-            }
+            ResultsState::Waiting(page) | ResultsState::Loading { page, .. } => Self::Waiting(*page),
             ResultsState::Failed { page, error } => Self::Failed(*page, error.clone()),
             ResultsState::End => Self::End,
             ResultsState::InvalidFilters(message) => Self::InvalidFilters(message),
@@ -170,8 +168,7 @@ impl Results {
                     }
                 }
                 self.state = if next.has_next {
-                    page.checked_add(1)
-                        .map_or(ResultsState::End, ResultsState::Waiting)
+                    page.checked_add(1).map_or(ResultsState::End, ResultsState::Waiting)
                 } else {
                     ResultsState::End
                 };
@@ -246,11 +243,7 @@ impl History {
             terms: store.search_history(HISTORY_LIMIT)?,
             suggestions_visible: store.search_hint_visible(SearchHint::Suggestions)?,
             blocked: store.search_blocked_users()?,
-            local_blocks: store
-                .blocked_authors()?
-                .into_iter()
-                .map(|author| author.uid)
-                .collect(),
+            local_blocks: store.blocked_authors()?.into_iter().map(|author| author.uid).collect(),
         })
     }
 
@@ -279,8 +272,8 @@ impl SearchLayout {
         } else {
             21. * scale
         };
-        let width = grid_width
-            .unwrap_or_else(|| (viewport - 2. * inset).clamp(1., Self::MAX_WIDTH * scale));
+        let width =
+            grid_width.unwrap_or_else(|| (viewport - 2. * inset).clamp(1., Self::MAX_WIDTH * scale));
         Self {
             inset: px(if grid_width.is_some() { 0. } else { inset }),
             width: px(width),
@@ -344,17 +337,10 @@ impl SearchView {
                 self.scroll.set_offset(results.offset);
                 self.results = Some(Results {
                     key: results.key,
-                    ready: ReadyResults {
-                        items: results.items,
-                        ..ReadyResults::default()
-                    },
+                    ready: ReadyResults { items: results.items, ..ReadyResults::default() },
                     state: results.state.restore(),
                 });
-                if let Some(Results {
-                    state: ResultsState::Waiting(page),
-                    ready,
-                    ..
-                }) = &self.results
+                if let Some(Results { state: ResultsState::Waiting(page), ready, .. }) = &self.results
                     && ready.items.is_empty()
                 {
                     self.load_page(*page, cx);
@@ -367,12 +353,11 @@ impl SearchView {
 
     pub(crate) fn new(window: &mut Window, settings: &Settings, cx: &mut Context<Self>) -> Self {
         let (input, browse_hints) = BrowseHints::input(PLACEHOLDER, window, cx);
-        let input_events =
-            cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => view.submit(window, cx),
-                InputEvent::Change => view.input_changed(cx),
-                _ => {}
-            });
+        let input_events = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => view.submit(window, cx),
+            InputEvent::Change => view.input_changed(cx),
+            _ => {}
+        });
         Self {
             input,
             category: Category::default(),
@@ -408,10 +393,8 @@ impl SearchView {
 
     pub(crate) fn dismiss_composition(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let input = self.input.read(cx);
-        if self.back_on_escape && input.focus_handle(cx).is_focused(window) && input.is_composing()
-        {
-            self.input
-                .update(cx, |input, cx| input.unmark_text(window, cx));
+        if self.back_on_escape && input.focus_handle(cx).is_focused(window) && input.is_composing() {
+            self.input.update(cx, |input, cx| input.unmark_text(window, cx));
             return true;
         }
         false
@@ -440,9 +423,7 @@ impl SearchView {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_history(cx);
-        BrowseHints::entity(cx)
-            .clone()
-            .update(cx, BrowseHints::refresh);
+        BrowseHints::entity(cx).clone().update(cx, BrowseHints::refresh);
         self.refresh_account(cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
@@ -508,9 +489,7 @@ impl SearchView {
         {
             match action {
                 SearchDefaultAction::Search(term) => self.search_term(term, window, cx),
-                SearchDefaultAction::Open(target) => {
-                    self.open_target(target, None, None, false, cx)
-                }
+                SearchDefaultAction::Open(target) => self.open_target(target, None, None, false, cx),
             }
         }
         cx.notify();
@@ -546,9 +525,7 @@ impl SearchView {
         if let Some(results) = &self.results {
             self.start_results(results.key.keyword.clone(), cx);
         } else {
-            BrowseHints::entity(cx)
-                .clone()
-                .update(cx, BrowseHints::reload_default);
+            BrowseHints::entity(cx).clone().update(cx, BrowseHints::reload_default);
         }
     }
 
@@ -668,12 +645,7 @@ impl SearchView {
     }
 
     fn prefetch_next_page(&mut self, cx: &mut Context<Self>) {
-        let Some(Results {
-            key,
-            state: ResultsState::Waiting(page),
-            ..
-        }) = &self.results
-        else {
+        let Some(Results { key, state: ResultsState::Waiting(page), .. }) = &self.results else {
             return;
         };
         if key.account == SearchAccount::current(cx) && near_scroll_end(&self.scroll) {
@@ -683,9 +655,7 @@ impl SearchView {
 
     fn retry_page(&mut self, cx: &mut Context<Self>) {
         if let Some(Results {
-            key,
-            state: ResultsState::Failed { page, error },
-            ..
+            key, state: ResultsState::Failed { page, error }, ..
         }) = &self.results
             && key.account == SearchAccount::current(cx)
             && error.can_retry()
@@ -702,19 +672,13 @@ impl SearchView {
             return;
         };
         let api = crate::application(cx);
-        let SearchKey {
-            keyword,
-            category,
-            account,
-            ..
-        } = results.key.clone();
+        let SearchKey { keyword, category, account, .. } = results.key.clone();
         let request = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
-                    api.search()
-                        .search(&keyword, category, filters, page, cookie.as_ref())
+                    api.search().search(&keyword, category, filters, page, cookie.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -729,21 +693,15 @@ impl SearchView {
         let delay = cx.spawn(async move |view, cx| {
             cx.background_executor().timer(SEARCH_WAIT_DELAY).await;
             let _ = view.update(cx, |view, cx| {
-                if let Some(Results {
-                    state: ResultsState::Loading { delay, .. },
-                    ..
-                }) = &mut view.results
+                if let Some(Results { state: ResultsState::Loading { delay, .. }, .. }) =
+                    &mut view.results
                 {
                     delay.take();
                     cx.notify();
                 }
             });
         });
-        results.state = ResultsState::Loading {
-            page,
-            delay: Some(delay),
-            _request: request,
-        };
+        results.state = ResultsState::Loading { page, delay: Some(delay), _request: request };
         cx.notify();
     }
 
@@ -761,9 +719,11 @@ impl SearchView {
             return;
         }
         let history = self.history.as_ref().ok();
-        let Some(item) = ready.items.get(index).filter(|item| {
-            item.target == *target && history.is_none_or(|history| history.shows(item))
-        }) else {
+        let Some(item) = ready
+            .items
+            .get(index)
+            .filter(|item| item.target == *target && history.is_none_or(|history| history.shows(item)))
+        else {
             return;
         };
         let card = video_preview(item);
@@ -801,13 +761,9 @@ impl SearchView {
         self.back_on_escape = false;
         self.clear_input_feedback(cx);
         match target {
-            LinkTarget::Video(link) => cx.emit(OpenContent::Video {
-                link,
-                card,
-                playlist,
-                anchor: None,
-                play_now,
-            }),
+            LinkTarget::Video(link) => {
+                cx.emit(OpenContent::Video { link, card, playlist, anchor: None, play_now })
+            }
             LinkTarget::VideoComment(link, anchor) => cx.emit(OpenContent::Video {
                 link,
                 card,
@@ -923,9 +879,7 @@ mod tests {
             items: Rc::new(vec![SearchItem {
                 target: LinkTarget::Page(LinkTarget::user_home(uid)),
                 title: uid.to_string(),
-                kind: SearchKind::Article {
-                    subtitle: String::new(),
-                },
+                kind: SearchKind::Article { subtitle: String::new() },
                 cover: None,
                 uid: Some(uid),
             }]),
@@ -955,9 +909,7 @@ mod tests {
                     SearchItem {
                         target: LinkTarget::Page(LinkTarget::user_home(uid)),
                         title: uid.to_string(),
-                        kind: SearchKind::Article {
-                            subtitle: String::new(),
-                        },
+                        kind: SearchKind::Article { subtitle: String::new() },
                         cover: None,
                         uid: Some(uid),
                     }

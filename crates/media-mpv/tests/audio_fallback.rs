@@ -10,9 +10,7 @@ use std::{
 };
 
 use media_core::{
-    playback::{
-        Backend, Buffer, HardwareDecode, Mode, Options, OutputOptions, Phase, Start, VideoSync,
-    },
+    playback::{Backend, Buffer, HardwareDecode, Mode, Options, OutputOptions, Phase, Start, VideoSync},
     source::{AudioCandidates, Media, MediaCandidate, Source},
 };
 use media_mpv::MpvBackend;
@@ -28,7 +26,9 @@ fn recovers_external_audio_without_reloading_the_paused_video() {
         &[b"FRAME\n".as_slice(), &[128; 384]].concat().repeat(60),
     ]
     .concat();
-    let mut audio = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\0\0".to_vec();
+    let mut audio =
+        b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\0\0"
+            .to_vec();
     let sample_bytes = 8_000_u32 * 2 * 6;
     audio[4..8].copy_from_slice(&(36 + sample_bytes).to_le_bytes());
     audio[40..44].copy_from_slice(&sample_bytes.to_le_bytes());
@@ -85,15 +85,11 @@ fn recovers_external_audio_without_reloading_the_paused_video() {
                 }
                 _ => {
                     attempted_audio.push(path);
-                    let _ = connection
-                        .write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                    let _ = connection.write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
                 }
             }
         }
-        if let Poll::Ready(update) = update
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
+        if let Poll::Ready(update) = update.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             break update.unwrap();
         }
         thread::sleep(Duration::from_millis(5));
@@ -111,16 +107,11 @@ fn recovers_external_audio_without_reloading_the_paused_video() {
     assert!(info.audio.is_some());
     assert_eq!(info.audio_cdn.as_ref().unwrap().url, backup);
     assert_eq!(video_opens, 1);
-    assert_eq!(
-        attempted_audio,
-        ["/primary.wav", "/second.wav", "/backup.wav?token=value"]
-    );
+    assert_eq!(attempted_audio, ["/primary.wav", "/second.wav", "/backup.wav?token=value"]);
 }
 
 fn request(connection: &TcpStream) -> (String, usize) {
-    connection
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut lines = BufReader::new(connection).lines().map(Result::unwrap);
     let first = lines.next().unwrap();
     let path = first.split_ascii_whitespace().nth(1).unwrap().to_owned();

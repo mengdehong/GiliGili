@@ -42,9 +42,11 @@ impl DynamicsView {
                                 Button::new(("dynamic-reactor", index))
                                     .ghost()
                                     .label(reaction.person.name.clone())
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(DynamicsEvent::User(uid))
-                                    })),
+                                    .on_click(
+                                        cx.listener(move |_, _, _, cx| {
+                                            cx.emit(DynamicsEvent::User(uid))
+                                        }),
+                                    ),
                             )
                             .children(
                                 (!reaction.action.is_empty())
@@ -63,19 +65,11 @@ impl DynamicsView {
                     )
                     .children(reaction.text.as_ref().map(|text| div().child(text.clone())))
             }))
-            .children(
-                people
-                    .error
-                    .as_ref()
-                    .map(|error| self.muted(error.error.to_string())),
-            )
-            .when(people.request.is_some(), |body| {
-                body.child(self.muted("正在加载…"))
+            .children(people.error.as_ref().map(|error| self.muted(error.error.to_string())))
+            .when(people.request.is_some(), |body| body.child(self.muted("正在加载…")))
+            .when(people.loaded && people.rows.is_empty() && people.next.is_none(), |body| {
+                body.child(ui::notice(self.palette, "暂无记录", None))
             })
-            .when(
-                people.loaded && people.rows.is_empty() && people.next.is_none(),
-                |body| body.child(ui::notice(self.palette, "暂无记录", None)),
-            )
             .when(
                 people.request.is_none() && (people.next.is_some() || people.error.is_some()),
                 |body| {
@@ -90,9 +84,9 @@ impl DynamicsView {
                             } else {
                                 "继续加载"
                             })
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.load_reactions(kind, append, cx)
-                            })),
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| view.load_reactions(kind, append, cx)),
+                            ),
                     )
                 },
             )
@@ -101,71 +95,54 @@ impl DynamicsView {
     pub(super) fn panel(&self, panel: &Panel, cx: &Context<Self>) -> Div {
         let busy = self.work.is_some();
         match panel {
-            Panel::Folded(items) => {
-                match items {
-                    Load::Loading => ui::notice(self.palette, "正在加载折叠动态…", None),
-                    Load::Failed(error) => {
-                        ui::notice(self.palette, "无法加载折叠动态", Some(&error.to_string()))
-                    }
-                    Load::Ready(items) => {
-                        let mut visible = items
-                            .iter()
-                            .filter(|post| self.allows_post(post))
-                            .peekable();
-                        if visible.peek().is_none() {
-                            return ui::notice(self.palette, "暂无动态", None);
-                        }
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .children(visible.map(|post| {
-                                let id = post.id;
-                                self.section()
-                                    .child(heading(post.author.as_ref().map_or_else(
-                                        || "动态".into(),
-                                        |author| author.name.clone(),
-                                    )))
-                                    .child(self.post_content(
-                                        post.content(),
-                                        false,
-                                        self.reading_width(),
-                                        cx,
-                                    ))
-                                    .child(
-                                        Button::new(format!("dynamic-folded-detail-{}", id.0))
-                                            .ghost()
-                                            .label("详情")
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(DynamicsEvent::Open(Screen::Post(
-                                                    DetailTarget::Dynamic(id),
-                                                )))
-                                            })),
-                                    )
-                            }))
-                    }
+            Panel::Folded(items) => match items {
+                Load::Loading => ui::notice(self.palette, "正在加载折叠动态…", None),
+                Load::Failed(error) => {
+                    ui::notice(self.palette, "无法加载折叠动态", Some(&error.to_string()))
                 }
-            }
-            Panel::Report {
-                reason, details, ..
-            } => self
+                Load::Ready(items) => {
+                    let mut visible = items.iter().filter(|post| self.allows_post(post)).peekable();
+                    if visible.peek().is_none() {
+                        return ui::notice(self.palette, "暂无动态", None);
+                    }
+                    div().flex().flex_col().gap_3().children(visible.map(|post| {
+                        let id = post.id;
+                        self.section()
+                            .child(heading(
+                                post.author
+                                    .as_ref()
+                                    .map_or_else(|| "动态".into(), |author| author.name.clone()),
+                            ))
+                            .child(self.post_content(post.content(), false, self.reading_width(), cx))
+                            .child(
+                                Button::new(format!("dynamic-folded-detail-{}", id.0))
+                                    .ghost()
+                                    .label("详情")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(DynamicsEvent::Open(Screen::Post(
+                                            DetailTarget::Dynamic(id),
+                                        )))
+                                    })),
+                            )
+                    }))
+                }
+            },
+            Panel::Report { reason, details, .. } => self
                 .section()
                 .child(heading("选择举报原因"))
-                .child(
-                    flow().children(DYNAMIC_REPORT_REASONS.iter().map(|&(code, label)| {
-                        Button::new(("dynamic-report-reason", code as usize))
-                            .ghost()
-                            .label(label)
-                            .selected(*reason == Some(code))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(Panel::Report { reason, .. }) = &mut view.panel {
-                                    *reason = Some(code);
-                                    cx.notify();
-                                }
-                            }))
-                    })),
-                )
+                .child(flow().children(DYNAMIC_REPORT_REASONS.iter().map(|&(code, label)| {
+                    Button::new(("dynamic-report-reason", code as usize))
+                        .ghost()
+                        .label(label)
+                        .selected(*reason == Some(code))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(Panel::Report { reason, .. }) = &mut view.panel {
+                                *reason = Some(code);
+                                cx.notify();
+                            }
+                        }))
+                })))
                 .child(Input::new(details).accessibility_id("dynamic-report-detail"))
                 .child(
                     flow()
@@ -183,14 +160,12 @@ impl DynamicsView {
                                 .primary()
                                 .label("提交举报")
                                 .disabled(busy || reason.is_none())
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.submit_report(window, cx)
-                                })),
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.submit_report(window, cx)),
+                                ),
                         ),
                 ),
-            Panel::Vote {
-                details, selected, ..
-            } => match details {
+            Panel::Vote { details, selected, .. } => match details {
                 Load::Loading => ui::notice(self.palette, "正在加载投票…", None),
                 Load::Failed(error) => {
                     ui::notice(self.palette, "无法加载投票", Some(&error.to_string())).child(

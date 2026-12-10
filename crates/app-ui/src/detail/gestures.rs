@@ -34,13 +34,11 @@ impl DetailView {
                 .into_iter()
                 .enumerate()
                 .map(|(index, direction)| {
-                    div()
-                        .id(("video-stage", index))
-                        .h_full()
-                        .flex_1()
-                        .on_click(cx.listener(move |view, event, window, cx| {
+                    div().id(("video-stage", index)).h_full().flex_1().on_click(cx.listener(
+                        move |view, event, window, cx| {
                             view.click_stage(direction, event, window, cx);
-                        }))
+                        },
+                    ))
                 }),
         )
     }

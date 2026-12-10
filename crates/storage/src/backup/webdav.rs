@@ -43,13 +43,7 @@ impl BackupTransfer for WebDav {
 
     fn upload(&self, prefs: &WebDavPrefs, bytes: &[u8]) -> Result<(), String> {
         let destination = destination(prefs, true)?;
-        request(
-            prefs,
-            Method::PUT,
-            &destination,
-            Some("application/json"),
-            bytes,
-        )?;
+        request(prefs, Method::PUT, &destination, Some("application/json"), bytes)?;
         Ok(())
     }
 
@@ -68,30 +62,17 @@ fn destination(prefs: &WebDavPrefs, file: bool) -> Result<Url, String> {
     if destination.query().is_some() || destination.fragment().is_some() {
         return Err("WebDAV 地址不能包含查询参数或片段。".to_owned());
     }
-    destination
-        .set_password(None)
-        .map_err(|_| INVALID_ADDRESS)?;
+    destination.set_password(None).map_err(|_| INVALID_ADDRESS)?;
     destination.set_username("").map_err(|_| INVALID_ADDRESS)?;
-    let mut path = destination
-        .path_segments_mut()
-        .map_err(|_| INVALID_ADDRESS)?;
+    let mut path = destination.path_segments_mut().map_err(|_| INVALID_ADDRESS)?;
     path.pop_if_empty();
-    for segment in prefs
-        .directory
-        .trim()
-        .split('/')
-        .filter(|part| !part.is_empty())
-    {
+    for segment in prefs.directory.trim().split('/').filter(|part| !part.is_empty()) {
         if matches!(segment, "." | "..") || segment.contains(['\\', '\0']) {
             return Err("WebDAV 目录路径有误。".to_owned());
         }
         path.push(segment);
     }
-    path.push(if file {
-        Format::Settings.filename()
-    } else {
-        ""
-    });
+    path.push(if file { Format::Settings.filename() } else { "" });
     drop(path);
     Ok(destination)
 }
@@ -115,9 +96,7 @@ fn request(
     }
     let client = client.build().map_err(|_| "无法连接 WebDAV 服务器。")?;
     let depth = method.as_str() == "PROPFIND";
-    let mut request = client
-        .request(method, url.clone())
-        .timeout(Duration::from_secs(15));
+    let mut request = client.request(method, url.clone()).timeout(Duration::from_secs(15));
     if depth {
         request = request.header("depth", "0");
     }
@@ -137,13 +116,8 @@ fn request(
         }
         request = request.basic_auth(&prefs.username, Some(&prefs.password));
     }
-    let request = request
-        .body(body.to_vec())
-        .build()
-        .map_err(|_| INVALID_ADDRESS)?;
-    let response = client
-        .execute(request)
-        .map_err(|_| "无法连接 WebDAV 服务器。")?;
+    let request = request.body(body.to_vec()).build().map_err(|_| INVALID_ADDRESS)?;
+    let response = client.execute(request).map_err(|_| "无法连接 WebDAV 服务器。")?;
     let status = response.status();
     if !status.is_success() {
         return Err(match status {
@@ -172,10 +146,7 @@ fn is_collection(bytes: &[u8]) -> bool {
         && root
             .children()
             .filter(|node| node.has_tag_name(("DAV:", "response")))
-            .flat_map(|node| {
-                node.children()
-                    .filter(|node| node.has_tag_name(("DAV:", "propstat")))
-            })
+            .flat_map(|node| node.children().filter(|node| node.has_tag_name(("DAV:", "propstat"))))
             .any(|node| {
                 let status = node
                     .children()
@@ -192,8 +163,7 @@ fn is_collection(bytes: &[u8]) -> bool {
                                 .filter(|node| node.has_tag_name(("DAV:", "resourcetype")))
                         })
                         .any(|node| {
-                            node.children()
-                                .any(|node| node.has_tag_name(("DAV:", "collection")))
+                            node.children().any(|node| node.has_tag_name(("DAV:", "collection")))
                         })
             })
 }
@@ -212,10 +182,7 @@ mod tests {
     fn propfind_and_backup_requests_keep_credentials_on_the_configured_endpoint() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let prefs = WebDavPrefs {
-            address: format!(
-                "http://ignored:password@{}/dav",
-                listener.local_addr().unwrap()
-            ),
+            address: format!("http://ignored:password@{}/dav", listener.local_addr().unwrap()),
             username: "user".into(),
             password: "pw".into(),
             directory: "my files".into(),
@@ -230,9 +197,7 @@ mod tests {
                 ("GET", "302 Found", "Location: /not-the-backup\r\n", ""),
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut reader = BufReader::new(&socket);
                 let mut start = String::new();
                 reader.read_line(&mut start).unwrap();
@@ -244,10 +209,8 @@ mod tests {
                         break;
                     }
                     let (key, value) = line.split_once(':').unwrap();
-                    headers.append(
-                        key.parse::<http::HeaderName>().unwrap(),
-                        value.trim().parse().unwrap(),
-                    );
+                    headers
+                        .append(key.parse::<http::HeaderName>().unwrap(), value.trim().parse().unwrap());
                 }
                 assert_eq!(headers[header::AUTHORIZATION], "Basic dXNlcjpwdw==");
                 let length = headers
@@ -264,19 +227,9 @@ mod tests {
                 } else {
                     assert_eq!(
                         start,
-                        format!(
-                            "{method} {path}{} HTTP/1.1\r\n",
-                            Format::Settings.filename()
-                        )
+                        format!("{method} {path}{} HTTP/1.1\r\n", Format::Settings.filename())
                     );
-                    assert_eq!(
-                        input,
-                        if method == "PUT" {
-                            backup.as_bytes()
-                        } else {
-                            b""
-                        }
-                    );
+                    assert_eq!(input, if method == "PUT" { backup.as_bytes() } else { b"" });
                 }
                 write!(
                     socket,

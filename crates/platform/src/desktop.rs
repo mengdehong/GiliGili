@@ -14,9 +14,8 @@ mod wayland;
 use std::{collections::HashMap, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Decorations, Entity, Global, Result, Subscription, Task,
-    WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, component::TitleBar,
-    prelude::*,
+    AnyWindowHandle, App, Context, Decorations, Entity, Global, Result, Subscription, Task, WeakEntity,
+    Window, WindowBounds, WindowDecorations, WindowOptions, component::TitleBar, prelude::*,
 };
 use serde::{Deserialize, Serialize};
 
@@ -215,9 +214,8 @@ impl<T: DesktopView> Desktop<T> {
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
         let desktop = cx.global::<Self>();
-        let place_x11 = cfg!(target_os = "linux")
-            && cx.compositor_name() == "X11"
-            && desktop.placement.is_some();
+        let place_x11 =
+            cfg!(target_os = "linux") && cx.compositor_name() == "X11" && desktop.placement.is_some();
         let mut options = Self::window_options(desktop, desktop.placement.as_ref());
         let bounds = options.window_bounds.expect("browser window bounds");
         if place_x11 {
@@ -365,8 +363,7 @@ impl<T: DesktopView> Desktop<T> {
     }
 
     pub fn show(cx: &mut App) {
-        cx.spawn(async move |cx| cx.update(Self::activate_main))
-            .detach();
+        cx.spawn(async move |cx| cx.update(Self::activate_main)).detach();
     }
 
     pub fn present(cx: &mut App, f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static) {
@@ -377,10 +374,7 @@ impl<T: DesktopView> Desktop<T> {
     }
 
     pub fn with_main_window(cx: &mut App, f: impl FnOnce(&mut T, &mut Window, &mut Context<T>)) {
-        if let Some(handle) = cx
-            .try_global::<Self>()
-            .and_then(|desktop| desktop.main.handle())
-        {
+        if let Some(handle) = cx.try_global::<Self>().and_then(|desktop| desktop.main.handle()) {
             let _ = handle.update(cx, |_, window, cx| Self::update_view(window, cx, f));
         }
     }
@@ -469,18 +463,13 @@ impl<T: DesktopView> Desktop<T> {
         Self::show_window(cx, move |window, cx| {
             activation.focus(window);
             if let Some(target) = activation.target {
-                Self::update_view(window, cx, |view, window, cx| {
-                    view.open_target(target, window, cx)
-                });
+                Self::update_view(window, cx, |view, window, cx| view.open_target(target, window, cx));
             }
         });
     }
 
     pub fn refresh_tray(cx: &mut App) {
-        if cx
-            .try_global::<Self>()
-            .is_some_and(|desktop| desktop.prefs.tray)
-        {
+        if cx.try_global::<Self>().is_some_and(|desktop| desktop.prefs.tray) {
             cx.defer(|cx| {
                 if cx.global::<Self>().prefs.tray {
                     let content = T::tray_content(Self::main_frontmost(cx), cx);
@@ -571,9 +560,7 @@ impl<T: DesktopView> Desktop<T> {
             let _ = view.update(cx, |view, cx| view.prepare_window_close(window, cx));
             window.remove_window();
             let desktop = cx.global::<Self>();
-            if desktop.main.shown().is_none()
-                && desktop.browsers.is_empty()
-                && !desktop.keeps_running()
+            if desktop.main.shown().is_none() && desktop.browsers.is_empty() && !desktop.keeps_running()
             {
                 cx.defer(|cx| cx.quit());
             }
@@ -589,16 +576,12 @@ impl<T: DesktopView> Desktop<T> {
                 return;
             }
             cx.global_mut::<Self>().main = MainWindow::Hidden(window.window_handle());
-            Self::update_view(window, cx, |view, window, cx| {
-                view.window_hidden(window, cx)
-            });
+            Self::update_view(window, cx, |view, window, cx| view.window_hidden(window, cx));
         } else {
             let desktop = cx.global_mut::<Self>();
             desktop.main = MainWindow::Closed;
             desktop._main_observers = None;
-            Self::update_view(window, cx, |view, window, cx| {
-                view.prepare_window_close(window, cx)
-            });
+            Self::update_view(window, cx, |view, window, cx| view.prepare_window_close(window, cx));
             window.remove_window();
         }
         cx.global_mut::<Self>()._capture = None;
@@ -624,8 +607,7 @@ impl<T: DesktopView> Desktop<T> {
     fn remember(window: &Window, cx: &mut App) -> bool {
         let desktop = cx.global::<Self>();
         if desktop.placement.is_none() || window.visibility().is_visible() {
-            let placement =
-                Placement::capture(window, cx, &desktop.screens, desktop.placement.as_ref());
+            let placement = Placement::capture(window, cx, &desktop.screens, desktop.placement.as_ref());
             if desktop.placement.as_ref() != Some(&placement) {
                 cx.global_mut::<Self>().placement = Some(placement);
                 return true;
@@ -678,10 +660,7 @@ mod tests {
 
     #[test]
     fn preserves_legacy_close_setting() {
-        for (value, expected) in [
-            (true, CloseBehavior::KeepRunning),
-            (false, CloseBehavior::Quit),
-        ] {
+        for (value, expected) in [(true, CloseBehavior::KeepRunning), (false, CloseBehavior::Quit)] {
             let prefs: WindowPrefs = from_value(json!({ "minimize_on_close": value })).unwrap();
             assert_eq!(prefs.close, expected);
             assert_eq!(to_value(prefs).unwrap()["minimize_on_close"], value);

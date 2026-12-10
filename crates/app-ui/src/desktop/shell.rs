@@ -147,11 +147,7 @@ fn toggle_recommendations(cx: &mut App) {
     }
 }
 
-fn item(
-    label: impl Into<String>,
-    action: ShellAction,
-    checked: Option<bool>,
-) -> TrayItem<ShellAction> {
+fn item(label: impl Into<String>, action: ShellAction, checked: Option<bool>) -> TrayItem<ShellAction> {
     TrayItem::Item {
         label: label.into(),
         command: TrayCommand::Run(action),
@@ -194,21 +190,13 @@ pub(super) fn tray_content(frontmost: bool, cx: &App) -> TrayContent<ShellAction
             Playback::Paused => ("已暂停", "继续播放"),
             Playback::Ended => ("播放已结束", "重新播放"),
         };
-        let title = playback
-            .title
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let title = playback.title.split_whitespace().collect::<Vec<_>>().join(" ");
         let label = tray_playback_label(status, &title);
         if !label.is_empty() {
             items.push(TrayItem::Status(label));
         }
         items.extend([
-            item(
-                toggle,
-                ShellAction::Player(playback.id, MenuAction::PlayPause),
-                None,
-            ),
+            item(toggle, ShellAction::Player(playback.id, MenuAction::PlayPause), None),
             item(
                 "静音",
                 ShellAction::Player(playback.id, MenuAction::Mute),
@@ -216,8 +204,7 @@ pub(super) fn tray_content(frontmost: bool, cx: &App) -> TrayContent<ShellAction
             ),
         ]);
         tooltip = (!title.is_empty()).then_some(title);
-        if let MenuItemState::Toggle(in_pip) = playback.controls.item(MenuAction::PictureInPicture)
-        {
+        if let MenuItemState::Toggle(in_pip) = playback.controls.item(MenuAction::PictureInPicture) {
             items.push(item(
                 if in_pip {
                     "退出画中画"
@@ -236,11 +223,7 @@ pub(super) fn tray_content(frontmost: bool, cx: &App) -> TrayContent<ShellAction
         ("显示 GiliGili", TrayCommand::ShowWindow)
     };
     items.extend([
-        TrayItem::Item {
-            label: label.into(),
-            command,
-            checked: None,
-        },
+        TrayItem::Item { label: label.into(), command, checked: None },
         TrayItem::Submenu {
             label: "快速前往".into(),
             items: vec![
@@ -254,11 +237,7 @@ pub(super) fn tray_content(frontmost: bool, cx: &App) -> TrayContent<ShellAction
     ]);
     if let Some(guest) = cx.global::<Shell>().accounts.guest {
         items.push(TrayItem::Separator);
-        items.push(item(
-            "匿名推荐与搜索",
-            ShellAction::RecommendAnonymous,
-            Some(guest),
-        ));
+        items.push(item("匿名推荐与搜索", ShellAction::RecommendAnonymous, Some(guest)));
     }
     items.extend([
         TrayItem::Separator,
@@ -279,18 +258,12 @@ mod tests {
     fn tray_titles_fit_by_display_width_without_splitting_graphemes() {
         let cjk = "片".repeat(18);
         assert_eq!(tray_title(&cjk, 36), cjk);
-        assert_eq!(
-            tray_title(&format!("{cjk}段"), 36),
-            format!("{}…", "片".repeat(17))
-        );
+        assert_eq!(tray_title(&format!("{cjk}段"), 36), format!("{}…", "片".repeat(17)));
 
         let mixed = format!("{}abc", "片".repeat(16));
         assert_eq!(tray_title(&format!("{mixed}é"), 36), format!("{mixed}é"));
         assert_eq!(tray_title(&format!("{mixed}👩‍🚀"), 36), format!("{mixed}…"));
-        assert_eq!(
-            tray_title(&"a".repeat(37), 36),
-            format!("{}…", "a".repeat(35))
-        );
+        assert_eq!(tray_title(&"a".repeat(37), 36), format!("{}…", "a".repeat(35)));
     }
 
     #[cfg(windows)]

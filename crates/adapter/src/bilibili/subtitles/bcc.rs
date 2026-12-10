@@ -50,8 +50,7 @@ pub(super) fn export_bilibili(json: &str, format: SubtitleFormat) -> Result<Stri
     if !json.trim_start().starts_with('{') {
         return Err(ExportError::ExpectedObject);
     }
-    let document: Document<'_> =
-        serde_json::from_str(json).map_err(ExportError::InvalidDocument)?;
+    let document: Document<'_> = serde_json::from_str(json).map_err(ExportError::InvalidDocument)?;
     let text_format = match format {
         SubtitleFormat::WebVtt => Some(TextFormat::WebVtt),
         SubtitleFormat::Srt => Some(TextFormat::Srt),
@@ -61,9 +60,7 @@ pub(super) fn export_bilibili(json: &str, format: SubtitleFormat) -> Result<Stri
     for (index, raw) in document.body.into_iter().enumerate() {
         let invalid = |reason| ExportError::InvalidCue { index, reason };
         if !raw.get().starts_with('{') {
-            return Err(invalid(
-                "expected an object with from, to, and content fields".into(),
-            ));
+            return Err(invalid("expected an object with from, to, and content fields".into()));
         }
         let cue: BilibiliCue =
             serde_json::from_str(raw.get()).map_err(|error| invalid(error.to_string()))?;
@@ -141,10 +138,7 @@ mod tests {
     #[test]
     fn rejects_invalid_objects_and_reports_original_index_for_bad_cues() {
         for input in ["[]", "[[]]", "{}", r#"{"body":null}"#, r#"{"body":[]"#] {
-            assert!(
-                export_bilibili(input, SubtitleFormat::Json).is_err(),
-                "{input}"
-            );
+            assert!(export_bilibili(input, SubtitleFormat::Json).is_err(), "{input}");
         }
         for cue in [
             r#"[1,2,"text"]"#,
@@ -154,10 +148,7 @@ mod tests {
         ] {
             let input = format!(r#"{{"body":[{{"from":4,"to":5,"content":"text"}},{cue}]}}"#);
             let error = export_bilibili(&input, SubtitleFormat::Json).unwrap_err();
-            assert!(
-                matches!(error, ExportError::InvalidCue { index: 1, .. }),
-                "{error}"
-            );
+            assert!(matches!(error, ExportError::InvalidCue { index: 1, .. }), "{error}");
             assert!(error.to_string().contains("body[1]"));
         }
     }
@@ -190,10 +181,7 @@ mod tests {
         let empty = "{\"body\":[]}";
         let blank = r#"{"body":[{"from":0,"to":1,"content":" \n\t\r"}]}"#;
         for input in [empty, blank] {
-            assert_eq!(
-                export_bilibili(input, SubtitleFormat::WebVtt).unwrap(),
-                "WEBVTT\n\n"
-            );
+            assert_eq!(export_bilibili(input, SubtitleFormat::WebVtt).unwrap(), "WEBVTT\n\n");
             assert_eq!(export_bilibili(input, SubtitleFormat::Srt).unwrap(), "");
             assert_eq!(export_bilibili(input, SubtitleFormat::Json).unwrap(), input);
         }

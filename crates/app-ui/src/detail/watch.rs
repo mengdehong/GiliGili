@@ -37,11 +37,7 @@ fn resume_point(local: LocalWatch) -> Option<ResumePoint> {
     let WatchProgress::At(position) = local.point.progress else {
         return None;
     };
-    (!position.is_zero()).then_some(ResumePoint {
-        cid: local.point.cid,
-        part: local.part,
-        position,
-    })
+    (!position.is_zero()).then_some(ResumePoint { cid: local.point.cid, part: local.part, position })
 }
 
 #[derive(Clone, Copy)]
@@ -144,11 +140,7 @@ impl Plan {
             revision: self.revision,
             session: WatchSession::default(),
         };
-        Some(Decision {
-            tracking,
-            resume,
-            conflict,
-        })
+        Some(Decision { tracking, resume, conflict })
     }
 
     pub(super) fn revision(&self) -> u64 {
@@ -165,19 +157,13 @@ impl Plan {
         }
         let part = self.parts.iter().find(|part| part.cid == point.cid)?;
         let position = match point.progress {
-            WatchProgress::At(position)
-                if part.duration.is_some_and(|duration| position > duration) =>
-            {
+            WatchProgress::At(position) if part.duration.is_some_and(|duration| position > duration) => {
                 return None;
             }
             WatchProgress::At(position) if !position.is_zero() => StartPosition::Resume(position),
             _ => StartPosition::Beginning,
         };
-        Some(PlaybackStart {
-            cid: part.cid,
-            part: part.number,
-            position,
-        })
+        Some(PlaybackStart { cid: part.cid, part: part.number, position })
     }
 
     async fn fetch(
@@ -189,9 +175,8 @@ impl Plan {
         let api = api.clone();
         let bvid = self.bvid.clone();
         let cid = self.cid;
-        let mut request = pin!(
-            executor.spawn(async move { api.read_watch_point(uid, &bvid, cid).ok().flatten() })
-        );
+        let mut request =
+            pin!(executor.spawn(async move { api.read_watch_point(uid, &bvid, cid).ok().flatten() }));
         let mut deadline = pin!(executor.timer(RESUME_TIMEOUT));
         poll_fn(|cx| match request.as_mut().poll(cx) {
             Poll::Ready(point) => Poll::Ready(point),
@@ -225,10 +210,7 @@ impl Tracking {
         progress: WatchProgress,
         history: &LocalHistory,
     ) -> Result<Option<ResumePoint>, String> {
-        let entry = LocalWatch {
-            point: self.point(progress),
-            part: self.part,
-        };
+        let entry = LocalWatch { point: self.point(progress), part: self.part };
         if self.saved != Some(progress) {
             history
                 .store()?
@@ -255,10 +237,7 @@ impl Tracking {
     }
 
     fn point(&self, progress: WatchProgress) -> WatchPoint {
-        WatchPoint {
-            cid: self.cid,
-            progress,
-        }
+        WatchPoint { cid: self.cid, progress }
     }
 
     fn enqueue(&self, progress: WatchProgress, cx: &mut App) {

@@ -109,10 +109,7 @@ impl DetailView {
         }
         let player_size = size(width, width / player::ASPECT_RATIO);
         let placement = self.scroll_mini_player.position.unwrap_or_else(|| {
-            point(
-                viewport.width - player_size.width,
-                viewport.height - player_size.height,
-            )
+            point(viewport.width - player_size.width, viewport.height - player_size.height)
         });
         let placement = clamp_position(placement, viewport, player_size);
         let (frame, _) = render_frame(
@@ -132,10 +129,7 @@ impl DetailView {
                 .bg(rgb(color::STRIP).opacity(0.75))
                 .text_color(rgb(color::INK))
         };
-        let drag = MiniPlayerDrag {
-            owner: cx.entity_id(),
-            grab: Rc::default(),
-        };
+        let drag = MiniPlayerDrag { owner: cx.entity_id(), grab: Rc::default() };
         Some(
             div()
                 .id("video-scroll-mini-player")
@@ -154,20 +148,17 @@ impl DetailView {
                 .bg(rgb(color::CANVAS))
                 .shadow_md()
                 .block_mouse_except_scroll()
-                .on_drag_move(cx.listener(
-                    move |view, event: &DragMoveEvent<MiniPlayerDrag>, _, cx| {
-                        let drag = event.drag(cx);
-                        if drag.owner != cx.entity_id() {
-                            return;
-                        }
-                        let position = event.event.position
-                            - (event.bounds.origin - placement)
-                            - drag.grab.get();
-                        view.scroll_mini_player.position =
-                            Some(clamp_position(position, viewport, player_size));
-                        cx.notify();
-                    },
-                ))
+                .on_drag_move(cx.listener(move |view, event: &DragMoveEvent<MiniPlayerDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    if drag.owner != cx.entity_id() {
+                        return;
+                    }
+                    let position =
+                        event.event.position - (event.bounds.origin - placement) - drag.grab.get();
+                    view.scroll_mini_player.position =
+                        Some(clamp_position(position, viewport, player_size));
+                    cx.notify();
+                }))
                 .child(frame)
                 .child(
                     div()
@@ -192,24 +183,19 @@ impl DetailView {
                         .right_2()
                         .flex()
                         .gap_1()
-                        .child(
-                            button("scroll-mini-player-restore", "expand", "返回主播放器")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.scroll.set_offset(Default::default());
-                                    window.focus(&view.focus, cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            button("scroll-mini-player-close", "xmark", "关闭迷你播放器").on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.scroll_mini_player
-                                        .visibility
-                                        .set(Visibility::Dismissed);
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
+                        .child(button("scroll-mini-player-restore", "expand", "返回主播放器").on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.scroll.set_offset(Default::default());
+                                window.focus(&view.focus, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button("scroll-mini-player-close", "xmark", "关闭迷你播放器").on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.scroll_mini_player.visibility.set(Visibility::Dismissed);
+                                cx.notify();
+                            }),
+                        )),
                 ),
         )
     }

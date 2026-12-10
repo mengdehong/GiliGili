@@ -100,10 +100,7 @@ impl Saved {
             for (slot, option) in enabled.iter_mut().zip(OPTIONS) {
                 *slot = option.kind.read(store)?;
             }
-            Ok(Self {
-                enabled,
-                blocked: store.search_blocked_users()?,
-            })
+            Ok(Self { enabled, blocked: store.search_blocked_users()? })
         })
     }
 }
@@ -182,16 +179,13 @@ impl MainView {
     }
 
     fn set_search_block(&mut self, uid: NonZeroU64, blocked: bool, cx: &mut Context<Self>) -> bool {
-        self.search_settings.block_error = change_search_settings(
-            None,
-            |store| store.set_search_user_blocked(uid, blocked),
-            cx,
-        )
-        .err()
-        .map(|error| {
-            crate::local_data(cx).record_error("无法更新搜索黑名单", &error);
-            format!("无法更新黑名单。{error}")
-        });
+        self.search_settings.block_error =
+            change_search_settings(None, |store| store.set_search_user_blocked(uid, blocked), cx)
+                .err()
+                .map(|error| {
+                    crate::local_data(cx).record_error("无法更新搜索黑名单", &error);
+                    format!("无法更新黑名单。{error}")
+                });
         cx.notify();
         self.search_settings.block_error.is_none()
     }
@@ -219,10 +213,7 @@ impl MainView {
                         .id("unavailable")
                 };
                 return [
-                    options
-                        .next()
-                        .is_some()
-                        .then(|| (Card::SearchOptions, message())),
+                    options.next().is_some().then(|| (Card::SearchOptions, message())),
                     blacklist.then(|| (Card::SearchBlacklist, message())),
                 ]
                 .into_iter()
@@ -240,27 +231,22 @@ impl MainView {
                             OptionKind::Recording => None,
                             OptionKind::Hint(hint) => Some(hint),
                         };
-                        view.search_settings.option_error = change_search_settings(
-                            hint,
-                            |store| option.kind.write(enabled, store),
-                            cx,
-                        )
-                        .err()
-                        .map(|error| {
-                            crate::local_data(cx).record_error("无法更新搜索选项", &error);
-                            (option.kind, format!("无法更新搜索选项。{error}"))
-                        });
+                        view.search_settings.option_error =
+                            change_search_settings(hint, |store| option.kind.write(enabled, store), cx)
+                                .err()
+                                .map(|error| {
+                                    crate::local_data(cx).record_error("无法更新搜索选项", &error);
+                                    (option.kind, format!("无法更新搜索选项。{error}"))
+                                });
                         cx.notify();
                     }));
-                let feedback = settings.option_error.as_ref().and_then(|(kind, error)| {
-                    (*kind == option.kind).then(|| hint(error.clone(), cx))
-                });
+                let feedback = settings
+                    .option_error
+                    .as_ref()
+                    .and_then(|(kind, error)| (*kind == option.kind).then(|| hint(error.clone(), cx)));
                 let row = SettingRow::new(option.title, control)
                     .description(Some(
-                        div()
-                            .child(option.description)
-                            .children(feedback)
-                            .into_any_element(),
+                        div().child(option.description).children(feedback).into_any_element(),
                     ))
                     .render(cx)
                     .id(option.title);
@@ -313,8 +299,7 @@ impl MainView {
             .child(
                 SettingRow::new(title, form)
                     .description(Some(
-                        "隐藏该 UID 发布的内容和对应的用户结果，仅影响本地搜索。"
-                            .into_any_element(),
+                        "隐藏该 UID 发布的内容和对应的用户结果，仅影响本地搜索。".into_any_element(),
                     ))
                     .render(cx),
             )
@@ -325,13 +310,8 @@ impl MainView {
                     .map(|message| row_inset().pt_0().child(hint(message.clone(), cx))),
             )
             .children((!saved.blocked.is_empty()).then(|| {
-                row_inset()
-                    .pt_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(saved.blocked.iter().map(|&uid| {
+                row_inset().pt_0().flex().flex_wrap().items_center().gap_2().children(
+                    saved.blocked.iter().map(|&uid| {
                         let label = format!("解除对 UID {uid} 的屏蔽");
                         keyword_chip(("remove-search-block", uid.get()), &uid.to_string(), busy)
                             .accessibility_label(label.clone())
@@ -339,7 +319,8 @@ impl MainView {
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.set_search_block(uid, false, cx);
                             }))
-                    }))
+                    }),
+                )
             }))
     }
 }

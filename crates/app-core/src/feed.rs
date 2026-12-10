@@ -264,19 +264,9 @@ pub trait FeedActions {
         undo: bool,
     ) -> Result<(), RequestError>;
 
-    fn web_dislike(
-        &self,
-        access_key: &str,
-        aid: NonZeroU64,
-        undo: bool,
-    ) -> Result<(), RequestError>;
+    fn web_dislike(&self, access_key: &str, aid: NonZeroU64, undo: bool) -> Result<(), RequestError>;
 
-    fn watch_later(
-        &self,
-        cookie: &HeaderValue,
-        csrf: &str,
-        id: &VideoId,
-    ) -> Result<(), RequestError>;
+    fn watch_later(&self, cookie: &HeaderValue, csrf: &str, id: &VideoId) -> Result<(), RequestError>;
 
     fn block_creator(
         &self,
@@ -287,11 +277,7 @@ pub trait FeedActions {
 
     fn blocked_creators(&self, cookie: &HeaderValue) -> Result<HashSet<NonZeroU64>, RequestError>;
 
-    fn ai_summary(
-        &self,
-        cookie: Option<&HeaderValue>,
-        card: &Card,
-    ) -> Result<AiSummary, RequestError>;
+    fn ai_summary(&self, cookie: Option<&HeaderValue>, card: &Card) -> Result<AiSummary, RequestError>;
 }
 
 #[cfg(test)]

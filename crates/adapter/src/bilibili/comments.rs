@@ -124,12 +124,8 @@ impl Comments for Api {
                     _ => ("season_id", "ss", None),
                 };
                 let referer = format!("{SITE}bangumi/play/{prefix}{id}");
-                let envelope = self.comment_get(
-                    "/pgc/view/web/season",
-                    [(key, id.to_string())],
-                    &referer,
-                    cookie,
-                )?;
+                let envelope =
+                    self.comment_get("/pgc/view/web/season", [(key, id.to_string())], &referer, cookie)?;
                 album(&data(envelope, "result")?, episode)
             }
             Source::Media(id) => {
@@ -143,9 +139,7 @@ impl Comments for Api {
                 let result = data(envelope, "result")?;
                 let season = number(&result["media"]["season_id"])
                     .and_then(NonZeroU64::new)
-                    .ok_or_else(|| {
-                        RequestError::Unavailable("此番剧没有可用的分集评论。".into())
-                    })?;
+                    .ok_or_else(|| RequestError::Unavailable("此番剧没有可用的分集评论。".into()))?;
                 self.comment_content(Source::Season(season), cookie)
             }
             Source::Dynamic(id) => self.comment_dynamic(id, cookie),
@@ -182,10 +176,7 @@ impl Comments for Api {
             ("mode", mode.into()),
             ("plat", "1".into()),
             ("seek_rpid", "0".into()),
-            (
-                "pagination_str",
-                json!({"offset": offset.unwrap_or_default()}).to_string(),
-            ),
+            ("pagination_str", json!({"offset": offset.unwrap_or_default()}).to_string()),
             ("web_location", "1315875".into()),
         ]);
         let params = self.sign_wbi_query(params, cookie)?;
@@ -238,13 +229,11 @@ impl Comments for Api {
     }
 
     fn comment_emotes(&self, cookie: Option<&HeaderValue>) -> Result<Vec<Emote>, RequestError> {
-        let signed_in = cookie
-            .and_then(|cookie| cookie.to_str().ok())
-            .is_some_and(|cookie| {
-                cookie
-                    .split(';')
-                    .any(|field| field.trim_start().starts_with("SESSDATA="))
-            });
+        let signed_in = cookie.and_then(|cookie| cookie.to_str().ok()).is_some_and(|cookie| {
+            cookie
+                .split(';')
+                .any(|field| field.trim_start().starts_with("SESSDATA="))
+        });
         let (endpoint, option) = if signed_in {
             ("/x/emote/user/panel/web", ("web_location", "333.1245"))
         } else {
@@ -365,9 +354,7 @@ fn subject_params(subject: Subject) -> [(&'static str, String); 2] {
 
 fn csrf(account: &CommentAccount) -> Result<&str, RequestError> {
     if account.csrf.is_empty() {
-        return Err(RequestError::Unavailable(
-            "当前登录缺少 CSRF 凭据，请重新登录。".into(),
-        ));
+        return Err(RequestError::Unavailable("当前登录缺少 CSRF 凭据，请重新登录。".into()));
     }
     Ok(&account.csrf)
 }
@@ -403,8 +390,7 @@ fn data(mut envelope: Value, key: &str) -> Result<Value, RequestError> {
 }
 
 fn checked(envelope: &Value) -> Result<(), RequestError> {
-    let status =
-        Envelope::<serde::de::IgnoredAny>::deserialize(envelope).map_err(|_| missing_data())?;
+    let status = Envelope::<serde::de::IgnoredAny>::deserialize(envelope).map_err(|_| missing_data())?;
     match status.code {
         0 => Ok(()),
         12006 | 12089 => Err(comment_unavailable()),
@@ -433,10 +419,7 @@ mod tests {
                 Err(RequestError::Unavailable(_))
             ));
         }
-        assert!(matches!(
-            required_data(json!({ "code": -101 })),
-            Err(RequestError::SignIn(_))
-        ));
+        assert!(matches!(required_data(json!({ "code": -101 })), Err(RequestError::SignIn(_))));
         for code in [-352, -403] {
             assert!(matches!(
                 required_data(json!({ "code": code })),

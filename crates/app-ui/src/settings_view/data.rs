@@ -3,8 +3,8 @@ use std::{fmt::Display, future::Future, path::PathBuf};
 use app_core::backup::{BackupInput, FontChange, Format, PreparedImport, WebDavPrefs};
 use chrono::{Local, Utc};
 use gpui_kit::{
-    Anchor, App, ClipboardItem, Context, Div, ElementId, Entity, Focusable, Global,
-    PathPromptOptions, Subscription, Window,
+    Anchor, App, ClipboardItem, Context, Div, ElementId, Entity, Focusable, Global, PathPromptOptions,
+    Subscription, Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::{
         ActiveTheme, Disableable, Sizable, WindowExt,
@@ -63,11 +63,7 @@ pub(crate) struct DataSettings {
 }
 
 impl DataSettings {
-    pub(crate) fn new(
-        prefs: &WebDavPrefs,
-        window: &mut Window,
-        cx: &mut Context<MainView>,
-    ) -> Self {
+    pub(crate) fn new(prefs: &WebDavPrefs, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let webdav = [
             settings_input(&prefs.address, "https://…", false, window, cx),
             settings_input(&prefs.username, "", false, window, cx),
@@ -105,16 +101,12 @@ impl DataSettings {
     }
 
     pub(super) fn editing_json(&self, format: Format) -> bool {
-        self.manual
-            .as_ref()
-            .is_some_and(|(target, _)| *target == format)
+        self.manual.as_ref().is_some_and(|(target, _)| *target == format)
     }
 
     fn webdav_draft(&self, cx: &App) -> WebDavPrefs {
-        let [address, username, password, directory] = self
-            .webdav
-            .each_ref()
-            .map(|input| input.read(cx).value().to_string());
+        let [address, username, password, directory] =
+            self.webdav.each_ref().map(|input| input.read(cx).value().to_string());
         WebDavPrefs {
             address: address.trim().to_owned(),
             username,
@@ -123,19 +115,9 @@ impl DataSettings {
         }
     }
 
-    pub(crate) fn sync(
-        &mut self,
-        prefs: &WebDavPrefs,
-        window: &mut Window,
-        cx: &mut Context<MainView>,
-    ) {
+    pub(crate) fn sync(&mut self, prefs: &WebDavPrefs, window: &mut Window, cx: &mut Context<MainView>) {
         self.clear_webdav_check();
-        let values = [
-            &prefs.address,
-            &prefs.username,
-            &prefs.password,
-            &prefs.directory,
-        ];
+        let values = [&prefs.address, &prefs.username, &prefs.password, &prefs.directory];
         for (field, value) in self.webdav.iter().zip(values) {
             field.update(cx, |field, cx| field.set_value(value.clone(), window, cx));
         }
@@ -145,11 +127,7 @@ impl DataSettings {
 type BackupAction = fn(&mut MainView, Format, &mut Window, &mut Context<MainView>);
 
 impl MainView {
-    pub(super) fn json_backup_controls(
-        &self,
-        format: Format,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn json_backup_controls(&self, format: Format, cx: &Context<Self>) -> impl IntoElement {
         let manual = self
             .data_settings
             .manual
@@ -205,19 +183,14 @@ impl MainView {
                         })
                         .secondary()
                         .outline(),
-                        self.data_button(
-                            "parse-json",
-                            "导入 JSON",
-                            cx,
-                            move |view, window, cx| {
-                                let text = view
-                                    .data_settings
-                                    .manual
-                                    .as_ref()
-                                    .map(|(_, input)| input.read(cx).value().to_string());
-                                view.read_backup_text(format, text, window, cx);
-                            },
-                        )
+                        self.data_button("parse-json", "导入 JSON", cx, move |view, window, cx| {
+                            let text = view
+                                .data_settings
+                                .manual
+                                .as_ref()
+                                .map(|(_, input)| input.read(cx).value().to_string());
+                            view.read_backup_text(format, text, window, cx);
+                        })
                         .secondary()
                         .outline(),
                     ]))
@@ -294,38 +267,23 @@ impl MainView {
         let status = match &data.webdav_check {
             Some(WebDavCheck::Checking) => hint("正在检查连接…", cx),
             Some(WebDavCheck::Connected) => hint("连接成功", cx),
-            Some(WebDavCheck::Failed(error)) => {
-                hint(error.clone(), cx).text_color(cx.theme().danger)
-            }
-            None => form_status(
-                changed,
-                None,
-                if unconfigured {
-                    "未配置"
-                } else {
-                    "已配置"
-                },
-                cx,
-            ),
+            Some(WebDavCheck::Failed(error)) => hint(error.clone(), cx).text_color(cx.theme().danger),
+            None => form_status(changed, None, if unconfigured { "未配置" } else { "已配置" }, cx),
         };
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                form_grid(row_width).children(WEBDAV_FIELDS.iter().zip(&data.webdav).map(
-                    |(&(label, id), input)| {
-                        field(
-                            label,
-                            None,
-                            inset_input(input, cx)
-                                .disabled(checking)
-                                .accessibility_id(id),
-                            cx,
-                        )
-                    },
-                )),
-            )
+            .child(form_grid(row_width).children(WEBDAV_FIELDS.iter().zip(&data.webdav).map(
+                |(&(label, id), input)| {
+                    field(
+                        label,
+                        None,
+                        inset_input(input, cx).disabled(checking).accessibility_id(id),
+                        cx,
+                    )
+                },
+            )))
             .child(action_footer(
                 Some(status),
                 choices([self
@@ -361,9 +319,7 @@ impl MainView {
                     async move {
                         worker
                             .spawn(async move {
-                                application
-                                    .prepare_webdav_restore(local.as_ref(), &prefs)
-                                    .map(Some)
+                                application.prepare_webdav_restore(local.as_ref(), &prefs).map(Some)
                             })
                             .await
                     },
@@ -374,28 +330,20 @@ impl MainView {
             .outline()
             .disabled(disabled),
         ]);
-        (
-            format!("备份应用设置与播放偏好 · 上次备份：{last_backup}"),
-            actions,
-        )
+        (format!("备份应用设置与播放偏好 · 上次备份：{last_backup}"), actions)
     }
 
     pub(super) fn reset_controls(&self, cx: &Context<Self>) -> Div {
         choices([
-            self.data_button(
-                "reset-exported-settings",
-                "重置偏好设置",
-                cx,
-                |view, window, cx| {
-                    view.prompt_import(
-                        local_data(cx).prepare_settings_reset(),
-                        "重置偏好设置",
-                        "重置",
-                        window,
-                        cx,
-                    );
-                },
-            )
+            self.data_button("reset-exported-settings", "重置偏好设置", cx, |view, window, cx| {
+                view.prompt_import(
+                    local_data(cx).prepare_settings_reset(),
+                    "重置偏好设置",
+                    "重置",
+                    window,
+                    cx,
+                );
+            })
             .secondary()
             .outline(),
             self.data_button("reset-all-data", "重置全部数据", cx, Self::confirm_reset)
@@ -462,9 +410,7 @@ impl MainView {
     fn save_webdav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = self.data_settings.webdav_draft(cx);
         if prefs != cx.global::<CurrentSettings>().0.webdav.prefs {
-            self.edit_settings(window, cx, |settings| {
-                settings.webdav.set_prefs(prefs.clone())
-            });
+            self.edit_settings(window, cx, |settings| settings.webdav.set_prefs(prefs.clone()));
             if let Some(error) = self.settings_error.take() {
                 self.data_settings.webdav_check = Some(WebDavCheck::Failed(error));
                 return;
@@ -596,11 +542,9 @@ impl MainView {
                     return Ok(None);
                 };
                 worker
-                    .spawn(async move {
-                        local
-                            .prepare_backup(format, BackupInput::File(&path))
-                            .map(Some)
-                    })
+                    .spawn(
+                        async move { local.prepare_backup(format, BackupInput::File(&path)).map(Some) },
+                    )
                     .await
             },
             Self::confirm_import,
@@ -776,8 +720,7 @@ impl MainView {
             window,
             cx,
             "重置全部数据",
-            "重启后将清除本机设置、登录信息、历史记录、黑名单、字体、日志及已下载的离线内容。"
-                .into(),
+            "重启后将清除本机设置、登录信息、历史记录、黑名单、字体、日志及已下载的离线内容。".into(),
             "重置并重启",
         );
         self.data_task(
@@ -838,9 +781,7 @@ fn first_path(paths: Option<Vec<PathBuf>>) -> Option<PathBuf> {
     paths.and_then(|paths| paths.into_iter().next())
 }
 
-fn selected<T, E: Display, C>(
-    result: Result<Result<Option<T>, E>, C>,
-) -> Result<Option<T>, String> {
+fn selected<T, E: Display, C>(result: Result<Result<Option<T>, E>, C>) -> Result<Option<T>, String> {
     match result {
         Ok(Ok(selection)) => Ok(selection),
         Ok(Err(error)) => Err(format!("无法打开文件对话框。{error}")),

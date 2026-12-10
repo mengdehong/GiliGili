@@ -63,13 +63,8 @@ pub(crate) enum PrimaryNavigationPosition {
 }
 
 impl PrimaryNavigationPosition {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::First,
-        Self::Second,
-        Self::Third,
-        Self::Fourth,
-        Self::Fifth,
-    ];
+    pub(crate) const ALL: [Self; 5] =
+        [Self::First, Self::Second, Self::Third, Self::Fourth, Self::Fifth];
 
     pub(crate) fn destination(self, navigation: &NavigationPrefs) -> Option<Destination> {
         navigation.primary_destinations().nth(self as usize)
@@ -216,8 +211,7 @@ pub(crate) enum MineTab {
 }
 
 impl MineTab {
-    pub(crate) const PERSONAL_SPACE: [Self; 3] =
-        [Self::Profile, Self::Connections, Self::Blacklist];
+    pub(crate) const PERSONAL_SPACE: [Self; 3] = [Self::Profile, Self::Connections, Self::Blacklist];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -457,10 +451,9 @@ impl Subpage {
             (Self::Search(_), Route::List(Page::Section(Destination::Search), _)) => true,
             (Self::Mine(tab), Route::List(Page::Mine(page), _)) => *page == tab.page(),
             (Self::Dynamics(_), Route::Dynamics { .. })
-            | (
-                Self::Space(_),
-                Route::Space { .. } | Route::List(Page::Mine(MineTab::Profile), _),
-            ) => true,
+            | (Self::Space(_), Route::Space { .. } | Route::List(Page::Mine(MineTab::Profile), _)) => {
+                true
+            }
             _ => false,
         }
     }
@@ -496,9 +489,7 @@ impl History {
     }
 
     pub(crate) fn contains_visit(&self, id: u64) -> bool {
-        self.routes
-            .binary_search_by_key(&id, |visit| visit.id)
-            .is_ok()
+        self.routes.binary_search_by_key(&id, |visit| visit.id).is_ok()
     }
 
     pub(crate) fn replace_current(&mut self, route: Route) {
@@ -565,9 +556,7 @@ impl History {
             .iter()
             .filter_map(move |visit| match &visit.route {
                 Route::List(page, state)
-                    if self
-                        .retained_page(*page)
-                        .is_none_or(|home| !Rc::ptr_eq(home, state))
+                    if self.retained_page(*page).is_none_or(|home| !Rc::ptr_eq(home, state))
                         && seen.insert(Rc::as_ptr(state)) =>
                 {
                     Some((*page, state.as_ref()))
@@ -719,10 +708,7 @@ mod tests {
         );
         let fifth = PrimaryNavigationPosition::Fifth;
         assert_eq!(fifth.destination(&navigation), Some(Destination::Film));
-        assert_eq!(
-            PrimaryNavigationPosition::of(Destination::Film, &navigation),
-            Some(fifth),
-        );
+        assert_eq!(PrimaryNavigationPosition::of(Destination::Film, &navigation), Some(fifth),);
 
         let home = navigation.destinations.remove(0);
         navigation.destinations.push(home);
@@ -739,11 +725,7 @@ mod tests {
     #[test]
     fn archived_visit_materializes_in_place_without_replacing_forward_history() {
         let page = |destination| {
-            PageState::list(
-                Page::Section(destination),
-                ScrollHandle::new(),
-                PageContent::Plain,
-            )
+            PageState::list(Page::Section(destination), ScrollHandle::new(), PageContent::Plain)
         };
         let mut history = History::new(page(Destination::Search));
         history.push(page(Destination::Anime));
@@ -781,19 +763,10 @@ mod tests {
 
     #[test]
     fn home_cover_depth_follows_the_current_branch_without_replacing_home_state() {
-        let home = || {
-            PageState::list(
-                Page::Home(HomeTab::Recommend),
-                ScrollHandle::new(),
-                PageContent::Plain,
-            )
-        };
+        let home =
+            || PageState::list(Page::Home(HomeTab::Recommend), ScrollHandle::new(), PageContent::Plain);
         let search = || {
-            PageState::list(
-                Page::Section(Destination::Search),
-                ScrollHandle::new(),
-                PageContent::Plain,
-            )
+            PageState::list(Page::Section(Destination::Search), ScrollHandle::new(), PageContent::Plain)
         };
         let mut history = History::new(search());
         assert_eq!(history.home_depth(), None);
@@ -812,20 +785,13 @@ mod tests {
 
         history.push(search());
         assert!(history.route_at_offset(1).is_none());
-        assert!(Rc::ptr_eq(
-            &state,
-            history.home_page(HomeTab::Recommend).unwrap()
-        ));
+        assert!(Rc::ptr_eq(&state, history.home_page(HomeTab::Recommend).unwrap()));
     }
 
     #[test]
     fn history_releases_old_views_and_keeps_recent_back_and_forward() {
         let page = |destination| {
-            PageState::list(
-                Page::Section(destination),
-                ScrollHandle::new(),
-                PageContent::Plain,
-            )
+            PageState::list(Page::Section(destination), ScrollHandle::new(), PageContent::Plain)
         };
         let first = page(Destination::Search);
         let Route::List(_, first_state) = &first else {
@@ -836,10 +802,7 @@ mod tests {
         for _ in 0..MAX_VISITS {
             history.push(page(Destination::Anime));
         }
-        assert!(
-            first_state.upgrade().is_none(),
-            "oldest page is still retained"
-        );
+        assert!(first_state.upgrade().is_none(), "oldest page is still retained");
         let current = history.current().clone();
         assert!(history.travel(-((MAX_VISITS - 1) as isize)));
         assert!(!history.travel(-1));
@@ -851,13 +814,8 @@ mod tests {
 
     #[test]
     fn reopening_live_preserves_the_selected_tab_after_replacing_its_visit() {
-        let home = || {
-            PageState::list(
-                Page::Home(HomeTab::Recommend),
-                ScrollHandle::new(),
-                PageContent::Plain,
-            )
-        };
+        let home =
+            || PageState::list(Page::Home(HomeTab::Recommend), ScrollHandle::new(), PageContent::Plain);
         let live = || {
             PageState::list(
                 Page::Section(Destination::Live),
@@ -894,9 +852,8 @@ mod tests {
             history.push(home(tab));
         }
         let snapshots = HomeTab::ALL.map(|tab| history.home_page(tab).unwrap().clone());
-        let offsets: [_; HomeTab::ALL.len()] = std::array::from_fn(|index| {
-            point(px(0.), px(-100. * (index + 1) as f32))
-        });
+        let offsets: [_; HomeTab::ALL.len()] =
+            std::array::from_fn(|index| point(px(0.), px(-100. * (index + 1) as f32)));
         for (state, offset) in snapshots.iter().zip(offsets) {
             state.scroll.set_offset(offset);
         }
@@ -940,16 +897,10 @@ mod tests {
     fn search_category_subpages_support_back_and_forward_before_leaving_search() {
         use app_core::search::Category;
 
-        let anime = PageState::list(
-            Page::Section(Destination::Anime),
-            ScrollHandle::new(),
-            PageContent::Plain,
-        );
-        let search = PageState::list(
-            Page::Section(Destination::Search),
-            ScrollHandle::new(),
-            PageContent::Plain,
-        );
+        let anime =
+            PageState::list(Page::Section(Destination::Anime), ScrollHandle::new(), PageContent::Plain);
+        let search =
+            PageState::list(Page::Section(Destination::Search), ScrollHandle::new(), PageContent::Plain);
         let mut history = History::new(anime);
         history.push(search.clone());
         history.remember_subpage(Subpage::Search(Category::All));
@@ -961,10 +912,7 @@ mod tests {
         assert!(history.travel(-1));
         assert!(history.subpage() == Some(Subpage::Search(Category::All)));
         assert!(history.travel(-1));
-        assert!(matches!(
-            history.current(),
-            Route::List(Page::Section(Destination::Anime), _)
-        ));
+        assert!(matches!(history.current(), Route::List(Page::Section(Destination::Anime), _)));
 
         assert!(history.travel(1));
         assert!(history.subpage() == Some(Subpage::Search(Category::All)));

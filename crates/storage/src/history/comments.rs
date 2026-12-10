@@ -52,9 +52,7 @@ impl CommentHistory for HistoryStore {
         Ok(self
             .connection
             .prepare("SELECT uid, name FROM blocked_comment_authors ORDER BY name, uid")?
-            .query_map([], |row| {
-                Ok(BlockedAuthor::new(read_id(row, 0)?, row.get(1)?))
-            })?
+            .query_map([], |row| Ok(BlockedAuthor::new(read_id(row, 0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -85,16 +83,14 @@ impl CommentHistory for HistoryStore {
     }
 
     fn unblock_author(&self, uid: NonZeroU64) -> HistoryResult<()> {
-        self.connection.execute(
-            "DELETE FROM blocked_comment_authors WHERE uid = ?1",
-            [uid.to_string()],
-        )?;
+        self.connection
+            .execute("DELETE FROM blocked_comment_authors WHERE uid = ?1", [uid.to_string()])?;
         Ok(())
     }
 }
 
 pub(super) fn read_id(row: &rusqlite::Row<'_>, column: usize) -> Result<NonZeroU64> {
-    row.get::<_, String>(column)?.parse().map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
-    })
+    row.get::<_, String>(column)?
+        .parse()
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error)))
 }

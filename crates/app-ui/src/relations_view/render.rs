@@ -18,8 +18,8 @@ use gpui_kit::{
 };
 
 use app_core::space::relations::{
-    FollowGroup, FollowOrder, GroupId, RelationEdit, RelationUser, RelationshipChange,
-    ReportContent, ReportReason,
+    FollowGroup, FollowOrder, GroupId, RelationEdit, RelationUser, RelationshipChange, ReportContent,
+    ReportReason,
 };
 
 use crate::{
@@ -33,9 +33,7 @@ use crate::{
     },
 };
 
-use super::{
-    Editor, Following, OwnRelationsTab, Panel, Presentation, RelationsEvent, RelationsView,
-};
+use super::{Editor, Following, OwnRelationsTab, Panel, Presentation, RelationsEvent, RelationsView};
 
 #[derive(PartialEq, Eq)]
 enum EditorLocation {
@@ -109,9 +107,7 @@ impl RelationsView {
             .when(self.editor.is_none(), |body| body.children(self.feedback()))
             .when(following, |body| {
                 body.children(self.group_load_error(cx))
-                    .when(self.managing_groups, |body| {
-                        body.child(self.group_management(cx))
-                    })
+                    .when(self.managing_groups, |body| body.child(self.group_management(cx)))
                     .children(match &self.following {
                         Following::Search(name) => Some(self.muted(&format!("“{name}”的搜索结果"))),
                         _ => None,
@@ -155,66 +151,54 @@ impl RelationsView {
                 let menu = options.fold(menu, |menu, (id, label)| {
                     let weak = weak.clone();
                     let checked = id.map_or(all, |id| selected == Some(id));
-                    menu.item(
-                        PopupMenuItem::new(label.to_owned())
-                            .checked(checked)
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |view, cx| {
-                                    if view.pending.is_none() {
-                                        view.set_following(
-                                            id.map_or(Following::All, Following::Group),
-                                            cx,
-                                        );
-                                        view.search_input.update(cx, |input, cx| {
-                                            input.set_value("", window, cx);
-                                        });
-                                    }
-                                });
-                            }),
-                    )
+                    menu.item(PopupMenuItem::new(label.to_owned()).checked(checked).on_click(
+                        move |_, window, cx| {
+                            let _ = weak.update(cx, |view, cx| {
+                                if view.pending.is_none() {
+                                    view.set_following(id.map_or(Following::All, Following::Group), cx);
+                                    view.search_input.update(cx, |input, cx| {
+                                        input.set_value("", window, cx);
+                                    });
+                                }
+                            });
+                        },
+                    ))
                 });
                 let weak = weak.clone();
                 menu.separator()
-                    .item(PopupMenuItem::new("管理分组").checked(managing).on_click(
-                        move |_, _, cx| {
-                            let _ = weak.update(cx, |view, cx| view.toggle_group_management(cx));
-                        },
-                    ))
+                    .item(
+                        PopupMenuItem::new("管理分组")
+                            .checked(managing)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |view, cx| view.toggle_group_management(cx));
+                            }),
+                    )
             })
     }
 
     fn following_order(&self, cx: &Context<Self>) -> impl IntoElement {
-        let orders = [
-            (FollowOrder::Recent, "最近关注"),
-            (FollowOrder::Frequent, "最常访问"),
-        ];
+        let orders = [(FollowOrder::Recent, "最近关注"), (FollowOrder::Frequent, "最常访问")];
         segmented_filter("my-following-order")
-            .children(
-                orders.map(|(_, label)| Tab::new().label(label).disabled(self.pending.is_some())),
-            )
+            .children(orders.map(|(_, label)| Tab::new().label(label).disabled(self.pending.is_some())))
             .selected_index(usize::from(self.order == FollowOrder::Frequent))
-            .on_click(cx.listener(move |view, &index: &usize, _, cx| {
-                view.change_order(orders[index].0, cx)
-            }))
+            .on_click(
+                cx.listener(move |view, &index: &usize, _, cx| view.change_order(orders[index].0, cx)),
+            )
     }
 
     fn group_load_error(&self, cx: &Context<Self>) -> Option<Div> {
         let Read::Failed(error) = &self.groups else {
             return None;
         };
-        Some(
-            row()
-                .child(self.muted(&error.to_string()))
-                .child(self.action(
-                    "retry-following-groups",
-                    "重试分组",
-                    false,
-                    cx,
-                    |view, _, cx| {
-                        view.load_groups(cx);
-                    },
-                )),
-        )
+        Some(row().child(self.muted(&error.to_string())).child(self.action(
+            "retry-following-groups",
+            "重试分组",
+            false,
+            cx,
+            |view, _, cx| {
+                view.load_groups(cx);
+            },
+        )))
     }
 
     fn action(
@@ -263,9 +247,7 @@ impl RelationsView {
             (Panel::Mutual, "space-mutual", "共同关注", None),
         ]
         .into_iter()
-        .filter(|(panel, _, _, _)| {
-            *panel != Panel::Mutual || (self.viewer.is_some() && !self.is_own())
-        })
+        .filter(|(panel, _, _, _)| *panel != Panel::Mutual || (self.viewer.is_some() && !self.is_own()))
         .map(|(panel, id, label, count)| {
             profile_metric(id, label, count, self.panel == Some(panel), self.palette)
                 .disabled(self.pending.is_some())
@@ -367,11 +349,7 @@ impl RelationsView {
                         .on_click(window.listener_for(
                             entity,
                             move |view, _, window, cx| {
-                                view.run_edit(
-                                    RelationEdit::Special(view.uid, !special),
-                                    window,
-                                    cx,
-                                );
+                                view.run_edit(RelationEdit::Special(view.uid, !special), window, cx);
                             },
                         )),
                     )
@@ -418,10 +396,7 @@ impl RelationsView {
                     .disabled(disabled)
                     .on_click(window.listener_for(entity, |view, _, _, cx| {
                         view.open_editor(
-                            Editor::Report {
-                                content: Default::default(),
-                                reason: None,
-                            },
+                            Editor::Report { content: Default::default(), reason: None },
                             cx,
                         );
                     })),
@@ -433,8 +408,7 @@ impl RelationsView {
 
     fn profile_status(&self, cx: &Context<Self>) -> Option<Div> {
         self.viewer.filter(|_| !self.is_own())?;
-        let retry =
-            |id, label| self.action(id, label, false, cx, |view, _, cx| view.load_status(cx));
+        let retry = |id, label| self.action(id, label, false, cx, |view, _, cx| view.load_status(cx));
         match &self.status {
             Read::Idle | Read::Loading { .. } => Some(self.muted("正在读取关注关系…")),
             Read::Failed(error) => Some(
@@ -472,13 +446,9 @@ impl RelationsView {
                     .max_w_full()
                     .child(Input::new(&self.search_input).cleanable(true)),
             )
-            .child(self.action(
-                "space-search-following",
-                "搜索",
-                false,
-                cx,
-                |view, _, cx| view.search_following(cx),
-            ))
+            .child(self.action("space-search-following", "搜索", false, cx, |view, _, cx| {
+                view.search_following(cx)
+            }))
             .child(self.action(
                 "space-manage-groups",
                 "管理分组",
@@ -498,42 +468,33 @@ impl RelationsView {
             },
         ));
         let filters = match &self.groups {
-            Read::Ready(groups) => {
-                filters.children(groups.iter().enumerate().map(|(index, group)| {
-                    let id = group.id;
-                    self.action(
-                        ("space-group-tab", index),
-                        &format!("{} {}", group.name, group.count),
-                        matches!(self.following, Following::Group(selected) if selected == id),
-                        cx,
-                        move |view, _, cx| view.set_following(Following::Group(id), cx),
-                    )
-                }))
-            }
-            Read::Failed(error) => {
-                filters
-                    .child(self.muted(&error.to_string()))
-                    .child(self.action(
-                        "space-retry-groups",
-                        "重试分组",
-                        false,
-                        cx,
-                        |view, _, cx| view.load_groups(cx),
-                    ))
-            }
+            Read::Ready(groups) => filters.children(groups.iter().enumerate().map(|(index, group)| {
+                let id = group.id;
+                self.action(
+                    ("space-group-tab", index),
+                    &format!("{} {}", group.name, group.count),
+                    matches!(self.following, Following::Group(selected) if selected == id),
+                    cx,
+                    move |view, _, cx| view.set_following(Following::Group(id), cx),
+                )
+            })),
+            Read::Failed(error) => filters.child(self.muted(&error.to_string())).child(self.action(
+                "space-retry-groups",
+                "重试分组",
+                false,
+                cx,
+                |view, _, cx| view.load_groups(cx),
+            )),
             _ => filters.child(self.muted("正在读取分组…")),
         };
         let ordering = row().children(
-            [
-                (FollowOrder::Recent, "最近关注"),
-                (FollowOrder::Frequent, "最常访问"),
-            ]
-            .into_iter()
-            .map(|(order, label)| {
-                self.action(label, label, self.order == order, cx, move |view, _, cx| {
-                    view.change_order(order, cx);
-                })
-            }),
+            [(FollowOrder::Recent, "最近关注"), (FollowOrder::Frequent, "最常访问")]
+                .into_iter()
+                .map(|(order, label)| {
+                    self.action(label, label, self.order == order, cx, move |view, _, cx| {
+                        view.change_order(order, cx);
+                    })
+                }),
         );
         let controls = column().child(search).child(filters);
         match &self.following {
@@ -564,11 +525,7 @@ impl RelationsView {
             let busy = self.pending.is_some();
             let moves = [
                 ("上移", IconName::ArrowUp, index.checked_sub(1)),
-                (
-                    "下移",
-                    IconName::ArrowDown,
-                    (index + 1 < groups.len()).then_some(index + 1),
-                ),
+                ("下移", IconName::ArrowDown, (index + 1 < groups.len()).then_some(index + 1)),
             ];
             let actions = RowActions::default()
                 .children(moves.map(|(label, icon, destination)| {
@@ -635,30 +592,21 @@ impl RelationsView {
             Read::Failed(error) => column().child(self.muted(&error.to_string())).child(
                 row()
                     .children((page > 1).then(|| self.page_button("上一页", page - 1, cx)))
-                    .child(
-                        self.action("space-retry-list", "重试", false, cx, |view, _, cx| {
-                            view.load_page(view.current_page(), cx);
-                        }),
-                    ),
+                    .child(self.action("space-retry-list", "重试", false, cx, |view, _, cx| {
+                        view.load_page(view.current_page(), cx);
+                    })),
             ),
             Read::Ready(list) => column()
-                .when(list.users.is_empty(), |body| {
-                    body.child(self.empty_list(panel))
-                })
-                .children(
-                    list.users
-                        .iter()
-                        .map(|user| self.list_user(panel, user, cx)),
-                )
+                .when(list.users.is_empty(), |body| body.child(self.empty_list(panel)))
+                .children(list.users.iter().map(|user| self.list_user(panel, user, cx)))
                 .when(page > 1 || list.has_more, |body| {
                     body.child(
                         row()
                             .children((page > 1).then(|| self.page_button("上一页", page - 1, cx)))
                             .child(self.muted(&format!("第 {page} 页")))
                             .children(
-                                list.has_more.then(|| {
-                                    self.page_button("下一页", page.saturating_add(1), cx)
-                                }),
+                                list.has_more
+                                    .then(|| self.page_button("下一页", page.saturating_add(1), cx)),
                             ),
                     )
                 }),
@@ -745,39 +693,33 @@ impl RelationsView {
                 )),
             ),
             Panel::Fans if self.is_own() => Some(
-                action(
-                    "space-remove-fan-user",
-                    IconName::UserRoundMinus,
-                    "移除粉丝",
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.open_editor(
-                        Editor::Confirm {
-                            action: "移除粉丝",
-                            subject: name.clone(),
-                            change: RelationEdit::Relationship(uid, RelationshipChange::RemoveFan),
-                        },
-                        cx,
-                    );
-                })),
-            ),
-            Panel::Blacklist => Some(
-                action("space-unblock-user", IconName::ShieldOff, "解除拉黑").on_click(
+                action("space-remove-fan-user", IconName::UserRoundMinus, "移除粉丝").on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.open_editor(
                             Editor::Confirm {
-                                action: "解除拉黑",
+                                action: "移除粉丝",
                                 subject: name.clone(),
-                                change: RelationEdit::Relationship(
-                                    uid,
-                                    RelationshipChange::Unblock,
-                                ),
+                                change: RelationEdit::Relationship(uid, RelationshipChange::RemoveFan),
                             },
                             cx,
                         );
                     }),
                 ),
             ),
+            Panel::Blacklist => {
+                Some(action("space-unblock-user", IconName::ShieldOff, "解除拉黑").on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.open_editor(
+                            Editor::Confirm {
+                                action: "解除拉黑",
+                                subject: name.clone(),
+                                change: RelationEdit::Relationship(uid, RelationshipChange::Unblock),
+                            },
+                            cx,
+                        );
+                    }),
+                ))
+            }
             _ => None,
         };
         column()
@@ -796,15 +738,13 @@ impl RelationsView {
             Ok(users) if users.is_empty() => self.muted("本地屏蔽名单为空。"),
             Ok(users) => column().children(users.iter().map(|user| {
                 let uid = user.uid;
-                row()
-                    .child(self.user_link(uid, &user.label(), cx))
-                    .child(self.action(
-                        ("space-unhide-user", uid.get()),
-                        "解除本地屏蔽",
-                        false,
-                        cx,
-                        move |view, window, cx| view.set_hidden(uid, "", false, window, cx),
-                    ))
+                row().child(self.user_link(uid, &user.label(), cx)).child(self.action(
+                    ("space-unhide-user", uid.get()),
+                    "解除本地屏蔽",
+                    false,
+                    cx,
+                    move |view, window, cx| view.set_hidden(uid, "", false, window, cx),
+                ))
             })),
             Err(error) => self.muted(error),
         }
@@ -828,12 +768,7 @@ impl RelationsView {
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |style| style.underline().text_color(rgb(palette.accent)))
             .focus_visible(move |style| style.underline().text_color(rgb(palette.accent)))
-            .child(
-                div()
-                    .text_ellipsis()
-                    .overflow_hidden()
-                    .child(name.to_owned()),
-            )
+            .child(div().text_ellipsis().overflow_hidden().child(name.to_owned()))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(RelationsEvent::OpenSpace(uid))))
     }
 
@@ -842,15 +777,15 @@ impl RelationsView {
         let anchor = match editor {
             Editor::GroupName(None) => EditorLocation::Groups,
             Editor::GroupName(Some(group))
-            | Editor::Confirm {
-                change: RelationEdit::DeleteGroup(group),
-                ..
-            } => EditorLocation::Group(*group),
+            | Editor::Confirm { change: RelationEdit::DeleteGroup(group), .. } => {
+                EditorLocation::Group(*group)
+            }
             Editor::Assign { uid, .. }
-            | Editor::Confirm {
-                change: RelationEdit::Relationship(uid, _),
-                ..
-            } if *uid != self.uid => EditorLocation::User(*uid),
+            | Editor::Confirm { change: RelationEdit::Relationship(uid, _), .. }
+                if *uid != self.uid =>
+            {
+                EditorLocation::User(*uid)
+            }
             _ => EditorLocation::Profile,
         };
         (anchor == location).then(|| self.render_editor(editor, cx).children(self.feedback()))
@@ -866,13 +801,9 @@ impl RelationsView {
 
     fn render_editor(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let panel = self.boxed();
-        let cancel = self.action(
-            "space-relation-cancel",
-            "取消",
-            false,
-            cx,
-            |view, _, cx| view.close_editor(cx),
-        );
+        let cancel = self.action("space-relation-cancel", "取消", false, cx, |view, _, cx| {
+            view.close_editor(cx)
+        });
         match editor {
             Editor::GroupName(group) => panel
                 .child(title(if group.is_some() {
@@ -882,12 +813,7 @@ impl RelationsView {
                 }))
                 .child(
                     row()
-                        .child(
-                            div()
-                                .w(px(250.))
-                                .max_w_full()
-                                .child(Input::new(&self.name_input)),
-                        )
+                        .child(div().w(px(250.)).max_w_full().child(Input::new(&self.name_input)))
                         .child(self.action(
                             "space-save-group-name",
                             "保存",
@@ -901,26 +827,16 @@ impl RelationsView {
                 let uid = *uid;
                 let content = match (choices, &self.groups) {
                     (Read::Ready(choices), Read::Ready(groups)) => {
-                        let enabled = choices
-                            .iter()
-                            .all(|id| groups.iter().any(|group| group.id == *id));
+                        let enabled =
+                            choices.iter().all(|id| groups.iter().any(|group| group.id == *id));
                         column()
-                            .child(
-                                row().children(
-                                    groups
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, group)| group.id.is_custom())
-                                        .map(|(index, group)| {
-                                            self.assign_option(
-                                                index,
-                                                group,
-                                                choices.contains(&group.id),
-                                                cx,
-                                            )
-                                        }),
+                            .child(row().children(
+                                groups.iter().enumerate().filter(|(_, group)| group.id.is_custom()).map(
+                                    |(index, group)| {
+                                        self.assign_option(index, group, choices.contains(&group.id), cx)
+                                    },
                                 ),
-                            )
+                            ))
                             .when(choices.is_empty(), |body| {
                                 body.child(self.muted("将保存至默认分组。"))
                             })
@@ -942,10 +858,7 @@ impl RelationsView {
                                             }) = &view.editor
                                             {
                                                 view.run_edit(
-                                                    RelationEdit::AssignGroups(
-                                                        uid,
-                                                        choices.clone(),
-                                                    ),
+                                                    RelationEdit::AssignGroups(uid, choices.clone()),
                                                     window,
                                                     cx,
                                                 );
@@ -962,9 +875,7 @@ impl RelationsView {
                         .child(self.muted("正在读取关注分组…"))
                         .child(row().child(cancel)),
                 };
-                panel
-                    .child(title(&format!("设置 {name} 的关注分组")))
-                    .child(content)
+                panel.child(title(&format!("设置 {name} 的关注分组"))).child(content)
             }
             Editor::Report { content, reason } => panel
                 .child(title(&format!("举报 {}", self.name)))
@@ -1039,9 +950,7 @@ impl RelationsView {
                         ))
                         .child(cancel),
                 ),
-            Editor::Confirm {
-                action, subject, ..
-            } => panel
+            Editor::Confirm { action, subject, .. } => panel
                 .child(title(&format!("确认{action}")))
                 .child(self.muted(subject))
                 .child(
@@ -1061,18 +970,12 @@ impl RelationsView {
                 ),
             Editor::FollowTime => {
                 let time = match &self.status {
-                    Read::Ready(status) => {
-                        status.relationship.followed_at.filter(|value| *value > 0)
-                    }
+                    Read::Ready(status) => status.relationship.followed_at.filter(|value| *value > 0),
                     _ => None,
                 };
                 let label = time
                     .and_then(|time| DateTime::from_timestamp(time, 0))
-                    .map(|time| {
-                        time.with_timezone(&Local)
-                            .format("%Y-%m-%d %H:%M")
-                            .to_string()
-                    });
+                    .map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string());
                 panel
                     .child(title("关注时间"))
                     .child(self.muted(label.as_deref().unwrap_or("哔哩哔哩未返回关注时间。")))
@@ -1101,11 +1004,7 @@ impl RelationsView {
             selected,
             cx,
             move |view, _, cx| {
-                if let Some(Editor::Assign {
-                    choices: Read::Ready(choices),
-                    ..
-                }) = &mut view.editor
-                {
+                if let Some(Editor::Assign { choices: Read::Ready(choices), .. }) = &mut view.editor {
                     if !choices.remove(&id) {
                         choices.insert(id);
                     }
@@ -1134,9 +1033,7 @@ fn row() -> Div {
 }
 
 fn title(label: &str) -> Div {
-    div()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label.to_owned())
+    div().font_weight(FontWeight::SEMIBOLD).child(label.to_owned())
 }
 
 fn count_label(label: &str, count: Option<u64>) -> String {

@@ -18,10 +18,7 @@ pub(crate) fn record(event: &str, detail: &str) {
         .take(300)
         .map(|char| if char.is_control() { ' ' } else { char })
         .collect();
-    let line = format!(
-        "{} {event} {detail}\n",
-        chrono::Local::now().format("%F %T")
-    );
+    let line = format!("{} {event} {detail}\n", chrono::Local::now().format("%F %T"));
     let _ = append(&line);
 }
 

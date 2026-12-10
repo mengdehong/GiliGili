@@ -1,6 +1,6 @@
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, IntoElement, MouseButton, RenderOnce,
-    SharedString, Subscription, Window,
+    App, Context, ElementId, Entity, FocusHandle, IntoElement, MouseButton, RenderOnce, SharedString,
+    Subscription, Window,
     base::{
         ElementExt, LogicalStyledExt, Slider, SliderThumb, SliderTrack,
         slider::{SliderEvent, SliderState, SliderValue},
@@ -45,11 +45,7 @@ struct TickSliderState {
 }
 
 impl TickSliderState {
-    fn subscribe(
-        slider: &Entity<SliderState>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Subscription {
+    fn subscribe(slider: &Entity<SliderState>, window: &Window, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe_in(slider, window, |state, _, event, window, cx| {
             let (value, adjusting) = match event {
                 SliderEvent::Change(value) => (value, true),
@@ -75,9 +71,7 @@ impl TickSliderState {
         self.adjusting = false;
         cx.stop_active_drag(window);
         let slider = self.slider.read(cx);
-        let slider = SliderState::new()
-            .max(slider.max_value())
-            .default_value(slider.value());
+        let slider = SliderState::new().max(slider.max_value()).default_value(slider.value());
         self.slider = cx.new(|_| slider);
         self.slider_events = Self::subscribe(&self.slider, window, cx);
         (self.on_event)(TickSliderEvent::Cancel, window, cx);
@@ -104,10 +98,8 @@ fn slider_with_stops(configured: &[u16], selected: u16) -> (Vec<u16>, SliderStat
 
 impl RenderOnce for TickSlider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ticks = window.use_keyed_state(
-            self.id.clone(),
-            cx,
-            |window, cx: &mut Context<TickSliderState>| {
+        let ticks =
+            window.use_keyed_state(self.id.clone(), cx, |window, cx: &mut Context<TickSliderState>| {
                 let (stops, slider) = slider_with_stops(&self.stops, self.selected);
                 let slider = cx.new(|_| slider);
                 let slider_events = TickSliderState::subscribe(&slider, window, cx);
@@ -122,11 +114,9 @@ impl RenderOnce for TickSlider {
                     _activation: cx
                         .observe_window_activation(window, TickSliderState::activation_changed),
                 }
-            },
-        );
+            });
         let state = ticks.read(cx);
-        if !state.adjusting
-            && (state.configured != self.stops || !state.stops.contains(&self.selected))
+        if !state.adjusting && (state.configured != self.stops || !state.stops.contains(&self.selected))
         {
             ticks.update(cx, |state, cx| {
                 let (stops, slider) = slider_with_stops(&self.stops, self.selected);
@@ -160,49 +150,39 @@ impl RenderOnce for TickSlider {
         let ring = cx.theme().ring;
         let thumb_size = window.rem_size();
         let bar_height = thumb_size * 0.375;
-        let marks = ticks
-            .read(cx)
-            .stops
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(index, stop)| {
-                let normal = stop == self.normal;
-                let color = rgb(if normal {
-                    self.palette.ink
-                } else {
-                    self.palette.muted
-                });
-                div()
-                    .absolute()
-                    .top_0()
-                    .inset_s(relative(index as f32 / last.max(1) as f32), cx)
-                    .w(px(40.))
-                    .ms(px(-20.), cx)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_0p5()
-                    .text_xs()
-                    .text_color(color)
-                    .child(
-                        div().h(mark_height).flex().items_end().child(
-                            div()
-                                .w(px(if normal { 2. } else { 1. }))
-                                .h(if normal {
-                                    mark_height
-                                } else {
-                                    mark_height / 2.
-                                })
-                                .rounded_full()
-                                .bg(color),
-                        ),
-                    )
-                    .children(
-                        self.tick_caption
-                            .and_then(|caption| caption(stop, index == 0 || index == last)),
-                    )
+        let marks = ticks.read(cx).stops.iter().copied().enumerate().map(|(index, stop)| {
+            let normal = stop == self.normal;
+            let color = rgb(if normal {
+                self.palette.ink
+            } else {
+                self.palette.muted
             });
+            div()
+                .absolute()
+                .top_0()
+                .inset_s(relative(index as f32 / last.max(1) as f32), cx)
+                .w(px(40.))
+                .ms(px(-20.), cx)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_0p5()
+                .text_xs()
+                .text_color(color)
+                .child(
+                    div().h(mark_height).flex().items_end().child(
+                        div()
+                            .w(px(if normal { 2. } else { 1. }))
+                            .h(if normal { mark_height } else { mark_height / 2. })
+                            .rounded_full()
+                            .bg(color),
+                    ),
+                )
+                .children(
+                    self.tick_caption
+                        .and_then(|caption| caption(stop, index == 0 || index == last)),
+                )
+        });
         div()
             .id(self.id)
             .px(px(12.))
@@ -235,9 +215,7 @@ impl RenderOnce for TickSlider {
                                             if !ticks.read(cx).adjusting
                                                 && slider.read(cx).bounds() != bounds
                                             {
-                                                slider.update(cx, |state, _| {
-                                                    state.set_bounds(bounds)
-                                                });
+                                                slider.update(cx, |state, _| state.set_bounds(bounds));
                                             }
                                         }
                                     })
@@ -267,13 +245,11 @@ impl RenderOnce for TickSlider {
                                                 })
                                                 .hover(|thumb| thumb.border_color(ring))
                                                 .bg(thumb)
-                                                .capture_any_mouse_down(
-                                                    move |event, window, cx| {
-                                                        if event.button == MouseButton::Left {
-                                                            focus.focus(window, cx);
-                                                        }
-                                                    },
-                                                ),
+                                                .capture_any_mouse_down(move |event, window, cx| {
+                                                    if event.button == MouseButton::Left {
+                                                        focus.focus(window, cx);
+                                                    }
+                                                }),
                                         )
                                     }),
                             ),

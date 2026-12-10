@@ -88,9 +88,7 @@ pub enum KeywordInputError {
 impl MessageKeywords {
     pub fn candidate<'a>(&self, value: &'a str) -> Result<&'a str, KeywordInputError> {
         if self.words.len() >= self.max_count {
-            return Err(KeywordInputError::TooMany {
-                max: self.max_count,
-            });
+            return Err(KeywordInputError::TooMany { max: self.max_count });
         }
 
         let value = value.trim();
@@ -98,9 +96,7 @@ impl MessageKeywords {
             return Err(KeywordInputError::Empty);
         }
         if value.encode_utf16().count() > self.max_length {
-            return Err(KeywordInputError::TooLong {
-                max: self.max_length,
-            });
+            return Err(KeywordInputError::TooLong { max: self.max_length });
         }
         Ok(value)
     }
@@ -112,11 +108,7 @@ mod tests {
 
     #[test]
     fn keyword_length_limit_counts_trimmed_utf16_units() {
-        let keywords = MessageKeywords {
-            words: Vec::new(),
-            max_length: 20,
-            max_count: 200,
-        };
+        let keywords = MessageKeywords { words: Vec::new(), max_length: 20, max_count: 200 };
         let exact = "abcdefghijklmnopqrst";
         assert_eq!(keywords.candidate(&format!(" {exact} ")), Ok(exact));
         assert_eq!(
@@ -144,10 +136,7 @@ mod tests {
 
         keywords.words.push("second".into());
         for input in ["", "third"] {
-            assert_eq!(
-                keywords.candidate(input),
-                Err(KeywordInputError::TooMany { max: 2 })
-            );
+            assert_eq!(keywords.candidate(input), Err(KeywordInputError::TooMany { max: 2 }));
         }
     }
 }

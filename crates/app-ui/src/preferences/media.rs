@@ -8,9 +8,7 @@ use app_core::streams::{
 };
 use media_core::playlist::EndBehavior;
 
-use media_core::playback::{
-    Buffer, HardwareDecode, OutputOptions, SuperResolution, VideoSync, Volume,
-};
+use media_core::playback::{Buffer, HardwareDecode, OutputOptions, SuperResolution, VideoSync, Volume};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,17 +49,12 @@ impl NetworkProfile {
 #[cfg(target_os = "linux")]
 fn metered_connection() -> bool {
     std::process::Command::new("nmcli")
-        .args([
-            "--wait", "1", "--terse", "--fields", "METERED", "general", "status",
-        ])
+        .args(["--wait", "1", "--terse", "--fields", "METERED", "general", "status"])
         .env("LC_ALL", "C")
         .output()
         .is_ok_and(|result| {
             result.status.success()
-                && matches!(
-                    String::from_utf8_lossy(&result.stdout).trim(),
-                    "yes" | "yes (guessed)"
-                )
+                && matches!(String::from_utf8_lossy(&result.stdout).trim(), "yes" | "yes (guessed)")
         })
 }
 
@@ -399,11 +392,7 @@ impl MediaPrefs {
             hardware: self.hardware,
             super_resolution,
             sync: self.sync,
-            buffer: if live {
-                self.live_buffer
-            } else {
-                self.vod_buffer
-            },
+            buffer: if live { self.live_buffer } else { self.vod_buffer },
             volume: self.volume,
         }
     }
@@ -495,8 +484,8 @@ impl SuperChatDisplay {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioQuality, AudioQualityPreference, CdnKind, LiveQuality, LiveQualityPreference,
-        MediaChange, MediaPrefs, MiniPlayerWidth, PlayerSidebarWidth,
+        AudioQuality, AudioQualityPreference, CdnKind, LiveQuality, LiveQualityPreference, MediaChange,
+        MediaPrefs, MiniPlayerWidth, PlayerSidebarWidth,
     };
 
     #[test]
@@ -506,10 +495,7 @@ mod tests {
         let prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
         assert!(prefs.system_media.enabled);
         assert!(!prefs.system_media.hide_metadata);
-        assert_eq!(
-            prefs.system_media.track_buttons,
-            MediaTrackButtons::Episodes
-        );
+        assert_eq!(prefs.system_media.track_buttons, MediaTrackButtons::Episodes);
         assert!(prefs.system_media.pause_on_disconnect);
 
         let prefs: MediaPrefs =
@@ -524,8 +510,7 @@ mod tests {
     fn player_sidebar_width_persists_without_overwriting_the_narrow_viewport_cap() {
         let defaults: MediaPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(u16::from(defaults.player_sidebar_width), 360);
-        let mut prefs: MediaPrefs =
-            serde_json::from_str(r#"{"fullscreen_sidebar_width":620}"#).unwrap();
+        let mut prefs: MediaPrefs = serde_json::from_str(r#"{"fullscreen_sidebar_width":620}"#).unwrap();
         assert_eq!(prefs.player_sidebar_width.fits(640.), 320.);
         assert_eq!(prefs.player_sidebar_width.fits(1440.), 520.);
         let width = PlayerSidebarWidth::dragged(480., 1280.);
@@ -541,31 +526,25 @@ mod tests {
     fn audio_preferences_migrate_legacy_presets_and_round_trip_explicit_quality() {
         use AudioQualityPreference::{Automatic, Fixed};
 
-        let mut prefs: MediaPrefs =
-            serde_json::from_str(r#"{"regular":{},"cellular":{}}"#).unwrap();
+        let mut prefs: MediaPrefs = serde_json::from_str(r#"{"regular":{},"cellular":{}}"#).unwrap();
         assert_eq!(prefs.regular.audio, Automatic);
         assert_eq!(prefs.cellular.audio, Fixed(AudioQuality::Kbps64.code()));
 
-        let restored: MediaPrefs = serde_json::from_str(
-            r#"{"regular":{"audio":"Kbps192"},"cellular":{"audio":"Kbps192"}}"#,
-        )
-        .unwrap();
+        let restored: MediaPrefs =
+            serde_json::from_str(r#"{"regular":{"audio":"Kbps192"},"cellular":{"audio":"Kbps192"}}"#)
+                .unwrap();
         assert_eq!(restored.regular.audio, Automatic);
         assert_eq!(restored.cellular.audio, Fixed(AudioQuality::Kbps192.code()));
 
-        let restored: MediaPrefs = serde_json::from_str(
-            r#"{"regular":{"audio":"Kbps132"},"cellular":{"audio":"Kbps64"}}"#,
-        )
-        .unwrap();
+        let restored: MediaPrefs =
+            serde_json::from_str(r#"{"regular":{"audio":"Kbps132"},"cellular":{"audio":"Kbps64"}}"#)
+                .unwrap();
         assert_eq!(restored.regular.audio, Fixed(AudioQuality::Kbps132.code()));
         assert_eq!(restored.cellular.audio, Fixed(AudioQuality::Kbps64.code()));
 
         prefs.regular.audio = Fixed(AudioQuality::Kbps192.code());
         let saved = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(
-            saved["regular"]["audio"],
-            serde_json::json!({"fixed": 30280})
-        );
+        assert_eq!(saved["regular"]["audio"], serde_json::json!({"fixed": 30280}));
         let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.regular.audio, prefs.regular.audio);
         assert_eq!(restored.cellular.audio, prefs.cellular.audio);
@@ -586,8 +565,7 @@ mod tests {
         assert_eq!(prefs.cellular.live, Fixed(LiveQuality::BluRay));
 
         prefs.regular.live = Automatic;
-        let restored: MediaPrefs =
-            serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        let restored: MediaPrefs = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
         assert_eq!(restored.regular.live, Automatic);
         assert_eq!(restored.cellular.live, Fixed(LiveQuality::BluRay));
     }
@@ -648,8 +626,7 @@ mod tests {
         assert_eq!(prefs.cdn_host, None);
         assert_eq!(prefs.live_cdn.as_deref(), Some("live.example"));
 
-        MediaChange::PreferredCdn(CdnKind::Video, Some("other-video.example".into()))
-            .apply(&mut prefs);
+        MediaChange::PreferredCdn(CdnKind::Video, Some("other-video.example".into())).apply(&mut prefs);
         MediaChange::PreferredCdn(CdnKind::Live, None).apply(&mut prefs);
         assert_eq!(prefs.cdn_host.as_deref(), Some("other-video.example"));
         assert_eq!(prefs.live_cdn, None);

@@ -51,9 +51,7 @@ impl MainView {
         let previous = *cx.global::<Incognito>();
         let persistent = mode == Incognito::Persistent;
         if persistent != self.settings.persistent_incognito {
-            self.edit_settings(window, cx, |settings| {
-                settings.persistent_incognito = persistent
-            });
+            self.edit_settings(window, cx, |settings| settings.persistent_incognito = persistent);
             if let Some(error) = &self.settings_error {
                 window.push_notification(error.clone(), cx);
                 return;
@@ -62,9 +60,7 @@ impl MainView {
         if mode == previous {
             return;
         }
-        crate::application(cx)
-            .catalog()
-            .set_persist_enabled(!mode.is_enabled());
+        crate::application(cx).catalog().set_persist_enabled(!mode.is_enabled());
         crate::application(cx)
             .snapshots()
             .set_persist_enabled(!mode.is_enabled());

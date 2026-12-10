@@ -93,8 +93,8 @@ use library_view::LibraryView;
 use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
 use navigation::{
-    ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab,
-    Page, Route, RouteEntry, RouteTransition, Subpage,
+    ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab, Page,
+    Route, RouteEntry, RouteTransition, Subpage,
     chrome::{Sidebar, TheaterView},
     links::{LinkPlayback, PlaybackLink},
     swipe::{HistorySwipe, SwipeCue},
@@ -215,12 +215,8 @@ impl ListPlayback {
             .and_then(|store| store.player_options().ok())
             .unwrap_or_default()
             .reverse_from_first;
-        let start = action.start(
-            &entries,
-            None,
-            reverse_from_first,
-            LocalHistory::recent_playback(cx),
-        )?;
+        let start =
+            action.start(&entries, None, reverse_from_first, LocalHistory::recent_playback(cx))?;
         Some(Self {
             playlist: Playlist::new(entries, start.index, start.order)?,
             from_beginning: start.from_beginning,
@@ -317,9 +313,7 @@ impl LocalHistory {
         let store = (!cx.global::<Incognito>().is_enabled())
             .then(|| cx.global::<LocalHistory>().store().ok())
             .flatten();
-        let identity = store.map_or(Identity::Guest, |_| {
-            Self::playback_identity(&application(cx))
-        });
+        let identity = store.map_or(Identity::Guest, |_| Self::playback_identity(&application(cx)));
         move |bvid| {
             let store = store?;
             match identity {
@@ -339,9 +333,7 @@ impl LocalHistory {
         let mut options = store.player_options().map_err(|error| error.to_string())?;
         edit(&mut options);
         options.normalize();
-        store
-            .set_player_options(&options)
-            .map_err(|error| error.to_string())?;
+        store.set_player_options(&options).map_err(|error| error.to_string())?;
         Ok(options)
     }
 }
@@ -496,11 +488,7 @@ impl MainView {
             }
             _ => StartupRoute::Page(page),
         };
-        WindowStartup {
-            home_tab,
-            home_feeds,
-            route,
-        }
+        WindowStartup { home_tab, home_feeds, route }
     }
 
     fn new(
@@ -511,35 +499,31 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = cx.global::<CurrentSettings>().0.clone();
-        let shared_settings =
-            cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
-                let settings = &cx.global::<CurrentSettings>().0;
-                if view.settings.webdav.prefs != settings.webdav.prefs {
-                    view.data_settings.clear_webdav_check();
-                }
-                view.danmaku_rule_editor
-                    .discard_stale(&settings.danmaku.rules);
-                view.settings = settings.clone();
-                if view.settings.reduce_motion {
-                    view.reduce_live_preview_motion(window, cx);
-                }
-                if !view.settings.media.home_mini_player {
-                    view.close_embedded_player(window, cx);
-                }
-                view.sync_recommendations(false, cx);
-                view.messages.update(cx, |messages, cx| {
-                    messages.set_preferences(view.settings.messages, cx)
-                });
-                cx.notify();
-            });
+        let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
+            let settings = &cx.global::<CurrentSettings>().0;
+            if view.settings.webdav.prefs != settings.webdav.prefs {
+                view.data_settings.clear_webdav_check();
+            }
+            view.danmaku_rule_editor.discard_stale(&settings.danmaku.rules);
+            view.settings = settings.clone();
+            if view.settings.reduce_motion {
+                view.reduce_live_preview_motion(window, cx);
+            }
+            if !view.settings.media.home_mini_player {
+                view.close_embedded_player(window, cx);
+            }
+            view.sync_recommendations(false, cx);
+            view.messages
+                .update(cx, |messages, cx| messages.set_preferences(view.settings.messages, cx));
+            cx.notify();
+        });
         let focus = cx.focus_handle();
         let live_input = cx.new(|cx| InputState::new(window, cx).placeholder("直播间号或直播链接"));
-        let live_input_events =
-            cx.subscribe_in(&live_input, window, |view, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    view.submit_live_room(window, cx);
-                }
-            });
+        let live_input_events = cx.subscribe_in(&live_input, window, |view, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                view.submit_live_room(window, cx);
+            }
+        });
         let timer = shutdown::init(window, cx);
         let shutdown_events = cx.subscribe(&timer, |view, timer, event: &shutdown::Expired, cx| {
             view.on_shutdown(timer, event, cx);
@@ -587,18 +571,15 @@ impl MainView {
                 view.refresh_blacklist_account(window, cx);
                 view.refresh_pgc_account(cx);
                 view.refresh_live_browse_account(cx);
-                view.messages.update(cx, |messages, cx| {
-                    messages.account_changed(false, window, cx)
-                });
+                view.messages
+                    .update(cx, |messages, cx| messages.account_changed(false, window, cx));
                 view.message_settings.update(cx, |settings, cx| {
                     settings.refresh_account(window, cx);
                 });
                 for (_, state) in view.history.pages() {
                     if let PageContent::Messages { view: messages, .. } = &state.content {
                         let active = view.current_messages() == Some(messages);
-                        messages.update(cx, |messages, cx| {
-                            messages.account_changed(active, window, cx)
-                        });
+                        messages.update(cx, |messages, cx| messages.account_changed(active, window, cx));
                     }
                 }
                 if let Some(search) = view.current_search() {
@@ -628,9 +609,7 @@ impl MainView {
                     Route::Dynamics { view, .. } => {
                         view.update(cx, |dynamics, cx| dynamics.account_changed(true, cx))
                     }
-                    Route::Space { view, .. } => {
-                        view.update(cx, |space, cx| space.activate(window, cx))
-                    }
+                    Route::Space { view, .. } => view.update(cx, |space, cx| space.activate(window, cx)),
                     Route::Article { view, .. } => {
                         view.update(cx, |article, cx| article.account_changed(cx))
                     }
@@ -738,10 +717,7 @@ impl MainView {
         view
     }
 
-    fn observe_appearance(
-        window: &mut Window,
-        cx: &Context<Self>,
-    ) -> (AnyWindowHandle, Subscription) {
+    fn observe_appearance(window: &mut Window, cx: &Context<Self>) -> (AnyWindowHandle, Subscription) {
         let observer = cx.observe_window_appearance(window, |view, window, cx| {
             if view.settings.theme.mode() == AppearanceMode::System {
                 view.apply_theme(window, cx);
@@ -751,10 +727,7 @@ impl MainView {
     }
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
-        let family = cx
-            .global::<InterfaceFonts>()
-            .resolve(&self.settings)
-            .to_owned();
+        let family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned();
         ui::theme::apply(self.settings.theme, window, &family, cx);
         #[cfg(target_os = "macos")]
         {
@@ -882,10 +855,7 @@ impl MainView {
         self.feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
         self.comment_keywords.clear(window, cx);
         self.dynamic_keywords.clear(window, cx);
-        let incognito = match (
-            Incognito::from_settings(settings),
-            *cx.global::<Incognito>(),
-        ) {
+        let incognito = match (Incognito::from_settings(settings), *cx.global::<Incognito>()) {
             (Incognito::Off, Incognito::Temporary) => Incognito::Temporary,
             (mode, _) => mode,
         };
@@ -933,11 +903,7 @@ impl MainView {
             }
             _ => {}
         }
-        self.open_page(
-            Self::root_page(destination, self.last_home_tab, &self.settings),
-            window,
-            cx,
-        );
+        self.open_page(Self::root_page(destination, self.last_home_tab, &self.settings), window, cx);
     }
 
     fn root_page(destination: Destination, home_tab: HomeTab, settings: &Settings) -> Page {
@@ -1045,21 +1011,13 @@ impl MainView {
             }
             Page::Section(Destination::Search) => {
                 let search = cx.new(|cx| SearchView::new(window, settings, cx));
-                let events = cx.subscribe_in(
-                    &search,
-                    window,
-                    |view, search, event: &OpenContent, window, cx| {
+                let events =
+                    cx.subscribe_in(&search, window, |view, search, event: &OpenContent, window, cx| {
                         if view.current_search() != Some(&search) {
                             return;
                         }
                         match event {
-                            OpenContent::Video {
-                                link,
-                                card,
-                                playlist,
-                                anchor,
-                                play_now,
-                            } => {
+                            OpenContent::Video { link, card, playlist, anchor, play_now } => {
                                 view.open_detail(
                                     link.clone(),
                                     card.clone().map(Into::into),
@@ -1073,10 +1031,7 @@ impl MainView {
                             OpenContent::Link { target, play_now } => {
                                 view.open_link_target_with_playback(
                                     target,
-                                    LinkPlayback {
-                                        play_now: *play_now,
-                                        ..Default::default()
-                                    },
+                                    LinkPlayback { play_now: *play_now, ..Default::default() },
                                     window,
                                     cx,
                                 );
@@ -1090,25 +1045,19 @@ impl MainView {
                             }
                             OpenContent::CancelPendingLink => view.cancel_pending_link(cx),
                         }
-                    },
-                );
-                PageContent::Search {
-                    view: search,
-                    _events: events,
-                }
+                    });
+                PageContent::Search { view: search, _events: events }
             }
             Page::Messages(_) => {
-                let messages = cx.new(|cx| {
-                    MessagesView::new(settings.messages, false, account_view.clone(), cx)
-                });
+                let messages =
+                    cx.new(|cx| MessagesView::new(settings.messages, false, account_view.clone(), cx));
                 let events = cx.subscribe_in(
                     &messages,
                     window,
                     |view, messages, event: &MessageEvent, window, cx| match event {
                         MessageEvent::UnreadChanged => {
                             if let Some(counts) = messages.read(cx).unread_counts() {
-                                view.messages
-                                    .update(cx, |monitor, cx| monitor.set_unread(counts, cx));
+                                view.messages.update(cx, |monitor, cx| monitor.set_unread(counts, cx));
                             }
                         }
                         _ if view.current_messages() != Some(&messages) => {}
@@ -1118,10 +1067,7 @@ impl MainView {
                         }
                     },
                 );
-                PageContent::Messages {
-                    view: messages,
-                    _events: events,
-                }
+                PageContent::Messages { view: messages, _events: events }
             }
             Page::Settings(section) => {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
@@ -1225,10 +1171,7 @@ impl MainView {
                 }
             }
         });
-        Route::Article {
-            view: article,
-            _events: Rc::new(events),
-        }
+        Route::Article { view: article, _events: Rc::new(events) }
     }
 
     fn open_comments(
@@ -1241,20 +1184,12 @@ impl MainView {
         if let CommentSource::Dynamic(id) = source
             && CommentAnchor::parse(&url).is_none()
         {
-            self.open_dynamics(
-                DynamicsScreen::Post(DetailTarget::Dynamic(DynamicId(id))),
-                window,
-                cx,
-            );
+            self.open_dynamics(DynamicsScreen::Post(DetailTarget::Dynamic(DynamicId(id))), window, cx);
             return;
         }
         self.push_route(Departure::Other, window, cx, |_, window, cx| {
             let route = Self::comments_route(
-                Rc::new(CommentsVisit {
-                    source,
-                    url,
-                    article: None,
-                }),
+                Rc::new(CommentsVisit { source, url, article: None }),
                 None,
                 window,
                 cx,
@@ -1272,9 +1207,7 @@ impl MainView {
         let article = visit.article.as_ref().and_then(WeakEntity::upgrade);
         let content = content.or_else(|| article.as_ref()?.read(cx).comment_content());
         let view = cx.new(|cx| match content {
-            Some(content) => {
-                CommentsView::page_with_content(content, visit.url.clone(), window, cx)
-            }
+            Some(content) => CommentsView::page_with_content(content, visit.url.clone(), window, cx),
             None => CommentsView::page(visit.source, visit.url.clone(), window, cx),
         });
         if let Some(article) = article {
@@ -1283,12 +1216,7 @@ impl MainView {
         Route::Comments { view, visit }
     }
 
-    fn open_dynamics(
-        &mut self,
-        screen: DynamicsScreen,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_dynamics(&mut self, screen: DynamicsScreen, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.history.current(), Route::Dynamics { view, .. } if view.read(cx).is_screen(&screen))
         {
             return;
@@ -1303,11 +1231,7 @@ impl MainView {
         });
     }
 
-    fn dynamics_route(
-        screen: DynamicsScreen,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Route {
+    fn dynamics_route(screen: DynamicsScreen, window: &mut Window, cx: &mut Context<Self>) -> Route {
         let dynamics = cx.new(|cx| DynamicsView::new(screen, window, cx));
         let events = cx.subscribe_in(&dynamics, window, |view, dynamics, event: &DynamicsEvent, window, cx| {
             if !matches!(view.history.current(), Route::Dynamics { view: current, .. } if current == dynamics) {
@@ -1371,36 +1295,28 @@ impl MainView {
                 SpaceView::new(link, window, cx)
             }
         });
-        let events = cx.subscribe_in(
-            &space,
-            window,
-            |view, space, event: &SpaceEvent, window, cx| {
-                let active = match view.history.current() {
-                    Route::Space { view, .. } => view == space,
-                    _ => view.mine_profile().as_ref() == Some(space),
-                };
-                if !active {
-                    return;
+        let events = cx.subscribe_in(&space, window, |view, space, event: &SpaceEvent, window, cx| {
+            let active = match view.history.current() {
+                Route::Space { view, .. } => view == space,
+                _ => view.mine_profile().as_ref() == Some(space),
+            };
+            if !active {
+                return;
+            }
+            match event {
+                SpaceEvent::SignIn => {
+                    view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
                 }
-                match event {
-                    SpaceEvent::SignIn => view.open_settings(
-                        OpenSettings::Section(SettingsSection::Accounts),
-                        window,
-                        cx,
-                    ),
-                    SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
-                    SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
-                    SpaceEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
-                    SpaceEvent::Favorites(location) => {
-                        view.open_favorites(location.clone(), window, cx)
-                    }
-                    SpaceEvent::Relations(tab) => view.open_mine_connections(*tab, window, cx),
-                    SpaceEvent::SelectSubpage(tab) => {
-                        view.open_subpage(Subpage::Space(tab.clone()), window, cx);
-                    }
+                SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
+                SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
+                SpaceEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
+                SpaceEvent::Favorites(location) => view.open_favorites(location.clone(), window, cx),
+                SpaceEvent::Relations(tab) => view.open_mine_connections(*tab, window, cx),
+                SpaceEvent::SelectSubpage(tab) => {
+                    view.open_subpage(Subpage::Space(tab.clone()), window, cx);
                 }
-            },
-        );
+            }
+        });
         (space, events)
     }
 
@@ -1431,9 +1347,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_detail_with_presentation(
-            link, preview, playlist, anchor, play_now, None, window, cx,
-        );
+        self.open_detail_with_presentation(link, preview, playlist, anchor, play_now, None, window, cx);
     }
 
     fn open_detail_with_presentation(
@@ -1447,10 +1361,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let departure = if continuation
-            .as_ref()
-            .is_some_and(PlayerContinuation::keeps_fullscreen)
-        {
+        let departure = if continuation.as_ref().is_some_and(PlayerContinuation::keeps_fullscreen) {
             Departure::FullscreenPlayback
         } else {
             Departure::Playback
@@ -1472,9 +1383,7 @@ impl MainView {
             })
         });
         if let Some(continuation) = continuation {
-            detail.update(cx, |detail, cx| {
-                detail.continue_expanded_player(continuation, window, cx)
-            });
+            detail.update(cx, |detail, cx| detail.continue_expanded_player(continuation, window, cx));
         }
     }
 
@@ -1507,12 +1416,9 @@ impl MainView {
     }
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
-        self.push_route_on_entry(
-            RouteTransition::new_live(),
-            window,
-            cx,
-            |view, window, cx| (view.live_route(room, None, window, cx), None, ()),
-        );
+        self.push_route_on_entry(RouteTransition::new_live(), window, cx, |view, window, cx| {
+            (view.live_route(room, None, window, cx), None, ())
+        });
     }
 
     fn live_route(
@@ -1533,7 +1439,8 @@ impl MainView {
             )
         });
         let volume = cx.subscribe_in(&live, window, |view, live, change: &MediaChange, window, cx| {
-            if matches!(view.playback_route(), Some(Route::Live { view: active, .. }) if active == live) {
+            if matches!(view.playback_route(), Some(Route::Live { view: active, .. }) if active == live)
+            {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
                 if matches!(change, MediaChange::PreferredCdn(..)) {
                     let error = view.settings_error.clone();
@@ -1589,16 +1496,12 @@ impl MainView {
         let queue = downloads::global(cx);
         let queue = queue.read(cx);
         entries.retain(|key| {
-            matches!(
-                queue.media_availability(key),
-                Some(MediaAvailability::Available { .. })
-            )
+            matches!(queue.media_availability(key), Some(MediaAvailability::Available { .. }))
         });
         let Some(index) = entries.iter().position(|entry| entry == &key) else {
             return;
         };
-        let Some(playlist) = Playlist::new(entries, index, media_core::playlist::Order::Forward)
-        else {
+        let Some(playlist) = Playlist::new(entries, index, media_core::playlist::Order::Forward) else {
             return;
         };
         self.push_detail(Departure::Playback, window, cx, |view, window, cx| {
@@ -1790,15 +1693,10 @@ impl MainView {
         cx: &mut Context<Self>,
         build: impl FnOnce(&Self, &mut Window, &mut Context<Self>) -> (Route, Option<Subpage>),
     ) {
-        self.push_route_on_entry(
-            RouteTransition::open(departure),
-            window,
-            cx,
-            |view, window, cx| {
-                let (route, subpage) = build(view, window, cx);
-                (route, subpage, ())
-            },
-        );
+        self.push_route_on_entry(RouteTransition::open(departure), window, cx, |view, window, cx| {
+            let (route, subpage) = build(view, window, cx);
+            (route, subpage, ())
+        });
     }
 
     fn push_route_on_entry<R>(
@@ -1851,12 +1749,7 @@ impl MainView {
         self.leave_current_for(Departure::Other, window, cx);
     }
 
-    fn leave_current_for(
-        &mut self,
-        departure: Departure,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn leave_current_for(&mut self, departure: Departure, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_route_transition(departure, window, cx);
     }
 
@@ -1897,9 +1790,7 @@ impl MainView {
                 }
                 self.archive_detail(visit_id, view, window, cx);
                 let can_suspend = departure.allows_suspend() && SuspendedPlayback::can_retain(cx);
-                match view.update(cx, |view, cx| {
-                    view.deactivate(departure, can_suspend, window, cx)
-                }) {
+                match view.update(cx, |view, cx| view.deactivate(departure, can_suspend, window, cx)) {
                     detail::Deactivation::Continued(presentation) => Some(presentation),
                     detail::Deactivation::Suspended => {
                         SuspendedPlayback::retain(
@@ -1917,8 +1808,7 @@ impl MainView {
                 view.update(cx, |view, cx| view.deactivate(departure, window, cx))
             }
             Route::Comments { visit, .. } => {
-                self.history
-                    .archive(visit_id, ArchivedRoute::Comments(visit.clone()));
+                self.history.archive(visit_id, ArchivedRoute::Comments(visit.clone()));
                 None
             }
             _ => {
@@ -1930,18 +1820,10 @@ impl MainView {
         };
         if let Some(presentation) = background {
             self.stop_background_playback(Some(window), cx);
-            self.background_playback = Some(BackgroundPlayback::new(
-                visit_id,
-                route.clone(),
-                presentation,
-                window,
-                cx,
-            ));
+            self.background_playback =
+                Some(BackgroundPlayback::new(visit_id, route.clone(), presentation, window, cx));
         }
-        if departure != Departure::FullscreenPlayback
-            && window.is_fullscreen()
-            && route.is_playback()
-        {
+        if departure != Departure::FullscreenPlayback && window.is_fullscreen() && route.is_playback() {
             window.toggle_fullscreen();
         }
     }
@@ -1949,18 +1831,11 @@ impl MainView {
     fn playback_route(&self) -> Option<&Route> {
         match self.history.current() {
             route @ (Route::Detail { .. } | Route::Live { .. }) => Some(route),
-            _ => self
-                .background_playback
-                .as_ref()
-                .map(|playback| &playback.route),
+            _ => self.background_playback.as_ref().map(|playback| &playback.route),
         }
     }
 
-    fn stop_background_playback(
-        &mut self,
-        mut window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
+    fn stop_background_playback(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(playback) = self.background_playback.take() {
             match playback.route {
                 Route::Detail { view, .. } => {
@@ -2127,12 +2002,8 @@ impl MainView {
 
     fn dismiss_route_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.history.current() {
-            Route::Article { view, .. } => {
-                view.update(cx, |article, cx| article.dismiss_editor(cx))
-            }
-            Route::Dynamics { view, .. } => {
-                view.update(cx, |dynamics, cx| dynamics.dismiss(window, cx))
-            }
+            Route::Article { view, .. } => view.update(cx, |article, cx| article.dismiss_editor(cx)),
+            Route::Dynamics { view, .. } => view.update(cx, |dynamics, cx| dynamics.dismiss(window, cx)),
             _ => false,
         }
     }
@@ -2144,11 +2015,7 @@ impl MainView {
         let transition = if dismissed {
             None
         } else {
-            RouteTransition::travel(
-                &self.history,
-                direction,
-                self.settings.media.home_mini_player,
-            )
+            RouteTransition::travel(&self.history, direction, self.settings.media.home_mini_player)
         };
         let Some(transition) = transition else {
             self.cancel_pending_link(cx);
@@ -2174,13 +2041,9 @@ impl MainView {
             return;
         }
         let dismissed = match self.history.current() {
-            Route::Detail { view, .. } => {
-                view.update(cx, |view, cx| view.dismiss_player(window, cx))
-            }
+            Route::Detail { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
             Route::Live { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
-            Route::Comments { view, .. } => {
-                view.update(cx, |view, cx| view.dismiss_panel(window, cx))
-            }
+            Route::Comments { view, .. } => view.update(cx, |view, cx| view.dismiss_panel(window, cx)),
             _ => self
                 .current_favorites()
                 .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),
@@ -2194,8 +2057,7 @@ impl MainView {
             && !window.has_active_dialog(cx)
         {
             self.travel(-1, window, cx);
-        } else if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input")
-        {
+        } else if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input") {
             self.restore_page_focus(window, cx);
         } else {
             self.cancel_history_swipe(cx);
@@ -2231,8 +2093,7 @@ impl MainView {
                     if let Route::Detail { view, .. } = &route {
                         let snapshot = navigation::PageSnapshotCache::get(key, cx);
                         view.update(cx, |view, cx| {
-                            if let Some(navigation::PageSnapshot::Detail(snapshot)) =
-                                snapshot.as_deref()
+                            if let Some(navigation::PageSnapshot::Detail(snapshot)) = snapshot.as_deref()
                             {
                                 view.seed_history_poster(snapshot);
                             }
@@ -2377,9 +2238,9 @@ impl MainView {
                 detail.set_segment_preferences(&self.settings.segments, cx);
                 detail.activate(window, cx);
             }),
-            Route::Live { view, .. } => view.update(cx, |live, cx| {
-                live.activate(self.settings.media.clone(), window, cx)
-            }),
+            Route::Live { view, .. } => {
+                view.update(cx, |live, cx| live.activate(self.settings.media.clone(), window, cx))
+            }
             Route::Comments { view: comments, .. } => {
                 window.focus(&self.focus, cx);
                 comments.update(cx, |comments, cx| comments.activate(cx));
@@ -2444,17 +2305,14 @@ impl Render for MainView {
                 let detail = view.read(cx);
                 (
                     detail.is_player_fullscreen(window),
-                    detail
-                        .is_theater(window)
-                        .then(|| TheaterView::Detail(view.clone())),
+                    detail.is_theater(window).then(|| TheaterView::Detail(view.clone())),
                 )
             }
             Route::Live { view, .. } => {
                 let live = view.read(cx);
                 (
                     live.is_player_fullscreen(window),
-                    live.is_theater(window)
-                        .then(|| TheaterView::Live(view.clone())),
+                    live.is_theater(window).then(|| TheaterView::Live(view.clone())),
                 )
             }
             _ => (false, None),
@@ -2500,17 +2358,11 @@ impl Render for MainView {
             .current()
             .mine_tab()
             .map(|tab| mine::Layout::new(tab, width, scale));
-        let width = mine
-            .as_ref()
-            .map_or(width, |layout| layout.detail_width(width));
-        let titlebar = (!player_fullscreen)
-            .then(|| desktop::titlebar(window, cx))
-            .flatten();
+        let width = mine.as_ref().map_or(width, |layout| layout.detail_width(width));
+        let titlebar = (!player_fullscreen).then(|| desktop::titlebar(window, cx)).flatten();
         let (playback_toolbar, title_placement) = if !player_fullscreen
-            && matches!(
-                self.history.current(),
-                Route::Detail { .. } | Route::Live { .. }
-            ) {
+            && matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. })
+        {
             let (toolbar, title_placement) =
                 self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx);
             (Some(toolbar), title_placement)
@@ -2525,13 +2377,7 @@ impl Render for MainView {
                 let scroll = search.read(cx).results_scroll().cloned();
                 let pane = scroll.as_ref().map(|_| self.grid_pane(width, window, cx));
                 let grid = search.update(cx, |search, cx| {
-                    search.set_layout(
-                        width,
-                        pane.map(|pane| pane.width()),
-                        palette,
-                        &self.settings,
-                        cx,
-                    )
+                    search.set_layout(width, pane.map(|pane| pane.width()), palette, &self.settings, cx)
                 });
                 if let (Some(pane), Some(scroll)) = (pane, scroll) {
                     self.grid_surface(pane, grid, &scroll, search.clone(), palette, window, cx)
@@ -2560,9 +2406,7 @@ impl Render for MainView {
                 detail.into_any_element()
             }
             Route::Live { view, .. } => {
-                view.update(cx, |live, cx| {
-                    live.set_layout(width, height, title_placement, palette, cx)
-                });
+                view.update(cx, |live, cx| live.set_layout(width, height, title_placement, palette, cx));
                 view.into_any_element()
             }
             Route::Comments { view: comments, .. } => {
@@ -2588,14 +2432,8 @@ impl Render for MainView {
             Route::Dynamics { view, .. } => {
                 let reading = view.read(cx).reading_resize();
                 let (column_width, rails) = if let Some((page, scroll)) = reading {
-                    let (width, rails) = self.reading_width_and_rails(
-                        page,
-                        width,
-                        scroll.as_ref(),
-                        palette,
-                        window,
-                        cx,
-                    );
+                    let (width, rails) =
+                        self.reading_width_and_rails(page, width, scroll.as_ref(), palette, window, cx);
                     (Some(width), Some(rails))
                 } else {
                     self.cancel_browse_resize();
@@ -2619,26 +2457,18 @@ impl Render for MainView {
                 }
             }
             Route::Space { view, .. } => {
-                view.update(cx, |space, cx| {
-                    space.set_layout(width, palette, &self.settings, cx)
-                });
+                view.update(cx, |space, cx| space.set_layout(width, palette, &self.settings, cx));
                 view.into_any_element()
             }
-            Route::Favorites { view, .. } => {
-                self.favorites_surface(view, width, palette, window, cx)
-            }
+            Route::Favorites { view, .. } => self.favorites_surface(view, width, palette, window, cx),
             Route::Archived(_) => unreachable!(),
         };
         let content = match mine {
-            Some(layout) => self
-                .mine_workspace(layout, content, palette, cx)
-                .into_any_element(),
+            Some(layout) => self.mine_workspace(layout, content, palette, cx).into_any_element(),
             None => content,
         };
         let active = self.history.destination();
-        let hide_chrome = self
-            .current_page()
-            .is_some_and(|state| state.chrome_hidden.get());
+        let hide_chrome = self.current_page().is_some_and(|state| state.chrome_hidden.get());
         let bar = (!player_fullscreen
             && !theater
             && sidebar.is_none()
@@ -2648,15 +2478,11 @@ impl Render for MainView {
         .then(|| self.bottom_navigation_bar(active, palette, cx));
         let sidebar_bar = sidebar.map(|layout| self.sidebar_bar(active, layout, palette, cx));
         let toolbar = playback_toolbar.or_else(|| {
-            (!player_fullscreen).then(|| {
-                self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx)
-                    .0
-            })
+            (!player_fullscreen)
+                .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx).0)
         });
         let (titlebar, toolbar) = if let Some(titlebar) = titlebar {
-            let titlebar = self
-                .style_toolbar_titlebar(titlebar, palette, cx)
-                .children(toolbar);
+            let titlebar = self.style_toolbar_titlebar(titlebar, palette, cx).children(toolbar);
             (Some(titlebar), None)
         } else {
             (None, toolbar)
@@ -2722,11 +2548,7 @@ impl Render for MainView {
             .bg(rgb(palette.background))
             .text_color(rgb(palette.ink))
             .text_base()
-            .font_family(
-                cx.global::<InterfaceFonts>()
-                    .resolve(&self.settings)
-                    .to_owned(),
-            )
+            .font_family(cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned())
             .line_height(px(22. * self.settings.scale()))
             .key_context(self.shortcut_context())
             .track_focus(&self.focus)
@@ -2737,14 +2559,12 @@ impl Render for MainView {
                     window.push_notification("请一次拖入一个本地视频文件", cx);
                 }
             }))
-            .capture_any_mouse_up(cx.listener(
-                |view, event: &gpui_kit::MouseUpEvent, window, cx| {
-                    if event.button == gpui_kit::MouseButton::Left {
-                        view.finish_sidebar_drag(event, window, cx);
-                        view.cover_press.take();
-                    }
-                },
-            ))
+            .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, window, cx| {
+                if event.button == gpui_kit::MouseButton::Left {
+                    view.finish_sidebar_drag(event, window, cx);
+                    view.cover_press.take();
+                }
+            }))
             .on_mouse_up_out(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|view, event, window, cx| {
@@ -2775,15 +2595,13 @@ impl Render for MainView {
                 }
             }))
             .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
-            .on_action(cx.listener(
-                |view, action: &shortcuts::AdjustInterfaceScale, window, cx| {
-                    let current = cx.global::<CurrentSettings>().0.scale;
-                    let scale = action.value(current);
-                    if scale != current {
-                        view.edit_settings(window, cx, |settings| settings.scale = scale);
-                    }
-                },
-            ))
+            .on_action(cx.listener(|view, action: &shortcuts::AdjustInterfaceScale, window, cx| {
+                let current = cx.global::<CurrentSettings>().0.scale;
+                let scale = action.value(current);
+                if scale != current {
+                    view.edit_settings(window, cx, |settings| settings.scale = scale);
+                }
+            }))
             .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &RefreshPage, window, cx| {
                 view.refresh_page(window, cx);
@@ -2794,34 +2612,30 @@ impl Render for MainView {
             .on_action(cx.listener(|view, _: &ShortcutHelp, window, cx| {
                 view.open_shortcut_help(window, cx);
             }))
-            .on_action(
-                cx.listener(|view, action: &shortcuts::CyclePlayerRegion, window, cx| {
-                    view.cycle_player_region(action.0, window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|view, action: &shortcuts::NavigateToolbar, window, cx| {
-                    view.navigate_toolbar(action.0, window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|view, action: &shortcuts::NavigateGrid, window, cx| {
-                    let native_activation = action.0 == shortcuts::GridCommand::Open
-                        && !view.grid_owns_focus(window, cx);
-                    if native_activation
-                        || !view.grid_focused(window, cx)
-                        || !view.navigate_browse_grid(action.0, window, cx)
-                    {
-                        cx.propagate();
-                    }
-                }),
-            )
+            .on_action(cx.listener(|view, action: &shortcuts::CyclePlayerRegion, window, cx| {
+                view.cycle_player_region(action.0, window, cx);
+            }))
+            .on_action(cx.listener(|view, action: &shortcuts::NavigateToolbar, window, cx| {
+                view.navigate_toolbar(action.0, window, cx);
+            }))
+            .on_action(cx.listener(|view, action: &shortcuts::NavigateGrid, window, cx| {
+                let native_activation =
+                    action.0 == shortcuts::GridCommand::Open && !view.grid_owns_focus(window, cx);
+                if native_activation
+                    || !view.grid_focused(window, cx)
+                    || !view.navigate_browse_grid(action.0, window, cx)
+                {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|view, action: &OpenContentLink, window, cx| {
                 view.open_content_url(action.0.as_str(), window, cx);
             }))
-            .on_action(cx.listener(|view, action: &OpenSpace, window, cx| {
-                view.open_space(action.0, window, cx)
-            }))
+            .on_action(
+                cx.listener(|view, action: &OpenSpace, window, cx| {
+                    view.open_space(action.0, window, cx)
+                }),
+            )
             .on_action(cx.listener(|view, action: &OpenLightbox, window, cx| {
                 if action.pictures.get(action.index).is_none() {
                     return;
@@ -2829,16 +2643,14 @@ impl Render for MainView {
                 view.close_gallery(Some(window), cx);
                 match action.presentation {
                     PicturePresentation::Overlay => {
-                        view.lightbox =
-                            Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
+                        view.lightbox = Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
                     }
                     PicturePresentation::Window => {
                         let opening = Lightbox::open_native(action.clone(), window, cx);
                         cx.spawn_in(window, async move |view, cx| {
                             if let Err(error) = opening.await {
                                 let _ = view.update_in(cx, |_, window, cx| {
-                                    window
-                                        .push_notification(format!("无法打开看图器。{error}"), cx);
+                                    window.push_notification(format!("无法打开看图器。{error}"), cx);
                                 });
                             }
                         })
@@ -2850,16 +2662,12 @@ impl Render for MainView {
             .on_action(cx.listener(|view, _: &CloseGallery, window, cx| {
                 view.close_gallery(Some(window), cx);
             }))
-            .on_action(
-                cx.listener(|view, activation: &CoverActivation, window, cx| {
-                    view.activate_cover(activation, window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|view, action: &gallery::VideoCardAction, window, cx| {
-                    view.run_video_card_action(action, window, cx);
-                }),
-            )
+            .on_action(cx.listener(|view, activation: &CoverActivation, window, cx| {
+                view.activate_cover(activation, window, cx);
+            }))
+            .on_action(cx.listener(|view, action: &gallery::VideoCardAction, window, cx| {
+                view.run_video_card_action(action, window, cx);
+            }))
             .on_action(cx.listener(|view, action: &ShareMessage, window, cx| {
                 view.share_message(action.0.clone(), window, cx);
             }))
@@ -2921,19 +2729,11 @@ impl Render for MainView {
     }
 }
 
-fn register_local_font(
-    local: &dyn LocalData<Settings>,
-    cx: &mut gpui_kit::App,
-) -> Result<(), String> {
+fn register_local_font(local: &dyn LocalData<Settings>, cx: &mut gpui_kit::App) -> Result<(), String> {
     let mut default = ui::theme::font_family(cx);
     let mut stored = None;
     let result = local.load_font().and_then(|font| {
-        if let Some(CustomFont {
-            file,
-            bytes,
-            family,
-        }) = font
-        {
+        if let Some(CustomFont { file, bytes, family }) = font {
             stored = Some(file);
             cx.text_system()
                 .add_fonts(vec![Cow::Owned(bytes)])
@@ -2990,10 +2790,7 @@ pub fn run(
             let api = connect(&settings.network)?;
             if settings.watch_sync_enabled.is_none() {
                 let accounts = api.accounts().and_then(|store| store.accounts());
-                if accounts
-                    .as_ref()
-                    .map_or(true, |accounts| !accounts.is_empty())
-                {
+                if accounts.as_ref().map_or(true, |accounts| !accounts.is_empty()) {
                     settings.watch_sync_enabled = Some(false);
                     if settings_error.is_none()
                         && accounts.is_ok()
@@ -3009,16 +2806,13 @@ pub fn run(
     };
     #[cfg(target_os = "linux")]
     let (app, prepare) = {
-        let (platform, prepare) = gpui_platform_linux::current_platform_with_startup(false, || {
-            std::thread::spawn(prepare)
-        });
+        let (platform, prepare) =
+            gpui_platform_linux::current_platform_with_startup(false, || std::thread::spawn(prepare));
         (gpui_kit::Application::with_platform(platform), prepare)
     };
     #[cfg(not(target_os = "linux"))]
     let (app, prepare) = (gpui_kit::application(), std::thread::spawn(prepare));
-    let app = app
-        .with_assets(ui::icons::Icons)
-        .with_quit_mode(QuitMode::Explicit);
+    let app = app.with_assets(ui::icons::Icons).with_quit_mode(QuitMode::Explicit);
     app.on_reopen(desktop::Desktop::show);
     #[cfg(target_os = "macos")]
     let activations = {
@@ -3061,12 +2855,8 @@ pub fn run(
         });
         media_session::init(&settings.media, cx);
         let incognito = Incognito::from_settings(&settings);
-        application(cx)
-            .catalog()
-            .set_persist_enabled(!incognito.is_enabled());
-        application(cx)
-            .snapshots()
-            .set_persist_enabled(!incognito.is_enabled());
+        application(cx).catalog().set_persist_enabled(!incognito.is_enabled());
+        application(cx).snapshots().set_persist_enabled(!incognito.is_enabled());
         cx.set_global(incognito);
         SuspendedPlayback::init(cx);
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);

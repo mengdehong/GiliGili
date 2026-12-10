@@ -65,11 +65,7 @@ pub fn room_from_url(url: &url::Url) -> Option<NonZeroU64> {
 
 enum State {
     Idle,
-    Loading {
-        paused: bool,
-        retry: u8,
-        _task: Task<()>,
-    },
+    Loading { paused: bool, retry: u8, _task: Task<()> },
     Active(Active),
     Offline,
     Failed(RequestError),
@@ -253,9 +249,7 @@ impl LiveView {
                     view.player_focus_lost();
                 }
             }),
-            cx.observe_window_bounds(window, |view, window, cx| {
-                view.sync_menu_controls(window, cx)
-            }),
+            cx.observe_window_bounds(window, |view, window, cx| view.sync_menu_controls(window, cx)),
         ];
         let chat = Chat::new(window, cx);
         let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
@@ -266,8 +260,7 @@ impl LiveView {
             }
             (
                 Some(info.clone()),
-                info.anchor
-                    .map(|uid| Anchor::new(uid, snapshot.anchor.clone())),
+                info.anchor.map(|uid| Anchor::new(uid, snapshot.anchor.clone())),
                 Messages::restore(info.id, &snapshot.chat_rows),
             )
         } else {
@@ -369,10 +362,8 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> Option<Presentation> {
         let active = matches!(self.state, State::Loading { .. } | State::Active(_));
-        let presentation = departure.presentation(
-            self.player_window.in_pip() || self.audio_only && active,
-            active,
-        );
+        let presentation =
+            departure.presentation(self.player_window.in_pip() || self.audio_only && active, active);
         self.surface = PlaybackSurface::on_departure(presentation);
         self.schedule_super_chat_tick(cx);
         self.theater = false;
@@ -486,10 +477,7 @@ impl LiveView {
             .as_ref()
             .map(|info| info.title.trim())
             .filter(|title| !title.is_empty())
-            .map_or_else(
-                || format!("直播间 {}", self.canonical_room()),
-                str::to_owned,
-            )
+            .map_or_else(|| format!("直播间 {}", self.canonical_room()), str::to_owned)
     }
 
     fn canonical_room(&self) -> NonZeroU64 {
@@ -534,12 +522,7 @@ impl LiveView {
         }
     }
 
-    fn media_command(
-        &mut self,
-        command: TrackCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn media_command(&mut self, command: TrackCommand, window: &mut Window, cx: &mut Context<Self>) {
         let command = match command {
             TrackCommand::System(command) => command,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -616,15 +599,8 @@ impl LiveView {
         self.volume.effective(self.prefs.volume)
     }
 
-    fn on_volume_action(
-        &mut self,
-        action: VolumeAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let change = self
-            .volume
-            .apply(action, &mut self.prefs.volume, window, cx);
+    fn on_volume_action(&mut self, action: VolumeAction, window: &mut Window, cx: &mut Context<Self>) {
+        let change = self.volume.apply(action, &mut self.prefs.volume, window, cx);
         if let Some(level) = change.level {
             if let Some(active) = self.active() {
                 active.player.send(Command::SetVolume(level));
@@ -701,8 +677,7 @@ impl LiveView {
         self.stop_trace();
         let quality = self.quality;
         let audio_only = self.audio_only;
-        self.frame
-            .update(cx, |frame, cx| frame.replace(None, window, cx));
+        self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
         self.state = State::Loading {
             paused,
             retry,
@@ -775,18 +750,11 @@ impl LiveView {
         if self.control_menu.active() == Some(Panel::Lines) {
             self.start_cdn_probe(cx);
         }
-        let mut output = self
-            .prefs
-            .output(true, media_core::playback::SuperResolution::Off);
+        let mut output = self.prefs.output(true, media_core::playback::SuperResolution::Off);
         output.volume = self.player_volume();
         let options = media_core::playback::Options {
-            start: media_core::playback::Start {
-                position: None,
-                paused,
-            },
-            mode: media_core::playback::Mode::Live {
-                audio_only: self.audio_only,
-            },
+            start: media_core::playback::Start { position: None, paused },
+            mode: media_core::playback::Mode::Live { audio_only: self.audio_only },
             video: VideoOptions::default(),
             output,
             target: window.video_target(),
@@ -893,9 +861,7 @@ impl LiveView {
                 controls.pip = pip;
                 #[cfg(target_os = "macos")]
                 {
-                    controls.theater = self
-                        .theater_shortcut_available(window)
-                        .then_some(self.theater);
+                    controls.theater = self.theater_shortcut_available(window).then_some(self.theater);
                 }
             });
         }
@@ -943,9 +909,7 @@ impl LiveView {
         let level = self.player_volume().level;
         let pip = self.menu_pip(window, cx);
         #[cfg(target_os = "macos")]
-        let theater = self
-            .theater_shortcut_available(window)
-            .then_some(self.theater);
+        let theater = self.theater_shortcut_available(window).then_some(self.theater);
         let State::Active(active) = &mut self.state else {
             return false;
         };
@@ -982,9 +946,7 @@ impl LiveView {
             self.sync_idle_sleep_inhibition(window, cx);
             self.sync_trace(window, cx);
         } else {
-            active
-                .media_track
-                .update_menu_controls(|controls| controls.pip = pip);
+            active.media_track.update_menu_controls(|controls| controls.pip = pip);
         }
         if changed {
             cx.notify();
@@ -1004,8 +966,7 @@ impl LiveView {
         if error.can_retry() && retry < RECONNECT_LIMIT {
             self.request(paused, retry + 1, window, cx);
         } else {
-            self.frame
-                .update(cx, |frame, cx| frame.replace(None, window, cx));
+            self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
             self.state = State::Failed(error);
             cx.notify();
         }

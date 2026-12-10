@@ -39,11 +39,7 @@ pub struct SpriteFrame<'a> {
 
 impl Storyboard {
     pub fn new(sheets: Vec<Option<Url>>, times: Vec<u16>, grid: SpriteGrid) -> Self {
-        Self {
-            sheets,
-            times,
-            grid,
-        }
+        Self { sheets, times, grid }
     }
 
     pub fn grid(&self) -> SpriteGrid {

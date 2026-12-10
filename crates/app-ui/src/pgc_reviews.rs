@@ -4,13 +4,13 @@ use app_core::{
     RequestError,
     accounts::Purpose,
     pgc_reviews::{
-        OwnShortReview, Review, ReviewKind, ReviewPage, ReviewScore, ReviewSort,
-        SHORT_REVIEW_LIMIT, ShortReviewAction,
+        OwnShortReview, Review, ReviewKind, ReviewPage, ReviewScore, ReviewSort, SHORT_REVIEW_LIMIT,
+        ShortReviewAction,
     },
 };
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, ScrollHandle, Subscription,
-    Task, Window,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, ScrollHandle, Subscription, Task,
+    Window,
     base::{
         SelectableText,
         input::{InputEvent, TextareaState},
@@ -110,11 +110,7 @@ impl PgcReviews {
         }
     }
 
-    pub(crate) fn restore(
-        visit: ReviewsVisit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn restore(visit: ReviewsVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let viewer = VideoIdentity::selected(&crate::application(cx));
         let draft = visit.draft.filter(|(draft, _)| {
             viewer
@@ -226,13 +222,8 @@ impl PgcReviews {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    api.reviews().pgc_reviews(
-                        media_id,
-                        kind,
-                        sort,
-                        cursor.as_ref(),
-                        cookie.as_ref(),
-                    )
+                    api.reviews()
+                        .pgc_reviews(media_id, kind, sort, cursor.as_ref(), cookie.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -322,16 +313,13 @@ impl PgcReviews {
         self.scroll.set_offset(Default::default());
         match &self.viewer {
             Err(_) => self.reload_account(cx),
-            Ok(None) => {
-                window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx)
-            }
+            Ok(None) => window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx),
             Ok(Some(viewer)) => {
                 if self.draft.is_none() {
                     self.draft = match own {
                         Some(review) => {
-                            self.input.update(cx, |input, cx| {
-                                input.set_value(&review.content, window, cx)
-                            });
+                            self.input
+                                .update(cx, |input, cx| input.set_value(&review.content, window, cx));
                             Some(Draft {
                                 owner: viewer.mid(),
                                 action: ShortReviewAction::Edit(review.id),
@@ -339,13 +327,10 @@ impl PgcReviews {
                             })
                         }
                         None if matches!(self.own, Load::Ready(None)) => {
-                            self.input
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            self.input.update(cx, |input, cx| input.set_value("", window, cx));
                             Some(Draft {
                                 owner: viewer.mid(),
-                                action: ShortReviewAction::Publish {
-                                    share_to_dynamics: false,
-                                },
+                                action: ShortReviewAction::Publish { share_to_dynamics: false },
                                 score: None,
                             })
                         }
@@ -370,12 +355,7 @@ impl PgcReviews {
         if self.write.is_some() {
             return;
         }
-        let Some(Draft {
-            owner,
-            action,
-            score: Some(score),
-        }) = self.draft
-        else {
+        let Some(Draft { owner, action, score: Some(score) }) = self.draft else {
             return;
         };
         let content = self.input.read(cx).value().to_string();
@@ -472,10 +452,7 @@ impl Render for PgcReviews {
         let write_disabled = self.write.is_some()
             || (self.own_request.is_some() && own.is_none() && self.draft.is_none());
         let review_tabs = [(ReviewKind::Long, "长评"), (ReviewKind::Short, "短评")];
-        let sorts = [
-            (ReviewSort::Default, "默认排序"),
-            (ReviewSort::Newest, "最新发布"),
-        ];
+        let sorts = [(ReviewSort::Default, "默认排序"), (ReviewSort::Newest, "最新发布")];
         div()
             .id("pgc-reviews")
             .flex_1()
@@ -509,9 +486,9 @@ impl Render for PgcReviews {
                                     .primary()
                                     .label(self.own_label(own.as_ref()))
                                     .disabled(write_disabled)
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.start_editor(window, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|view, _, window, cx| view.start_editor(window, cx)),
+                                    ),
                             ),
                     )
                     .child(
@@ -523,28 +500,28 @@ impl Render for PgcReviews {
                                         .secondary()
                                         .label(label)
                                         .selected(self.kind == kind)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.select_kind(kind, cx)
-                                        }))
+                                        .on_click(
+                                            cx.listener(move |view, _, _, cx| {
+                                                view.select_kind(kind, cx)
+                                            }),
+                                        )
                                 },
                             )))
                             .child(
                                 flow()
-                                    .children(sorts.into_iter().enumerate().map(
-                                        |(i, (sort, label))| {
-                                            Button::new(("pgc-review-sort", i))
-                                                .secondary()
-                                                .label(label)
-                                                .selected(self.sort == sort)
-                                                .on_click(cx.listener(move |view, _, _, cx| {
-                                                    if view.sort != sort {
-                                                        view.sort = sort;
-                                                        view.scroll.set_offset(Default::default());
-                                                        view.load_list(false, cx);
-                                                    }
-                                                }))
-                                        },
-                                    ))
+                                    .children(sorts.into_iter().enumerate().map(|(i, (sort, label))| {
+                                        Button::new(("pgc-review-sort", i))
+                                            .secondary()
+                                            .label(label)
+                                            .selected(self.sort == sort)
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                if view.sort != sort {
+                                                    view.sort = sort;
+                                                    view.scroll.set_offset(Default::default());
+                                                    view.load_list(false, cx);
+                                                }
+                                            }))
+                                    }))
                                     .child(
                                         Button::new("pgc-review-refresh")
                                             .secondary()
@@ -552,25 +529,18 @@ impl Render for PgcReviews {
                                             .disabled(
                                                 self.list_request.is_some() || self.write.is_some(),
                                             )
-                                            .on_click(
-                                                cx.listener(|view, _, _, cx| view.refresh(cx)),
-                                            ),
+                                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                                     ),
                             ),
                     )
                     .children(self.notice.as_ref().map(|notice| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(notice.clone())
+                        div().text_sm().text_color(rgb(palette.muted)).child(notice.clone())
                     }))
                     .when(self.kind == ReviewKind::Short, |page| {
                         page.children(self.draft.as_ref().map(|draft| self.editor(draft, cx)))
                             .children(own.as_ref().map(|review| {
                                 card(palette)
-                                    .child(
-                                        div().font_weight(FontWeight::SEMIBOLD).child("我的短评"),
-                                    )
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child("我的短评"))
                                     .children(review.score.map(|score| score_text(palette, score)))
                                     .when(!review.content.is_empty(), |card| {
                                         card.child(SelectableText::new(
@@ -585,11 +555,7 @@ impl Render for PgcReviews {
                                     _ => None,
                                 };
                                 page.children(error.map(|error| {
-                                    ui::notice(
-                                        palette,
-                                        "无法读取我的短评",
-                                        Some(&error.to_string()),
-                                    )
+                                    ui::notice(palette, "无法读取我的短评", Some(&error.to_string()))
                                 }))
                             })
                     })
@@ -612,7 +578,10 @@ impl PgcReviews {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(flow().children(ReviewScore::ALL.into_iter().map(|score| {
                 Button::new(("pgc-short-score", usize::from(score.stars())))
-                    .secondary().label(format!("{} 星", score.stars())).selected(draft.score == Some(score)).disabled(busy)
+                    .secondary()
+                    .label(format!("{} 星", score.stars()))
+                    .selected(draft.score == Some(score))
+                    .disabled(busy)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if let Some(draft) = &mut view.draft {
                             draft.score = Some(score);
@@ -620,31 +589,77 @@ impl PgcReviews {
                         }
                     }))
             })))
-            .child(Textarea::new(&self.input).disabled(busy).accessibility_id("pgc-short-content"))
-            .child(flow().justify_between()
-                .child(div().text_sm().text_color(rgb(if count > SHORT_REVIEW_LIMIT { palette.accent } else { palette.muted }))
-                    .child(format!("{count} / {SHORT_REVIEW_LIMIT}")))
-                .when_some(match draft.action {
-                    ShortReviewAction::Publish { share_to_dynamics } => Some(share_to_dynamics),
-                    ShortReviewAction::Edit(_) => None,
-                }, |row, checked| row.child(Checkbox::new("pgc-short-share").label("分享到动态").checked(checked).disabled(busy)
-                    .on_click(cx.listener(|view, checked: &bool, _, cx| {
-                        if let Some(Draft { action: ShortReviewAction::Publish { share_to_dynamics }, .. }) = &mut view.draft {
-                            *share_to_dynamics = *checked;
-                            cx.notify();
-                        }
-                    })))))
-            .child(flow().justify_end()
-                .child(Button::new("pgc-short-cancel").secondary().label("取消").disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.draft = None;
-                        view.notice = None;
-                        cx.notify();
-                    })))
-                .child(Button::new("pgc-short-submit").primary()
-                    .label(if busy { "正在提交…" } else if draft.is_edit() { "保存修改" } else { "发布短评" })
-                    .disabled(busy || count > SHORT_REVIEW_LIMIT || draft.score.is_none())
-                    .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)))))
+            .child(
+                Textarea::new(&self.input)
+                    .disabled(busy)
+                    .accessibility_id("pgc-short-content"),
+            )
+            .child(
+                flow()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(if count > SHORT_REVIEW_LIMIT {
+                                palette.accent
+                            } else {
+                                palette.muted
+                            }))
+                            .child(format!("{count} / {SHORT_REVIEW_LIMIT}")),
+                    )
+                    .when_some(
+                        match draft.action {
+                            ShortReviewAction::Publish { share_to_dynamics } => Some(share_to_dynamics),
+                            ShortReviewAction::Edit(_) => None,
+                        },
+                        |row, checked| {
+                            row.child(
+                                Checkbox::new("pgc-short-share")
+                                    .label("分享到动态")
+                                    .checked(checked)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|view, checked: &bool, _, cx| {
+                                        if let Some(Draft {
+                                            action: ShortReviewAction::Publish { share_to_dynamics },
+                                            ..
+                                        }) = &mut view.draft
+                                        {
+                                            *share_to_dynamics = *checked;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        },
+                    ),
+            )
+            .child(
+                flow()
+                    .justify_end()
+                    .child(
+                        Button::new("pgc-short-cancel")
+                            .secondary()
+                            .label("取消")
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.draft = None;
+                                view.notice = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("pgc-short-submit")
+                            .primary()
+                            .label(if busy {
+                                "正在提交…"
+                            } else if draft.is_edit() {
+                                "保存修改"
+                            } else {
+                                "发布短评"
+                            })
+                            .disabled(busy || count > SHORT_REVIEW_LIMIT || draft.score.is_none())
+                            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx))),
+                    ),
+            )
     }
 
     fn review_list(&self, own: Option<&OwnShortReview>, cx: &Context<Self>) -> AnyElement {
@@ -652,16 +667,14 @@ impl PgcReviews {
         let Load::Ready(page) = &self.list else {
             return match &self.list {
                 Load::Loading => ui::notice(palette, "正在加载评价…", None).into_any_element(),
-                Load::Failed(error) => {
-                    ui::notice(palette, "评价加载失败", Some(&error.to_string()))
-                        .child(
-                            Button::new("pgc-review-retry")
-                                .secondary()
-                                .label("重试")
-                                .on_click(cx.listener(|view, _, _, cx| view.load_list(false, cx))),
-                        )
-                        .into_any_element()
-                }
+                Load::Failed(error) => ui::notice(palette, "评价加载失败", Some(&error.to_string()))
+                    .child(
+                        Button::new("pgc-review-retry")
+                            .secondary()
+                            .label("重试")
+                            .on_click(cx.listener(|view, _, _, cx| view.load_list(false, cx))),
+                    )
+                    .into_any_element(),
                 Load::Ready(_) => unreachable!(),
             };
         };
@@ -690,9 +703,8 @@ impl PgcReviews {
                     .enumerate()
                     .filter(|(_, row)| {
                         kind == ReviewKind::Long
-                            || own.is_none_or(|review| {
-                                row.id != Some(review.id) && row.author_id != owner
-                            })
+                            || own
+                                .is_none_or(|review| row.id != Some(review.id) && row.author_id != owner)
                     })
                     .map(|(index, row)| self.review(index, row)),
             )
@@ -740,10 +752,7 @@ impl PgcReviews {
                     .map(|title| div().font_weight(FontWeight::SEMIBOLD).child(title.clone())),
             )
             .when(!review.content.is_empty(), |card| {
-                card.child(SelectableText::new(
-                    ("pgc-review-content", index),
-                    review.content.clone(),
-                ))
+                card.child(SelectableText::new(("pgc-review-content", index), review.content.clone()))
             })
             .children(review.article.clone().map(|url| {
                 flow().child(

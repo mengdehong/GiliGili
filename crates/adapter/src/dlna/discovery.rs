@@ -21,9 +21,7 @@ pub(crate) fn discover() -> Result<Vec<Device>, String> {
     let interfaces: BTreeMap<_, _> = if_addrs::get_if_addrs()
         .map_err(|error| format!("无法读取局域网接口（{error}）。"))?
         .into_iter()
-        .filter(|interface| {
-            interface.is_oper_up() && !interface.is_p2p() && !interface.is_loopback()
-        })
+        .filter(|interface| interface.is_oper_up() && !interface.is_p2p() && !interface.is_loopback())
         .filter_map(|interface| match interface.addr {
             IfAddr::V4(address) => Some((address.ip, address)),
             IfAddr::V6(_) => None,
@@ -46,10 +44,7 @@ pub(crate) fn discover() -> Result<Vec<Device>, String> {
     scan(&searches, SEARCH_WINDOW)
 }
 
-pub(super) fn scan(
-    searches: &[(UdpSocket, Ifv4Addr)],
-    window: Duration,
-) -> Result<Vec<Device>, String> {
+pub(super) fn scan(searches: &[(UdpSocket, Ifv4Addr)], window: Duration) -> Result<Vec<Device>, String> {
     let found = listen(searches, window);
     thread::scope(|scope| {
         let descriptions: Vec<_> = found
@@ -119,13 +114,11 @@ fn listen(searches: &[(UdpSocket, Ifv4Addr)], window: Duration) -> BTreeMap<Stri
                 let Some(location) = parse_reply(&buffer[..size], peer) else {
                     continue;
                 };
-                announcements
-                    .entry(location.to_string())
-                    .or_insert(Announcement {
-                        location,
-                        address: peer,
-                        local: interface.ip,
-                    });
+                announcements.entry(location.to_string()).or_insert(Announcement {
+                    location,
+                    address: peer,
+                    local: interface.ip,
+                });
                 if announcements.len() == MAX_DESCRIPTIONS {
                     return announcements;
                 }
@@ -184,9 +177,7 @@ fn parse_description(xml: &str, announcement: &Announcement) -> Option<Vec<Devic
             .descendants()
             .filter(|node| node.has_tag_name("device"))
             .filter_map(|device| {
-                let services = device
-                    .children()
-                    .find(|node| node.has_tag_name("serviceList"))?;
+                let services = device.children().find(|node| node.has_tag_name("serviceList"))?;
                 let (service, control_url) = services
                     .children()
                     .filter(|node| node.has_tag_name("service"))

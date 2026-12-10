@@ -23,8 +23,8 @@ use app_core::{
     snapshots,
 };
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, Global, ScrollAnchor, ScrollHandle,
-    Subscription, Task, Window,
+    App, AppContext, Context, Entity, EventEmitter, Global, ScrollAnchor, ScrollHandle, Subscription,
+    Task, Window,
     base::input::{InputEvent, InputState},
     component::WindowExt,
 };
@@ -112,10 +112,7 @@ impl Reader {
     pub(crate) fn selected(api: &Application) -> Result<Self, RequestError> {
         let error = |reason| RequestError::Retryable(format!("无法读取动态账号。{reason}"));
         let (session, buvid) = api
-            .read_account(
-                Purpose::Main,
-                app_core::accounts::AccountScope::IncludeGuest,
-            )
+            .read_account(Purpose::Main, app_core::accounts::AccountScope::IncludeGuest)
             .and_then(|account| account.require_saved("请重新登录主账号。"))
             .map_err(error)?;
         Ok(match session {
@@ -177,11 +174,7 @@ impl<Rows> Paged<Rows> {
         if append && self.request.is_some() {
             return None;
         }
-        let offset = if append {
-            Some(self.next.clone()?)
-        } else {
-            None
-        };
+        let offset = if append { Some(self.next.clone()?) } else { None };
         self.error = None;
         self.request.take();
         Some(offset)
@@ -200,10 +193,7 @@ impl<Rows> Paged<Rows> {
                 Some(items)
             }
             Err(error) => {
-                self.error = Some(PageError {
-                    error,
-                    append: offset.is_some(),
-                });
+                self.error = Some(PageError { error, append: offset.is_some() });
                 None
             }
         }
@@ -299,15 +289,10 @@ impl FeedRows {
         }
         self.positions.clear();
         self.positions
-            .extend(
-                self.items
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(position, row)| match row {
-                        FeedRow::Post(post) => Some((post.id, position)),
-                        FeedRow::Folded(_) => None,
-                    }),
-            );
+            .extend(self.items.iter().enumerate().filter_map(|(position, row)| match row {
+                FeedRow::Post(post) => Some((post.id, position)),
+                FeedRow::Folded(_) => None,
+            }));
         self.prepared.retain(|id| self.positions.contains_key(id));
         true
     }
@@ -338,15 +323,9 @@ impl Listing {
             if let Source::Topic { id, sort: None } = self.source
                 && let Some(sort) = page.default_sort
             {
-                self.source = Source::Topic {
-                    id,
-                    sort: Some(sort),
-                };
+                self.source = Source::Topic { id, sort: Some(sort) };
             }
-            Page {
-                items: page.items,
-                next: page.next,
-            }
+            Page { items: page.items, next: page.next }
         });
         let Some(items) = self.posts.finish(result, offset) else {
             return;
@@ -559,10 +538,9 @@ impl DynamicsView {
         let api = crate::application(cx);
         let reader = Reader::selected(&api);
         let body = match screen {
-            Screen::Feed => Body::Feed(Feed::new(
-                FeedTab::All,
-                reader.as_ref().ok().and_then(Reader::uid),
-            )),
+            Screen::Feed => {
+                Body::Feed(Feed::new(FeedTab::All, reader.as_ref().ok().and_then(Reader::uid)))
+            }
             Screen::User(person) => {
                 let id = person.id;
                 Body::User(person, Listing::new(Source::User(id)))
@@ -587,10 +565,7 @@ impl DynamicsView {
                 }
             }
             Screen::Topic(topic) => Body::Topic {
-                listing: Listing::new(Source::Topic {
-                    id: topic.id,
-                    sort: None,
-                }),
+                listing: Listing::new(Source::Topic { id: topic.id, sort: None }),
                 topic,
                 details: Load::Loading,
             },
@@ -654,11 +629,7 @@ impl DynamicsView {
             (Body::User(person, _), Screen::User(next)) => person.id == next.id,
             (Body::Topic { topic, .. }, Screen::Topic(next)) => topic.id == next.id,
             (Body::Folded(_, listing), Screen::FoldedTopic { topic, sort }) => {
-                listing.source
-                    == Source::FoldedTopic {
-                        id: topic.id,
-                        sort: *sort,
-                    }
+                listing.source == Source::FoldedTopic { id: topic.id, sort: *sort }
             }
             _ => false,
         }
@@ -688,8 +659,7 @@ impl DynamicsView {
             || self.scale != scale
             || self.prefs != settings.dynamics
         {
-            self.body
-                .for_each_listing(|listing| listing.viewport.state.remeasure());
+            self.body.for_each_listing(|listing| listing.viewport.state.remeasure());
         }
         self.width = width;
         self.column_width = column_width;
@@ -698,8 +668,7 @@ impl DynamicsView {
         if self.prefs.hide_commercial != settings.dynamics.hide_commercial
             || self.prefs.keywords != settings.dynamics.keywords
         {
-            self.body
-                .for_each_listing(|listing| listing.viewport.invalidate());
+            self.body.for_each_listing(|listing| listing.viewport.invalidate());
         }
         self.prefs = settings.dynamics.clone();
         self.comment_prefs = settings.comments.clone();
@@ -737,8 +706,7 @@ impl DynamicsView {
     }
 
     fn revision(cx: &gpui_kit::App) -> u64 {
-        cx.try_global::<DynamicsRevision>()
-            .map_or(0, |revision| revision.0)
+        cx.try_global::<DynamicsRevision>().map_or(0, |revision| revision.0)
     }
 
     fn mark_changed(&mut self, cx: &mut Context<Self>) {
@@ -764,9 +732,7 @@ impl DynamicsView {
         self.reader = Reader::selected(&crate::application(cx));
         let current = self.signed_in().map(Writer::uid);
         if let Some(comments) = &self.comments {
-            comments
-                .view
-                .update(cx, |comments, cx| comments.activate(cx));
+            comments.view.update(cx, |comments, cx| comments.activate(cx));
         }
         if current.is_some() && previous == current {
             cx.notify();
@@ -806,8 +772,7 @@ impl DynamicsView {
         if let Ok(blocked) = local_blocks(cx) {
             let blocked = blocked.into_keys().collect();
             if self.blocked_authors != blocked {
-                self.body
-                    .for_each_listing(|listing| listing.viewport.invalidate());
+                self.body.for_each_listing(|listing| listing.viewport.invalidate());
                 self.blocked_authors = blocked;
             }
         }
@@ -842,9 +807,7 @@ impl DynamicsView {
         }
         let initial = match &mut self.body {
             Body::Post(_, post, _) => matches!(post, Load::Loading) && self.request.is_none(),
-            Body::Topics { results, .. } => {
-                matches!(results, Load::Loading) && self.request.is_none()
-            }
+            Body::Topics { results, .. } => matches!(results, Load::Loading) && self.request.is_none(),
             body => body
                 .listing_mut()
                 .is_some_and(|listing| !listing.posts.loaded && listing.posts.request.is_none()),
@@ -896,10 +859,7 @@ impl DynamicsView {
             return true;
         }
         if let Some(comments) = self.visible_comments() {
-            if comments
-                .view
-                .update(cx, |view, cx| view.dismiss_panel(window, cx))
-            {
+            if comments.view.update(cx, |view, cx| view.dismiss_panel(window, cx)) {
                 cx.notify();
                 return true;
             }
@@ -947,9 +907,7 @@ impl DynamicsView {
                     let result = cx
                         .background_executor()
                         .spawn(async move {
-                            api.dynamic_feed()
-                                .dynamic_detail(target, cookie.as_ref())
-                                .map(Box::new)
+                            api.dynamic_feed().dynamic_detail(target, cookie.as_ref()).map(Box::new)
                         })
                         .await;
                     let _ = view.update(cx, |view, cx| {
@@ -958,10 +916,8 @@ impl DynamicsView {
                             if let Ok(post) = &result
                                 && discussion.post != Some(post.id)
                             {
-                                *discussion = Discussion {
-                                    post: Some(post.id),
-                                    ..Discussion::default()
-                                };
+                                *discussion =
+                                    Discussion { post: Some(post.id), ..Discussion::default() };
                             }
                             *state = result.map(|post| PostSnapshot::from(*post)).into();
                             let active = discussion.active;
@@ -1083,10 +1039,7 @@ impl DynamicsView {
 
     fn choose_sort(&mut self, sort: i32, cx: &mut Context<Self>) {
         if let Body::Topic { listing, topic, .. } = &mut self.body {
-            let source = Source::Topic {
-                id: topic.id,
-                sort: Some(sort),
-            };
+            let source = Source::Topic { id: topic.id, sort: Some(sort) };
             if listing.source != source {
                 listing.source = source;
                 listing.posts = Paged::default();
@@ -1185,12 +1138,7 @@ impl DynamicsView {
     }
 
     fn search_topics(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let Body::Topics {
-            query,
-            keyword,
-            results,
-        } = &mut self.body
-        else {
+        let Body::Topics { query, keyword, results } = &mut self.body else {
             return;
         };
         let phrase = query.read(cx).value().trim().to_owned();
@@ -1209,10 +1157,8 @@ impl DynamicsView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    api.dynamic_feed().dynamic_topics(
-                        (!phrase.is_empty()).then_some(phrase.as_str()),
-                        cookie.as_ref(),
-                    )
+                    api.dynamic_feed()
+                        .dynamic_topics((!phrase.is_empty()).then_some(phrase.as_str()), cookie.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -1244,11 +1190,7 @@ impl DynamicsView {
         let Some(writer) = self.writer(cx) else {
             return;
         };
-        if post
-            .author
-            .as_ref()
-            .is_none_or(|author| author.id != writer.uid())
-        {
+        if post.author.as_ref().is_none_or(|author| author.id != writer.uid()) {
             return;
         }
         let id = post.id;
@@ -1307,18 +1249,12 @@ impl DynamicsView {
             )
         });
         editor.update(cx, |editor, cx| editor.set_palette(self.palette, cx));
-        let events = cx.subscribe_in(
-            &editor,
-            window,
-            move |view, _, event: &ComposerEvent, window, cx| {
+        let events =
+            cx.subscribe_in(&editor, window, move |view, _, event: &ComposerEvent, window, cx| {
                 view.composer.take();
                 match event {
                     ComposerEvent::Cancel => {}
-                    ComposerEvent::Published {
-                        id,
-                        check_public,
-                        warning,
-                    } => {
+                    ComposerEvent::Published { id, check_public, warning } => {
                         view.notice = warning.clone().or_else(|| {
                             (id.is_none() && *check_public).then(|| {
                                 "动态已提交。哔哩哔哩未返回编号，暂时无法自动检查可见性。".into()
@@ -1350,8 +1286,7 @@ impl DynamicsView {
                     }
                 }
                 cx.notify();
-            },
-        );
+            });
         self.menu = None;
         self.composer = Some((editor, events));
         cx.notify();

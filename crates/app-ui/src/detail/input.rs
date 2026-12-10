@@ -168,16 +168,10 @@ impl PlaybackScroll {
             return ScrollAction::from_event(event, wheel_volume, size)
                 .map_or(ScrollDispatch::Pass, ScrollDispatch::Action);
         };
-        let Some(delta) = self
-            .motion
-            .project(delta, matches!(input, ScrollInput::Momentum))
-        else {
+        let Some(delta) = self.motion.project(delta, matches!(input, ScrollInput::Momentum)) else {
             return ScrollDispatch::Consume;
         };
-        let projected = ScrollEvent {
-            delta: ScrollDelta::Pixels(delta),
-            ..event.clone()
-        };
+        let projected = ScrollEvent { delta: ScrollDelta::Pixels(delta), ..event.clone() };
         ScrollAction::from_event(&projected, wheel_volume, size)
             .map_or(ScrollDispatch::Consume, ScrollDispatch::Action)
     }
@@ -216,12 +210,10 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pressed_keys.capture_playback_space_down(
-            event,
-            self.player_window.in_pip(),
-            window,
-            cx,
-        ) {
+        if self
+            .pressed_keys
+            .capture_playback_space_down(event, self.player_window.in_pip(), window, cx)
+        {
             self.playback_key(Shortcut::PlayPause, event, window, cx);
         }
     }
@@ -283,10 +275,7 @@ impl DetailView {
     ) -> bool {
         let fullscreen = self.is_player_fullscreen(window);
         if self.controls_locked(window)
-            && !matches!(
-                shortcut,
-                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
-            )
+            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
         {
             return true;
         }
@@ -338,9 +327,7 @@ impl DetailView {
                 }
             }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
-            Shortcut::ComposeDanmaku
-                if !self.media.audio_only && !self.playback_kind().is_offline() =>
-            {
+            Shortcut::ComposeDanmaku if !self.media.audio_only && !self.playback_kind().is_offline() => {
                 self.focus_danmaku_input(window, cx);
             }
             Shortcut::SkipSegment if !self.media.audio_only => {
@@ -381,10 +368,9 @@ impl DetailView {
                 Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
                     Some(format!("音量 {}%", self.player_volume().level))
                 }
-                Shortcut::RateDown | Shortcut::RateUp | Shortcut::RateNormal => Some(format!(
-                    "倍速 {}",
-                    super::options::rate_label(self.video_options().rate)
-                )),
+                Shortcut::RateDown | Shortcut::RateUp | Shortcut::RateNormal => {
+                    Some(format!("倍速 {}", super::options::rate_label(self.video_options().rate)))
+                }
                 Shortcut::SeekBackward => Some(format!("后退 {} 秒", self.settings.seek_seconds)),
                 Shortcut::SeekForward => Some(format!("快进 {} 秒", self.settings.seek_seconds)),
                 _ => None,
@@ -499,12 +485,10 @@ impl DetailView {
         if self.controls_locked(window) || !matches!(self.playback, Playback::Active { .. }) {
             return false;
         }
-        match self.playback_scroll.update(
-            event,
-            Instant::now(),
-            self.media_prefs.wheel_volume,
-            size,
-        ) {
+        match self
+            .playback_scroll
+            .update(event, Instant::now(), self.media_prefs.wheel_volume, size)
+        {
             ScrollDispatch::Action(ScrollAction::Volume(delta)) => {
                 self.playback_scroll.seek_origin = None;
                 self.on_volume_action(VolumeAction::Step(delta), window, cx);
@@ -517,9 +501,8 @@ impl DetailView {
                 if let Some(jump) = self.seek_relative(seconds, cx) {
                     self.sync_progress(true, window, cx);
                     if !self.player_window.in_pip() {
-                        let hint = self
-                            .playback_scroll
-                            .seek_hint(previous.unwrap_or(jump.from), jump.to);
+                        let hint =
+                            self.playback_scroll.seek_hint(previous.unwrap_or(jump.from), jump.to);
                         self.player_hint(hint, window, cx);
                     }
                 }
@@ -548,12 +531,7 @@ impl DetailView {
             Some(PlayerPane::Player)
         } else if self
             .visible_keyboard_comments(window, cx)
-            .is_some_and(|comments| {
-                comments
-                    .read(cx)
-                    .keyboard_focus()
-                    .contains_focused(window, cx)
-            })
+            .is_some_and(|comments| comments.read(cx).keyboard_focus().contains_focused(window, cx))
         {
             Some(PlayerPane::Comments)
         } else if self.episodes_focus.contains_focused(window, cx) {
@@ -563,12 +541,7 @@ impl DetailView {
         }
     }
 
-    fn keyboard_pane_available(
-        &self,
-        pane: PlayerPane,
-        window: &Window,
-        cx: &gpui_kit::App,
-    ) -> bool {
+    fn keyboard_pane_available(&self, pane: PlayerPane, window: &Window, cx: &gpui_kit::App) -> bool {
         match pane {
             PlayerPane::Player => !self.player_window.in_pip(),
             PlayerPane::Comments => self.visible_keyboard_comments(window, cx).is_some(),
@@ -583,12 +556,7 @@ impl DetailView {
         }
     }
 
-    fn focus_keyboard_pane(
-        &mut self,
-        pane: PlayerPane,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn focus_keyboard_pane(&mut self, pane: PlayerPane, window: &mut Window, cx: &mut Context<Self>) {
         match pane {
             PlayerPane::Player => {
                 window.focus(&self.focus, cx);
@@ -665,14 +633,10 @@ impl DetailView {
         if self.player_window.in_pip() || crate::ui::player::input::editing_input(window) {
             return;
         }
-        let regions: Vec<_> = [
-            PlayerPane::Player,
-            PlayerPane::Comments,
-            PlayerPane::Sidebar,
-        ]
-        .into_iter()
-        .filter(|&pane| self.keyboard_pane_available(pane, window, cx))
-        .collect();
+        let regions: Vec<_> = [PlayerPane::Player, PlayerPane::Comments, PlayerPane::Sidebar]
+            .into_iter()
+            .filter(|&pane| self.keyboard_pane_available(pane, window, cx))
+            .collect();
         let focused = self.keyboard_pane(window, cx);
         let current = regions.iter().position(|&pane| focused == Some(pane));
         let next = match (current, backwards) {
@@ -719,10 +683,7 @@ impl DetailView {
     }
 
     pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(
-            self.detail,
-            crate::ui::Load::Failed(_) | crate::ui::Load::Loading
-        ) {
+        if matches!(self.detail, crate::ui::Load::Failed(_) | crate::ui::Load::Loading) {
             if self.playback_kind().is_online() {
                 self.fetch_detail(window, cx);
             } else if self.playback_kind().is_offline() {
@@ -768,10 +729,7 @@ impl DetailView {
             return false;
         }
         if self.controls_locked(window)
-            && !matches!(
-                shortcut,
-                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
-            )
+            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
         {
             return false;
         }
@@ -866,12 +824,7 @@ mod tests {
         assert!(!pane.permits_playback_shortcut(Shortcut::SeekForward, true));
     }
 
-    fn precise_scroll(
-        source: ScrollSource,
-        touch_phase: TouchPhase,
-        x: f32,
-        y: f32,
-    ) -> ScrollEvent {
+    fn precise_scroll(source: ScrollSource, touch_phase: TouchPhase, x: f32, y: f32) -> ScrollEvent {
         ScrollEvent {
             delta: ScrollDelta::Pixels(point(px(x), px(y))),
             source,
@@ -896,13 +849,7 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(
-            actions,
-            [
-                f64::from(13_f32 / 400.) * 90.,
-                f64::from(3_f32 / 400.) * 90.
-            ]
-        );
+        assert_eq!(actions, [f64::from(13_f32 / 400.) * 90., f64::from(3_f32 / 400.) * 90.]);
     }
 
     #[test]
@@ -919,10 +866,7 @@ mod tests {
             dispatch(-4., -1.),
             ScrollDispatch::Action(ScrollAction::Volume(-10.))
         ));
-        assert!(matches!(
-            dispatch(20., 5.),
-            ScrollDispatch::Action(ScrollAction::Volume(5.))
-        ));
+        assert!(matches!(dispatch(20., 5.), ScrollDispatch::Action(ScrollAction::Volume(5.))));
     }
 
     #[test]
@@ -959,12 +903,7 @@ mod tests {
         let mut scroll = PlaybackScroll::default();
         let started = precise_scroll(ScrollSource::Trackpad, TouchPhase::Started, 20., 0.);
         let ended = precise_scroll(ScrollSource::Trackpad, TouchPhase::Ended, 0., 0.);
-        let momentum = precise_scroll(
-            ScrollSource::TrackpadMomentum,
-            TouchPhase::Started,
-            -5.,
-            40.,
-        );
+        let momentum = precise_scroll(ScrollSource::TrackpadMomentum, TouchPhase::Started, -5., 40.);
         assert!(matches!(
             scroll.update(&momentum, now, true, [400., 200.]),
             ScrollDispatch::Consume
@@ -989,11 +928,7 @@ mod tests {
         let now = Instant::now();
         for (source, phase, next) in [
             (ScrollSource::Trackpad, TouchPhase::Started, now),
-            (
-                ScrollSource::Pointer,
-                TouchPhase::Started,
-                now + POINTER_SCROLL_IDLE,
-            ),
+            (ScrollSource::Pointer, TouchPhase::Started, now + POINTER_SCROLL_IDLE),
         ] {
             let mut scroll = PlaybackScroll::default();
             let horizontal = precise_scroll(source, phase, 20., 0.);

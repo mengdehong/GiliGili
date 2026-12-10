@@ -6,8 +6,7 @@ use app_core::{
     RequestError,
     links::Bvid,
     segments::{
-        Behavior, CommunitySegment, Connection, Interval, PgcSegment, Policy, Preferences,
-        SegmentSpec,
+        Behavior, CommunitySegment, Connection, Interval, PgcSegment, Policy, Preferences, SegmentSpec,
     },
 };
 use gpui_kit::{Context, Entity, Rgba, Task, rgb};
@@ -78,8 +77,7 @@ impl Clip<'_> {
             Self::Community(segment) => segment.spec.behavior(),
             Self::Pgc(segment) => Behavior::Skip(segment.interval),
         };
-        let bounded =
-            |interval: Interval| Interval::new(interval.start(), interval.end().min(duration));
+        let bounded = |interval: Interval| Interval::new(interval.start(), interval.end().min(duration));
         match behavior {
             Behavior::Skip(interval) => bounded(interval).map(Behavior::Skip),
             Behavior::Mute(interval) => bounded(interval).map(Behavior::Mute),
@@ -97,9 +95,7 @@ impl Clip<'_> {
 
     fn policy(self, prefs: &Preferences, behavior: Behavior) -> Policy {
         let policy = match self {
-            Self::Community(segment) if prefs.enabled => {
-                prefs.for_category(segment.spec.category())
-            }
+            Self::Community(segment) if prefs.enabled => prefs.for_category(segment.spec.category()),
             Self::Community(_) => Policy::Disabled,
             Self::Pgc(segment) => prefs.for_pgc(segment.kind),
         };
@@ -204,11 +200,8 @@ impl SegmentRun {
         duration: f64,
         playing: bool,
     ) -> bool {
-        self.once_mutes
-            .retain(|interval| interval.contains(position));
-        self.manual_mute = self
-            .manual_mute
-            .filter(|interval| interval.contains(position));
+        self.once_mutes.retain(|interval| interval.contains(position));
+        self.manual_mute = self.manual_mute.filter(|interval| interval.contains(position));
         let mut always = false;
         for (clip, behavior, policy) in clips.visible(prefs, duration) {
             let Behavior::Mute(interval) = behavior else {
@@ -219,9 +212,7 @@ impl SegmentRun {
             }
             match policy {
                 Policy::AlwaysSkip => always |= playing || self.muted,
-                Policy::SkipOnce
-                    if playing && !self.consumed.iter().any(|key| clip.matches(key)) =>
-                {
+                Policy::SkipOnce if playing && !self.consumed.iter().any(|key| clip.matches(key)) => {
                     self.consumed.push(clip.key());
                     self.once_mutes.push(interval);
                 }
@@ -251,8 +242,8 @@ impl DetailView {
         if &self.segments.prefs == prefs {
             return;
         }
-        let reload = self.segments.prefs.enabled != prefs.enabled
-            || self.segments.prefs.server != prefs.server;
+        let reload =
+            self.segments.prefs.enabled != prefs.enabled || self.segments.prefs.server != prefs.server;
         let changed_server = self.segments.prefs.server != prefs.server;
         self.release_segment_effects();
         self.segments.prefs = prefs.clone();
@@ -261,10 +252,7 @@ impl DetailView {
             self.segments.clips.community.clear();
             self.segments.error = None;
             if changed_server {
-                self.segments
-                    .run
-                    .consumed
-                    .retain(|key| matches!(key, ClipKey::Pgc(_)));
+                self.segments.run.consumed.retain(|key| matches!(key, ClipKey::Pgc(_)));
             }
             if prefs.enabled {
                 self.fetch_segments(false, cx);
@@ -333,11 +321,7 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                sponsor::finish(
-                    attempt,
-                    response.as_ref().map(|_| ()).map_err(|error| *error),
-                    cx,
-                );
+                sponsor::finish(attempt, response.as_ref().map(|_| ()).map_err(|error| *error), cx);
                 view.segments.request = None;
                 match response {
                     Ok(clips) => view.segments.clips.community = clips,
@@ -349,20 +333,15 @@ impl DetailView {
     }
 
     pub(super) fn update_segments(&mut self) {
-        let Playback::Active {
-            status, progress, ..
-        } = &self.playback
-        else {
+        let Playback::Active { status, progress, .. } = &self.playback else {
             return;
         };
         if !matches!(progress, Progress::Following) || status.confirmed_position.is_none() {
             return;
         }
-        let (position, duration, revision) =
-            (status.position, status.duration, status.seek_revision);
+        let (position, duration, revision) = (status.position, status.duration, status.seek_revision);
         if let Some(preview) = &self.segments.preview {
-            if revision >= preview.revision
-                && (position >= preview.end || status.phase == Phase::Ended)
+            if revision >= preview.revision && (position >= preview.end || status.phase == Phase::Ended)
             {
                 self.cancel_segment_preview();
             }
@@ -377,9 +356,7 @@ impl DetailView {
             return;
         }
         let playing = status.phase == Phase::Playing;
-        let Segments {
-            clips, prefs, run, ..
-        } = &mut self.segments;
+        let Segments { clips, prefs, run, .. } = &mut self.segments;
         if playing && let Some(end) = run.skip_target(clips, prefs, position, duration, revision) {
             self.seek_to(end);
             self.segments.run.last_skip = Some((end, self.seek_revision));
@@ -429,10 +406,7 @@ impl DetailView {
             ..
         } = &self.playback
         {
-            self.segments.preview = Some(Preview {
-                end,
-                revision: *revision,
-            });
+            self.segments.preview = Some(Preview { end, revision: *revision });
             player.send(Command::SetPaused(false));
         }
     }
@@ -459,14 +433,11 @@ impl DetailView {
 
     fn manual_segments(&self) -> impl Iterator<Item = Behavior> {
         let status = match &self.playback {
-            Playback::Active {
-                status,
-                progress: Progress::Following,
-                ..
-            } if status.confirmed_position.is_some()
-                && !self.editing_segments()
-                && !self.interaction_waiting()
-                && !self.previewing_segment() =>
+            Playback::Active { status, progress: Progress::Following, .. }
+                if status.confirmed_position.is_some()
+                    && !self.editing_segments()
+                    && !self.interaction_waiting()
+                    && !self.previewing_segment() =>
             {
                 Some(status)
             }
@@ -527,25 +498,16 @@ mod tests {
 
     #[test]
     fn overlap_skips_once_but_always_reapplies_after_user_seek() {
-        let community = [
-            ("once", 2., 4., Category::Sponsor),
-            ("always", 3., 6., Category::Intro),
-        ]
-        .into_iter()
-        .map(|(id, start, end, category)| CommunitySegment {
-            spec: SegmentSpec::new(category, Action::Skip, [start, end]).unwrap(),
-            uuid: Some(id.into()),
-            description: None,
-        })
-        .collect();
-        let clips = Clips {
-            community,
-            pgc: vec![],
-        };
-        let mut prefs = Preferences {
-            enabled: true,
-            ..Preferences::default()
-        };
+        let community = [("once", 2., 4., Category::Sponsor), ("always", 3., 6., Category::Intro)]
+            .into_iter()
+            .map(|(id, start, end, category)| CommunitySegment {
+                spec: SegmentSpec::new(category, Action::Skip, [start, end]).unwrap(),
+                uuid: Some(id.into()),
+                description: None,
+            })
+            .collect();
+        let clips = Clips { community, pgc: vec![] };
+        let mut prefs = Preferences { enabled: true, ..Preferences::default() };
         prefs.categories.insert(Category::Intro, Policy::AlwaysSkip);
         let mut run = SegmentRun::default();
         assert_eq!(run.skip_target(&clips, &prefs, 3.5, 20., 1), Some(6.));

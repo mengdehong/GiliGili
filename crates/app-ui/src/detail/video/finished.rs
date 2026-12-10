@@ -45,18 +45,13 @@ impl RecommendationRow {
         if count == 0 || max_width < MIN_CARD_WIDTH {
             return None;
         }
-        let card_width =
-            ((row_width - (count - 1) as f32 * CARD_GAP) / count as f32).min(max_width);
+        let card_width = ((row_width - (count - 1) as f32 * CARD_GAP) / count as f32).min(max_width);
         Some(Self { count, card_width })
     }
 }
 
 impl DetailView {
-    pub(in crate::detail) fn playback_finished(
-        &self,
-        layout: PlayerLayout,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(in crate::detail) fn playback_finished(&self, layout: PlayerLayout, cx: &Context<Self>) -> Div {
         let cards = self.related_cards();
         let [width, height] = layout.stage();
         let fullscreen = layout.fullscreen();
@@ -89,11 +84,9 @@ impl DetailView {
             .flex()
             .items_center()
             .justify_center();
-        let Some(RecommendationRow { count, card_width }) = RecommendationRow::fit(
-            [width - sidebar_inset, height],
-            fullscreen.is_some(),
-            cards.len(),
-        ) else {
+        let Some(RecommendationRow { count, card_width }) =
+            RecommendationRow::fit([width - sidebar_inset, height], fullscreen.is_some(), cards.len())
+        else {
             return overlay.child(replay);
         };
         overlay.child(
@@ -106,12 +99,7 @@ impl DetailView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("相关推荐"),
-                        )
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("相关推荐"))
                         .child(replay),
                 )
                 .child(
@@ -153,20 +141,13 @@ fn finished_card(
         .tab_stop(true)
         .role(gpui_kit::accesskit::Role::Button)
         .aria_label(format!("播放 {}", card.title))
-        .hover(|card| {
-            card.bg(rgb(0x1e2128).opacity(0.88))
-                .border_color(white().opacity(0.22))
-        })
+        .hover(|card| card.bg(rgb(0x1e2128).opacity(0.88)).border_color(white().opacity(0.22)))
         .focus_visible(|card| card.border_color(white().opacity(0.7)))
         .child(
             div()
                 .w_full()
                 .h(px((card_width - 2.) / ui::player::ASPECT_RATIO))
-                .child(ui::finished_recommendation_cover(
-                    card.cover.as_ref(),
-                    card.duration,
-                    palette,
-                )),
+                .child(ui::finished_recommendation_cover(card.cover.as_ref(), card.duration, palette)),
         )
         .child(
             div()
@@ -191,10 +172,7 @@ fn finished_card(
                 ),
         )
         .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(OpenRelated {
-                card: target.clone(),
-                action: RelatedAction::Play,
-            });
+            cx.emit(OpenRelated { card: target.clone(), action: RelatedAction::Play });
         }))
 }
 
@@ -229,12 +207,7 @@ mod tests {
 
     #[test]
     fn fullscreen_omits_cards_when_missing_or_too_large_to_fit() {
-        assert_eq!(
-            RecommendationRow::fit([1920., 1080.], true, 1)
-                .unwrap()
-                .count,
-            1
-        );
+        assert_eq!(RecommendationRow::fit([1920., 1080.], true, 1).unwrap().count, 1);
         assert!(RecommendationRow::fit([1920., 1080.], true, 0).is_none());
         assert!(RecommendationRow::fit([160., 900.], true, 3).is_none());
         assert!(RecommendationRow::fit([1280., 200.], true, 3).is_none());

@@ -56,10 +56,7 @@ fn repeats_a_single_entry_without_moving_past_it() {
         assert_eq!(playlist.previous_item(), None);
         assert_eq!(playlist.on_finished(EndBehavior::Stop), None);
         assert_eq!(playlist.on_finished(EndBehavior::Advance), None);
-        assert_eq!(
-            playlist.on_finished(EndBehavior::RepeatCurrent),
-            Some(&"only")
-        );
+        assert_eq!(playlist.on_finished(EndBehavior::RepeatCurrent), Some(&"only"));
         assert_eq!(playlist.on_finished(EndBehavior::RepeatList), Some(&"only"));
         assert_eq!(playlist.current_index(), 0);
     }

@@ -44,11 +44,7 @@ impl Target {
         match self {
             Self::File(path) => {
                 let metadata = fs::symlink_metadata(path)?;
-                Ok(if metadata.is_file() {
-                    metadata.len()
-                } else {
-                    0
-                })
+                Ok(if metadata.is_file() { metadata.len() } else { 0 })
             }
             Self::HttpCache(path) => cache::directory_size(path),
         }
@@ -67,29 +63,24 @@ fn paths(data: UninstallData, root: &Path, settings: PathBuf, cache: PathBuf) ->
         UninstallData::CacheAndLogs => snapshots::files(cache.parent().expect("HTTP cache parent"))
             .into_iter()
             .map(Target::File)
-            .chain([
-                Target::File(root.join(error_log::FILENAME)),
-                Target::HttpCache(cache),
-            ])
+            .chain([Target::File(root.join(error_log::FILENAME)), Target::HttpCache(cache)])
             .collect(),
         UninstallData::Configuration => {
             let mut paths = vec![settings, root.join(CUSTOM_FONT_FILENAME)];
-            paths.extend(
-                [AccountStore::FILENAME, HistoryStore::FILENAME]
-                    .into_iter()
-                    .flat_map(|name| {
-                        ["", "-wal", "-shm", "-journal"]
-                            .map(move |suffix| root.join(format!("{name}{suffix}")))
-                    }),
-            );
+            paths.extend([AccountStore::FILENAME, HistoryStore::FILENAME].into_iter().flat_map(
+                |name| {
+                    ["", "-wal", "-shm", "-journal"]
+                        .map(move |suffix| root.join(format!("{name}{suffix}")))
+                },
+            ));
             paths.into_iter().map(Target::File).collect()
         }
     }
 }
 
 fn visit(data: UninstallData, action: impl FnMut(&Target) -> io::Result<()>) -> io::Result<()> {
-    let home = dirs::home_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到用户主目录"))?;
+    let home =
+        dirs::home_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到用户主目录"))?;
     let canonical_home = home.canonicalize()?;
     let paths = paths(
         data,
@@ -108,8 +99,7 @@ fn visit_paths(
 ) -> io::Result<()> {
     let mut error = None;
     for target in paths {
-        if let Err(err) =
-            check_parent(target.path(), home, canonical_home).and_then(|()| action(target))
+        if let Err(err) = check_parent(target.path(), home, canonical_home).and_then(|()| action(target))
             && err.kind() != io::ErrorKind::NotFound
         {
             error.get_or_insert(err);
@@ -157,18 +147,8 @@ mod tests {
         fs::write(root.join(AccountStore::FILENAME), b"account")?;
         let wal = root.join(format!("{}-wal", AccountStore::FILENAME));
         fs::write(&wal, b"wal")?;
-        let caches = paths(
-            UninstallData::CacheAndLogs,
-            &root,
-            settings.clone(),
-            http.clone(),
-        );
-        let configuration = paths(
-            UninstallData::Configuration,
-            &root,
-            settings.clone(),
-            http.clone(),
-        );
+        let caches = paths(UninstallData::CacheAndLogs, &root, settings.clone(), http.clone());
+        let configuration = paths(UninstallData::Configuration, &root, settings.clone(), http.clone());
         let clear = |paths: &[Target]| visit_paths(&home, &home, paths, Target::remove);
         let mut bytes = 0;
         visit_paths(&home, &home, &caches, |target| {
@@ -212,12 +192,8 @@ mod tests {
         symlink(other.path(), &root)?;
         let settings = root.join("settings.json");
         fs::write(&settings, b"keep")?;
-        let files = paths(
-            UninstallData::Configuration,
-            &root,
-            settings.clone(),
-            home.join("http-cache"),
-        );
+        let files =
+            paths(UninstallData::Configuration, &root, settings.clone(), home.join("http-cache"));
         assert!(visit_paths(&home, &home, &files, Target::remove).is_err());
         assert_eq!(fs::read(settings)?, b"keep");
         Ok(())

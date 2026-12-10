@@ -109,12 +109,7 @@ impl VideoEntry {
         self.bvid
             .as_deref()
             .and_then(LinkTarget::parse)
-            .or_else(|| {
-                self.uri
-                    .as_deref()
-                    .or(self.link.as_deref())
-                    .and_then(LinkTarget::parse)
-            })
+            .or_else(|| self.uri.as_deref().or(self.link.as_deref()).and_then(LinkTarget::parse))
             .or_else(|| LinkTarget::parse(&format!("av{}", self.video_id()?)))
     }
 
@@ -223,10 +218,7 @@ pub(super) struct FavoriteEntry {
 
 pub(super) fn favorite(entry: FavoriteEntry) -> ContentItem {
     let id = match entry.kind {
-        Some(21) => entry
-            .id
-            .and_then(NonZeroU64::new)
-            .map(CollectionId::SubscribedSeason),
+        Some(21) => entry.id.and_then(NonZeroU64::new).map(CollectionId::SubscribedSeason),
         _ => entry
             .media_id
             .and_then(NonZeroU64::new)
@@ -292,10 +284,7 @@ impl ArticleEntry {
                     .and_then(Number::get)
                     .map(|id| web_page("www.bilibili.com", "opus/", id))
             })
-            .or_else(|| {
-                self.id
-                    .map(|id| web_page("www.bilibili.com", "read/cv", id))
-            });
+            .or_else(|| self.id.map(|id| web_page("www.bilibili.com", "read/cv", id)));
         let mut item = item(
             self.title,
             self.summary,
@@ -320,9 +309,7 @@ pub(super) struct AudioEntry {
 
 impl AudioEntry {
     pub(super) fn into_item(self) -> ContentItem {
-        let link = self
-            .id
-            .map(|id| web_page("www.bilibili.com", "audio/au", id));
+        let link = self.id.map(|id| web_page("www.bilibili.com", "audio/au", id));
         item(
             self.title,
             self.intro.filter(|text| !text.is_empty()).or(self.author),
@@ -348,12 +335,7 @@ impl CourseEntry {
             .season_id
             .or_else(|| self.param.as_ref().and_then(Number::get))
             .map(|id| web_page("www.bilibili.com", "cheese/play/ss", id));
-        item(
-            self.title,
-            self.subtitle.or(self.status),
-            self.cover,
-            target(link),
-        )
+        item(self.title, self.subtitle.or(self.status), self.cover, target(link))
     }
 }
 
@@ -372,16 +354,12 @@ struct OpusImage {
 
 impl OpusEntry {
     pub(super) fn into_item(self) -> ContentItem {
-        let link = self
-            .jump_url
-            .as_deref()
-            .and_then(LinkTarget::parse)
-            .or_else(|| {
-                self.opus_id
-                    .as_ref()
-                    .and_then(Number::get)
-                    .map(|id| web_page("www.bilibili.com", "opus/", id))
-            });
+        let link = self.jump_url.as_deref().and_then(LinkTarget::parse).or_else(|| {
+            self.opus_id
+                .as_ref()
+                .and_then(Number::get)
+                .map(|id| web_page("www.bilibili.com", "opus/", id))
+        });
         let (title, description) = text_preview(self.content);
         item(
             Some(title.unwrap_or_else(|| "图文".into())),
@@ -481,9 +459,8 @@ impl DynamicEntry {
                 modules.module_dynamic,
             )
         });
-        let (desc, major) = body.map_or((None, None), |body| {
-            (body.desc.and_then(|desc| desc.text), body.major)
-        });
+        let (desc, major) =
+            body.map_or((None, None), |body| (body.desc.and_then(|desc| desc.text), body.major));
         let video = major
             .as_ref()
             .and_then(|major| major.archive.as_ref().or(major.ugc_season.as_ref()))
@@ -501,14 +478,9 @@ impl DynamicEntry {
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let (original_title, original_cover, original_video, original_photos) =
-            original.map_or((None, None, None, Vec::new()), |item| {
-                (
-                    Some(item.title),
-                    item.image,
-                    item.dynamic_video,
-                    item.pictures,
-                )
+        let (original_title, original_cover, original_video, original_photos) = original
+            .map_or((None, None, None, Vec::new()), |item| {
+                (Some(item.title), item.image, item.dynamic_video, item.pictures)
             });
         let mut entry = item(
             title.or(original_title).or_else(|| Some("动态".into())),
@@ -533,12 +505,7 @@ impl DynamicCard {
             .and_then(Bvid::parse)
             .map(VideoId::Bv)
             .or_else(|| self.aid.as_ref().and_then(Number::get).map(VideoId::Av))
-            .or_else(|| {
-                self.jump_url
-                    .as_deref()
-                    .and_then(VideoLink::parse)
-                    .map(|link| link.id)
-            })
+            .or_else(|| self.jump_url.as_deref().and_then(VideoLink::parse).map(|link| link.id))
     }
 }
 
@@ -585,11 +552,7 @@ impl DynamicMajor {
             .or(self.live)
             .or(self.common)
         {
-            return (
-                card.title,
-                card.desc,
-                card.cover.or_else(|| card.covers?.into_iter().next()),
-            );
+            return (card.title, card.desc, card.cover.or_else(|| card.covers?.into_iter().next()));
         }
         if let Some(opus) = self.opus {
             return (
@@ -598,18 +561,12 @@ impl DynamicMajor {
                 first_picture(opus.pics),
             );
         }
-        (
-            None,
-            None,
-            first_picture(self.draw.and_then(|draw| draw.items)),
-        )
+        (None, None, first_picture(self.draw.and_then(|draw| draw.items)))
     }
 }
 
 fn first_picture(pictures: Option<Vec<DynamicPicture>>) -> Option<String> {
-    pictures?
-        .into_iter()
-        .find_map(|picture| picture.url.or(picture.src))
+    pictures?.into_iter().find_map(|picture| picture.url.or(picture.src))
 }
 
 fn text_preview(text: Option<String>) -> (Option<String>, Option<String>) {

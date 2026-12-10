@@ -110,14 +110,8 @@ impl Article {
 
     pub fn share_card(&self) -> Option<ShareCard> {
         let (source, title) = match self.subject {
-            Some(Subject {
-                kind: SubjectKind::Album,
-                ..
-            }) => (
-                ShareSource::Album {
-                    id: self.album_id?,
-                    author: self.author.clone()?,
-                },
+            Some(Subject { kind: SubjectKind::Album, .. }) => (
+                ShareSource::Album { id: self.album_id?, author: self.author.clone()? },
                 if self.summary.is_empty() {
                     self.title.clone()
                 } else {
@@ -125,8 +119,7 @@ impl Article {
                 },
             ),
             _ => (
-                self.column_id()
-                    .map_or(ShareSource::Dynamic, ShareSource::Article),
+                self.column_id().map_or(ShareSource::Dynamic, ShareSource::Article),
                 self.title.clone(),
             ),
         };

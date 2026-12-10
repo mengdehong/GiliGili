@@ -122,12 +122,7 @@ impl Card {
                 ..Self::new("尚未检查更新")
             },
             State::Checking { .. } => Self {
-                action: Some(
-                    check_button()
-                        .label("检查中")
-                        .icon(IconName::RefreshCw)
-                        .disabled(true),
-                ),
+                action: Some(check_button().label("检查中").icon(IconName::RefreshCw).disabled(true)),
                 ..Self::new("正在检查更新")
             },
             State::Checked { result, at } => match result {
@@ -180,12 +175,7 @@ impl Card {
                     }
                 }
             },
-            State::Transferring {
-                version,
-                total,
-                transfer,
-                ..
-            } => match transfer {
+            State::Transferring { version, total, transfer, .. } => match transfer {
                 Transfer::SelectingSource => Self {
                     bar: Some(Bar::Busy),
                     ..Self::new(format!("正在为 v{version} 选择下载线路"))
@@ -274,8 +264,7 @@ impl Card {
             .gap_x_2()
             .child(about::identity(format!("v{VERSION}"), cx))
             .children(self.notes);
-        let status =
-            hint(self.status, cx).when(failed, |status| status.text_color(cx.theme().danger));
+        let status = hint(self.status, cx).when(failed, |status| status.text_color(cx.theme().danger));
         row_inset()
             .flex()
             .flex_col()
@@ -320,9 +309,7 @@ impl MainView {
 }
 
 fn update_button() -> Button {
-    Button::new("app-update")
-        .small()
-        .font_features(tabular_numbers())
+    Button::new("app-update").small().font_features(tabular_numbers())
 }
 
 fn check_button() -> Button {
@@ -357,10 +344,7 @@ pub(crate) fn check(cx: &mut App) {
             .await;
         cx.update(|cx| {
             let state = match result {
-                Ok(result) => State::Checked {
-                    result,
-                    at: Local::now(),
-                },
+                Ok(result) => State::Checked { result, at: Local::now() },
                 Err(error) => failure("检查更新失败", error, Retry::Check, cx),
             };
             cx.set_global(AppUpdate(state));
@@ -371,14 +355,8 @@ pub(crate) fn check(cx: &mut App) {
 
 fn retry_update(cx: &mut App) {
     match &cx.global::<AppUpdate>().0 {
-        State::Failed {
-            retry: Retry::Check,
-            ..
-        } => check(cx),
-        State::Failed {
-            retry: Retry::Download(_),
-            ..
-        } => download_update(cx),
+        State::Failed { retry: Retry::Check, .. } => check(cx),
+        State::Failed { retry: Retry::Download(_), .. } => download_update(cx),
         _ => {}
     }
 }
@@ -387,18 +365,10 @@ fn download_update(cx: &mut App) {
     let Some(release) =
         cx.update_global::<AppUpdate, _>(|state, _| match std::mem::take(&mut state.0) {
             State::Checked {
-                result:
-                    Check::Available(
-                        release @ Release {
-                            package: Some(_), ..
-                        },
-                    ),
+                result: Check::Available(release @ Release { package: Some(_), .. }),
                 ..
             }
-            | State::Failed {
-                retry: Retry::Download(release),
-                ..
-            } => Some(release),
+            | State::Failed { retry: Retry::Download(release), .. } => Some(release),
             previous => {
                 state.0 = previous;
                 None
@@ -430,8 +400,7 @@ fn download_update(cx: &mut App) {
                                 if elapsed < PROGRESS_INTERVAL {
                                     return;
                                 }
-                                let rate =
-                                    (received - last_received) as f64 / elapsed.as_secs_f64();
+                                let rate = (received - last_received) as f64 / elapsed.as_secs_f64();
                                 last_sample = now;
                                 last_received = received;
                                 Transfer::Downloading { received, rate }
@@ -439,10 +408,7 @@ fn download_update(cx: &mut App) {
                             DownloadProgress::Restarting => {
                                 last_sample = Instant::now();
                                 last_received = 0;
-                                Transfer::Downloading {
-                                    received: 0,
-                                    rate: 0.,
-                                }
+                                Transfer::Downloading { received: 0, rate: 0. }
                             }
                             DownloadProgress::Verifying => Transfer::Verifying,
                         };
@@ -464,11 +430,7 @@ fn download_update(cx: &mut App) {
         let (release, result) = download.await;
         cx.update(|cx| {
             let state = match result {
-                Ok((target, file)) => State::Ready {
-                    release,
-                    target,
-                    file,
-                },
+                Ok((target, file)) => State::Ready { release, target, file },
                 Err(error) => failure("下载更新失败", error, Retry::Download(release), cx),
             };
             cx.set_global(AppUpdate(state));
@@ -485,11 +447,7 @@ fn download_update(cx: &mut App) {
 fn install_update(cx: &mut App) {
     let Some((release, target, file)) =
         cx.update_global::<AppUpdate, _>(|state, _| match std::mem::take(&mut state.0) {
-            State::Ready {
-                release,
-                target,
-                file,
-            } => Some((release, target, file)),
+            State::Ready { release, target, file } => Some((release, target, file)),
             previous => {
                 state.0 = previous;
                 None
@@ -518,10 +476,7 @@ fn install_update(cx: &mut App) {
             }
         });
     });
-    cx.set_global(AppUpdate(State::Installing {
-        version,
-        _task: task,
-    }));
+    cx.set_global(AppUpdate(State::Installing { version, _task: task }));
 }
 
 fn failure(operation: &str, detail: String, retry: Retry, cx: &App) -> State {

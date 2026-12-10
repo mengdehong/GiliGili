@@ -32,12 +32,9 @@ impl Api {
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
-        let info: WirePlayInfo =
-            Envelope::read(request.call().map_err(http_error)?)?.into_data()?;
+        let info: WirePlayInfo = Envelope::read(request.call().map_err(http_error)?)?.into_data()?;
         if info.cid != cid {
-            return Err(RequestError::Retryable(
-                "哔哩哔哩返回了其他分 P 的播放信息。".into(),
-            ));
+            return Err(RequestError::Retryable("哔哩哔哩返回了其他分 P 的播放信息。".into()));
         }
         Ok(info)
     }
@@ -69,35 +66,22 @@ impl Api {
         cid: NonZeroU64,
         referer: &str,
     ) -> Result<Vec<OnlineTrack>, RequestError> {
-        let request = DmViewRequest {
-            aid: aid.get(),
-            cid: cid.get(),
-            video_type: 1,
-        };
+        let request = DmViewRequest { aid: aid.get(), cid: cid.get(), video_type: 1 };
         let mut frame = vec![0];
         frame.extend_from_slice(&(request.encoded_len() as u32).to_be_bytes());
-        request
-            .encode(&mut frame)
-            .expect("writing to Vec cannot fail");
+        request.encode(&mut frame).expect("writing to Vec cannot fail");
         let mut response = self
             .transport
             .grpc_post(DM_VIEW)
             .header(header::REFERER, referer)
             .send(frame)
             .map_err(http_error)?;
-        if response
-            .headers()
-            .get("grpc-status")
-            .is_none_or(|status| status != "0")
-        {
-            return Err(RequestError::Retryable(
-                "无法获取哔哩哔哩的游客字幕。".into(),
-            ));
+        if response.headers().get("grpc-status").is_none_or(|status| status != "0") {
+            return Err(RequestError::Retryable("无法获取哔哩哔哩的游客字幕。".into()));
         }
         let body = response.read_bytes(BODY_LIMIT).map_err(http_error)?;
         let invalid = || RequestError::InvalidResponse("哔哩哔哩返回的字幕列表格式无效。".into());
-        let ([compression, length @ ..], payload) =
-            body.split_first_chunk::<5>().ok_or_else(invalid)?;
+        let ([compression, length @ ..], payload) = body.split_first_chunk::<5>().ok_or_else(invalid)?;
         if *compression != 0 || u32::from_be_bytes(*length) as usize != payload.len() {
             return Err(invalid());
         }
@@ -219,13 +203,7 @@ impl Subtitles for Api {
         cookie: &HeaderValue,
     ) -> Result<Option<NonZeroU64>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let info = self.play_info(
-            bvid,
-            cid,
-            &referer,
-            Some(cookie),
-            Some(Duration::from_secs(2)),
-        )?;
+        let info = self.play_info(bvid, cid, &referer, Some(cookie), Some(Duration::from_secs(2)))?;
         Ok(info.last_play_cid.and_then(NonZeroU64::new))
     }
 
@@ -236,15 +214,11 @@ impl Subtitles for Api {
         format: SubtitleFormat,
     ) -> Result<String, RequestError> {
         let json = self.subtitle_body(track, &format!("{SITE}video/{bvid}/"))?;
-        bcc::export_bilibili(&json, format)
-            .map_err(|error| RequestError::Retryable(error.to_string()))
+        bcc::export_bilibili(&json, format).map_err(|error| RequestError::Retryable(error.to_string()))
     }
 
     fn import_bcc(&self, source: &str) -> Result<String, String> {
-        bcc::export_bilibili(
-            source.trim_start_matches('\u{feff}'),
-            SubtitleFormat::WebVtt,
-        )
-        .map_err(|error| error.to_string())
+        bcc::export_bilibili(source.trim_start_matches('\u{feff}'), SubtitleFormat::WebVtt)
+            .map_err(|error| error.to_string())
     }
 }

@@ -2,10 +2,7 @@ use url::Url;
 
 #[derive(Clone, Debug)]
 pub enum ArticleBlock {
-    Text {
-        kind: TextKind,
-        spans: Vec<ArticleSpan>,
-    },
+    Text { kind: TextKind, spans: Vec<ArticleSpan> },
     Image(ArticleImage),
     Rule,
 }

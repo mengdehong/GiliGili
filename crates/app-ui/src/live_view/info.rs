@@ -71,10 +71,8 @@ impl LiveView {
             .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .min_w_0()
             .children(
-                (self.title_placement == player::PlaybackTitlePlacement::Page).then(|| {
-                    self.room_title_row()
-                        .child(player::title(self.title()).line_clamp(2))
-                }),
+                (self.title_placement == player::PlaybackTitlePlacement::Page)
+                    .then(|| self.room_title_row().child(player::title(self.title()).line_clamp(2))),
             )
             .child(
                 footer_action_row(inline)
@@ -126,26 +124,18 @@ impl LiveView {
             .text_sm()
             .text_color(rgb(palette.muted))
             .children((!entries.is_empty()).then(|| entries.join(" · ")))
-            .child(copy_button(
-                "live-copy-room",
-                room_label.clone(),
-                room,
-                move |button| {
-                    button
-                        .ghost()
-                        .small()
-                        .compact()
-                        .h(px(22.))
-                        .px_0()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .tooltip("复制房间号")
-                        .accessibility_label(format!(
-                            "复制{}",
-                            room_label.trim_start_matches(" · ")
-                        ))
-                },
-            ))
+            .child(copy_button("live-copy-room", room_label.clone(), room, move |button| {
+                button
+                    .ghost()
+                    .small()
+                    .compact()
+                    .h(px(22.))
+                    .px_0()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .tooltip("复制房间号")
+                    .accessibility_label(format!("复制{}", room_label.trim_start_matches(" · ")))
+            }))
     }
 
     fn room_details(&self) -> Div {
@@ -182,11 +172,7 @@ impl LiveView {
             )
     }
 
-    pub(super) fn close_room_details(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn close_room_details(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !std::mem::take(&mut self.details_open) {
             return false;
         }
@@ -203,16 +189,14 @@ impl LiveView {
             move |menu, _, _| {
                 let address = address.clone();
                 let view = view.clone();
-                menu.item(
-                    PopupMenuItem::new("重新连接").on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |view, cx| view.load(window, cx));
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("在浏览器中打开").on_click(move |_, _, cx| {
+                menu.item(PopupMenuItem::new("重新连接").on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |view, cx| view.load(window, cx));
+                }))
+                .item(PopupMenuItem::new("在浏览器中打开").on_click(
+                    move |_, _, cx| {
                         cx.open_url(&address);
-                    }),
-                )
+                    },
+                ))
             },
         )
     }
@@ -234,18 +218,17 @@ impl LiveView {
         let name = self.anchor_name().unwrap_or("主播主页");
         let follow = match &anchor.following {
             Load::Ready(Following::Unavailable) | Load::Loading => None,
-            Load::Ready(Following::Guest) => Some(
-                action_button("live-anchor-follow")
-                    .label("关注")
-                    .primary()
-                    .on_click(|_, window, cx| {
+            Load::Ready(Following::Guest) => {
+                Some(action_button("live-anchor-follow").label("关注").primary().on_click(
+                    |_, window, cx| {
                         crate::account_view::open_guest_login(
                             app_core::accounts::Purpose::Main,
                             window,
                             cx,
                         );
-                    }),
-            ),
+                    },
+                ))
+            }
             Load::Ready(Following::Signed { follows, .. }) => Some(
                 action_button("live-anchor-follow")
                     .label(if *follows { "已关注" } else { "关注" })
@@ -288,14 +271,10 @@ impl LiveView {
                             .justify_center()
                             .bg(rgb(self.palette.hover))
                             .child(
-                                if let Some(url) =
-                                    profile.and_then(|profile| profile.avatar.as_ref())
-                                {
+                                if let Some(url) = profile.and_then(|profile| profile.avatar.as_ref()) {
                                     ui::avatar(Some(url)).into_any_element()
                                 } else {
-                                    Icon::new(IconName::CircleUser)
-                                        .size(px(18.))
-                                        .into_any_element()
+                                    Icon::new(IconName::CircleUser).size(px(18.)).into_any_element()
                                 },
                             ),
                     )
@@ -328,11 +307,7 @@ impl LiveView {
                 .flex_col()
                 .gap_1()
                 .child("主播简介")
-                .child(
-                    div()
-                        .text_color(rgb(self.palette.ink))
-                        .child(description.to_owned()),
-                ),
+                .child(div().text_color(rgb(self.palette.ink)).child(description.to_owned())),
         )
     }
 
@@ -348,11 +323,9 @@ impl LiveView {
                 let card = card.clone();
                 menu.item(copy_text_item("复制直播间链接", address))
                     .item(copy_text_item("复制分享文案", text))
-                    .item(
-                        PopupMenuItem::new("分享至站内私信").on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(ShareMessage(card.clone())), cx);
-                        }),
-                    )
+                    .item(PopupMenuItem::new("分享至站内私信").on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(ShareMessage(card.clone())), cx);
+                    }))
             },
         )
     }
@@ -376,11 +349,7 @@ fn room_tool_button(id: &'static str, icon: &'static str, label: &'static str) -
         .p_0()
         .rounded(px(6.))
         .flex_none()
-        .child(
-            Icon::empty()
-                .path(format!("iconoir/{icon}.svg"))
-                .size(px(18.)),
-        )
+        .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(px(18.)))
         .tooltip(label)
         .accessibility_label(label)
 }

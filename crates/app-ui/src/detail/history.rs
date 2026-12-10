@@ -93,18 +93,13 @@ impl DetailSnapshot {
         let video = &self.video.detail;
         let source = match &self.source {
             SnapshotSource::Online { queue, season } => {
-                queue
-                    .playlist
-                    .as_ref()
-                    .map_or(0, |list| episodes_bytes(list.entries()))
+                queue.playlist.as_ref().map_or(0, |list| episodes_bytes(list.entries()))
                     + queue
                         .related_seen
                         .iter()
                         .map(|bvid| std::mem::size_of_val(bvid) + bvid.as_str().len())
                         .sum::<usize>()
-                    + season
-                        .as_ref()
-                        .map_or(0, |season| season_bytes(&season.work))
+                    + season.as_ref().map_or(0, |season| season_bytes(&season.work))
             }
             SnapshotSource::Offline(playlist) => playlist
                 .entries()
@@ -129,10 +124,7 @@ impl DetailSnapshot {
                         .as_ref()
                         .map_or(0, |pattern| pattern.as_str().len())
             })
-            + self
-                .comments
-                .as_ref()
-                .map_or(0, |comments| comments.estimated_bytes())
+            + self.comments.as_ref().map_or(0, |comments| comments.estimated_bytes())
             + self.video.start.as_ref().err().map_or(0, String::len)
             + self.video.saved.as_ref().err().map_or(0, String::len)
             + self.poster.as_ref().map_or(0, |poster| poster.len())
@@ -152,10 +144,7 @@ struct ScrollPosition {
 impl ScrollPosition {
     fn from_handle(handle: &ScrollHandle) -> Self {
         let offset = handle.offset();
-        Self {
-            x: f32::from(offset.x),
-            y: f32::from(offset.y),
-        }
+        Self { x: f32::from(offset.x), y: f32::from(offset.y) }
     }
 
     fn restore(self, handle: &ScrollHandle) {
@@ -202,17 +191,12 @@ impl DetailView {
             queue: self.episode_queue.visit(),
         };
         let source = match &self.mode {
-            PlaybackMode::Offline {
-                playback: cached, ..
-            } => VisitSource::Offline {
+            PlaybackMode::Offline { playback: cached, .. } => VisitSource::Offline {
                 key: cached.playlist.current().clone(),
                 order: cached.playlist.order(),
             },
             PlaybackMode::LocalFile { path, .. } => VisitSource::File(path.clone()),
-            PlaybackMode::Vod {
-                link,
-                restore_season,
-            } => online(link, *restore_season),
+            PlaybackMode::Vod { link, restore_season } => online(link, *restore_season),
             PlaybackMode::Season { link, playback } => {
                 let episode = playback.episode().id;
                 online(
@@ -279,10 +263,7 @@ impl DetailView {
             current_rate: self.current_rate,
             super_resolution: self.media.super_resolution,
             repeat_current: self.repeat_current,
-            poster: self
-                .history_poster
-                .as_ref()
-                .map(|poster| poster.bytes.clone()),
+            poster: self.history_poster.as_ref().map(|poster| poster.bytes.clone()),
         })
     }
 
@@ -294,16 +275,8 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = match &visit.source {
-            VisitSource::Online {
-                link,
-                season,
-                comments,
-                queue,
-            } => {
-                let mut mode = PlaybackMode::Vod {
-                    link: link.clone(),
-                    restore_season: *season,
-                };
+            VisitSource::Online { link, season, comments, queue } => {
+                let mut mode = PlaybackMode::Vod { link: link.clone(), restore_season: *season };
                 let archived = snapshot.and_then(|snapshot| match &snapshot.source {
                     SnapshotSource::Online { queue, season } => {
                         if let Some(season) = season
@@ -316,10 +289,7 @@ impl DetailView {
                             )
                         {
                             season.scroll.restore(&restored.scroll);
-                            mode = PlaybackMode::Season {
-                                link: link.clone(),
-                                playback: restored,
-                            };
+                            mode = PlaybackMode::Season { link: link.clone(), playback: restored };
                         }
                         Some(queue)
                     }
@@ -352,10 +322,7 @@ impl DetailView {
                 Self::build_offline(playlist, timer, window, cx)
             }
             VisitSource::File(path) => Self::build(
-                PlaybackMode::LocalFile {
-                    path: path.clone(),
-                    info: LocalInfo::new(cx),
-                },
+                PlaybackMode::LocalFile { path: path.clone(), info: LocalInfo::new(cx) },
                 None,
                 None,
                 None,
@@ -406,21 +373,15 @@ impl DetailView {
             return None;
         }
         let frame = self.frame.read(cx).current.as_ref()?;
-        let capture = frame.capture_within(
-            Some(player.as_ref()),
-            Some([HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT]),
-        );
+        let capture = frame
+            .capture_within(Some(player.as_ref()), Some([HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT]));
         Some(Box::pin(async move {
             let image = capture.await.ok()?.into_rgba();
             encode_history_poster(image)
         }))
     }
 
-    pub(super) fn clear_history_poster(
-        &mut self,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn clear_history_poster(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(poster) = self.history_poster.take() {
             cx.drop_image(poster.image, window);
         }
@@ -470,9 +431,7 @@ impl DetailView {
             return None;
         }
         let mut start = match &self.playback {
-            Playback::Active { status, .. } if status.phase != Phase::Ended => {
-                self.selection_start()?
-            }
+            Playback::Active { status, .. } if status.phase != Phase::Ended => self.selection_start()?,
             Playback::Resolving(start) => *start,
             Playback::Idle if self.play_on_load => Start::default(),
             _ => return None,

@@ -228,18 +228,12 @@ impl AssetSource for Icons {
             };
             let svg = std::str::from_utf8(bytes)?;
             return Ok(Some(Cow::Owned(
-                svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#)
-                    .into_bytes(),
+                svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#).into_bytes(),
             )));
         }
-        if let Some(name) = path
-            .strip_prefix("iconoir/")
-            .or_else(|| path.strip_prefix("icons/"))
-        {
+        if let Some(name) = path.strip_prefix("iconoir/").or_else(|| path.strip_prefix("icons/")) {
             if name == "LICENSE" {
-                return Ok(Some(Cow::Borrowed(include_bytes!(
-                    "../../assets/iconoir/LICENSE"
-                ))));
+                return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/iconoir/LICENSE"))));
             }
             if let Some(bytes) = icon(name) {
                 return Ok(Some(Cow::Borrowed(bytes)));
@@ -301,30 +295,15 @@ mod tests {
         use crate::navigation::Destination;
 
         for (destination, svg) in [
-            (
-                Destination::Home,
-                include_str!("../../assets/iconoir/home-simple.svg"),
-            ),
-            (
-                Destination::Dynamics,
-                include_str!("../../assets/iconoir/activity.svg"),
-            ),
-            (
-                Destination::Live,
-                include_str!("../../assets/iconoir/antenna-signal.svg"),
-            ),
+            (Destination::Home, include_str!("../../assets/iconoir/home-simple.svg")),
+            (Destination::Dynamics, include_str!("../../assets/iconoir/activity.svg")),
+            (Destination::Live, include_str!("../../assets/iconoir/antenna-signal.svg")),
             (Destination::Anime, include_str!("../../assets/iconoir/tv.svg")),
-            (
-                Destination::Film,
-                include_str!("../../assets/iconoir/cinema-old.svg"),
-            ),
+            (Destination::Film, include_str!("../../assets/iconoir/cinema-old.svg")),
         ] {
             let path = format!("{SIDEBAR_PREFIX}{}", destination.icon().path());
             let expected = svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#);
-            assert_eq!(
-                Icons.load(&path).unwrap().as_deref(),
-                Some(expected.as_bytes()),
-            );
+            assert_eq!(Icons.load(&path).unwrap().as_deref(), Some(expected.as_bytes()),);
         }
     }
 }

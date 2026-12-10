@@ -18,9 +18,7 @@ use objc2_core_video::{
 use objc2_io_surface::IOSurfaceRef;
 use video_frame::{ImportFeedback, macos::Frame as CoreVideoFrame};
 
-use super::{
-    RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState,
-};
+use super::{RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState};
 
 const CGL_COLOR_SIZE: u32 = 8;
 const CGL_ALPHA_SIZE: u32 = 11;
@@ -39,11 +37,7 @@ struct FrameLayout {
 unsafe extern "C" {
     #[link_name = "glGetString"]
     fn gl_get_string(name: u32) -> *const u8;
-    fn CGLChoosePixelFormat(
-        attributes: *const u32,
-        format: *mut *mut c_void,
-        screens: *mut i32,
-    ) -> i32;
+    fn CGLChoosePixelFormat(attributes: *const u32, format: *mut *mut c_void, screens: *mut i32) -> i32;
     fn CGLDestroyPixelFormat(format: *mut c_void) -> i32;
     fn CGLCreateContext(format: *mut c_void, share: *mut c_void, context: *mut *mut c_void) -> i32;
     fn CGLSetCurrentContext(context: *mut c_void) -> i32;
@@ -98,11 +92,10 @@ impl<'mpv> CglRenderer<'mpv> {
             .ok()
             .filter(|max_size| *max_size > 0)
             .ok_or("CGL 纹理尺寸无效")?;
-        let max_texture_size =
-            u32::try_from(unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) })
-                .ok()
-                .filter(|size| *size > 0)
-                .ok_or("CGL 纹理尺寸无效")?;
+        let max_texture_size = u32::try_from(unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) })
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or("CGL 纹理尺寸无效")?;
         let gl = Rc::new(gl);
         let framebuffer = Framebuffer::new(gl.clone())?;
         let mut init = sys::mpv_opengl_init_params {
@@ -145,10 +138,7 @@ impl<'mpv> CglRenderer<'mpv> {
 
     pub(super) fn needs_retry(&self) -> bool {
         self.submission == Submission::Blocked
-            || self
-                .shared
-                .as_ref()
-                .is_some_and(|shared| shared.pending.is_some())
+            || self.shared.as_ref().is_some_and(|shared| shared.pending.is_some())
     }
 
     pub(super) fn has_deferred_submission(&self) -> bool {
@@ -194,14 +184,8 @@ impl<'mpv> CglRenderer<'mpv> {
         if size[0].max(size[1]) > self.max_size {
             size = fit(size, [self.max_size; 2]);
         }
-        let layout = FrameLayout {
-            size,
-            rotation,
-            mirrored,
-        };
-        let redraw = self
-            .layout
-            .is_some_and(|previous| previous != layout || self.redraw);
+        let layout = FrameLayout { size, rotation, mirrored };
+        let redraw = self.layout.is_some_and(|previous| previous != layout || self.redraw);
         if let Some(shared) = &mut self.shared {
             let requested = std::mem::take(&mut self.submission) != Submission::Idle || redraw;
             match shared.poll(layout) {
@@ -258,11 +242,7 @@ impl<'mpv> CglRenderer<'mpv> {
 
     pub(super) fn discard_pending_frame(&mut self) {
         self.submission = Submission::Idle;
-        if let Some(pending) = self
-            .shared
-            .as_mut()
-            .and_then(|shared| shared.pending.as_mut())
-        {
+        if let Some(pending) = self.shared.as_mut().and_then(|shared| shared.pending.as_mut()) {
             pending.layout = None;
         }
     }
@@ -314,9 +294,7 @@ impl SharedOutput {
                 let pending = self.pending.take().unwrap();
                 unsafe { gl.delete_sync(pending.fence) };
                 Ok((pending.layout == Some(layout)).then(|| {
-                    let frame = self.slots.as_ref().unwrap().slots[pending.slot]
-                        .frame
-                        .clone();
+                    let frame = self.slots.as_ref().unwrap().slots[pending.slot].frame.clone();
                     Frame::Shared(SharedFrame::CoreVideo(frame))
                 }))
             }
@@ -336,12 +314,7 @@ impl SharedOutput {
             Some(slot) => slot,
             None => {
                 self.slots = None;
-                self.slots = Some(SharedSlots::new(
-                    &self.gl,
-                    cgl,
-                    layout.size,
-                    &self.feedback,
-                )?);
+                self.slots = Some(SharedSlots::new(&self.gl, cgl, layout.size, &self.feedback)?);
                 0
             }
         };
@@ -352,11 +325,7 @@ impl SharedOutput {
             self.gl.flush();
             fence
         };
-        self.pending = Some(PendingFrame {
-            slot,
-            fence,
-            layout: Some(layout),
-        });
+        self.pending = Some(PendingFrame { slot, fence, layout: Some(layout) });
         Ok(())
     }
 }
@@ -439,10 +408,8 @@ impl SharedSlot {
         let surface =
             CVPixelBufferGetIOSurface(Some(&buffer)).ok_or("CoreVideo 视频帧缺少 IOSurface")?;
         let texture = unsafe { gl.create_texture()? };
-        let framebuffer = unsafe {
-            gl.create_framebuffer()
-                .inspect_err(|_| gl.delete_texture(texture))?
-        };
+        let framebuffer =
+            unsafe { gl.create_framebuffer().inspect_err(|_| gl.delete_texture(texture))? };
         let slot = Self {
             gl: gl.clone(),
             frame: Arc::new(CoreVideoFrame::new(buffer, feedback)),
@@ -451,11 +418,7 @@ impl SharedSlot {
         };
         unsafe {
             gl.bind_texture(glow::TEXTURE_RECTANGLE, Some(texture));
-            gl.tex_parameter_i32(
-                glow::TEXTURE_RECTANGLE,
-                glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR as i32,
-            );
+            gl.tex_parameter_i32(glow::TEXTURE_RECTANGLE, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
             let status = CGLTexImageIOSurface2D(
                 cgl.0.as_ptr(),
                 glow::TEXTURE_RECTANGLE,
@@ -508,21 +471,14 @@ impl Framebuffer {
             gl.create_renderbuffer()
                 .inspect_err(|_| gl.delete_framebuffer(handle))?
         };
-        Ok(Self {
-            gl,
-            handle,
-            pixels,
-            pixel_size: None,
-        })
+        Ok(Self { gl, handle, pixels, pixel_size: None })
     }
 
     fn trim(&mut self) {
         if self.pixel_size.take().is_some() {
             unsafe {
-                self.gl
-                    .bind_renderbuffer(glow::RENDERBUFFER, Some(self.pixels));
-                self.gl
-                    .renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
+                self.gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.pixels));
+                self.gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
                 self.gl.bind_renderbuffer(glow::RENDERBUFFER, None);
             }
         }
@@ -636,8 +592,7 @@ impl Cgl {
         ];
         let mut format = ptr::null_mut();
         let mut screens = 0;
-        let status =
-            unsafe { CGLChoosePixelFormat(attributes.as_ptr(), &mut format, &mut screens) };
+        let status = unsafe { CGLChoosePixelFormat(attributes.as_ptr(), &mut format, &mut screens) };
         if status != 0 || format.is_null() {
             return Err(format!("CGL 像素格式不可用（{status}）"));
         }
@@ -672,10 +627,7 @@ fn get_proc_address(name: &CStr) -> *mut c_void {
     unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }
 }
 
-unsafe extern "C" fn mpv_get_proc_address(
-    _context: *mut c_void,
-    name: *const c_char,
-) -> *mut c_void {
+unsafe extern "C" fn mpv_get_proc_address(_context: *mut c_void, name: *const c_char) -> *mut c_void {
     let name = unsafe { CStr::from_ptr(name) };
     match name.to_bytes() {
         b"glGetString" => mpv_gl_get_string as *mut c_void,

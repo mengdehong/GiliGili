@@ -62,11 +62,8 @@ enum Field {
 }
 
 impl Field {
-    const THRESHOLDS: [(Self, &'static str); 3] = [
-        (Self::Duration, "秒"),
-        (Self::Views, "次"),
-        (Self::Likes, "%"),
-    ];
+    const THRESHOLDS: [(Self, &'static str); 3] =
+        [(Self::Duration, "秒"), (Self::Views, "次"), (Self::Likes, "%")];
     const ALL: [Self; 4] = [Self::Pattern, Self::Duration, Self::Views, Self::Likes];
 
     fn label(self) -> &'static str {
@@ -133,10 +130,7 @@ impl FeedSettings {
             editor: KeywordInput::new(
                 keyword.placeholder(),
                 move |view, input, _, _| {
-                    append_keywords(
-                        &mut view.feed_settings.keywords[keyword as usize].words,
-                        input,
-                    );
+                    append_keywords(&mut view.feed_settings.keywords[keyword as usize].words, input);
                     true
                 },
                 window,
@@ -194,10 +188,7 @@ impl FeedSettings {
             let draft = &self.keywords[keyword as usize];
             draft.words != keyword.saved(saved) || !draft.editor.value(cx).trim().is_empty()
         }) || self.value(Field::Pattern, cx).trim()
-            != saved
-                .title_pattern
-                .as_ref()
-                .map_or("", TitlePattern::as_str)
+            != saved.title_pattern.as_ref().map_or("", TitlePattern::as_str)
             || self.integer(Field::Duration, cx) != Ok(saved.min_seconds)
             || self.integer(Field::Views, cx) != Ok(saved.min_views)
             || self.integer(Field::Likes, cx) != Ok(u64::from(saved.min_like_percent))
@@ -235,9 +226,7 @@ impl FeedSettings {
             draft.editor.clear(window, cx);
         }
         for (input, field) in self.fields.iter().zip(Field::ALL) {
-            input.update(cx, |input, cx| {
-                input.set_value(field.saved(saved), window, cx)
-            });
+            input.update(cx, |input, cx| input.set_value(field.saved(saved), window, cx));
         }
     }
 }
@@ -306,11 +295,7 @@ impl MainView {
                                     settings.feed.filters = filters
                                 });
                                 if view.settings_error.is_none() {
-                                    view.feed_settings.sync(
-                                        &view.settings.feed.filters,
-                                        window,
-                                        cx,
-                                    );
+                                    view.feed_settings.sync(&view.settings.feed.filters, window, cx);
                                 }
                             }
                             Err(error) => {
@@ -330,19 +315,6 @@ fn rule_field(label: &'static str, input: impl IntoElement) -> Div {
         .items_center()
         .gap_x_3()
         .gap_y_1()
-        .child(
-            div()
-                .w(rems(10.))
-                .max_w_full()
-                .text_size(LABEL_SIZE)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .flex_basis(rems(13.))
-                .min_w_0()
-                .max_w_full()
-                .child(input),
-        )
+        .child(div().w(rems(10.)).max_w_full().text_size(LABEL_SIZE).child(label))
+        .child(div().flex_1().flex_basis(rems(13.)).min_w_0().max_w_full().child(input))
 }

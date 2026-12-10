@@ -14,8 +14,8 @@ use windows::{
             },
         },
         System::Com::{
-            CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance,
-            CoInitializeEx, CoTaskMemFree, CoUninitialize,
+            CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoTaskMemFree, CoUninitialize,
         },
     },
     core::{HRESULT, HSTRING, Interface, Result},
@@ -83,10 +83,7 @@ impl Endpoint {
             CoTaskMemFree(Some(raw.0.cast()));
             id
         };
-        Ok(Some(Self {
-            id,
-            jack: jack(&device),
-        }))
+        Ok(Some(Self { id, jack: jack(&device) }))
     }
 
     fn unavailable(&self, enumerator: &IMMDeviceEnumerator) -> bool {
@@ -122,8 +119,7 @@ fn jack(device: &IMMDevice) -> Option<bool> {
         }
         let mut info = KSJACK_DESCRIPTION::default();
         unsafe { description.GetJackDescription(index, &mut info) }.ok()?;
-        if info.PortConnection != ePortConnJack
-            && info.PortConnection != ePortConnBothIntegratedAndJack
+        if info.PortConnection != ePortConnJack && info.PortConnection != ePortConnBothIntegratedAndJack
         {
             continue;
         }

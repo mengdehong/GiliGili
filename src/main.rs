@@ -12,18 +12,11 @@ fn main() {
         std::process::exit(status);
     }
 
-    app_ui::run(
-        storage::backup::LocalFiles,
-        media_mpv::MpvBackend::default(),
-        |prefs| {
-            let cache = PersistentCache::open_or_memory(prefs.cache_max_bytes);
-            Ok(Application::new(
-                adapter::connect(prefs, cache)?,
-                storage::Repositories,
-                WebDav,
-                LocalFiles,
-            )
-            .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory()))
-        },
-    );
+    app_ui::run(storage::backup::LocalFiles, media_mpv::MpvBackend::default(), |prefs| {
+        let cache = PersistentCache::open_or_memory(prefs.cache_max_bytes);
+        Ok(
+            Application::new(adapter::connect(prefs, cache)?, storage::Repositories, WebDav, LocalFiles)
+                .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory()),
+        )
+    });
 }

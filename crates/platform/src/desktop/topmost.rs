@@ -17,12 +17,7 @@ fn change_level(window: &Window, pinned: bool, cx: &App) -> Option<()> {
     };
     let (connection, screen) = super::geometry::x11_connection(cx)?;
     let root = connection.setup().roots.get(screen)?.root;
-    let state = connection
-        .intern_atom(false, b"_NET_WM_STATE")
-        .ok()?
-        .reply()
-        .ok()?
-        .atom;
+    let state = connection.intern_atom(false, b"_NET_WM_STATE").ok()?.reply().ok()?.atom;
     let above = connection
         .intern_atom(false, b"_NET_WM_STATE_ABOVE")
         .ok()?
@@ -34,12 +29,7 @@ fn change_level(window: &Window, pinned: bool, cx: &App) -> Option<()> {
             false,
             root,
             EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-            ClientMessageEvent::new(
-                32,
-                handle.window.get(),
-                state,
-                [u32::from(pinned), above, 0, 1, 0],
-            ),
+            ClientMessageEvent::new(32, handle.window.get(), state, [u32::from(pinned), above, 0, 1, 0]),
         )
         .ok()?
         .check()
@@ -51,8 +41,7 @@ fn change_level(window: &Window, pinned: bool, _: &App) -> Option<()> {
     use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSView};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
-    else {
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
@@ -71,8 +60,7 @@ fn change_level(window: &Window, pinned: bool, _: &App) -> Option<()> {
         HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
     };
 
-    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
-    else {
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
     let level = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };

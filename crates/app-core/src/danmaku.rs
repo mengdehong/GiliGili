@@ -43,9 +43,7 @@ pub struct Danmaku {
 
 impl Danmaku {
     pub fn display_text(&self) -> &str {
-        self.advanced
-            .as_deref()
-            .map_or(&self.text, |motion| &motion.text)
+        self.advanced.as_deref().map_or(&self.text, |motion| &motion.text)
     }
 }
 
@@ -86,14 +84,9 @@ impl Advanced {
         } else {
             ((elapsed - self.delay) / self.travel).clamp(0., 1.) as f32
         };
-        let fraction = if self.ease_in {
-            fraction.powi(3)
-        } else {
-            fraction
-        };
-        let offset = std::array::from_fn(|axis| {
-            self.from[axis] + (self.to[axis] - self.from[axis]) * fraction
-        });
+        let fraction = if self.ease_in { fraction.powi(3) } else { fraction };
+        let offset =
+            std::array::from_fn(|axis| self.from[axis] + (self.to[axis] - self.from[axis]) * fraction);
         let fade = (elapsed / self.duration).clamp(0., 1.) as f32;
         let opacity = self.alpha.0 + (self.alpha.1 - self.alpha.0) * fade;
         (offset, opacity)

@@ -59,9 +59,9 @@ impl Save {
                 }) else {
                     return;
                 };
-                prompt.await.map(|result| {
-                    result.map(|paths| paths.and_then(|paths| paths.into_iter().next()))
-                })
+                prompt
+                    .await
+                    .map(|result| result.map(|paths| paths.and_then(|paths| paths.into_iter().next())))
             } else {
                 let directory = dirs::picture_dir()
                     .or_else(dirs::download_dir)
@@ -82,8 +82,7 @@ impl Save {
                 Ok(Ok(Some(path))) => Some(
                     cx.background_executor()
                         .spawn(async move {
-                            save.write(&api, &path)
-                                .map_err(|error| format!("保存失败。{error}"))
+                            save.write(&api, &path).map_err(|error| format!("保存失败。{error}"))
                         })
                         .await,
                 ),
@@ -121,20 +120,13 @@ impl Save {
                 let mut temp = temporary_file(path)?;
                 write_image(api, &url, &mut temp)?;
                 temp.persist(path).map_err(|error| error.to_string())?;
-                Ok(SaveOutcome::Complete(format!(
-                    "图片已保存到 {}",
-                    path.display()
-                )))
+                Ok(SaveOutcome::Complete(format!("图片已保存到 {}", path.display())))
             }
             Self::Original { image, .. } => {
                 let mut temp = temporary_file(path)?;
-                temp.write_all(image.bytes())
-                    .map_err(|error| error.to_string())?;
+                temp.write_all(image.bytes()).map_err(|error| error.to_string())?;
                 temp.persist(path).map_err(|error| error.to_string())?;
-                Ok(SaveOutcome::Complete(format!(
-                    "原图已保存到 {}",
-                    path.display()
-                )))
+                Ok(SaveOutcome::Complete(format!("原图已保存到 {}", path.display())))
             }
             Self::Video(url) => {
                 let mut temp = temporary_file(path)?;
@@ -142,10 +134,7 @@ impl Save {
                     .write_live_photo(&url, &mut temp)
                     .map_err(|error| error.to_string())?;
                 temp.persist(path).map_err(|error| error.to_string())?;
-                Ok(SaveOutcome::Complete(format!(
-                    "Live Photo 视频已保存到 {}",
-                    path.display()
-                )))
+                Ok(SaveOutcome::Complete(format!("Live Photo 视频已保存到 {}", path.display())))
             }
             Self::All(urls) => {
                 let total = urls.len();
@@ -160,9 +149,7 @@ impl Save {
                     }
                 }
                 Ok(match failure {
-                    None => {
-                        SaveOutcome::Complete(format!("已保存 {saved} 张图片到 {}", path.display()))
-                    }
+                    None => SaveOutcome::Complete(format!("已保存 {saved} 张图片到 {}", path.display())),
                     Some(error) => {
                         SaveOutcome::Partial(format!("已保存 {saved}/{total} 张图片。{error}"))
                     }
@@ -178,10 +165,7 @@ pub(super) fn temporary_file(path: &Path) -> Result<NamedTempFile, String> {
 }
 
 fn write_image(api: &Application, url: &str, file: &mut NamedTempFile) -> Result<(), String> {
-    let bytes = api
-        .catalog()
-        .original_cover(url)
-        .map_err(|error| error.to_string())?;
+    let bytes = api.catalog().original_cover(url).map_err(|error| error.to_string())?;
     image::guess_format(&bytes).map_err(|error| error.to_string())?;
     file.write_all(&bytes).map_err(|error| error.to_string())
 }

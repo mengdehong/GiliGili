@@ -5,8 +5,7 @@ use app_core::{
     dynamics::{Person, Segment, Topic},
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, FocusHandle, ObjectFit, Subscription, Task,
-    Window,
+    AnyElement, AppContext, Context, Div, Entity, FocusHandle, ObjectFit, Subscription, Task, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
@@ -32,11 +31,7 @@ pub(super) enum Kind {
 impl Kind {
     fn control(self) -> (&'static str, &'static str, IconName) {
         match self {
-            Self::Emotes => (
-                "dynamic-picker-emotes",
-                "表情",
-                IconName::FaceSlightlySmiling,
-            ),
+            Self::Emotes => ("dynamic-picker-emotes", "表情", IconName::FaceSlightlySmiling),
             Self::People => ("dynamic-picker-people", "@ 用户", IconName::AtSign),
             Self::Topics => ("dynamic-picker-topics", "选择话题", IconName::Hash),
         }
@@ -84,10 +79,7 @@ pub(super) struct Picker {
 impl ComposerView {
     pub(super) fn picker_button(&self, kind: Kind, cx: &Context<Self>) -> Button {
         let (id, label, icon) = kind.control();
-        let open = self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.kind == kind);
+        let open = self.picker.as_ref().is_some_and(|picker| picker.kind == kind);
         icon_button(id, icon, label)
             .track_focus(self.picker_triggers.for_kind(kind))
             .aria_expanded(open)
@@ -106,11 +98,7 @@ impl ComposerView {
     }
 
     fn toggle_picker(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.kind == kind)
-        {
+        if self.picker.as_ref().is_some_and(|picker| picker.kind == kind) {
             self.dismiss_picker(window, cx);
             return;
         }
@@ -164,10 +152,9 @@ impl ComposerView {
                 .background_executor()
                 .spawn(async move {
                     match kind {
-                        Kind::Emotes => api
-                            .comments()
-                            .comment_emotes(Some(&cookie))
-                            .map(Choices::Emotes),
+                        Kind::Emotes => {
+                            api.comments().comment_emotes(Some(&cookie)).map(Choices::Emotes)
+                        }
                         Kind::People => api
                             .dynamic_feed()
                             .dynamic_mentions(keyword.as_deref(), Some(&cookie))
@@ -205,18 +192,14 @@ impl ComposerView {
     fn choose_topic(&mut self, topic: Topic, window: &mut Window, cx: &mut Context<Self>) {
         self.topic = Some(topic);
         self.picker = None;
-        self.body
-            .input()
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.body.input().update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 }
 
 impl Picker {
     pub(super) fn is_composing(&self, cx: &Context<ComposerView>) -> bool {
-        self.input
-            .as_ref()
-            .is_some_and(|input| input.read(cx).is_composing())
+        self.input.as_ref().is_some_and(|input| input.read(cx).is_composing())
     }
 
     pub(super) fn render(&self, view: &ComposerView, cx: &Context<ComposerView>) -> Div {
@@ -238,15 +221,13 @@ impl Picker {
             .bg(rgb(palette.background))
             .when_some(self.input.as_ref(), |panel, input| {
                 panel.child(
-                    flow()
-                        .child(Input::new(input).w(px(220.)).disabled(busy))
-                        .child(
-                            Button::new("dynamic-picker-search")
-                                .secondary()
-                                .label("查找")
-                                .disabled(busy)
-                                .on_click(cx.listener(|view, _, _, cx| view.lookup_picker(cx))),
-                        ),
+                    flow().child(Input::new(input).w(px(220.)).disabled(busy)).child(
+                        Button::new("dynamic-picker-search")
+                            .secondary()
+                            .label("查找")
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, _, cx| view.lookup_picker(cx))),
+                    ),
                 )
             })
             .when_some(prime, |panel, person| {
@@ -350,8 +331,6 @@ fn person_button(person: &Person, busy: bool, cx: &Context<ComposerView>) -> But
         .label(format!("@{}", person.name))
         .disabled(busy)
         .on_click(
-            cx.listener(move |view, _, window, cx| {
-                view.insert_segment(segment.clone(), window, cx)
-            }),
+            cx.listener(move |view, _, window, cx| view.insert_segment(segment.clone(), window, cx)),
         )
 }

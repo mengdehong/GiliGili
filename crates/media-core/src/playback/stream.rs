@@ -181,23 +181,14 @@ impl StreamState {
             _ => return,
         };
         self.clock.reset();
-        self.seek = Some(PendingSeek {
-            position,
-            revision,
-            started: false,
-        });
+        self.seek = Some(PendingSeek { position, revision, started: false });
     }
 
     pub fn should_report(&self, periodic: bool) -> bool {
         self.ready() && (self.seek_restarted || periodic)
     }
 
-    pub fn update_status(
-        &mut self,
-        status: &mut Status,
-        sample: PositionSample,
-        observed_at: Instant,
-    ) {
+    pub fn update_status(&mut self, status: &mut Status, sample: PositionSample, observed_at: Instant) {
         status.phase = if sample.ended {
             Phase::Ended
         } else if sample.paused {
@@ -229,12 +220,8 @@ impl StreamState {
         status.confirmed_position =
             confirmed.map(|position| Duration::from_millis((position * 1000.) as u64));
         if let Some(position) = confirmed {
-            self.clock.observe(
-                position,
-                status.phase == Phase::Playing,
-                status.speed,
-                observed_at,
-            );
+            self.clock
+                .observe(position, status.phase == Phase::Playing, status.speed, observed_at);
         } else {
             self.clock.reset();
         }

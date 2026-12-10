@@ -78,10 +78,7 @@ impl RouteSuccess {
 
     fn record(slot: &mut Option<Self>, endpoint: Option<&CdnEndpoint>, now: Instant) {
         let Some(endpoint) = endpoint else { return };
-        if let Some(current) = slot
-            .as_mut()
-            .filter(|current| current.endpoint == endpoint.url)
-        {
+        if let Some(current) = slot.as_mut().filter(|current| current.endpoint == endpoint.url) {
             current.confirmed = now;
             return;
         }
@@ -112,10 +109,7 @@ mod tests {
         let video_backup = "https://backup.example:8443/video";
         let audio = "https://video.example/audio";
         let audio_backup = "https://audio.example/audio";
-        let endpoint = |host: &str, url: &str| CdnEndpoint {
-            host: host.into(),
-            url: url.into(),
-        };
+        let endpoint = |host: &str, url: &str| CdnEndpoint { host: host.into(), url: url.into() };
         let mut catalog = StreamCatalog {
             video: Vec::new(),
             audio: vec![AudioTrack {
@@ -152,23 +146,14 @@ mod tests {
             },
             now,
         );
-        let selection = Selection {
-            video: 0,
-            audio: Some(0),
-        };
+        let selection = Selection { video: 0, audio: Some(0) };
         let recent = catalog.media_with_routes(selection, None, false, history.recent(now));
         assert_eq!(recent.candidates[0].url, video_backup);
-        assert_eq!(
-            recent.candidates[0].audio.as_ref().unwrap().primary,
-            audio_backup
-        );
+        assert_eq!(recent.candidates[0].audio.as_ref().unwrap().primary, audio_backup);
         let manual =
             catalog.media_with_routes(selection, Some("video.example"), false, history.recent(now));
         assert_eq!(manual.candidates[0].url, video);
-        assert_eq!(
-            manual.candidates[0].audio.as_ref().unwrap().primary,
-            audio_backup
-        );
+        assert_eq!(manual.candidates[0].audio.as_ref().unwrap().primary, audio_backup);
         let expired =
             catalog.media_with_routes(selection, None, false, history.recent(now + ROUTE_MEMORY));
         assert_eq!(expired.candidates[0].url, video);
@@ -184,8 +169,7 @@ impl RouteOrder<'_> {
         let url = Url::parse(url).ok();
         let host = url.as_ref().and_then(Url::host_str);
         (
-            self.preferred
-                .is_some_and(|preferred| host != Some(preferred)),
+            self.preferred.is_some_and(|preferred| host != Some(preferred)),
             self.recent
                 .is_some_and(|recent| url.as_ref().is_none_or(|url| &url.origin() != recent)),
             self.affinity.is_some_and(|affinity| host != Some(affinity)),

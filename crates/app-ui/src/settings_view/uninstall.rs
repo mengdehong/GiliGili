@@ -262,9 +262,7 @@ fn start(state: &WeakEntity<Dialog>, cx: &mut App) {
         cx.notify();
         let target = model.target.clone();
         let scope = model.scope;
-        let launch = cx
-            .background_executor()
-            .spawn(async move { target.launch(scope) });
+        let launch = cx.background_executor().spawn(async move { target.launch(scope) });
         cx.spawn(async move |state, cx| match launch.await {
             Ok(()) => cx.update(|cx| cx.quit()),
             Err(error) => {
@@ -306,9 +304,5 @@ fn option(
                 .child(checkbox.small())
                 .child(hint(detail, cx).pl(px(24.))),
         )
-        .child(
-            hint(status, cx)
-                .flex_none()
-                .font_features(ui::tabular_numbers()),
-        )
+        .child(hint(status, cx).flex_none().font_features(ui::tabular_numbers()))
 }

@@ -108,12 +108,7 @@ impl DetailView {
 
         let current = self.video_options().rate;
         let next = match direction {
-            Direction::Backward => self
-                .options
-                .rates
-                .iter()
-                .rev()
-                .find(|&&rate| rate < current),
+            Direction::Backward => self.options.rates.iter().rev().find(|&&rate| rate < current),
             Direction::Forward => self.options.rates.iter().find(|&&rate| rate > current),
         };
         if let Some(&rate) = next {
@@ -160,24 +155,18 @@ impl DetailView {
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (fit, label) in FITS {
                     let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(video.fit == fit)
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.edit_picture(cx, |picture| picture.fit = fit)
-                                });
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(label).checked(video.fit == fit).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.edit_picture(cx, |picture| picture.fit = fit)
+                            });
+                        },
+                    ));
                 }
                 menu
             });
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(row("画面比例").child(fit))
-            .child(row("旋转画面").children([0, 90, 180, 270].map(|rotation| {
+        div().flex().flex_col().gap_1().child(row("画面比例").child(fit)).child(
+            row("旋转画面").children([0, 90, 180, 270].map(|rotation| {
                 ui::chip(
                     ("rotate", usize::from(rotation)),
                     format!("{rotation}°"),
@@ -187,13 +176,12 @@ impl DetailView {
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit_picture(cx, |picture| picture.rotation = rotation);
                 }))
-            })))
+            })),
+        )
     }
 
     pub(super) fn rotate_clockwise(&mut self, cx: &mut Context<Self>) {
-        self.edit_picture(cx, |picture| {
-            picture.rotation = (picture.rotation + 90) % 360
-        });
+        self.edit_picture(cx, |picture| picture.rotation = (picture.rotation + 90) % 360);
     }
 
     pub(super) fn toggle_mirror(&mut self, cx: &mut Context<Self>) {
@@ -219,10 +207,7 @@ impl DetailView {
 
     #[cfg(target_os = "macos")]
     pub(super) fn repeat_menu_state(&self) -> Option<bool> {
-        self.interaction
-            .active_cid()
-            .is_none()
-            .then(|| self.repeating())
+        self.interaction.active_cid().is_none().then(|| self.repeating())
     }
 
     #[cfg(target_os = "macos")]
@@ -243,12 +228,12 @@ impl DetailView {
 }
 
 pub(super) fn row(label: &str) -> Div {
-    div().flex().flex_wrap().items_center().gap_2().child(
-        div()
-            .text_sm()
-            .text_color(rgb(0x738197))
-            .child(label.to_owned()),
-    )
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(div().text_sm().text_color(rgb(0x738197)).child(label.to_owned()))
 }
 
 pub(crate) fn rate_label(rate: u16) -> String {

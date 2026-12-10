@@ -60,9 +60,7 @@ impl PlayerLayout {
 
     fn sidebar_overlays_stage(self) -> bool {
         match self {
-            Self::Expanded(layout) => layout
-                .sidebar
-                .is_some_and(|sidebar| !sidebar.pushes_stage()),
+            Self::Expanded(layout) => layout.sidebar.is_some_and(|sidebar| !sidebar.pushes_stage()),
             Self::Inline(_) => false,
         }
     }
@@ -173,8 +171,7 @@ impl DetailView {
         if self.is_player_fullscreen(window) {
             Some(ExpandedPlayerMode::Fullscreen)
         } else {
-            self.is_theater(window)
-                .then_some(ExpandedPlayerMode::Theater)
+            self.is_theater(window).then_some(ExpandedPlayerMode::Theater)
         }
     }
 
@@ -197,20 +194,15 @@ impl DetailView {
         let reveal = transition(
             (ElementId::View(cx.entity_id()), "player-sidebar-slide"),
             if open { 1. } else { 0. },
-            Transition::new(if suspended {
-                Duration::ZERO
-            } else {
-                SIDEBAR_SLIDE
-            }),
+            Transition::new(if suspended { Duration::ZERO } else { SIDEBAR_SLIDE }),
             window,
             cx,
         );
         let viewport = match mode {
             ExpandedPlayerMode::Fullscreen => window.viewport_size(),
-            ExpandedPlayerMode::Theater => gpui_kit::size(
-                px(self.player_sidebar_viewport_width(window)),
-                px(self.content_height),
-            ),
+            ExpandedPlayerMode::Theater => {
+                gpui_kit::size(px(self.player_sidebar_viewport_width(window)), px(self.content_height))
+            }
         };
         ExpandedLayout::new(
             mode,
@@ -265,9 +257,7 @@ impl DetailView {
             || hovered
             || self.controls_focus.contains_focused(window, cx)
             || self.player_sidebar_open()
-            || fullscreen
-                && !self.focus.is_focused(window)
-                && self.focus.contains_focused(window, cx)
+            || fullscreen && !self.focus.is_focused(window) && self.focus.contains_focused(window, cx)
             || self.control_menu.active().is_some()
             || self.tools.panel_open()
             || self.subtitles.dragging();
@@ -369,11 +359,12 @@ impl DetailView {
                     dock.into_any_element()
                 };
                 let footer = footer.pb(px(DOCK_FOOTPRINT)).child(dock);
-                return div()
-                    .absolute()
-                    .inset_0()
-                    .child(footer)
-                    .child(self.fullscreen_header(layout, presence.progress, window, cx));
+                return div().absolute().inset_0().child(footer).child(self.fullscreen_header(
+                    layout,
+                    presence.progress,
+                    window,
+                    cx,
+                ));
             }
             let strip = div()
                 .relative()
@@ -401,11 +392,7 @@ impl DetailView {
             )
     }
 
-    fn fullscreen_action_panel(
-        &self,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement> {
+    fn fullscreen_action_panel(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
         let feedback = self.video_feedback();
         let relation = self
             .options
@@ -444,10 +431,7 @@ mod tests {
 
     use super::*;
 
-    fn fullscreen(
-        viewport: Size<Pixels>,
-        sidebar: Option<(PlayerSidebarWidth, f32)>,
-    ) -> ExpandedLayout {
+    fn fullscreen(viewport: Size<Pixels>, sidebar: Option<(PlayerSidebarWidth, f32)>) -> ExpandedLayout {
         ExpandedLayout::new(ExpandedPlayerMode::Fullscreen, viewport, sidebar)
     }
 
@@ -457,22 +441,17 @@ mod tests {
         let narrow = gpui_kit::size(px(1000.), px(800.));
         let closed = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, None);
         assert_eq!(closed.stage, [1440., 800.]);
-        let opening =
-            ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 0.5)));
+        let opening = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 0.5)));
         assert_eq!(opening.stage, [1230., 800.]);
         assert_eq!(opening.sidebar.unwrap().right(), px(-210.));
-        let wide_open =
-            ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 1.)));
+        let wide_open = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 1.)));
         assert_eq!(wide_open.stage, [1020., 800.]);
         assert_eq!(wide_open.overlay_inset(), 0.);
         let narrow_open =
             ExpandedLayout::new(ExpandedPlayerMode::Theater, narrow, Some((420.into(), 1.)));
         assert_eq!(narrow_open.stage, [1000., 800.]);
         assert_eq!(narrow_open.overlay_inset(), 420.);
-        assert_eq!(
-            narrow_open.sidebar.unwrap().bottom_inset(),
-            player::VOD_STRIP
-        );
+        assert_eq!(narrow_open.sidebar.unwrap().bottom_inset(), player::VOD_STRIP);
     }
 
     #[test]
@@ -539,10 +518,7 @@ mod tests {
         let fullscreen = PlayerLayout::Expanded(fullscreen(viewport, None));
         assert_eq!(inline.picture_fit(PictureFit::Auto), PictureFit::Auto);
         assert_eq!(fullscreen.picture_fit(PictureFit::Auto), PictureFit::Crop);
-        assert_eq!(
-            fullscreen.picture_fit(PictureFit::Original),
-            PictureFit::Original
-        );
+        assert_eq!(fullscreen.picture_fit(PictureFit::Original), PictureFit::Original);
     }
 
     #[test]

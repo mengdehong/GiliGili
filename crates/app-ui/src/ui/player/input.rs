@@ -93,15 +93,12 @@ impl PlaybackSpace {
         if contexts.iter().any(|context| context.contains("Input")) {
             return Self::PassThrough;
         }
-        let mut popovers = contexts.iter().rev().filter(|context| {
-            context.contains(POPOVER_CONTENT) || context.contains(CONTROL_POPOVER)
-        });
-        let unrelated = popovers
-            .next()
-            .is_some_and(|context| context.contains(POPOVER_CONTENT))
-            && popovers
-                .next()
-                .is_none_or(|context| !context.contains(CONTROL_POPOVER));
+        let mut popovers = contexts
+            .iter()
+            .rev()
+            .filter(|context| context.contains(POPOVER_CONTENT) || context.contains(CONTROL_POPOVER));
+        let unrelated = popovers.next().is_some_and(|context| context.contains(POPOVER_CONTENT))
+            && popovers.next().is_none_or(|context| !context.contains(CONTROL_POPOVER));
         if unrelated || contexts.iter().any(modal_or_menu) {
             Self::Reserved
         } else {
@@ -164,9 +161,7 @@ impl PressedKeys {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if PlaybackSpace::capture(&event.keystroke, in_pip, window, cx)
-            != PlaybackSpace::PassThrough
-        {
+        if PlaybackSpace::capture(&event.keystroke, in_pip, window, cx) != PlaybackSpace::PassThrough {
             self.release(event);
         }
     }
@@ -174,10 +169,7 @@ impl PressedKeys {
     pub(crate) fn accept(&mut self, event: &KeyDownEvent, shortcut: Shortcut, cx: &App) -> bool {
         if matches!(
             shortcut,
-            Shortcut::VolumeUp
-                | Shortcut::VolumeDown
-                | Shortcut::SeekBackward
-                | Shortcut::SeekForward
+            Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::SeekBackward | Shortcut::SeekForward
         ) {
             return true;
         }
@@ -213,11 +205,7 @@ pub(crate) enum ScrollAction {
 }
 
 impl ScrollAction {
-    pub(crate) fn from_event(
-        event: &ScrollEvent,
-        wheel_volume: bool,
-        size: [f32; 2],
-    ) -> Option<Self> {
+    pub(crate) fn from_event(event: &ScrollEvent, wheel_volume: bool, size: [f32; 2]) -> Option<Self> {
         if event.source == ScrollSource::Touch || event.modifiers.modified() {
             return None;
         }
@@ -268,9 +256,6 @@ mod tests {
         }
 
         popover.push(context("Input"));
-        assert_eq!(
-            PlaybackSpace::for_focus(&popover),
-            PlaybackSpace::PassThrough
-        );
+        assert_eq!(PlaybackSpace::for_focus(&popover), PlaybackSpace::PassThrough);
     }
 }

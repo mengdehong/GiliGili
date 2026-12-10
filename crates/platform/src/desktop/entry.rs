@@ -9,8 +9,8 @@ use gio::glib::{KeyFile, KeyFileFlags};
 use crate::{APP_ID, APP_NAME};
 
 pub(super) fn desktop_entry_path(file_name: &str) -> io::Result<PathBuf> {
-    let data = dirs::data_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到应用数据目录"))?;
+    let data =
+        dirs::data_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到应用数据目录"))?;
     Ok(data.join("applications").join(file_name))
 }
 
@@ -51,10 +51,7 @@ fn desktop_entry(executable: &Path, arguments: &str, mime_types: &str) -> io::Re
             ch => command.push(ch),
         }
     }
-    if executable
-        .bytes()
-        .any(|byte| b" \t\"'\\><~|&;$*?#()`".contains(&byte))
-    {
+    if executable.bytes().any(|byte| b" \t\"'\\><~|&;$*?#()`".contains(&byte)) {
         command = format!("\"{command}\"");
     }
     Ok(format!(
@@ -123,17 +120,10 @@ fn remove_mime_references(path: &Path, desktop_id: &str) -> io::Result<()> {
     let original = fs::read_to_string(&path)?;
     let keyfile = KeyFile::new();
     keyfile
-        .load_from_data(
-            &original,
-            KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
-        )
+        .load_from_data(&original, KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS)
         .map_err(io::Error::other)?;
     let mut changed = false;
-    for group in [
-        "Default Applications",
-        "Added Associations",
-        "Removed Associations",
-    ] {
+    for group in ["Default Applications", "Added Associations", "Removed Associations"] {
         if !keyfile.has_group(group) {
             continue;
         }
@@ -161,14 +151,10 @@ fn remove_mime_references(path: &Path, desktop_id: &str) -> io::Result<()> {
     }
 
     if changed {
-        let dir = path
-            .parent()
-            .ok_or_else(|| io::Error::other("找不到文件关联目录"))?;
+        let dir = path.parent().ok_or_else(|| io::Error::other("找不到文件关联目录"))?;
         let mut updated = tempfile::NamedTempFile::new_in(dir)?;
         updated.write_all(keyfile.to_data().as_bytes())?;
-        updated
-            .as_file()
-            .set_permissions(fs::metadata(&path)?.permissions())?;
+        updated.as_file().set_permissions(fs::metadata(&path)?.permissions())?;
         if fs::read_to_string(&path)? != original {
             return Err(io::Error::other("文件关联已变更，请重试卸载。"));
         }
@@ -217,14 +203,8 @@ mod tests {
         list.load_from_data(&contents, KeyFileFlags::NONE)
             .map_err(io::Error::other)?;
         let value = |group, key| list.value(group, key).map_err(io::Error::other);
-        assert_eq!(
-            value("Default Applications", "x-scheme-handler/bilibili")?,
-            "other.desktop;"
-        );
-        assert_eq!(
-            value("Default Applications", "text/plain")?,
-            "editor.desktop;"
-        );
+        assert_eq!(value("Default Applications", "x-scheme-handler/bilibili")?, "other.desktop;");
+        assert_eq!(value("Default Applications", "text/plain")?, "editor.desktop;");
         assert_eq!(
             value("Added Associations", "x-scheme-handler/bilibili")?,
             "other\\;giligili.desktop;"

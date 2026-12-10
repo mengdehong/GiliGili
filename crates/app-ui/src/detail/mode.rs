@@ -60,24 +60,15 @@ impl PlaybackKind {
     }
 
     pub(super) fn supports_download_panel(self) -> bool {
-        matches!(
-            self,
-            Self::Vod | Self::Season(SeasonKind::Anime | SeasonKind::Film)
-        )
+        matches!(self, Self::Vod | Self::Season(SeasonKind::Anime | SeasonKind::Film))
     }
 
     pub(super) fn supports_video_actions(self) -> bool {
-        matches!(
-            self,
-            Self::Vod | Self::Season(SeasonKind::Anime | SeasonKind::Film)
-        )
+        matches!(self, Self::Vod | Self::Season(SeasonKind::Anime | SeasonKind::Film))
     }
 
     pub(super) fn supports_related_videos(self) -> bool {
-        matches!(
-            self,
-            Self::Vod | Self::Season(SeasonKind::Anime | SeasonKind::Film)
-        )
+        matches!(self, Self::Vod | Self::Season(SeasonKind::Anime | SeasonKind::Film))
     }
 
     pub(super) fn supports_online_timeline(self) -> bool {
@@ -119,10 +110,7 @@ pub(super) enum PlaybackMode {
 
 impl PlaybackMode {
     pub(super) fn vod(link: VideoLink) -> Self {
-        Self::Vod {
-            link,
-            restore_season: None,
-        }
+        Self::Vod { link, restore_season: None }
     }
 
     fn kind(&self) -> PlaybackKind {
@@ -246,11 +234,7 @@ mod tests {
     fn assert_capabilities(cases: &[(&str, Capability)]) {
         for &(capability, (supports, expected)) in cases {
             for (mode, kind) in MODES {
-                assert_eq!(
-                    supports(kind),
-                    expected.contains(&kind),
-                    "{mode}: {capability}"
-                );
+                assert_eq!(supports(kind), expected.contains(&kind), "{mode}: {capability}");
             }
         }
     }
@@ -274,22 +258,10 @@ mod tests {
                 "show comments automatically",
                 (K::supports_automatic_comments, standard_video),
             ),
-            (
-                "open the download panel",
-                (K::supports_download_panel, standard_video),
-            ),
-            (
-                "run video actions",
-                (K::supports_video_actions, standard_video),
-            ),
-            (
-                "offer recommendations",
-                (K::supports_related_videos, standard_video),
-            ),
-            (
-                "fetch chapters and heatmap",
-                (K::supports_online_timeline, online),
-            ),
+            ("open the download panel", (K::supports_download_panel, standard_video)),
+            ("run video actions", (K::supports_video_actions, standard_video)),
+            ("offer recommendations", (K::supports_related_videos, standard_video)),
+            ("fetch chapters and heatmap", (K::supports_online_timeline, online)),
             ("cast", (K::supports_cast, online)),
         ]);
     }
@@ -303,15 +275,9 @@ mod tests {
             ("local file", (K::is_local_file, &[LocalFile])),
             (
                 "display danmaku controls",
-                (
-                    K::supports_danmaku_controls,
-                    &[Vod, ANIME, FILM, COURSE, OfflineVideo],
-                ),
+                (K::supports_danmaku_controls, &[Vod, ANIME, FILM, COURSE, OfflineVideo]),
             ),
-            (
-                "read cached danmaku",
-                (K::uses_cached_danmaku, &[OfflineVideo]),
-            ),
+            ("read cached danmaku", (K::uses_cached_danmaku, &[OfflineVideo])),
             (
                 "link to original video",
                 (

@@ -125,9 +125,7 @@ pub fn run_helper(clear: impl Fn(UninstallData) -> io::Result<()>) -> Option<i32
     let result = (|| {
         parent.wait()?;
         if !installation.is_current() {
-            return Err(io::Error::other(
-                "卸载目标已发生变化，请重新打开应用后重试。",
-            ));
+            return Err(io::Error::other("卸载目标已发生变化，请重新打开应用后重试。"));
         }
         let failures = selected
             .into_iter()

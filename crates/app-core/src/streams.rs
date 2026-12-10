@@ -11,15 +11,13 @@ use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
 pub use quality::{
-    AudioQualityPreference, LiveQualityPreference, Rebuffering, RebufferingPhase,
-    VideoQualityPreference,
+    AudioQualityPreference, LiveQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference,
 };
 pub(crate) use routes::RouteHistory;
 use routes::{RecentRoutes, RouteOrder};
 
 use crate::{
-    RequestError, accounts::PlaybackAccount, links::Bvid, pgc::PlaybackEpisode,
-    segments::PgcSegment,
+    RequestError, accounts::PlaybackAccount, links::Bvid, pgc::PlaybackEpisode, segments::PgcSegment,
 };
 
 macro_rules! qualities {
@@ -146,23 +144,15 @@ impl PlaybackAccess {
         let Self::Preview { restriction, limit } = self else {
             return Ok(self);
         };
-        if restriction == PlaybackRestriction::Region || known == Some(PlaybackRestriction::Region)
-        {
-            return Err(RequestError::PlaybackRestricted(
-                PlaybackRestriction::Region,
-            ));
+        if restriction == PlaybackRestriction::Region || known == Some(PlaybackRestriction::Region) {
+            return Err(RequestError::PlaybackRestricted(PlaybackRestriction::Region));
         }
-        Ok(Self::Preview {
-            restriction: restriction.specific_or(known),
-            limit,
-        })
+        Ok(Self::Preview { restriction: restriction.specific_or(known), limit })
     }
 
     pub fn start_position(self, position: Option<Duration>) -> Option<Duration> {
         match self {
-            Self::Preview {
-                limit: Some(limit), ..
-            } => position.filter(|&position| position < limit),
+            Self::Preview { limit: Some(limit), .. } => position.filter(|&position| position < limit),
             _ => position,
         }
     }
@@ -226,8 +216,7 @@ impl AudioTranslation {
     }
 
     pub fn from_code(code: Option<TranslationCode>) -> Self {
-        code.filter(|code| !code.0.is_empty())
-            .map_or(Self::Off, Self::Language)
+        code.filter(|code| !code.0.is_empty()).map_or(Self::Off, Self::Language)
     }
 }
 
@@ -347,18 +336,12 @@ impl StreamCatalog {
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, track)| {
-                    (
-                        quality_distance(track.quality, video.code()),
-                        codec_rank(track.codec, codecs),
-                    )
+                    (quality_distance(track.quality, video.code()), codec_rank(track.codec, codecs))
                 })
                 .map(|(index, _)| index),
         }
         .unwrap_or(0);
-        Selection {
-            video,
-            audio: self.audio_selection(audio),
-        }
+        Selection { video, audio: self.audio_selection(audio) }
     }
 
     pub fn audio_selection(&self, preference: AudioQualityPreference) -> Option<usize> {
@@ -438,19 +421,12 @@ impl StreamCatalog {
             };
             let mut urls = audio.urls.clone();
             urls.sort_by_cached_key(|url| order.key(url));
-            candidates.extend(
-                urls.into_iter()
-                    .map(|url| MediaCandidate { url, audio: None }),
-            );
+            candidates.extend(urls.into_iter().map(|url| MediaCandidate { url, audio: None }));
         } else if let Some(video) = self.video.get(selection.video) {
             let mut video_urls: Vec<_> = video
                 .sources
                 .iter()
-                .flat_map(|source| {
-                    source
-                        .urls()
-                        .map(|(first, url)| (first, url, source.separate_audio))
-                })
+                .flat_map(|source| source.urls().map(|(first, url)| (first, url, source.separate_audio)))
                 .collect();
             let order = RouteOrder {
                 preferred: host,
@@ -471,22 +447,14 @@ impl StreamCatalog {
                 let mut urls = track.urls.clone();
                 urls.sort_by_cached_key(|url| order.key(url));
                 let mut urls = urls.into_iter();
-                Some(Arc::new(AudioCandidates {
-                    primary: urls.next()?,
-                    backups: urls.collect(),
-                }))
+                Some(Arc::new(AudioCandidates { primary: urls.next()?, backups: urls.collect() }))
             });
-            candidates.extend(video_urls.into_iter().map(|(_, url, separate_audio)| {
-                MediaCandidate {
-                    url,
-                    audio: audio.as_ref().filter(|_| separate_audio).cloned(),
-                }
+            candidates.extend(video_urls.into_iter().map(|(_, url, separate_audio)| MediaCandidate {
+                url,
+                audio: audio.as_ref().filter(|_| separate_audio).cloned(),
             }));
         }
-        Media {
-            candidates,
-            referer: self.referer.clone(),
-        }
+        Media { candidates, referer: self.referer.clone() }
     }
 
     pub fn cdn_hosts(&self, selection: Selection) -> Vec<String> {
@@ -507,13 +475,7 @@ impl StreamCatalog {
         )
     }
 
-    pub fn add_video(
-        &mut self,
-        quality: u32,
-        label: String,
-        codec: Option<Codec>,
-        source: VideoSource,
-    ) {
+    pub fn add_video(&mut self, quality: u32, label: String, codec: Option<Codec>, source: VideoSource) {
         if let Some(track) = self
             .video
             .iter_mut()
@@ -547,12 +509,14 @@ impl VideoSource {
             }
             let mut edl = String::from("edl://");
             let first_host = url_host(first);
-            for (index, url) in
-                std::iter::once(first)
-                    .chain(self.segments.iter().skip(1).filter_map(|segment| {
-                        preferred_urls(segment, first_host.as_deref()).next()
-                    }))
-                    .enumerate()
+            for (index, url) in std::iter::once(first)
+                .chain(
+                    self.segments
+                        .iter()
+                        .skip(1)
+                        .filter_map(|segment| preferred_urls(segment, first_host.as_deref()).next()),
+                )
+                .enumerate()
             {
                 if index != 0 {
                     edl.push(';');
@@ -568,10 +532,7 @@ fn url_host(url: &str) -> Option<String> {
     Url::parse(url).ok()?.host_str().map(str::to_owned)
 }
 
-fn cdn_endpoints<'a>(
-    urls: impl IntoIterator<Item = &'a String>,
-    referer: &str,
-) -> Vec<CdnEndpoint> {
+fn cdn_endpoints<'a>(urls: impl IntoIterator<Item = &'a String>, referer: &str) -> Vec<CdnEndpoint> {
     let mut seen = HashSet::new();
     urls.into_iter()
         .filter_map(|url| {
@@ -699,10 +660,7 @@ mod tests {
         assert_eq!(access.start_position(position(179)), position(179));
         assert_eq!(access.start_position(position(180)), None);
         assert_eq!(access.start_position(position(300)), None);
-        assert_eq!(
-            PlaybackAccess::Full.start_position(position(300)),
-            position(300)
-        );
+        assert_eq!(PlaybackAccess::Full.start_position(position(300)), position(300));
     }
 
     #[test]
@@ -713,16 +671,11 @@ mod tests {
         };
         assert!(matches!(
             preview.for_episode(Some(PlaybackRestriction::Region)),
-            Err(RequestError::PlaybackRestricted(
-                PlaybackRestriction::Region
-            ))
+            Err(RequestError::PlaybackRestricted(PlaybackRestriction::Region))
         ));
         assert!(matches!(
             preview.for_episode(Some(PlaybackRestriction::EarlyAccess)),
-            Ok(PlaybackAccess::Preview {
-                restriction: PlaybackRestriction::EarlyAccess,
-                ..
-            })
+            Ok(PlaybackAccess::Preview { restriction: PlaybackRestriction::EarlyAccess, .. })
         ));
     }
 
@@ -769,10 +722,7 @@ mod tests {
             catalog.audio_selection(AudioQualityPreference::Fixed(AudioQuality::Kbps64.code())),
             Some(2),
         );
-        assert_eq!(
-            catalog.audio_selection(AudioQualityPreference::Fixed(u32::MAX)),
-            Some(4),
-        );
+        assert_eq!(catalog.audio_selection(AudioQualityPreference::Fixed(u32::MAX)), Some(4),);
         catalog
             .audio
             .retain(|track| track.quality != AudioQuality::HiRes.code());
@@ -825,26 +775,8 @@ mod tests {
         );
         assert_eq!(initial.video, 3);
         assert_eq!(catalog.lower_video(initial, codecs), Some(6));
-        assert_eq!(
-            catalog.lower_video(
-                Selection {
-                    video: 6,
-                    ..initial
-                },
-                codecs
-            ),
-            Some(0),
-        );
-        assert_eq!(
-            catalog.lower_video(
-                Selection {
-                    video: 5,
-                    ..initial
-                },
-                codecs
-            ),
-            None,
-        );
+        assert_eq!(catalog.lower_video(Selection { video: 6, ..initial }, codecs), Some(0),);
+        assert_eq!(catalog.lower_video(Selection { video: 5, ..initial }, codecs), None,);
         assert_eq!(catalog.video_for_quality(120, None, codecs), None);
         assert_eq!(
             catalog

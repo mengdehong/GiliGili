@@ -11,14 +11,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 const MAIN_WINDOW_STATE: &str = "window.json";
 const PIP_WINDOW_STATE: &str = "pip-window.json";
 
-const DEFAULT_SIZE: Size<Pixels> = Size {
-    width: px(1120.),
-    height: px(820.),
-};
-const MIN_SIZE: Size<Pixels> = Size {
-    width: px(560.),
-    height: px(620.),
-};
+const DEFAULT_SIZE: Size<Pixels> = Size { width: px(1120.), height: px(820.) };
+const MIN_SIZE: Size<Pixels> = Size { width: px(560.), height: px(620.) };
 
 #[derive(Deserialize, PartialEq, Serialize)]
 pub(super) struct Placement {
@@ -146,11 +140,7 @@ impl Placement {
                 bounds
             }
         };
-        Self {
-            display,
-            bounds,
-            maximized,
-        }
+        Self { display, bounds, maximized }
     }
 }
 
@@ -160,31 +150,22 @@ pub(super) fn restore(
 ) -> (WindowBounds, Option<DisplayId>, Size<Pixels>) {
     let prior_screen = saved
         .and_then(|saved| saved.display.as_ref())
-        .and_then(|key| {
-            screens
-                .iter()
-                .find(|screen| screen.key.as_ref() == Some(key))
-        });
+        .and_then(|key| screens.iter().find(|screen| screen.key.as_ref() == Some(key)));
     let screen = prior_screen.or_else(|| primary(screens));
-    let area = screen.map_or(Bounds::new(point(px(0.), px(0.)), DEFAULT_SIZE), |screen| {
-        screen.area
-    });
+    let area = screen.map_or(Bounds::new(point(px(0.), px(0.)), DEFAULT_SIZE), |screen| screen.area);
     let min_size = MIN_SIZE.min(&area.size);
     let requested = saved
         .map_or(DEFAULT_SIZE, |saved| saved.bounds.size)
         .max(&min_size)
         .min(&area.size);
-    let centered = Bounds::new(
-        area.center() - point(requested.width / 2., requested.height / 2.),
-        requested,
-    );
+    let centered =
+        Bounds::new(area.center() - point(requested.width / 2., requested.height / 2.), requested);
     let bounds = if let Some(saved) = saved.filter(|_| prior_screen.is_some()) {
         let origin = area.origin + saved.bounds.origin;
         Bounds::new(
-            origin.max(&area.origin).min(&point(
-                area.right() - requested.width,
-                area.bottom() - requested.height,
-            )),
+            origin
+                .max(&area.origin)
+                .min(&point(area.right() - requested.width, area.bottom() - requested.height)),
             requested,
         )
     } else {
@@ -199,10 +180,7 @@ pub(super) fn restore(
 }
 
 fn primary(screens: &[Screen]) -> Option<&Screen> {
-    screens
-        .iter()
-        .find(|screen| screen.primary)
-        .or_else(|| screens.first())
+    screens.iter().find(|screen| screen.primary).or_else(|| screens.first())
 }
 
 fn overlap(a: Bounds<Pixels>, b: Bounds<Pixels>) -> u64 {
@@ -351,24 +329,14 @@ fn x11_screens(cx: &App, display: &dyn gpui_kit::PlatformDisplay) -> Option<Vec<
     let root = connection.setup().roots.get(index)?;
     let scale = f32::from(display.bounds().size.width) / f32::from(root.width_in_pixels);
     let work_area = x11_work_area(&connection, root.root, scale);
-    let monitors = connection
-        .randr_get_monitors(root.root, true)
-        .ok()?
-        .reply()
-        .ok()?;
+    let monitors = connection.randr_get_monitors(root.root, true).ok()?.reply().ok()?;
     let screens: Vec<_> = monitors
         .monitors
         .into_iter()
         .map(|monitor| {
             let area = Bounds::new(
-                point(
-                    px(f32::from(monitor.x) * scale),
-                    px(f32::from(monitor.y) * scale),
-                ),
-                size(
-                    px(f32::from(monitor.width) * scale),
-                    px(f32::from(monitor.height) * scale),
-                ),
+                point(px(f32::from(monitor.x) * scale), px(f32::from(monitor.y) * scale)),
+                size(px(f32::from(monitor.width) * scale), px(f32::from(monitor.height) * scale)),
             );
             let key = connection
                 .get_atom_name(monitor.name)

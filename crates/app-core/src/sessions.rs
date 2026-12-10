@@ -30,9 +30,7 @@ impl Application {
 
     pub fn selected_messages_client(&self) -> Result<Option<MessagesClient>, RequestError> {
         let accounts = self.accounts().map_err(main_account_error)?;
-        let identity = accounts
-            .selected(Purpose::Main)
-            .map_err(main_account_error)?;
+        let identity = accounts.selected(Purpose::Main).map_err(main_account_error)?;
         let Identity::Saved(owner) = identity else {
             return Ok(None);
         };
@@ -64,9 +62,7 @@ impl Application {
             .session(uid)
             .map_err(account_error)?
             .ok_or_else(|| RequestError::SignIn("请重新登录此账号。".into()))?;
-        let buvid = accounts
-            .buvid(Identity::Saved(uid))
-            .map_err(account_error)?;
+        let buvid = accounts.buvid(Identity::Saved(uid)).map_err(account_error)?;
         self.remote.own_space(session, buvid).summary()
     }
 

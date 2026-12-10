@@ -1,7 +1,7 @@
 use gpui_kit::{
-    AccessibleAction, Context, CursorStyle, DispatchPhase, Div, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, Role, Stateful,
-    Subscription, Window, canvas, component::tooltip::Tooltip, div, prelude::*, px,
+    AccessibleAction, Context, CursorStyle, DispatchPhase, Div, FocusHandle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, Role, Stateful, Subscription,
+    Window, canvas, component::tooltip::Tooltip, div, prelude::*, px,
 };
 
 use crate::{MainView, preferences::media::MiniPlayerWidth, ui::player::ASPECT_RATIO};
@@ -25,17 +25,13 @@ impl Size {
         Self {
             scale,
             responsive: (width * 0.48).min(320. * scale),
-            fit: (width - 2. * INSET)
-                .min((height - 2. * INSET) * ASPECT_RATIO)
-                .max(1.),
+            fit: (width - 2. * INSET).min((height - 2. * INSET) * ASPECT_RATIO).max(1.),
         }
     }
 
     fn width(self, preferred: Option<MiniPlayerWidth>) -> f32 {
         preferred
-            .map_or(self.responsive, |width| {
-                f32::from(u16::from(width)) * self.scale
-            })
+            .map_or(self.responsive, |width| f32::from(u16::from(width)) * self.scale)
             .clamp(1., self.fit)
     }
 
@@ -84,11 +80,7 @@ impl Resize {
                 cx.notify();
             }
         });
-        Self {
-            focus,
-            press: None,
-            _blur: blur,
-        }
+        Self { focus, press: None, _blur: blur }
     }
 
     pub(super) fn width(&self, size: Size, preferred: Option<MiniPlayerWidth>) -> f32 {
@@ -100,11 +92,7 @@ impl Resize {
         )
     }
 
-    pub(super) fn events(
-        &self,
-        size: Size,
-        cx: &Context<MainView>,
-    ) -> Option<impl IntoElement + use<>> {
+    pub(super) fn events(&self, size: Size, cx: &Context<MainView>) -> Option<impl IntoElement + use<>> {
         let dragging = self.press.as_ref()?.pointer.is_some();
         let view = cx.weak_entity();
         Some(
@@ -129,9 +117,8 @@ impl Resize {
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
                             let _ = moving.update(cx, |view, cx| {
-                                if let Some(press) = view
-                                    .mini_player_resize()
-                                    .and_then(|resize| resize.press.as_mut())
+                                if let Some(press) =
+                                    view.mini_player_resize().and_then(|resize| resize.press.as_mut())
                                 {
                                     if event.dragging() {
                                         press.update(event.position);
@@ -196,11 +183,7 @@ impl Resize {
                     }
                     if let Some(resize) = view.mini_player_resize() {
                         window.focus(&resize.focus, cx);
-                        resize.press = Some(Press {
-                            origin: event.position,
-                            width,
-                            pointer: None,
-                        });
+                        resize.press = Some(Press { origin: event.position, width, pointer: None });
                         cx.notify();
                     }
                 }),
@@ -258,10 +241,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut press) = self
-            .mini_player_resize()
-            .and_then(|resize| resize.press.take())
-        else {
+        let Some(mut press) = self.mini_player_resize().and_then(|resize| resize.press.take()) else {
             return;
         };
         window.prevent_default();
@@ -292,9 +272,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         if width.is_some() && width != self.settings.media.mini_player_width {
-            self.edit_settings(window, cx, |settings| {
-                settings.media.mini_player_width = width
-            });
+            self.edit_settings(window, cx, |settings| settings.media.mini_player_width = width);
         } else {
             cx.notify();
         }

@@ -86,9 +86,7 @@ pub(super) fn unicode_math(input: &str) -> String {
         index += 1;
         let leftover = close_width.saturating_sub(width);
         let split = (1..=2).contains(&leftover)
-            && delimiters
-                .get(index + 1)
-                .is_some_and(|&(_, next)| next == leftover);
+            && delimiters.get(index + 1).is_some_and(|&(_, next)| next == leftover);
         if width > 2 || width != close_width && !split {
             continue;
         }
@@ -256,8 +254,8 @@ impl Math<'_> {
                     self.rest = tail;
                 }
             }
-            "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "log" | "ln" | "exp" | "lim"
-            | "min" | "max" | "det" | "gcd" => {
+            "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "log" | "ln" | "exp" | "lim" | "min"
+            | "max" | "det" | "gcd" => {
                 result.push_str(name);
                 if self.rest.len() < tail.len() {
                     result.push(' ');
@@ -269,8 +267,7 @@ impl Math<'_> {
                 self.rest = tail;
                 loop {
                     let remaining = self.rest.trim_start();
-                    let Some(open) = remaining.chars().next().filter(|&c| matches!(c, '{' | '['))
-                    else {
+                    let Some(open) = remaining.chars().next().filter(|&c| matches!(c, '{' | '[')) else {
                         break;
                     };
                     self.rest = &remaining[1..];
@@ -452,8 +449,7 @@ fn symbol(name: &str) -> Option<&'static str> {
         "lVert" | "rVert" | "Vert" => "‖",
         "quad" => "\u{2003}",
         "qquad" => "\u{2003}\u{2003}",
-        "limits" | "nolimits" | "displaystyle" | "textstyle" | "scriptstyle"
-        | "scriptscriptstyle" => "",
+        "limits" | "nolimits" | "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" => "",
         _ => return None,
     })
 }
@@ -471,8 +467,7 @@ pub(super) fn only_mentions(message: &str, mentions: &BTreeMap<String, NonZeroU6
 
     let mut found = false;
     while !remaining.is_empty() {
-        let Some(rest) = tagged_name(remaining, mentions, |ch| ch.is_whitespace() || ch == '@')
-        else {
+        let Some(rest) = tagged_name(remaining, mentions, |ch| ch.is_whitespace() || ch == '@') else {
             return false;
         };
         found = true;
@@ -496,9 +491,7 @@ fn tagged_name<'a>(
 }
 
 pub(super) fn timestamp(seconds: u64) -> String {
-    posted_time(seconds).map_or_else(String::new, |time| {
-        time.format("%Y-%m-%d %H:%M").to_string()
-    })
+    posted_time(seconds).map_or_else(String::new, |time| time.format("%Y-%m-%d %H:%M").to_string())
 }
 
 pub(super) fn timestamp_label(seconds: u64) -> String {
@@ -529,10 +522,8 @@ mod tests {
     #[test]
     fn comment_links_replace_bare_urls_and_keep_the_surrounding_text() {
         let url = "https://b23.tv/cm-cmt-1-1Swr5ybn5G5";
-        let supplied = BTreeMap::from([
-            ("相关视频".into(), url.into()),
-            ("另一个标题".into(), url.into()),
-        ]);
+        let supplied =
+            BTreeMap::from([("相关视频".into(), url.into()), ("另一个标题".into(), url.into())]);
         let message = format!("首曝 {url}，预告见 b23.tv/cm-cmt-1-1Swr5ybn5G5。");
         let (body, links) = comment_links(&message, &supplied);
         assert_eq!(body, "首曝，预告见。");
@@ -568,10 +559,7 @@ mod tests {
             ),
             r"价格 $10 到 $20，\$ 保留。公式 αᵢ²+(1+x)/³√8，ℝ∪{0}，\custom{\alpha}"
         );
-        assert_eq!(
-            unicode_math(r"原样 $\frac{1}{2$ 和 $"),
-            r"原样 $\frac{1}{2$ 和 $"
-        );
+        assert_eq!(unicode_math(r"原样 $\frac{1}{2$ 和 $"), r"原样 $\frac{1}{2$ 和 $");
         assert_eq!(unicode_math(r"$x^2$ 与 \$x$"), r"x² 与 \$x$");
         assert_eq!(unicode_math(r"$x^2$$y_2$ / $$1+2$$$z^3$"), "x²y₂ / 1+2z³");
         assert_eq!(unicode_math("$5、$10、$20"), "$5、$10、$20");
@@ -580,11 +568,8 @@ mod tests {
     #[test]
     fn mentions_require_actual_names_and_a_nonempty_body() {
         let uid = NonZeroU64::new(1).unwrap();
-        let mentions = BTreeMap::from([
-            ("小明".into(), uid),
-            ("小明 同学".into(), uid),
-            ("Alice".into(), uid),
-        ]);
+        let mentions =
+            BTreeMap::from([("小明".into(), uid), ("小明 同学".into(), uid), ("Alice".into(), uid)]);
         assert!(only_mentions(" @小明 同学 @Alice\n", &mentions));
         assert!(only_mentions("回复 @小明 同学： @Alice@小明", &mentions));
         assert!(!only_mentions("回复 @小明:", &mentions));

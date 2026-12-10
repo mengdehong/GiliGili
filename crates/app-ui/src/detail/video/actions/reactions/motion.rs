@@ -31,10 +31,7 @@ pub(super) const NOTICE_FADE: Duration = FADE;
 
 #[derive(Clone, Copy)]
 pub(in crate::detail::video::actions) enum ReactionEffect {
-    Like {
-        selected: bool,
-        previous_count: Option<u64>,
-    },
+    Like { selected: bool, previous_count: Option<u64> },
     Coin(u8),
     Triple(TripleFeedback),
     Rejected(Reaction),
@@ -45,9 +42,7 @@ impl ReactionEffect {
     pub(super) fn is_running(self, age: Duration) -> bool {
         age < match self {
             Self::Like { selected: true, .. } => LIKE_PULSE,
-            Self::Like {
-                selected: false, ..
-            } => FADE,
+            Self::Like { selected: false, .. } => FADE,
             Self::Coin(_) => COIN_LABEL,
             Self::Triple(_) => COIN_LABEL + 2 * WAVE_STEP,
             Self::Rejected(_) => SHAKE,
@@ -79,10 +74,7 @@ impl EffectFrame {
     pub(super) fn sample(reaction: Reaction, effect: ReactionEffect, age: Duration) -> Self {
         let mut frame = Self::default();
         match effect {
-            ReactionEffect::Like {
-                selected,
-                previous_count,
-            } if reaction == Reaction::Like => {
+            ReactionEffect::Like { selected, previous_count } if reaction == Reaction::Like => {
                 if selected {
                     frame.pulse = running(age, LIKE_PULSE);
                     frame.count_roll = previous_count.zip(running(age, COUNT_ROLL));
@@ -103,8 +95,7 @@ impl EffectFrame {
                     };
                     frame.pulse = running(age, duration);
                     if reaction == Reaction::Coin {
-                        frame.coin_label =
-                            running(age, COIN_LABEL).map(|t| (result.coins_added(), t));
+                        frame.coin_label = running(age, COIN_LABEL).map(|t| (result.coins_added(), t));
                     }
                 } else {
                     frame.before_wave = !reaction.selected(result.before);
@@ -112,18 +103,12 @@ impl EffectFrame {
             }
             ReactionEffect::Rejected(target) if reaction == target => {
                 frame.shake = running(age, SHAKE).map_or(0., |t| {
-                    interpolate(
-                        t,
-                        &[(0., 0.), (0.18, -4.), (0.40, 4.), (0.68, -2.), (1., 0.)],
-                    )
+                    interpolate(t, &[(0., 0.), (0.18, -4.), (0.40, 4.), (0.68, -2.), (1., 0.)])
                 });
             }
             ReactionEffect::CoinLimit if reaction == Reaction::Coin => {
                 frame.shake = running(age, COIN_LIMIT_SHAKE).map_or(0., |t| {
-                    interpolate(
-                        t,
-                        &[(0., 0.), (0.25, -3.), (0.5, 3.), (0.75, -1.5), (1., 0.)],
-                    )
+                    interpolate(t, &[(0., 0.), (0.25, -3.), (0.5, 3.), (0.75, -1.5), (1., 0.)])
                 });
             }
             _ => {}
@@ -274,9 +259,7 @@ pub(super) fn reaction_count(
     accent: Hsla,
 ) -> gpui_kit::Div {
     let current = ui::reaction_count(count);
-    let transition = frame
-        .count_roll
-        .map(|(before, t)| (ui::reaction_count(before), t));
+    let transition = frame.count_roll.map(|(before, t)| (ui::reaction_count(before), t));
     let highlight = transition
         .as_ref()
         .filter(|(old, _)| old == &current)
@@ -333,10 +316,7 @@ mod tests {
         let effect = ReactionEffect::CoinLimit;
         for (millis, offset) in [(0, 0.), (50, -3.), (100, 3.), (150, -1.5), (200, 0.)] {
             let age = Duration::from_millis(millis);
-            assert_eq!(
-                EffectFrame::sample(Reaction::Coin, effect, age).shake,
-                offset
-            );
+            assert_eq!(EffectFrame::sample(Reaction::Coin, effect, age).shake, offset);
             assert_eq!(EffectFrame::sample(Reaction::Like, effect, age).shake, 0.);
         }
         assert!(effect.is_running(Duration::from_millis(199)));
@@ -345,23 +325,11 @@ mod tests {
 
     #[test]
     fn combo_only_animates_new_reactions_and_reports_actual_coin_delta() {
-        let before = Relation {
-            vote: Vote::Like,
-            coins: 1,
-            ..Relation::default()
-        };
-        let after = Relation {
-            coins: 2,
-            favorited: true,
-            ..before
-        };
+        let before = Relation { vote: Vote::Like, coins: 1, ..Relation::default() };
+        let after = Relation { coins: 2, favorited: true, ..before };
         let feedback = TripleFeedback::new(before, after, false);
         let effect = ReactionEffect::Triple(feedback);
-        assert!(
-            EffectFrame::sample(Reaction::Like, effect, WAVE_STEP)
-                .pulse
-                .is_none()
-        );
+        assert!(EffectFrame::sample(Reaction::Like, effect, WAVE_STEP).pulse.is_none());
         assert_eq!(
             EffectFrame::sample(Reaction::Coin, effect, WAVE_STEP).coin_label,
             Some((1, 0.))
@@ -372,20 +340,13 @@ mod tests {
                 .pulse
                 .is_some()
         );
-        assert_eq!(
-            feedback.message(),
-            "已补齐三连 · 已投 1 枚硬币、已收藏至默认夹"
-        );
+        assert_eq!(feedback.message(), "已补齐三连 · 已投 1 枚硬币、已收藏至默认夹");
     }
 
     #[test]
     fn unconfirmed_coin_count_never_claims_a_full_combo() {
         let before = Relation::default();
-        let after = Relation {
-            vote: Vote::Like,
-            favorited: true,
-            ..before
-        };
+        let after = Relation { vote: Vote::Like, favorited: true, ..before };
         let feedback = TripleFeedback::new(before, after, true);
         assert_eq!(
             feedback.message(),

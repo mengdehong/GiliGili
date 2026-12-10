@@ -1,6 +1,4 @@
-use gpui_kit::{
-    Context, Div, Pixels, Window, assets::IconName, component::Icon, div, prelude::*, px, rgb,
-};
+use gpui_kit::{Context, Div, Pixels, Window, assets::IconName, component::Icon, div, prelude::*, px, rgb};
 
 use crate::{navigation::chrome::INSET, preferences::media::PlayerSidebarWidth};
 
@@ -66,8 +64,7 @@ impl PlaybackShell {
         if let Some(maximum) = maximum.filter(|&max| max >= SIDEBAR_MIN) {
             let sidebar = requested
                 .unwrap_or_else(|| {
-                    (width / self.scale * SIDEBAR_DEFAULT_SHARE)
-                        .clamp(SIDEBAR_MIN, SIDEBAR_DEFAULT_MAX)
+                    (width / self.scale * SIDEBAR_DEFAULT_SHARE).clamp(SIDEBAR_MIN, SIDEBAR_DEFAULT_MAX)
                 })
                 .clamp(SIDEBAR_MIN, maximum)
                 * self.scale;
@@ -76,10 +73,7 @@ impl PlaybackShell {
                 sidebar: Some(sidebar),
             }
         } else {
-            ColumnWidths {
-                main: width,
-                sidebar: None,
-            }
+            ColumnWidths { main: width, sidebar: None }
         }
     }
 
@@ -118,17 +112,12 @@ pub(crate) struct ExpandedSidebar {
 
 impl ExpandedSidebar {
     pub(crate) fn new(viewport: f32, width: f32, reveal: f32, theater: bool) -> Self {
-        let mode =
-            if theater && viewport >= THEATER_MIN_STAGE_WIDTH + PlayerSidebarWidth::MAX as f32 {
-                TheaterDrawerMode::Push
-            } else {
-                TheaterDrawerMode::Overlay
-            };
-        Self {
-            width,
-            visible_width: width * reveal,
-            mode,
-        }
+        let mode = if theater && viewport >= THEATER_MIN_STAGE_WIDTH + PlayerSidebarWidth::MAX as f32 {
+            TheaterDrawerMode::Push
+        } else {
+            TheaterDrawerMode::Overlay
+        };
+        Self { width, visible_width: width * reveal, mode }
     }
 
     pub(crate) fn pushes_stage(self) -> bool {
@@ -165,10 +154,7 @@ impl PlaybackShell {
         main: impl IntoElement,
         sidebar: Option<Div>,
     ) -> E {
-        row.flex()
-            .gap(px(self.inset()))
-            .child(main)
-            .children(sidebar)
+        row.flex().gap(px(self.inset())).child(main).children(sidebar)
     }
 
     pub(crate) fn split_sidebar<V: 'static>(
@@ -208,10 +194,7 @@ impl PlaybackShell {
             ExpandedSurface::Canvas => root.bg(rgb(color::CANVAS)),
             ExpandedSurface::Page => root,
         };
-        root.relative()
-            .overflow_hidden()
-            .child(stage)
-            .children(drawer)
+        root.relative().overflow_hidden().child(stage).children(drawer)
     }
 }
 
@@ -254,8 +237,7 @@ mod tests {
 
     #[test]
     fn inline_breakpoint_preserves_each_stages_minimum_at_scale() {
-        for (sidebar, stage_minimum) in [(InlineSidebar::Video, 600.), (InlineSidebar::Live, 440.)]
-        {
+        for (sidebar, stage_minimum) in [(InlineSidebar::Video, 600.), (InlineSidebar::Live, 440.)] {
             let shell = PlaybackShell::new(1.25);
             let breakpoint = (stage_minimum + 240. + 3. * INSET) * shell.scale();
             assert_eq!(
@@ -281,16 +263,10 @@ mod tests {
         let wide = shell.column_widths(1440., Some(InlineSidebar::Video), None);
         assert_eq!(wide.sidebar, Some(320.));
         assert_eq!(wide.main, 1048.);
-        assert_eq!(
-            wide.main + wide.sidebar.unwrap() + 3. * shell.inset(),
-            1440.
-        );
+        assert_eq!(wide.main + wide.sidebar.unwrap() + 3. * shell.inset(), 1440.);
         assert_eq!(
             shell.column_widths(1440., None, Some(400.)),
-            ColumnWidths {
-                main: 1392.,
-                sidebar: None,
-            }
+            ColumnWidths { main: 1392., sidebar: None }
         );
         assert_eq!(shell.column_widths(0., None, None).main, 1.);
     }
@@ -308,12 +284,7 @@ mod tests {
             let sidebar = InlineSidebar::Video;
             let resized = shell.resized_sidebar(available, sidebar, width);
             assert_eq!(resized, expected);
-            assert_eq!(
-                shell
-                    .column_widths(available, Some(sidebar), resized)
-                    .sidebar,
-                applied
-            );
+            assert_eq!(shell.column_widths(available, Some(sidebar), resized).sidebar, applied);
         }
     }
 
@@ -325,15 +296,9 @@ mod tests {
             assert_eq!(drawer.mode, TheaterDrawerMode::Push);
             assert_eq!(drawer.overlay_width(), 0.);
             assert_eq!(drawer.right_offset(), -width * 0.5);
-            assert_eq!(
-                ExpandedSidebar::stage_width(viewport, Some(drawer)),
-                viewport - width * 0.5
-            );
+            assert_eq!(ExpandedSidebar::stage_width(viewport, Some(drawer)), viewport - width * 0.5);
             let open = ExpandedSidebar::new(viewport, width, 1., true);
-            assert_eq!(
-                ExpandedSidebar::stage_width(viewport, Some(open)),
-                viewport - width
-            );
+            assert_eq!(ExpandedSidebar::stage_width(viewport, Some(open)), viewport - width);
             assert!(ExpandedSidebar::stage_width(viewport, Some(open)) >= 720.);
         }
         assert_eq!(ExpandedSidebar::stage_width(1240., None), 1240.);
@@ -347,10 +312,7 @@ mod tests {
             assert_eq!(drawer.mode, TheaterDrawerMode::Overlay);
             assert_eq!(drawer.overlay_width(), width * 0.5);
             assert_eq!(drawer.right_offset(), -width * 0.5);
-            assert_eq!(
-                ExpandedSidebar::stage_width(viewport, Some(drawer)),
-                viewport
-            );
+            assert_eq!(ExpandedSidebar::stage_width(viewport, Some(drawer)), viewport);
         }
         assert_eq!(ExpandedSidebar::stage_width(0., None), 1.);
     }

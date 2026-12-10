@@ -57,35 +57,21 @@ fn departing_view<T: PartialEq>(current: &mut Option<T>, next: Option<T>) -> Opt
     }
 }
 
-pub(super) fn pin_button(
-    view: &TheaterView,
-    palette: Palette,
-    cx: &Context<MainView>,
-) -> ToolbarButton {
+pub(super) fn pin_button(view: &TheaterView, palette: Palette, cx: &Context<MainView>) -> ToolbarButton {
     let pinned = view.pinned(cx);
     ToolbarButton::icon(
         MainView::icon_button(
             "theater-pin",
             IconName::Pin,
-            if pinned {
-                "取消置顶"
-            } else {
-                "置顶窗口"
-            },
+            if pinned { "取消置顶" } else { "置顶窗口" },
             TOOLBAR_BUTTON,
         )
         .custom(ui::browse::ghost_colors(
-            if pinned {
-                palette.accent
-            } else {
-                palette.muted
-            },
+            if pinned { palette.accent } else { palette.muted },
             palette,
             cx,
         ))
-        .when(pinned, |button| {
-            button.bg(rgb(palette.accent).opacity(0.14))
-        })
+        .when(pinned, |button| button.bg(rgb(palette.accent).opacity(0.14)))
         .toggled(pinned)
         .disabled(crate::desktop::is_wayland(cx))
         .on_click(cx.listener(|view, _, window, cx| {
@@ -114,23 +100,18 @@ pub(super) fn live_chat_button(
     };
     let entity = live.downgrade();
     ToolbarButton::icon(
-        MainView::icon_button(
-            "theater-live-chat",
-            IconName::MessagesSquare,
-            label,
-            TOOLBAR_BUTTON,
-        )
-        .custom(ui::browse::ghost_colors(
-            if open { palette.accent } else { palette.muted },
-            palette,
-            cx,
-        ))
-        .when(open, |button| button.bg(rgb(palette.accent).opacity(0.14)))
-        .aria_expanded(open)
-        .disabled(state.is_none())
-        .on_click(move |_, window, cx| {
-            let _ = entity.update(cx, |view, cx| view.toggle_expanded_chat(window, cx));
-        }),
+        MainView::icon_button("theater-live-chat", IconName::MessagesSquare, label, TOOLBAR_BUTTON)
+            .custom(ui::browse::ghost_colors(
+                if open { palette.accent } else { palette.muted },
+                palette,
+                cx,
+            ))
+            .when(open, |button| button.bg(rgb(palette.accent).opacity(0.14)))
+            .aria_expanded(open)
+            .disabled(state.is_none())
+            .on_click(move |_, window, cx| {
+                let _ = entity.update(cx, |view, cx| view.toggle_expanded_chat(window, cx));
+            }),
     )
 }
 
@@ -161,11 +142,7 @@ fn title_is_truncated(shaped_width: Pixels, available_width: Pixels) -> bool {
 
 fn single_line(title: &SharedString) -> SharedString {
     if title.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
-        title
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .into()
+        title.split_whitespace().collect::<Vec<_>>().join(" ").into()
     } else {
         title.clone()
     }
@@ -192,13 +169,7 @@ pub(super) fn title(
     style.font_weight = font_weight;
     let truncated = window
         .text_system()
-        .shape_text(
-            label.clone(),
-            font_size,
-            &[style.to_run(label.len())],
-            None,
-            None,
-        )
+        .shape_text(label.clone(), font_size, &[style.to_run(label.len())], None, None)
         .is_ok_and(|lines| {
             lines
                 .iter()

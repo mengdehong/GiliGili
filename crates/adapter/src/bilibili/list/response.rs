@@ -66,11 +66,8 @@ impl WatchLaterEntry {
         let target = if course {
             page_link("cheese/play/ss", self.aid)
         } else if pgc {
-            page_link(
-                "bangumi/play/ep",
-                self.bangumi.and_then(|episode| episode.ep_id),
-            )
-            .or_else(|| self.redirect_url.as_deref().and_then(LinkTarget::parse))
+            page_link("bangumi/play/ep", self.bangumi.and_then(|episode| episode.ep_id))
+                .or_else(|| self.redirect_url.as_deref().and_then(LinkTarget::parse))
         } else {
             self.redirect_url
                 .as_deref()
@@ -131,10 +128,7 @@ impl History {
                 .into_iter()
                 .filter_map(|tab| {
                     let kind = title(tab.kind?)?;
-                    (kind != "all").then_some(HistoryCategory {
-                        kind,
-                        name: title(tab.name?)?,
-                    })
+                    (kind != "all").then_some(HistoryCategory { kind, name: title(tab.name?)? })
                 })
                 .collect(),
         )
@@ -147,16 +141,17 @@ impl History {
             || Some((last.kid.or_else(|| history?.oid)?, last.view_at?, None)),
             |position| Some((position.max, position.view_at, position.business.as_deref())),
         )?;
-        let business = business
-            .or_else(|| history?.business.as_deref())
-            .and_then(|business| match business {
-                "archive" => Some(HistoryBusiness::Video),
-                "pgc" => Some(HistoryBusiness::Season),
-                "live" => Some(HistoryBusiness::Live),
-                "article" => Some(HistoryBusiness::Article),
-                "article-list" => Some(HistoryBusiness::ArticleSeries),
-                _ => None,
-            });
+        let business =
+            business
+                .or_else(|| history?.business.as_deref())
+                .and_then(|business| match business {
+                    "archive" => Some(HistoryBusiness::Video),
+                    "pgc" => Some(HistoryBusiness::Season),
+                    "live" => Some(HistoryBusiness::Live),
+                    "article" => Some(HistoryBusiness::Article),
+                    "article-list" => Some(HistoryBusiness::ArticleSeries),
+                    _ => None,
+                });
         Some(HistoryPosition {
             item_id,
             viewed_at: NonZeroU64::new(viewed_at)?,
@@ -289,18 +284,14 @@ impl HistoryEntry {
             .or_else(|| self.uri.as_deref().and_then(history_link))
             .map(|target| history_progress(target, progress));
         Some(ListItem {
-            title: self
-                .title
-                .and_then(title)
-                .or_else(|| self.show_title.and_then(title))?,
+            title: self.title.and_then(title).or_else(|| self.show_title.and_then(title))?,
             owner_id: self.author_mid.and_then(NonZeroU64::new),
             subtitle: self.author_name.unwrap_or_default(),
-            cover: self.cover.as_deref().and_then(cover).or_else(|| {
-                self.covers
-                    .into_iter()
-                    .flatten()
-                    .find_map(|url| cover(&url))
-            }),
+            cover: self
+                .cover
+                .as_deref()
+                .and_then(cover)
+                .or_else(|| self.covers.into_iter().flatten().find_map(|url| cover(&url))),
             target,
             key,
             progress,
@@ -320,8 +311,7 @@ impl HistoryContent {
     fn target(&self) -> Option<LinkTarget> {
         match self.business.as_deref() {
             Some("archive" | "") | None => {
-                let Some(LinkTarget::Video(mut link)) = video(self.bvid.as_deref(), self.oid)
-                else {
+                let Some(LinkTarget::Video(mut link)) = video(self.bvid.as_deref(), self.oid) else {
                     return None;
                 };
                 link.part = self.page.and_then(NonZeroU32::new);
@@ -343,18 +333,12 @@ fn video(bvid: Option<&str>, aid: Option<u64>) -> Option<LinkTarget> {
         .and_then(Bvid::parse)
         .map(VideoId::Bv)
         .or_else(|| NonZeroU64::new(aid?).map(VideoId::Av))?;
-    Some(LinkTarget::Video(VideoLink {
-        id,
-        part: None,
-        start: None,
-    }))
+    Some(LinkTarget::Video(VideoLink { id, part: None, start: None }))
 }
 
 fn page_link(path: &str, id: Option<u64>) -> Option<LinkTarget> {
     let id = NonZeroU64::new(id?)?;
-    Url::parse(&format!("{SITE}{path}{id}"))
-        .ok()
-        .map(LinkTarget::Page)
+    Url::parse(&format!("{SITE}{path}{id}")).ok().map(LinkTarget::Page)
 }
 
 fn progress(raw: Option<i64>) -> Option<Progress> {
@@ -376,8 +360,7 @@ fn history_progress(target: LinkTarget, progress: Option<Progress>) -> LinkTarge
             LinkTarget::Video(link)
         }
         LinkTarget::Page(mut url) if url.path().starts_with("/cheese/play/") => {
-            url.query_pairs_mut()
-                .append_pair("t", &start.as_secs().to_string());
+            url.query_pairs_mut().append_pair("t", &start.as_secs().to_string());
             LinkTarget::Page(url)
         }
         target => target,
@@ -439,10 +422,7 @@ mod tests {
         assert_eq!(watches[0].season.get(), 23);
         assert_eq!(watches[0].episode.get(), 42);
         assert_eq!(watches[0].number, NonZeroU32::new(7));
-        assert_eq!(
-            watches[0].progress,
-            Some(Progress::Elapsed(Duration::from_secs(471)))
-        );
+        assert_eq!(watches[0].progress, Some(Progress::Elapsed(Duration::from_secs(471))));
     }
 
     #[test]
@@ -474,10 +454,7 @@ mod tests {
         assert_eq!(entries[0].part, NonZeroU32::new(2));
         assert_eq!(entries[0].watched_at.timestamp(), 150);
         assert_eq!(entries[0].progress, WatchProgress::Completed);
-        assert_eq!(
-            entries[1].progress,
-            WatchProgress::At(Duration::from_secs(16))
-        );
+        assert_eq!(entries[1].progress, WatchProgress::At(Duration::from_secs(16)));
     }
 
     #[test]
@@ -494,13 +471,9 @@ mod tests {
         assert_eq!(
             result.take_categories().unwrap(),
             vec![
+                HistoryCategory { kind: "archive".into(), name: "视频".into() },
                 HistoryCategory {
-                    kind: "archive".into(),
-                    name: "视频".into()
-                },
-                HistoryCategory {
-                    kind: "new-content".into(),
-                    name: "新内容".into()
+                    kind: "new-content".into(), name: "新内容".into()
                 },
             ]
         );
@@ -536,11 +509,7 @@ mod tests {
                 Some(Progress::Elapsed(Duration::from_secs(91))),
                 Some(Duration::from_secs(91)),
             ),
-            (
-                Some(0),
-                Some(Progress::Elapsed(Duration::ZERO)),
-                Some(Duration::ZERO),
-            ),
+            (Some(0), Some(Progress::Elapsed(Duration::ZERO)), Some(Duration::ZERO)),
             (Some(-1), Some(Progress::Completed), Some(Duration::ZERO)),
             (None, None, None),
         ] {
@@ -565,10 +534,7 @@ mod tests {
                 }))
             );
             assert_eq!(row.progress, expected);
-            assert_eq!(
-                row.viewed_at.map(|date| date.timestamp()),
-                Some(1_700_000_000)
-            );
+            assert_eq!(row.viewed_at.map(|date| date.timestamp()), Some(1_700_000_000));
             assert_eq!(
                 row.target,
                 Some(LinkTarget::Video(VideoLink {
@@ -613,10 +579,7 @@ mod tests {
         }))
         .unwrap();
         let items = result.into_items();
-        assert_eq!(
-            items[0].key,
-            Some(ListKey::WatchLater(NonZeroU64::new(41).unwrap()))
-        );
+        assert_eq!(items[0].key, Some(ListKey::WatchLater(NonZeroU64::new(41).unwrap())));
         assert!(matches!(items[2].target, Some(LinkTarget::Page(_))));
         assert!(matches!(items[3].target, Some(LinkTarget::Page(_))));
         let titles = items

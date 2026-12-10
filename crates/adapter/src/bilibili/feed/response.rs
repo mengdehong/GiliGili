@@ -89,9 +89,7 @@ pub(super) fn video_card(row: &Value) -> Option<Card> {
     Some(Card {
         target,
         title: text(&row["title"])?.into(),
-        cover: text(&row["pic"])
-            .and_then(original_image_url)
-            .map(Into::into),
+        cover: text(&row["pic"]).and_then(original_image_url).map(Into::into),
         owner: text(&owner["name"]).unwrap_or_default().into(),
         owner_id: id(&owner["mid"]),
         aid,
@@ -142,9 +140,7 @@ pub(super) fn app_card(row: &Value) -> Option<Card> {
     Some(Card {
         target,
         title: text(&row["title"])?.into(),
-        cover: text(&row["cover"])
-            .and_then(original_image_url)
-            .map(Into::into),
+        cover: text(&row["cover"]).and_then(original_image_url).map(Into::into),
         owner: owner.into(),
         owner_id: id(&args["up_id"]),
         aid,
@@ -210,11 +206,7 @@ fn feedback(row: &Value, goto: &str, id: NonZeroU64) -> Option<AppFeedback> {
             }));
         }
     }
-    (!reasons.is_empty()).then(|| AppFeedback {
-        goto: goto.into(),
-        id,
-        reasons,
-    })
+    (!reasons.is_empty()).then(|| AppFeedback { goto: goto.into(), id, reasons })
 }
 
 fn video_id(bvid: Option<Bvid>, aid: Option<NonZeroU64>) -> Option<VideoId> {
@@ -278,9 +270,7 @@ fn page_target(uri: &str) -> Option<CardTarget> {
     let path = url.path().trim_matches('/');
     use comments::Source as Content;
     let source = match url.scheme() {
-        "https" | "http" if is_main_host(host) || host == "t.bilibili.com" => {
-            Content::from_url(&url)
-        }
+        "https" | "http" if is_main_host(host) || host == "t.bilibili.com" => Content::from_url(&url),
         "bilibili" => match (host, path.rsplit_once('/')) {
             ("bangumi" | "pgc", Some(("season", value))) => number(value).map(Content::Season),
             ("pgc", Some(("season/ep", value))) => number(value).map(Content::Episode),
@@ -308,10 +298,7 @@ fn page_target(uri: &str) -> Option<CardTarget> {
 }
 
 pub(super) fn text(value: &Value) -> Option<&str> {
-    value
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
+    value.as_str().map(str::trim).filter(|text| !text.is_empty())
 }
 
 pub(super) fn uint(value: &Value) -> Option<u64> {
@@ -369,8 +356,7 @@ mod tests {
 
     #[test]
     fn weekly_issue_dates_roll_over_in_january() {
-        let issue =
-            weekly_issue(&json!({"number":354, "name":"2025第354期 12.26 - 01.01"})).unwrap();
+        let issue = weekly_issue(&json!({"number":354, "name":"2025第354期 12.26 - 01.01"})).unwrap();
         let dates = issue.dates.unwrap();
         assert_eq!(dates.start.to_string(), "2025-12-26");
         assert_eq!(dates.end.to_string(), "2026-01-01");
@@ -378,11 +364,7 @@ mod tests {
 
     #[test]
     fn weekly_issues_keep_their_name_when_dates_cannot_be_parsed() {
-        for name in [
-            "特别篇",
-            "2026第402期 02.30 - 03.03",
-            "2026第402期 11.27 - 11.20",
-        ] {
+        for name in ["特别篇", "2026第402期 02.30 - 03.03", "2026第402期 11.27 - 11.20"] {
             let issue = weekly_issue(&json!({"number":402, "name":name})).unwrap();
             assert_eq!(issue.name, name);
             assert!(issue.dates.is_none());
@@ -410,15 +392,11 @@ mod tests {
         assert!(cards[0].followed);
         assert_eq!(
             cards[1].target,
-            CardTarget::Season(
-                Url::parse("https://www.bilibili.com/bangumi/play/ep123456").unwrap()
-            )
+            CardTarget::Season(Url::parse("https://www.bilibili.com/bangumi/play/ep123456").unwrap())
         );
         assert_eq!(
             cards[2].target,
-            CardTarget::Dynamic(
-                Url::parse("https://www.bilibili.com/opus/832703053858603029").unwrap()
-            )
+            CardTarget::Dynamic(Url::parse("https://www.bilibili.com/opus/832703053858603029").unwrap())
         );
     }
 }

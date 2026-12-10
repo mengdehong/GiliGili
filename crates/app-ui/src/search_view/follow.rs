@@ -119,10 +119,7 @@ enum FollowState {
 
 impl FollowState {
     fn followed(&self) -> bool {
-        matches!(
-            self,
-            Self::Confirmed(true) | Self::Failed { followed: true, .. }
-        )
+        matches!(self, Self::Confirmed(true) | Self::Failed { followed: true, .. })
     }
 
     fn intent(state: Option<&Self>) -> Option<FollowIntent> {
@@ -167,11 +164,8 @@ impl SearchView {
         let followed = state.is_some_and(FollowState::followed);
         let colors = if !saving && !followed {
             const FOLLOW_PRESSED_OPACITY: f32 = 0.28;
-            soft_accent_colors(self.palette, cx).active(
-                rgb(self.palette.accent)
-                    .opacity(FOLLOW_PRESSED_OPACITY)
-                    .into(),
-            )
+            soft_accent_colors(self.palette, cx)
+                .active(rgb(self.palette.accent).opacity(FOLLOW_PRESSED_OPACITY).into())
         } else {
             ButtonCustomVariant::new(cx)
                 .color(rgb(self.palette.hover).into())
@@ -190,9 +184,7 @@ impl SearchView {
             .px_2p5()
             .rounded(px(6.))
             .disabled(saving)
-            .when(!saving && !followed, |button| {
-                button.icon(action_icon).label(label)
-            })
+            .when(!saving && !followed, |button| button.icon(action_icon).label(label))
             .when(saving, |button| button.label("处理中"))
             .when(!saving && followed, |button| {
                 button
@@ -201,9 +193,7 @@ impl SearchView {
                     .tooltip(format!("取消{label}"))
                     .accessibility_label(format!("已{label}，点击取消{label}"))
             })
-            .on_click(
-                cx.listener(move |view, _, _, cx| view.follow_result(target, card.clone(), cx)),
-            );
+            .on_click(cx.listener(move |view, _, _, cx| view.follow_result(target, card.clone(), cx)));
         div()
             .min_w_0()
             .flex()
@@ -228,12 +218,7 @@ impl SearchView {
             )
     }
 
-    fn follow_result(
-        &mut self,
-        target: FollowTarget,
-        card: Option<PgcCard>,
-        cx: &mut Context<Self>,
-    ) {
+    fn follow_result(&mut self, target: FollowTarget, card: Option<PgcCard>, cx: &mut Context<Self>) {
         let state = SearchFollows::state(target, cx);
         let Some(intent) = FollowState::intent(state) else {
             return;
@@ -251,14 +236,9 @@ impl SearchView {
         let identity = match identity {
             Ok(identity) => identity,
             Err(error) => {
-                follows.states.insert(
-                    target,
-                    FollowState::Failed {
-                        followed,
-                        intent,
-                        error,
-                    },
-                );
+                follows
+                    .states
+                    .insert(target, FollowState::Failed { followed, intent, error });
                 return;
             }
         };
@@ -279,11 +259,7 @@ impl SearchView {
                     target,
                     match result {
                         Ok(_) => FollowState::Confirmed(intent.followed()),
-                        Err(error) => FollowState::Failed {
-                            followed,
-                            intent,
-                            error,
-                        },
+                        Err(error) => FollowState::Failed { followed, intent, error },
                     },
                 );
             });
@@ -312,10 +288,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_keeps_the_previous_label_and_retries_the_same_intent() {
-        for (followed, intent) in [
-            (false, FollowIntent::Follow),
-            (true, FollowIntent::Unfollow),
-        ] {
+        for (followed, intent) in [(false, FollowIntent::Follow), (true, FollowIntent::Unfollow)] {
             let state = FollowState::Failed {
                 followed,
                 intent,

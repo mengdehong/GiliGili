@@ -37,10 +37,8 @@ impl ReleaseResponse {
         let tag = &self.tag_name;
         let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
             .map_err(|_| "发布源返回了无效的版本号。")?;
-        let notes_url = Url::parse(&format!(
-            "https://github.com/{REPOSITORY}/releases/tag/{tag}"
-        ))
-        .map_err(|_| "更新日志地址无效。")?;
+        let notes_url = Url::parse(&format!("https://github.com/{REPOSITORY}/releases/tag/{tag}"))
+            .map_err(|_| "更新日志地址无效。")?;
         let package = package
             .and_then(|kind| {
                 self.assets
@@ -49,11 +47,7 @@ impl ReleaseResponse {
             })
             .map(|asset| asset.package(tag))
             .transpose()?;
-        Ok(Release {
-            version,
-            notes_url,
-            package,
-        })
+        Ok(Release { version, notes_url, package })
     }
 }
 
@@ -86,9 +80,8 @@ impl Asset {
             .ok_or("安装包缺少有效的 SHA-256 校验值。")?;
         let mut sha256 = [0; 32];
         for (index, byte) in sha256.iter_mut().enumerate() {
-            *byte =
-                u8::from_str_radix(digest.get(index * 2..index * 2 + 2).unwrap_or_default(), 16)
-                    .map_err(|_| "安装包的 SHA-256 校验值无效。")?;
+            *byte = u8::from_str_radix(digest.get(index * 2..index * 2 + 2).unwrap_or_default(), 16)
+                .map_err(|_| "安装包的 SHA-256 校验值无效。")?;
         }
         let mirror_url = Url::parse(&format!("{MIRROR_ORIGIN}/releases/{tag}/{}", self.name))
             .map_err(|_| "镜像下载地址无效。")?;
@@ -105,9 +98,7 @@ impl Updates for Api {
     fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String> {
         let response = self
             .transport
-            .get(format!(
-                "https://api.github.com/repos/{REPOSITORY}/releases/latest"
-            ))
+            .get(format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"))
             .no_redirect()
             .header("Accept", "application/vnd.github+json")
             .call();
@@ -140,25 +131,16 @@ impl Updates for Api {
         {
             sources.swap(0, 1);
         }
-        download_from_sources(
-            sources.iter().flatten(),
-            package,
-            output,
-            progress,
-            |source| {
-                let response = source.request(&self.transport, None, DOWNLOAD_TIMEOUT)?;
-                if response.status() != StatusCode::OK {
-                    return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
-                }
-                if response
-                    .content_length()
-                    .is_some_and(|size| size != package.size)
-                {
-                    return Err("安装包大小与发布信息不符。".into());
-                }
-                Ok(response)
-            },
-        )
+        download_from_sources(sources.iter().flatten(), package, output, progress, |source| {
+            let response = source.request(&self.transport, None, DOWNLOAD_TIMEOUT)?;
+            if response.status() != StatusCode::OK {
+                return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
+            }
+            if response.content_length().is_some_and(|size| size != package.size) {
+                return Err("安装包大小与发布信息不符。".into());
+            }
+            Ok(response)
+        })
     }
 }
 
@@ -251,9 +233,7 @@ fn complete_sample(response: Response, size: u64, end: u64) -> bool {
                 .get(header::CONTENT_RANGE)
                 .map(|value| value.as_bytes())
                 != Some(range.as_bytes())
-                || response
-                    .content_length()
-                    .is_some_and(|length| length != sample_size)
+                || response.content_length().is_some_and(|length| length != sample_size)
             {
                 return false;
             }
@@ -287,9 +267,7 @@ fn download_from_sources<'a, R: Read>(
         match result {
             Ok(()) => return Ok(()),
             Err(DownloadError::Write(error)) => return Err(format!("无法写入安装包。{error}")),
-            Err(DownloadError::Source(error)) => {
-                failures.push(format!("{}：{error}", source.name()))
-            }
+            Err(DownloadError::Source(error)) => failures.push(format!("{}：{error}", source.name())),
         }
     }
     Err(failures.join(" "))

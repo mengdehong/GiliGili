@@ -39,11 +39,8 @@ impl CommentsView {
         let api = self.api.clone();
         let cookie = self.cookie();
         let url = self.url.clone();
-        let current: HashMap<Id, Comment> = self
-            .feed_rows()
-            .into_iter()
-            .map(|row| (row.id, row.clone()))
-            .collect();
+        let current: HashMap<Id, Comment> =
+            self.feed_rows().into_iter().map(|row| (row.id, row.clone())).collect();
 
         self.sent = Sent::Loading {
             _task: cx.spawn_in(window, async move |view, cx| {
@@ -53,9 +50,7 @@ impl CommentsView {
                         let links = api
                             .history()
                             .and_then(|history| {
-                                history
-                                    .sent_comment_links(uid)
-                                    .map_err(|error| error.to_string())
+                                history.sent_comment_links(uid).map_err(|error| error.to_string())
                             })
                             .map_err(|error| format!("无法读取已发送评论。{error}"))?;
                         let mut rows = Vec::new();

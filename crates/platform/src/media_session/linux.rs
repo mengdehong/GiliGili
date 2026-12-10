@@ -66,9 +66,7 @@ async fn setup(
         let shared = shared.clone();
         move |_, track, position| {
             if !position.is_negative() {
-                shared.dispatch(Command::SeekTo(seconds(position)), |id| {
-                    track_id(id) == *track
-                });
+                shared.dispatch(Command::SeekTo(seconds(position)), |id| track_id(id) == *track);
             }
         }
     });
@@ -92,11 +90,7 @@ async fn setup(
     Ok(())
 }
 
-async fn publish(
-    player: &Player,
-    previous: Option<&Snapshot>,
-    next: &Snapshot,
-) -> zbus::Result<()> {
+async fn publish(player: &Player, previous: Option<&Snapshot>, next: &Snapshot) -> zbus::Result<()> {
     let position = time(next.position);
     player.set_position(position);
     player.set_minimum_rate(next.speed.min(1.)).await?;

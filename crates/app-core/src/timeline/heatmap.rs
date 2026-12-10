@@ -52,9 +52,7 @@ mod tests {
 
     #[test]
     fn preserves_spacing_and_normalizes_values() {
-        let heat = Heatmap::normalize(2.5, vec![0., 36., 18., 9.])
-            .unwrap()
-            .unwrap();
+        let heat = Heatmap::normalize(2.5, vec![0., 36., 18., 9.]).unwrap().unwrap();
         assert_eq!(heat.interval(), 2.5);
         let [zero, peak, high, low] = *heat.points() else {
             unreachable!();
@@ -97,9 +95,6 @@ mod tests {
         assert_eq!(Heatmap::normalize(0., vec![1.]), Err(InvalidHeatmap));
         assert_eq!(Heatmap::normalize(f64::NAN, vec![]), Err(InvalidHeatmap));
         assert_eq!(Heatmap::normalize(1., vec![-1., 1.]), Err(InvalidHeatmap));
-        assert_eq!(
-            Heatmap::normalize(1., vec![f64::INFINITY]),
-            Err(InvalidHeatmap)
-        );
+        assert_eq!(Heatmap::normalize(1., vec![f64::INFINITY]), Err(InvalidHeatmap));
     }
 }

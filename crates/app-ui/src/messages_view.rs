@@ -19,8 +19,8 @@ use app_core::{
     messages::{MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
-    Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, ScrollHandle, Subscription,
-    Task, Window,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, ScrollHandle, Subscription, Task,
+    Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -88,11 +88,7 @@ impl<T, C: Clone> Paged<T, C> {
         self.next.clone()
     }
 
-    fn complete(
-        &mut self,
-        result: Result<(Vec<T>, Option<C>), RequestError>,
-        prepend: bool,
-    ) -> bool {
+    fn complete(&mut self, result: Result<(Vec<T>, Option<C>), RequestError>, prepend: bool) -> bool {
         match result {
             Ok((mut items, next)) => {
                 if prepend {
@@ -205,13 +201,7 @@ impl MessagesView {
         accounts: Entity<AccountView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_client(
-            Self::read_client(cx),
-            prefs,
-            notifications_enabled,
-            accounts,
-            cx,
-        )
+        Self::with_client(Self::read_client(cx), prefs, notifications_enabled, accounts, cx)
     }
 
     fn with_client(
@@ -284,12 +274,7 @@ impl MessagesView {
         cx.notify();
     }
 
-    pub(crate) fn account_changed(
-        &mut self,
-        active: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn account_changed(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         let revision = AccountChanges::revision(cx, Purpose::Main);
         if revision == self.revision {
             return;
@@ -332,12 +317,7 @@ impl MessagesView {
         cx.notify();
     }
 
-    pub(crate) fn activate_tab(
-        &mut self,
-        tab: MessageTab,
-        prefs: MessagePrefs,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn activate_tab(&mut self, tab: MessageTab, prefs: MessagePrefs, cx: &mut Context<Self>) {
         self.set_preferences(prefs, cx);
         if self.screen.tab() != tab {
             self.select_tab(tab, cx);
@@ -365,11 +345,7 @@ impl MessagesView {
         prefs: MessagePrefs,
         cx: &mut Context<Self>,
     ) {
-        let layout = MessageLayout {
-            width: width / scale,
-            scale,
-            ..self.layout
-        };
+        let layout = MessageLayout { width: width / scale, scale, ..self.layout };
         if (self.layout, self.palette) != (layout, palette) {
             (self.layout, self.palette) = (layout, palette);
             cx.notify();
@@ -434,10 +410,7 @@ impl MessagesView {
         finish: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { request(&client) })
-                .await;
+            let result = cx.background_executor().spawn(async move { request(&client) }).await;
             let _ = view.update(cx, |view, cx| finish(view, result, cx));
         })
     }
@@ -459,10 +432,7 @@ impl MessagesView {
         let retry = request.clone();
         self.feedback = None;
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { request(&client) })
-                .await;
+            let result = cx.background_executor().spawn(async move { request(&client) }).await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work = None;
                 match result {
@@ -556,9 +526,7 @@ impl MessagesView {
     }
 
     fn write_button(&self, id: impl Into<ElementId>, label: &str) -> Button {
-        Button::new(id)
-            .label(label.to_string())
-            .disabled(self.work.is_some())
+        Button::new(id).label(label.to_string()).disabled(self.work.is_some())
     }
 
     fn list_status<T, C>(
@@ -604,17 +572,11 @@ impl MessagesView {
     }
 
     fn caption(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
-        div()
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .child(text.into())
+        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
     }
 
     fn divider(&self) -> Div {
-        div()
-            .border_b_1()
-            .border_color(rgb(self.palette.border))
-            .flex_none()
+        div().border_b_1().border_color(rgb(self.palette.border)).flex_none()
     }
 
     fn scroll_panel(&self, id: &'static str, content: Div) -> Div {
@@ -678,9 +640,7 @@ impl Render for MessagesView {
         if matches!(self.screen, Screen::Inbox) {
             self.acknowledge_displayed_chat(cx);
         }
-        let private_count = self
-            .unread_counts()
-            .map_or(0, |counts| counts.conversations);
+        let private_count = self.unread_counts().map_or(0, |counts| counts.conversations);
         let tabs = div()
             .flex()
             .flex_wrap()
@@ -703,17 +663,13 @@ impl Render for MessagesView {
                     .iter()
                     .filter(|(kind, _, _)| *kind != NoticeKind::Like || !self.prefs.hide_likes)
                     .map(|&(kind, name, icon)| {
-                        let count = self
-                            .unread_counts()
-                            .map_or(0, |counts| counts.for_notice(kind));
+                        let count = self.unread_counts().map_or(0, |counts| counts.for_notice(kind));
                         Button::new(("notice-tab", kind as usize))
                             .label(count_label(name, count))
                             .accessibility_label(count_label(kind.label(), count))
                             .icon(icon)
                             .ghost()
-                            .selected(
-                                matches!(&self.screen, Screen::Notices(page) if page.kind == kind),
-                            )
+                            .selected(matches!(&self.screen, Screen::Notices(page) if page.kind == kind))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(MessageEvent::SelectTab(MessageTab::Notices(kind)));
                             }))
@@ -750,8 +706,7 @@ impl Render for MessagesView {
                 self.header_button("messages-settings", "消息设置", IconName::Settings)
                     .on_click(|_, window, cx| {
                         use crate::settings_view::{OpenSettings, Section};
-                        window
-                            .dispatch_action(Box::new(OpenSettings::Section(Section::Messages)), cx)
+                        window.dispatch_action(Box::new(OpenSettings::Section(Section::Messages)), cx)
                     }),
             );
         let body = match &self.screen {

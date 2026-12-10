@@ -23,11 +23,7 @@ impl Api {
         let keys = self
             .wbi_keys
             .get(cookie, Instant::now, || self.fetch_wbi_keys(cookie))?;
-        Ok(signed_query(
-            params,
-            &keys,
-            unix_time().map_err(|_| WbiError::Clock)?,
-        ))
+        Ok(signed_query(params, &keys, unix_time().map_err(|_| WbiError::Clock)?))
     }
 
     fn fetch_wbi_keys(&self, cookie: Option<&HeaderValue>) -> Result<[u8; 64], WbiError> {
@@ -51,10 +47,7 @@ impl Api {
             .and_then(|data| data.wbi_img)
             .ok_or(WbiError::MissingKeys)?;
         let mut keys = [0; 64];
-        for (bytes, image) in keys
-            .chunks_exact_mut(32)
-            .zip([images.img_url, images.sub_url])
-        {
+        for (bytes, image) in keys.chunks_exact_mut(32).zip([images.img_url, images.sub_url]) {
             let url = Url::parse(&image).map_err(|_| WbiError::MissingKeys)?;
             let key = url
                 .path_segments()
@@ -92,9 +85,7 @@ impl From<WbiError> for RequestError {
         match error {
             WbiError::Http(error) => http_error(error),
             WbiError::Rejected(code, message) => api_error(code, message),
-            WbiError::MissingKeys => {
-                Self::InvalidResponse("哔哩哔哩未返回请求签名所需的数据。".into())
-            }
+            WbiError::MissingKeys => Self::InvalidResponse("哔哩哔哩未返回请求签名所需的数据。".into()),
             WbiError::Clock => Self::Retryable(INVALID_SYSTEM_TIME.into()),
         }
     }
@@ -117,8 +108,8 @@ fn signed_query(
     now: u64,
 ) -> BTreeMap<&'static str, String> {
     const ORDER: [usize; 32] = [
-        46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19,
-        29, 28, 14, 39, 12, 38, 41, 13,
+        46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29,
+        28, 14, 39, 12, 38, 41, 13,
     ];
     let mut params: BTreeMap<_, _> = params.into_iter().collect();
     params.insert("wts", now.to_string());
@@ -140,10 +131,8 @@ pub(super) fn sign_app_query<'a, S: Into<String>>(
 ) -> Result<BTreeMap<&'a str, String>, RequestError> {
     const KEY: &str = "dfca71928277209b";
     const SECRET: &str = "b5475a8825547a4fc26c7d518eaaa02e";
-    let mut params: BTreeMap<_, _> = params
-        .into_iter()
-        .map(|(key, value)| (key, value.into()))
-        .collect();
+    let mut params: BTreeMap<_, _> =
+        params.into_iter().map(|(key, value)| (key, value.into())).collect();
     params.remove("sign");
     params.insert("appkey", KEY.into());
     params.insert("ts", unix_time()?.to_string());
@@ -181,24 +170,11 @@ mod tests {
         let now = Instant::now();
         let account = HeaderValue::from_static("SESSDATA=account");
         let other = HeaderValue::from_static("SESSDATA=other");
-        for (cookie, key) in [
-            (None, [1; 64]),
-            (Some(&account), [2; 64]),
-            (Some(&other), [3; 64]),
-        ] {
+        for (cookie, key) in [(None, [1; 64]), (Some(&account), [2; 64]), (Some(&other), [3; 64])] {
             assert_eq!(cache.get(cookie, || now, || Ok(key)).unwrap(), key);
         }
-        for (cookie, key) in [
-            (None, [1; 64]),
-            (Some(&account), [2; 64]),
-            (Some(&other), [3; 64]),
-        ] {
-            assert_eq!(
-                cache
-                    .get(cookie, || now, || panic!("unexpected key fetch"))
-                    .unwrap(),
-                key
-            );
+        for (cookie, key) in [(None, [1; 64]), (Some(&account), [2; 64]), (Some(&other), [3; 64])] {
+            assert_eq!(cache.get(cookie, || now, || panic!("unexpected key fetch")).unwrap(), key);
         }
     }
 
@@ -226,10 +202,7 @@ mod tests {
             [1; 64]
         );
         clock.set(loaded + WBI_KEY_TTL);
-        assert_eq!(
-            cache.get(None, || clock.get(), || Ok([2; 64])).unwrap(),
-            [2; 64]
-        );
+        assert_eq!(cache.get(None, || clock.get(), || Ok([2; 64])).unwrap(), [2; 64]);
     }
 
     #[test]

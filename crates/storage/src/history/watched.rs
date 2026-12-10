@@ -8,9 +8,7 @@ use app_core::{
     },
     timeline::{TimeRange, WatchedIntervals},
 };
-use rusqlite::{
-    Connection, Error, Result, Row, Transaction, TransactionBehavior, params, types::Type,
-};
+use rusqlite::{Connection, Error, Result, Row, Transaction, TransactionBehavior, params, types::Type};
 
 use super::HistoryStore;
 
@@ -50,11 +48,11 @@ impl From<&WatchedKey> for StoredKey {
             }
             WatchedMedia::File(file) => {
                 let mut bytes = file.byte_len.to_le_bytes().to_vec();
-                let (before_epoch, modified) =
-                    match file.modified.duration_since(SystemTime::UNIX_EPOCH) {
-                        Ok(time) => (false, time),
-                        Err(error) => (true, error.duration()),
-                    };
+                let (before_epoch, modified) = match file.modified.duration_since(SystemTime::UNIX_EPOCH)
+                {
+                    Ok(time) => (false, time),
+                    Err(error) => (true, error.duration()),
+                };
                 bytes.push(u8::from(before_epoch));
                 bytes.extend_from_slice(&modified.as_secs().to_le_bytes());
                 bytes.extend_from_slice(&modified.subsec_nanos().to_le_bytes());
@@ -69,8 +67,7 @@ impl From<&WatchedKey> for StoredKey {
 impl WatchedHistory for HistoryStore {
     fn watched_coverage(&self, key: &WatchedKey) -> HistoryResult<WatchedCoverage> {
         let key = StoredKey::from(key);
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Deferred)?;
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Deferred)?;
         let revision = revision(&transaction)?;
         let intervals = {
             let mut statement = transaction.prepare(
@@ -86,10 +83,7 @@ impl WatchedHistory for HistoryStore {
             intervals
         };
         transaction.commit()?;
-        Ok(WatchedCoverage {
-            revision,
-            intervals,
-        })
+        Ok(WatchedCoverage { revision, intervals })
     }
 
     fn merge_watched_coverage(
@@ -99,8 +93,7 @@ impl WatchedHistory for HistoryStore {
         intervals: &WatchedIntervals,
     ) -> HistoryResult<WatchedSave> {
         let key = StoredKey::from(key);
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if revision(&transaction)? != expected {
             return Ok(WatchedSave::Cleared);
         }
@@ -112,24 +105,18 @@ impl WatchedHistory for HistoryStore {
     }
 
     fn clear_watched_coverage(&self) -> HistoryResult<()> {
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         transaction.execute("DELETE FROM watched_intervals", [])?;
-        transaction.execute(
-            "UPDATE watched_revision SET revision = revision + 1 WHERE id = 1",
-            [],
-        )?;
+        transaction.execute("UPDATE watched_revision SET revision = revision + 1 WHERE id = 1", [])?;
         transaction.commit()?;
         Ok(())
     }
 }
 
 fn revision(connection: &Connection) -> Result<WatchedRevision> {
-    connection.query_row(
-        "SELECT revision FROM watched_revision WHERE id = 1",
-        [],
-        |row| row.get(0).map(WatchedRevision),
-    )
+    connection.query_row("SELECT revision FROM watched_revision WHERE id = 1", [], |row| {
+        row.get(0).map(WatchedRevision)
+    })
 }
 
 fn read_range(row: &Row<'_>) -> Result<TimeRange> {
@@ -153,10 +140,8 @@ fn merge_range(transaction: &Transaction<'_>, key: &StoredKey, range: TimeRange)
                ), ?4) AND start <= ?5 AND end >= ?4
              ORDER BY start",
         )?;
-        let rows = statement.query_map(
-            params![key.uid, key.kind, key.media, range.start(), range.end()],
-            read_range,
-        )?;
+        let rows = statement
+            .query_map(params![key.uid, key.kind, key.media, range.start(), range.end()], read_range)?;
         let mut intervals = WatchedIntervals::default();
         let mut first = None;
         let mut last = None;
@@ -172,10 +157,12 @@ fn merge_range(transaction: &Transaction<'_>, key: &StoredKey, range: TimeRange)
         return Ok(());
     }
     if let (Some(first), Some(last)) = (first, last) {
-        transaction.prepare(
-            "DELETE FROM watched_intervals
+        transaction
+            .prepare(
+                "DELETE FROM watched_intervals
              WHERE account_uid = ?1 AND media_kind = ?2 AND media_key = ?3 AND start BETWEEN ?4 AND ?5",
-        )?.execute(params![key.uid, key.kind, key.media, first, last])?;
+            )?
+            .execute(params![key.uid, key.kind, key.media, first, last])?;
     }
     let merged = intervals.as_slice()[0];
     transaction
@@ -183,13 +170,7 @@ fn merge_range(transaction: &Transaction<'_>, key: &StoredKey, range: TimeRange)
             "INSERT INTO watched_intervals (account_uid, media_kind, media_key, start, end)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         )?
-        .execute(params![
-            key.uid,
-            key.kind,
-            key.media,
-            merged.start(),
-            merged.end()
-        ])?;
+        .execute(params![key.uid, key.kind, key.media, merged.start(), merged.end()])?;
     Ok(())
 }
 
@@ -235,9 +216,7 @@ mod tests {
 
     fn save(store: &HistoryStore, key: &WatchedKey, ranges: &[(f64, f64)]) -> WatchedSave {
         let revision = store.watched_coverage(key).unwrap().revision;
-        store
-            .merge_watched_coverage(key, revision, &intervals(ranges))
-            .unwrap()
+        store.merge_watched_coverage(key, revision, &intervals(ranges)).unwrap()
     }
 
     fn assert_intervals(store: &HistoryStore, key: &WatchedKey, ranges: &[(f64, f64)]) {
@@ -262,11 +241,7 @@ mod tests {
         assert_intervals(&store, &key, &ranges);
         assert_intervals(&store, &part(Identity::Guest, bvid, 11), &[]);
         assert_intervals(&store, &part(Identity::Guest, "BV17x411w7KC", 10), &[]);
-        assert_intervals(
-            &store,
-            &part(Identity::Saved(NonZeroU64::MIN), bvid, 10),
-            &[],
-        );
+        assert_intervals(&store, &part(Identity::Saved(NonZeroU64::MIN), bvid, 10), &[]);
     }
 
     #[test]
@@ -291,11 +266,7 @@ mod tests {
         let read = store.watched_coverage(&key).unwrap();
         let old_read = other.watched_coverage(&key).unwrap();
         store
-            .merge_watched_coverage(
-                &key,
-                read.revision,
-                &intervals(&[(1., 3.), (4., 5.), (9., 10.)]),
-            )
+            .merge_watched_coverage(&key, read.revision, &intervals(&[(1., 3.), (4., 5.), (9., 10.)]))
             .unwrap();
         other
             .merge_watched_coverage(&key, old_read.revision, &intervals(&[(2., 4.), (12., 13.)]))

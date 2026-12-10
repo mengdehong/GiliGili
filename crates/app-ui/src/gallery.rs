@@ -9,9 +9,7 @@ use gpui_kit::{Context, FocusHandle, Window, prelude::*};
 use cover::VideoCover;
 pub(crate) use cover::{CoverActivation, CoverPress};
 use export::{Save, SaveStatus};
-pub(crate) use lightbox::{
-    Lightbox, OpenLightbox, PicturePresentation, bind_keys as bind_lightbox_keys,
-};
+pub(crate) use lightbox::{Lightbox, OpenLightbox, PicturePresentation, bind_keys as bind_lightbox_keys};
 pub(crate) use video_card::{VideoCardAction, VideoCardMenu, VideoCreator};
 pub(crate) use video_tile::VideoTile;
 

@@ -21,10 +21,7 @@ pub(crate) struct PlaybackReturn {
 impl PlaybackReturn {
     pub(crate) fn cancel(&mut self) {
         self.resume.take();
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("return generation exhausted");
+        self.generation = self.generation.checked_add(1).expect("return generation exhausted");
     }
 
     pub(crate) fn pending(&self) -> bool {
@@ -43,21 +40,13 @@ impl MainView {
 
     fn current_waits_for_history(&self, cx: &gpui_kit::App) -> bool {
         match self.history.current() {
-            crate::navigation::Route::Detail { view, .. } => {
-                view.read(cx).awaits_history_activation()
-            }
-            crate::navigation::Route::Live { view, .. } => {
-                view.read(cx).awaits_history_activation()
-            }
+            crate::navigation::Route::Detail { view, .. } => view.read(cx).awaits_history_activation(),
+            crate::navigation::Route::Live { view, .. } => view.read(cx).awaits_history_activation(),
             _ => false,
         }
     }
 
-    pub(crate) fn invalidate_quiet_playback(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn invalidate_quiet_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.history_activation_pending(cx) {
             return;
         }
@@ -65,9 +54,7 @@ impl MainView {
             crate::navigation::Route::Detail { view, .. } => {
                 ArchivedRoute::Detail(Rc::new(view.read(cx).visit(cx)))
             }
-            crate::navigation::Route::Live { view, .. } => {
-                ArchivedRoute::Live(view.read(cx).room_id())
-            }
+            crate::navigation::Route::Live { view, .. } => ArchivedRoute::Live(view.read(cx).room_id()),
             _ => return,
         };
         self.playback_return.cancel();
@@ -95,8 +82,7 @@ impl MainView {
         } else {
             None
         };
-        self.history
-            .archive(id, ArchivedRoute::Detail(Rc::new(visit)));
+        self.history.archive(id, ArchivedRoute::Detail(Rc::new(visit)));
         if let Some(snapshot) = snapshot
             && let Some(revision) =
                 PageSnapshotCache::new_snapshot(key, PageSnapshot::Detail(Box::new(snapshot)), cx)
@@ -139,11 +125,7 @@ impl MainView {
         self.history.archive(id, ArchivedRoute::Live(room));
     }
 
-    pub(crate) fn schedule_history_activation(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn schedule_history_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.history.current_visit_id();
         let generation = self.playback_return.generation;
         self.playback_return.resume = Some(cx.spawn_in(window, async move |view, cx| {

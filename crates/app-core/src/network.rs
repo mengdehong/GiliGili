@@ -160,9 +160,6 @@ mod tests {
             assert_eq!(proxy.for_target(&target), None);
         }
         let target = Url::parse("https://cdn.example/video").unwrap();
-        assert_eq!(
-            proxy.for_target(&target).unwrap().as_str(),
-            "https://proxy.example:8080/"
-        );
+        assert_eq!(proxy.for_target(&target).unwrap().as_str(), "https://proxy.example:8080/");
     }
 }

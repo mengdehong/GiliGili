@@ -22,10 +22,7 @@ pub struct ReplyTo {
 }
 
 pub enum OutgoingDanmaku<'a> {
-    Text {
-        message: &'a str,
-        reply: Option<&'a ReplyTo>,
-    },
+    Text { message: &'a str, reply: Option<&'a ReplyTo> },
     Emote(&'a str),
 }
 

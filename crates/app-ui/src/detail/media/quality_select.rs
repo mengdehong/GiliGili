@@ -5,8 +5,8 @@ use app_core::{
     streams::{AudioQuality, AudioQualityPreference, AudioTrack, QualityAvailability},
 };
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, RenderOnce, SharedString, Subscription,
-    WeakEntity, Window,
+    AnyElement, App, Context, Entity, IntoElement, RenderOnce, SharedString, Subscription, WeakEntity,
+    Window,
     accesskit::Role,
     assets::IconName,
     component::{
@@ -57,10 +57,10 @@ impl SearchableListItem for QualityChoice {
         } else {
             &self.label
         };
-        audio.bitrate.as_ref().map_or_else(
-            || label.clone(),
-            |bitrate| format!("{label} · {bitrate}").into(),
-        )
+        audio
+            .bitrate
+            .as_ref()
+            .map_or_else(|| label.clone(), |bitrate| format!("{label} · {bitrate}").into())
     }
 
     fn display_title(&self) -> Option<AnyElement> {
@@ -137,13 +137,7 @@ impl SearchableListDelegate for QualityChoices {
                         .flex_none()
                         .when(!checked, |icon| icon.invisible()),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(item.label.clone()),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
                 .when_some(audio.bitrate.clone(), |row, bitrate| {
                     row.child(
                         div()

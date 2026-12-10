@@ -89,13 +89,7 @@ impl SwipeCue {
                 }
                 _ => None,
             };
-            self.set(
-                Phase::Following {
-                    snapshot: Snapshot::new(preview),
-                    snap,
-                },
-                cx,
-            );
+            self.set(Phase::Following { snapshot: Snapshot::new(preview), snap }, cx);
         } else if matches!(self.phase, Phase::Following { .. }) {
             self.set(Phase::Idle, cx);
         }
@@ -118,13 +112,7 @@ impl SwipeCue {
     }
 
     pub(super) fn clear_unconfirmed(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.phase,
-            Phase::Exiting {
-                exit: Exit::Confirmed,
-                ..
-            }
-        ) {
+        if !matches!(self.phase, Phase::Exiting { exit: Exit::Confirmed, .. }) {
             self.set(Phase::Idle, cx);
         }
     }
@@ -137,11 +125,7 @@ impl SwipeCue {
         let phase = if cx.reduce_motion() {
             Phase::Idle
         } else {
-            Phase::Exiting {
-                snapshot,
-                exit,
-                started_at: Instant::now(),
-            }
+            Phase::Exiting { snapshot, exit, started_at: Instant::now() }
         };
         self.set(phase, cx);
     }
@@ -175,11 +159,7 @@ impl SwipeCue {
                 frame.arrow_scale = arrow_scale.unwrap_or(1.);
                 Some((frame, arrow_scale.is_some()))
             }
-            Phase::Exiting {
-                snapshot,
-                exit,
-                started_at,
-            } => {
+            Phase::Exiting { snapshot, exit, started_at } => {
                 let duration = match exit {
                     Exit::Cancelled => CANCEL_DURATION,
                     Exit::Confirmed => CONFIRM_DURATION,
@@ -213,20 +193,18 @@ impl SwipeCue {
 
 impl Render for SwipeCue {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cue = self
-            .sample(Instant::now(), cx.reduce_motion())
-            .map(|(frame, moving)| {
-                if moving {
-                    window.request_animation_frame();
-                }
-                let palette = Palette::current(window, cx);
-                let color = if frame.snapshot.armed {
-                    palette.accent
-                } else {
-                    palette.muted
-                };
-                (frame, Hsla::from(rgb(color)))
-            });
+        let cue = self.sample(Instant::now(), cx.reduce_motion()).map(|(frame, moving)| {
+            if moving {
+                window.request_animation_frame();
+            }
+            let palette = Palette::current(window, cx);
+            let color = if frame.snapshot.armed {
+                palette.accent
+            } else {
+                palette.muted
+            };
+            (frame, Hsla::from(rgb(color)))
+        });
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
@@ -283,12 +261,7 @@ impl Frame {
             line_join: LineJoin::Round,
             ..StrokeOptions::default()
         }));
-        let arrow_at = |x, y| {
-            at(
-                width / 2. + x * self.arrow_scale,
-                HEIGHT / 2. + y * self.arrow_scale,
-            )
-        };
+        let arrow_at = |x, y| at(width / 2. + x * self.arrow_scale, HEIGHT / 2. + y * self.arrow_scale);
         arrow.move_to(arrow_at(2.5, -5.));
         arrow.line_to(arrow_at(-2.5, 0.));
         arrow.line_to(arrow_at(2.5, 5.));

@@ -102,19 +102,13 @@ pub(crate) fn global(cx: &App) -> &Entity<WatchSync> {
 }
 
 pub(crate) fn reconcile(cx: &mut App) {
-    if let Some(sync) = cx
-        .try_global::<WatchSyncGlobal>()
-        .map(|sync| sync.0.clone())
-    {
+    if let Some(sync) = cx.try_global::<WatchSyncGlobal>().map(|sync| sync.0.clone()) {
         sync.update(cx, WatchSync::policy_changed);
     }
 }
 
 pub(crate) fn onboarding_pending(cx: &App) -> bool {
-    cx.global::<CurrentSettings>()
-        .0
-        .watch_sync_enabled
-        .is_none()
+    cx.global::<CurrentSettings>().0.watch_sync_enabled.is_none()
 }
 
 pub(crate) fn set_enabled(enabled: bool, cx: &mut App) -> Result<(), String> {
@@ -181,21 +175,15 @@ pub(crate) fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
                 recent.request.take();
                 match result {
                     Ok(entries) => {
-                        recent.snapshot = Some(RecentWatchSnapshot {
-                            uid,
-                            loaded_at: Instant::now(),
-                            entries,
-                        });
+                        recent.snapshot =
+                            Some(RecentWatchSnapshot { uid, loaded_at: Instant::now(), entries });
                         cx.notify();
                     }
                     Err(error) => {
-                        if matches!(error, RequestError::SignIn(_))
-                            && recent.snapshot.take().is_some()
-                        {
+                        if matches!(error, RequestError::SignIn(_)) && recent.snapshot.take().is_some() {
                             cx.notify();
                         }
-                        crate::local_data(cx)
-                            .record_error("无法读取 B 站观看历史", &error.to_string());
+                        crate::local_data(cx).record_error("无法读取 B 站观看历史", &error.to_string());
                     }
                 }
             });
@@ -299,10 +287,7 @@ pub(crate) fn status(cx: &App) -> Status<'_> {
         None => Status::Checking,
         Some(Ok(None)) => Status::SignIn,
         Some(Ok(Some(Shadow { paused: true, .. }))) => Status::Paused,
-        Some(Ok(Some(_))) => sync
-            .report_error
-            .as_ref()
-            .map_or(Status::On, Status::ReportFailed),
+        Some(Ok(Some(_))) => sync.report_error.as_ref().map_or(Status::On, Status::ReportFailed),
         Some(Err(error)) if error.needs_sign_in() => Status::SignIn,
         Some(Err(error)) => Status::ShadowFailed(error),
     }
@@ -317,9 +302,7 @@ pub(crate) fn mutate_history(
     global(cx).clone().update(cx, |sync, cx| {
         sync.policy_changed(cx);
         if sync.mutating() {
-            return Err(RequestError::Unavailable(
-                "正在处理另一项观看记录操作。".into(),
-            ));
+            return Err(RequestError::Unavailable("正在处理另一项观看记录操作。".into()));
         }
         let (reply, response) = async_channel::bounded(1);
         sync.retry.take();
@@ -505,10 +488,7 @@ pub(crate) struct WatchSync {
 
 impl WatchSync {
     fn scope(&self) -> Scope {
-        Scope {
-            policy: self.policy,
-            version: self.version,
-        }
+        Scope { policy: self.policy, version: self.version }
     }
 
     fn shadow_for_account(&self, cx: &App) -> Option<&CachedShadow> {
@@ -570,20 +550,14 @@ impl WatchSync {
                 .try_send(Err(RequestError::SignIn("观看记录账号已切换。".into())));
         }
         let has_pending = self.policy.allows_sync() && !self.pending.0.is_empty();
-        if std::mem::take(&mut self.refresh_shadow)
-            || (has_pending && self.fresh_shadow().is_none())
-        {
+        if std::mem::take(&mut self.refresh_shadow) || (has_pending && self.fresh_shadow().is_none()) {
             return Some(Work::Shadow(self.scope()));
         }
         if !has_pending {
             return None;
         }
         while let Some(queued) = self.pending.0.pop_front() {
-            if self
-                .shadow
-                .as_ref()
-                .is_some_and(|shadow| shadow.allows(queued.uid))
-            {
+            if self.shadow.as_ref().is_some_and(|shadow| shadow.allows(queued.uid)) {
                 return Some(Work::Report(self.scope(), queued));
             }
         }
@@ -600,9 +574,7 @@ impl WatchSync {
         let phase = work.phase();
         let api = crate::application(cx);
         let permit = self.permit.clone();
-        let request = cx
-            .background_executor()
-            .spawn(async move { work.run(api, &permit) });
+        let request = cx.background_executor().spawn(async move { work.run(api, &permit) });
         let task = cx.spawn(async move |sync, cx| {
             let finished = request.await;
             let _ = sync.update(cx, |sync, cx| sync.finish(finished, cx));
@@ -615,10 +587,7 @@ impl WatchSync {
         self.update_policy(cx);
         match finished {
             Finished::Shadow(scope, result) if self.scope() == scope => {
-                let cached = CachedShadow {
-                    checked_at: Instant::now(),
-                    result,
-                };
+                let cached = CachedShadow { checked_at: Instant::now(), result };
                 self.pending.0.retain(|queued| cached.allows(queued.uid));
                 self.shadow = Some(cached);
             }
@@ -666,14 +635,11 @@ impl WatchSync {
     ) {
         match result {
             ReportResult::Posted(Some(Ok(point))) => {
-                let stored = cx
-                    .global::<crate::LocalHistory>()
-                    .store()
-                    .and_then(|history| {
-                        history
-                            .save_synced_resume(queued.uid, &queued.report.bvid, point)
-                            .map_err(|error| error.to_string())
-                    });
+                let stored = cx.global::<crate::LocalHistory>().store().and_then(|history| {
+                    history
+                        .save_synced_resume(queued.uid, &queued.report.bvid, point)
+                        .map_err(|error| error.to_string())
+                });
                 if let Err(error) = stored {
                     crate::local_data(cx).record_error("无法保存观看同步基线", &error);
                 }
@@ -681,10 +647,7 @@ impl WatchSync {
             }
             ReportResult::Failed(error) if error.needs_sign_in() => {
                 self.pending.0.clear();
-                self.shadow = Some(CachedShadow {
-                    checked_at: Instant::now(),
-                    result: Err(error),
-                });
+                self.shadow = Some(CachedShadow { checked_at: Instant::now(), result: Err(error) });
                 self.report_error = None;
             }
             ReportResult::Failed(error @ RequestError::Retryable(_)) => {
@@ -758,13 +721,7 @@ mod tests {
         let keys: Vec<_> = pending
             .0
             .iter()
-            .map(|entry| {
-                (
-                    entry.uid.get(),
-                    entry.report.aid.get(),
-                    entry.report.point.cid.get(),
-                )
-            })
+            .map(|entry| (entry.uid.get(), entry.report.aid.get(), entry.report.point.cid.get()))
             .collect();
 
         assert_eq!(keys, [(10, 2, 102), (20, 1, 201), (10, 1, 103)]);
@@ -779,9 +736,6 @@ mod tests {
 
         assert_eq!(pending.0.len(), MAX_PENDING);
         assert_eq!(pending.0[0].report.aid, id(2));
-        assert_eq!(
-            pending.0[MAX_PENDING - 1].report.aid,
-            id(MAX_PENDING as u64 + 1)
-        );
+        assert_eq!(pending.0[MAX_PENDING - 1].report.aid, id(MAX_PENDING as u64 + 1));
     }
 }

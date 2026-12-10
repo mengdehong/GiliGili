@@ -117,12 +117,11 @@ impl Entries {
             .iter()
             .filter_map(|item| item.key.clone())
             .collect::<BTreeSet<_>>();
-        self.items
-            .extend(page.items.into_iter().filter(|item| match &item.key {
-                Some(ListKey::WatchLater(aid)) if self.removed.contains(aid) => false,
-                Some(key) => keys.insert(key.clone()),
-                None => true,
-            }));
+        self.items.extend(page.items.into_iter().filter(|item| match &item.key {
+            Some(ListKey::WatchLater(aid)) if self.removed.contains(aid) => false,
+            Some(key) => keys.insert(key.clone()),
+            None => true,
+        }));
         self.next = page
             .next
             .filter(|cursor| !self.consumed.contains(cursor))
@@ -154,13 +153,7 @@ impl EventEmitter<LibraryEvent> for LibraryView {}
 
 impl LibraryView {
     fn restore(visit: LibraryVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let LibraryVisit {
-            list,
-            input,
-            keyword,
-            watch_later,
-            history,
-        } = visit;
+        let LibraryVisit { list, input, keyword, watch_later, history } = visit;
         let (search, _search_events) = {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -308,8 +301,7 @@ impl LibraryView {
                                 watch_later,
                             );
                             let page =
-                                api.library()
-                                    .content_list(source, &keyword, None, &account.cookie);
+                                api.library().content_list(source, &keyword, None, &account.cookie);
                             (account, page)
                         })
                     })
@@ -336,11 +328,7 @@ impl LibraryView {
                             if let Some(categories) = page.categories.take() {
                                 view.history_categories = categories;
                             }
-                            let removed = if current == previous {
-                                removed
-                            } else {
-                                Vec::new()
-                            };
+                            let removed = if current == previous { removed } else { Vec::new() };
                             Contents::Entries(Entries::new(page, removed))
                         })
                         .into()
@@ -507,9 +495,6 @@ impl MainView {
                 },
             }
         });
-        PageContent::Library {
-            view: library,
-            _events: events,
-        }
+        PageContent::Library { view: library, _events: events }
     }
 }

@@ -71,10 +71,7 @@ impl<S: BackupSettings> Archive<S> {
             if !FILES.contains(&name.as_ref())
                 || name.as_bytes() != file.name_raw()
                 || !file.is_file()
-                || !matches!(
-                    file.compression(),
-                    CompressionMethod::Stored | CompressionMethod::Deflated
-                )
+                || !matches!(file.compression(), CompressionMethod::Stored | CompressionMethod::Deflated)
             {
                 return Err("数据包包含不支持的条目。".to_owned());
             }
@@ -91,18 +88,14 @@ impl<S: BackupSettings> Archive<S> {
                 let validated = font::decode_record(record.clone())?;
                 Ok(Some((record, validated.file)))
             })
-        } else if zip
-            .file_names_raw()
-            .any(|name| name == font::FILENAME.as_bytes())
-        {
+        } else if zip.file_names_raw().any(|name| name == font::FILENAME.as_bytes()) {
             return Err(ZIP_ERROR.to_owned());
         } else {
             Ok(None)
         };
         Ok(Self {
             settings: entry(&mut zip, SETTINGS).and_then(|bytes| SettingsSnapshot::decode(&bytes)),
-            accounts: entry(&mut zip, ACCOUNTS)
-                .and_then(|bytes| decode_json(&bytes, Kind::Accounts)),
+            accounts: entry(&mut zip, ACCOUNTS).and_then(|bytes| decode_json(&bytes, Kind::Accounts)),
             comments: json_entry(&mut zip, COMMENTS),
             search: json_entry(&mut zip, SEARCH),
             blacklist: json_entry(&mut zip, BLACKLIST),
@@ -196,9 +189,7 @@ fn entry_limit(name: &str) -> usize {
 }
 
 fn entry(zip: &mut Reader<'_>, name: &str) -> Result<Vec<u8>, String> {
-    let file = zip
-        .by_name(name)
-        .map_err(|_| "数据包缺少条目或条目无法读取。")?;
+    let file = zip.by_name(name).map_err(|_| "数据包缺少条目或条目无法读取。")?;
     let size = usize::try_from(file.size()).map_err(|_| MAX_SIZE_ERROR)?;
     let bytes = read_bounded(file, size)?;
     if bytes.len() != size {
@@ -232,34 +223,19 @@ pub(super) fn encode(settings: &impl BackupSettings, data_dir: &Path) -> Result<
         Ok::<_, String>(())
     };
     write(MANIFEST, &encode_section(&manifest)?)?;
-    write(
-        SETTINGS,
-        &SettingsSnapshot::capture(settings, &history)?.encode()?,
-    )?;
+    write(SETTINGS, &SettingsSnapshot::capture(settings, &history)?.encode()?)?;
     write(ACCOUNTS, &encode_accounts(&account_store(data_dir)?)?)?;
     write(
         COMMENTS,
-        &encode_section(
-            &history
-                .backup_sent_comments()
-                .map_err(|_| "无法读取历史评论。")?,
-        )?,
+        &encode_section(&history.backup_sent_comments().map_err(|_| "无法读取历史评论。")?)?,
     )?;
     write(
         SEARCH,
-        &encode_section(
-            &history
-                .backup_search_history()
-                .map_err(|_| "无法读取搜索记录。")?,
-        )?,
+        &encode_section(&history.backup_search_history().map_err(|_| "无法读取搜索记录。")?)?,
     )?;
     write(
         BLACKLIST,
-        &encode_section(
-            &history
-                .backup_blacklist()
-                .map_err(|_| "无法读取本地黑名单。")?,
-        )?,
+        &encode_section(&history.backup_blacklist().map_err(|_| "无法读取本地黑名单。")?)?,
     )?;
     if let Some(bytes) = font {
         write(font::FILENAME, &bytes)?;
@@ -315,9 +291,7 @@ mod tests {
         assert!(decode::<Settings>(Format::Archive, &encoded).is_err());
 
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        writer
-            .start_file(MANIFEST, SimpleFileOptions::default())
-            .unwrap();
+        writer.start_file(MANIFEST, SimpleFileOptions::default()).unwrap();
         writer
             .write_all(
                 &encode_section(&Manifest {
@@ -327,13 +301,9 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        writer
-            .start_file(SEARCH, SimpleFileOptions::default())
-            .unwrap();
+        writer.start_file(SEARCH, SimpleFileOptions::default()).unwrap();
         writer.write_all(br#"["one","one"]"#).unwrap();
-        writer
-            .start_file(COMMENTS, SimpleFileOptions::default())
-            .unwrap();
+        writer.start_file(COMMENTS, SimpleFileOptions::default()).unwrap();
         writer.write_all(b"[]").unwrap();
         let encoded = writer.finish().unwrap().into_inner();
 
@@ -358,10 +328,7 @@ mod tests {
         };
         let source = HistoryStore::open(directory.path().join("source.sqlite3")).unwrap();
         source.set_search_recording_enabled(false).unwrap();
-        let encoded = SettingsSnapshot::capture(&settings, &source)
-            .unwrap()
-            .encode()
-            .unwrap();
+        let encoded = SettingsSnapshot::capture(&settings, &source).unwrap().encode().unwrap();
         let contents = std::str::from_utf8(&encoded).unwrap();
         assert!(!contents.contains("webdav"));
         assert!(!contents.contains("-secret"));

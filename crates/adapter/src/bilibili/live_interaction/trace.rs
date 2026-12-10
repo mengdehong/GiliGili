@@ -9,9 +9,7 @@ use sha1::Sha1;
 use sha2::{Sha224, Sha256, Sha384, Sha512};
 use uuid::Uuid;
 
-use super::{
-    Envelope, Fields, LIVE_API, LiveClient, RequestError, http_error, referer, unix_millis,
-};
+use super::{Envelope, Fields, LIVE_API, LiveClient, RequestError, http_error, referer, unix_millis};
 use crate::bilibili::{USER_AGENT, streams::LiveArea};
 
 const ORIGIN: &str = "https://live-trace.bilibili.com";
@@ -77,14 +75,7 @@ impl LiveClient {
             .headers()
             .get_all(header::SET_COOKIE)
             .iter()
-            .filter_map(|cookie| {
-                cookie
-                    .to_str()
-                    .ok()?
-                    .split(';')
-                    .next()
-                    .and_then(device_cookie)
-            })
+            .filter_map(|cookie| cookie.to_str().ok()?.split(';').next().and_then(device_cookie))
             .find(|value| valid_device_cookie(value))
             .or_else(|| {
                 current
@@ -124,9 +115,9 @@ fn device_cookie(cookie: &str) -> Option<&str> {
 
 fn valid_device_cookie(value: &str) -> bool {
     !value.is_empty()
-        && value.bytes().all(
-            |byte| matches!(byte, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e),
-        )
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e))
 }
 
 impl Trace {
@@ -151,19 +142,10 @@ impl Trace {
     }
 
     fn fields(&self, ts: u128) -> Result<Vec<(&'static str, String)>, RequestError> {
-        let LiveArea {
-            parent_id: parent,
-            id: area,
-        } = self.area;
+        let LiveArea { parent_id: parent, id: area } = self.area;
         Ok(vec![
-            (
-                "id",
-                format!("[{parent},{area},{},{}]", self.sequence, self.room),
-            ),
-            (
-                "device",
-                serde_json::json!([self.buvid, self.uuid]).to_string(),
-            ),
+            ("id", format!("[{parent},{area},{},{}]", self.sequence, self.room)),
+            ("device", serde_json::json!([self.buvid, self.uuid]).to_string()),
             ("ruid", self.anchor.to_string()),
             ("ts", ts.to_string()),
             ("ua", USER_AGENT.into()),
@@ -176,10 +158,7 @@ impl Trace {
         endpoint: &'static str,
         fields: Vec<(&'static str, String)>,
     ) -> Result<TraceRequest, RequestError> {
-        Ok(TraceRequest {
-            endpoint,
-            query: self.client.signed(fields)?,
-        })
+        Ok(TraceRequest { endpoint, query: self.client.signed(fields)? })
     }
 
     fn submit(&mut self, request: TraceRequest) -> Result<TraceHeartbeat, RequestError> {
@@ -195,9 +174,7 @@ impl Trace {
             || data.secret_rule.is_empty()
             || data.secret_rule.iter().any(|rule| *rule > 5)
         {
-            return Err(RequestError::Unavailable(
-                "平台返回的直播观看凭据无效。".into(),
-            ));
+            return Err(RequestError::Unavailable("平台返回的直播观看凭据无效。".into()));
         }
         self.sequence += 1;
         Ok(data)
@@ -218,10 +195,7 @@ impl Trace {
             ts: u128,
         }
 
-        let LiveArea {
-            parent_id,
-            id: area_id,
-        } = self.area;
+        let LiveArea { parent_id, id: area_id } = self.area;
         let mut data = serde_json::to_string(&Payload {
             platform: "web",
             parent_id,
@@ -253,9 +227,7 @@ impl Trace {
                 4 => digest!(Sha512),
                 5 => digest!(Sha384),
                 _ => {
-                    return Err(RequestError::Unavailable(
-                        "平台返回的直播观看签名规则未知。".into(),
-                    ));
+                    return Err(RequestError::Unavailable("平台返回的直播观看签名规则未知。".into()));
                 }
             };
         }
@@ -270,10 +242,7 @@ pub(super) struct TraceState {
 
 impl TraceState {
     pub(super) fn new(trace: Trace) -> Self {
-        Self {
-            trace,
-            heartbeat: None,
-        }
+        Self { trace, heartbeat: None }
     }
 }
 

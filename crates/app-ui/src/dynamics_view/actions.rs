@@ -4,14 +4,13 @@ use app_core::{
     Application, RequestError,
     comments::Content,
     dynamics::{
-        Access, DetailTarget, DynamicAction, DynamicId, OTHER_REPORT_REASON, Person, Post,
-        Reservation, Segment, Topic, TopicAction, Vote,
+        Access, DetailTarget, DynamicAction, DynamicId, OTHER_REPORT_REASON, Person, Post, Reservation,
+        Segment, Topic, TopicAction, Vote,
     },
     messages::{ShareCard, ShareSource},
 };
 use gpui_kit::{
-    AppContext, Context, Entity, SharedString, Window, base::input::InputState,
-    component::WindowExt,
+    AppContext, Context, Entity, SharedString, Window, base::input::InputState, component::WindowExt,
 };
 
 use crate::{
@@ -23,9 +22,7 @@ use crate::{
     },
 };
 
-use super::{
-    Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, PostSnapshot, Writer,
-};
+use super::{Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, PostSnapshot, Writer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReactionKind {
@@ -87,8 +84,7 @@ impl DynamicsView {
                 )
             },
             move |view, update, _, cx| {
-                view.body
-                    .for_each_post(|post| post.update_reservation(id, &update));
+                view.body.for_each_post(|post| post.update_reservation(id, &update));
                 view.mark_changed(cx);
             },
             window,
@@ -104,18 +100,9 @@ impl DynamicsView {
         cx.notify();
     }
 
-    pub(super) fn toggle_comments(
-        &mut self,
-        post: &Post,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn toggle_comments(&mut self, post: &Post, window: &mut Window, cx: &mut Context<Self>) {
         let id = post.id;
-        if self
-            .comments
-            .as_ref()
-            .is_some_and(|comments| comments.post == id)
-        {
+        if self.comments.as_ref().is_some_and(|comments| comments.post == id) {
             self.comments = None;
             cx.notify();
             return;
@@ -170,14 +157,7 @@ impl DynamicsView {
                     cx,
                 )
             } else {
-                CommentsView::inline(
-                    content,
-                    id.url(),
-                    None,
-                    self.scroll_handle().clone(),
-                    window,
-                    cx,
-                )
+                CommentsView::inline(content, id.url(), None, self.scroll_handle().clone(), window, cx)
             };
             comments.set_layout(
                 self.comments_width(),
@@ -204,11 +184,7 @@ impl DynamicsView {
                 cx.notify();
             }
         });
-        Some(InlineComments {
-            post: id,
-            view,
-            _count: count,
-        })
+        Some(InlineComments { post: id, view, _count: count })
     }
 
     pub(super) fn select_discussion(&mut self, tab: DiscussionTab, cx: &mut Context<Self>) {
@@ -231,12 +207,7 @@ impl DynamicsView {
         window.on_next_frame(|window, _| window.refresh());
     }
 
-    pub(super) fn load_reactions(
-        &mut self,
-        kind: ReactionKind,
-        append: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn load_reactions(&mut self, kind: ReactionKind, append: bool, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let cookie = self.cookie();
         let access_key = self
@@ -263,8 +234,7 @@ impl DynamicsView {
                                 api.dynamic_reactions().dynamic_likes(id, offset, Some(key))
                             }
                             ReactionKind::Reposts => {
-                                api.dynamic_reactions()
-                                    .dynamic_reposts(id, offset, Some(key))
+                                api.dynamic_reactions().dynamic_reposts(id, offset, Some(key))
                             }
                         };
                     }
@@ -285,9 +255,7 @@ impl DynamicsView {
                 if let Body::Post(_, _, discussion) = &mut view.body
                     && discussion.post == Some(id)
                 {
-                    discussion
-                        .reactions_mut(kind)
-                        .receive(result, offset.as_deref());
+                    discussion.reactions_mut(kind).receive(result, offset.as_deref());
                 }
                 cx.notify();
             });
@@ -360,25 +328,11 @@ impl DynamicsView {
             return;
         }
         let details = cx.new(|cx| InputState::new(window, cx).placeholder("补充说明"));
-        self.show_panel(
-            Panel::Report {
-                id,
-                author,
-                reason: None,
-                details,
-            },
-            cx,
-        );
+        self.show_panel(Panel::Report { id, author, reason: None, details }, cx);
     }
 
     pub(super) fn submit_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Panel::Report {
-            id,
-            author,
-            reason: Some(reason),
-            details,
-        }) = &self.panel
-        else {
+        let Some(Panel::Report { id, author, reason: Some(reason), details }) = &self.panel else {
             return;
         };
         let (id, author, reason) = (*id, author.id, *reason);
@@ -386,16 +340,7 @@ impl DynamicsView {
         if reason == OTHER_REPORT_REASON && detail.is_empty() {
             return self.status("请填写举报说明。", cx);
         }
-        self.post_action(
-            id,
-            DynamicAction::Report {
-                author,
-                reason,
-                detail,
-            },
-            window,
-            cx,
-        );
+        self.post_action(id, DynamicAction::Report { author, reason, detail }, window, cx);
     }
 
     pub(super) fn block_report_author(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -498,12 +443,7 @@ impl DynamicsView {
         }
     }
 
-    pub(super) fn confirm_delete(
-        &mut self,
-        id: DynamicId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn confirm_delete(&mut self, id: DynamicId, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm(
             "删除这条动态？",
             None,
@@ -533,15 +473,12 @@ impl DynamicsView {
             move |view, window, cx| {
                 view.write(
                     move |api, writer| {
-                        api.feed_actions()
-                            .block_creator(&writer.cookie, writer.csrf()?, author)
+                        api.feed_actions().block_creator(&writer.cookie, writer.csrf()?, author)
                     },
                     move |view, (), window, cx| {
                         view.menu = None;
                         view.body.retain_posts(|post| {
-                            post.author
-                                .as_ref()
-                                .is_none_or(|person| person.id != author)
+                            post.author.as_ref().is_none_or(|person| person.id != author)
                         });
                         view.mark_changed(cx);
                         window.push_notification(format!("已在哔哩哔哩拉黑 {blocked_name}"), cx);
@@ -574,11 +511,7 @@ impl DynamicsView {
                 )
             },
             move |view, (), _, cx| {
-                if let Body::Topic {
-                    details: Load::Ready(details),
-                    ..
-                } = &mut view.body
-                {
+                if let Body::Topic { details: Load::Ready(details), .. } = &mut view.body {
                     if let Some(liked) = liked
                         && details.liked != liked
                     {
@@ -628,10 +561,7 @@ impl DynamicsView {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.panel_request.take();
-                if let Some(Panel::Vote {
-                    details, selected, ..
-                }) = &mut view.panel
-                {
+                if let Some(Panel::Vote { details, selected, .. }) = &mut view.panel {
                     selected.clear();
                     *details = result.into();
                 }
@@ -642,12 +572,7 @@ impl DynamicsView {
     }
 
     pub(super) fn toggle_choice(&mut self, id: NonZeroU64, cx: &mut Context<Self>) {
-        if let Some(Panel::Vote {
-            details: Load::Ready(vote),
-            selected,
-            ..
-        }) = &mut self.panel
-        {
+        if let Some(Panel::Vote { details: Load::Ready(vote), selected, .. }) = &mut self.panel {
             if selected.remove(&id) {
                 cx.notify();
                 return;
@@ -708,10 +633,7 @@ impl DynamicsView {
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let api = self.api.clone();
         let cookie = self.cookie();
-        let footer = self
-            .interactions
-            .image_source
-            .then(|| post.id.url().to_string());
+        let footer = self.interactions.image_source.then(|| post.id.url().to_string());
         self.notice = None;
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = match prompt.await {
@@ -732,18 +654,12 @@ impl DynamicsView {
                                 if row.full_text_in_opus {
                                     let detail = api
                                         .dynamic_feed()
-                                        .dynamic_detail(
-                                            DetailTarget::Dynamic(row.id),
-                                            cookie.as_ref(),
-                                        )
+                                        .dynamic_detail(DetailTarget::Dynamic(row.id), cookie.as_ref())
                                         .map_err(|error| error.to_string())?;
                                     if detail.full_text_in_opus {
                                         return Err("暂时无法读取完整正文。".into());
                                     }
-                                    *row = Post {
-                                        original: row.original.take(),
-                                        ..detail
-                                    };
+                                    *row = Post { original: row.original.take(), ..detail };
                                 }
                                 rows.push(export_row(row, rows.len(), &api)?);
                                 item = row.original.as_deref_mut();
@@ -798,10 +714,7 @@ impl DynamicsView {
         let account = self.account_revision;
         self.notice = None;
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { send(&api, &writer) })
-                .await;
+            let result = cx.background_executor().spawn(async move { send(&api, &writer) }).await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 if account
@@ -869,8 +782,7 @@ pub(super) fn segment_text(segment: &Segment) -> Cow<'_, str> {
 }
 
 pub(super) fn vote_ended(vote: &Vote) -> bool {
-    vote.ends_at
-        .is_some_and(|end| end <= chrono::Utc::now().timestamp())
+    vote.ends_at.is_some_and(|end| end <= chrono::Utc::now().timestamp())
 }
 
 fn export_row(post: &Post, depth: usize, api: &Application) -> Result<ExportRow, String> {

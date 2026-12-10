@@ -80,10 +80,7 @@ enum State {
 
 impl Default for State {
     fn default() -> Self {
-        Self::Ready {
-            failures: 0,
-            issue: None,
-        }
+        Self::Ready { failures: 0, issue: None }
     }
 }
 
@@ -112,10 +109,7 @@ impl Connection {
         if self.server.as_ref() != Some(server) {
             return None;
         }
-        if let State::Blocked {
-            until, lease_until, ..
-        } = &mut self.state
-        {
+        if let State::Blocked { until, lease_until, .. } = &mut self.state {
             if now < *until || lease_until.is_some_and(|expiry| now < expiry) {
                 return None;
             }
@@ -211,11 +205,7 @@ mod tests {
         lookup(&mut connection, &server, Err(Unreachable), now);
         connection.finish(late_success, Ok(()), now);
         assert_eq!(connection.issue(), Some(Unreachable));
-        assert!(
-            connection
-                .begin(&server, now + Duration::from_secs(599))
-                .is_none()
-        );
+        assert!(connection.begin(&server, now + Duration::from_secs(599)).is_none());
     }
 
     #[test]
@@ -225,11 +215,7 @@ mod tests {
         let expiry = now + Duration::from_secs(600);
         let cancelled = connection.begin(&server, expiry).unwrap();
         assert!(connection.begin(&server, expiry).is_none());
-        assert!(
-            connection
-                .begin(&server, expiry + Duration::from_secs(2))
-                .is_none()
-        );
+        assert!(connection.begin(&server, expiry + Duration::from_secs(2)).is_none());
         let retry_time = expiry + Duration::from_secs(3);
         let retry = connection.begin(&server, retry_time).unwrap();
         connection.finish(cancelled, Ok(()), retry_time);
@@ -247,16 +233,8 @@ mod tests {
         let expiry = now + Duration::from_secs(600);
         lookup(&mut connection, &server, Err(UnsupportedResponse), expiry);
         assert_eq!(connection.issue(), Some(UnsupportedResponse));
-        assert!(
-            connection
-                .begin(&server, expiry + Duration::from_secs(599))
-                .is_none()
-        );
-        assert!(
-            connection
-                .begin(&server, expiry + Duration::from_secs(600))
-                .is_some()
-        );
+        assert!(connection.begin(&server, expiry + Duration::from_secs(599)).is_none());
+        assert!(connection.begin(&server, expiry + Duration::from_secs(600)).is_some());
     }
 
     #[test]

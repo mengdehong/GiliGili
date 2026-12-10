@@ -2,8 +2,8 @@ use std::{io::Cursor, sync::Arc};
 
 use app_core::{CoverSize, comments::Picture};
 use gpui_kit::{
-    App, Asset, AvailableSpace, CursorStyle, ObjectFit, Rems, RenderImage, RenderOnce, Window,
-    canvas, div, prelude::*, px, rgb, rgba,
+    App, Asset, AvailableSpace, CursorStyle, ObjectFit, Rems, RenderImage, RenderOnce, Window, canvas,
+    div, prelude::*, px, rgb, rgba,
 };
 
 use image::{DynamicImage, ImageDecoder as _, imageops::FilterType};
@@ -47,10 +47,7 @@ pub(crate) struct ThumbnailSource {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ThumbnailTarget {
     Grid(CoverSize),
-    Single {
-        dimensions: Option<(u32, u32)>,
-        scale_bits: u32,
-    },
+    Single { dimensions: Option<(u32, u32)>, scale_bits: u32 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,10 +95,7 @@ impl Asset for ThumbnailAsset {
                     let dimensions = (image.width(), image.height());
                     (image, gif, dimensions, size, Crop::Center)
                 }
-                ThumbnailTarget::Single {
-                    dimensions,
-                    scale_bits,
-                } => {
+                ThumbnailTarget::Single { dimensions, scale_bits } => {
                     let scale = f32::from_bits(scale_bits);
                     let derivative = dimensions.and_then(|dimensions| {
                         let width = single_request_width(dimensions, scale);
@@ -166,8 +160,8 @@ fn crop_preview(image: DynamicImage, size: CoverSize, crop: Crop) -> DynamicImag
     let (width, height) = (image.width(), image.height());
     let target_width = u32::from(size.width.get());
     let target_height = u32::from(size.height.get());
-    let scale = (f64::from(target_width) / f64::from(width))
-        .max(f64::from(target_height) / f64::from(height));
+    let scale =
+        (f64::from(target_width) / f64::from(width)).max(f64::from(target_height) / f64::from(height));
     let crop_width = ((f64::from(target_width) / scale).round() as u32).clamp(1, width);
     let crop_height = ((f64::from(target_height) / scale).round() as u32).clamp(1, height);
     if crop_width == width && crop_height == height && scale >= 1. {
@@ -229,10 +223,7 @@ impl RenderOnce for Thumbnail {
                 .flatten()
             })
             .flatten();
-        let dimensions = single_preview
-            .as_ref()
-            .map(|preview| preview.dimensions)
-            .or(dimensions);
+        let dimensions = single_preview.as_ref().map(|preview| preview.dimensions).or(dimensions);
         let (width, height, crop) = thumbnail_layout(single, dimensions);
         let tall = crop == Crop::Top;
         let gif_url = app_core::image_url(&picture.url).is_some_and(|url| {
@@ -260,25 +251,18 @@ impl RenderOnce for Thumbnail {
                         let preview = if single {
                             single_preview
                         } else {
-                            let size = cover_size(
-                                bounds.size.width,
-                                bounds.size.height,
-                                window.scale_factor(),
-                            );
-                            let source = ThumbnailSource {
-                                url,
-                                target: ThumbnailTarget::Grid(size),
-                            };
+                            let size =
+                                cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
+                            let source = ThumbnailSource { url, target: ThumbnailTarget::Grid(size) };
                             ImageCache::use_image::<ThumbnailAsset>(&source, window, cx).flatten()
                         };
-                        let label =
-                            if gif_url || preview.as_ref().is_some_and(|preview| preview.gif) {
-                                Some("GIF")
-                            } else if tall {
-                                Some("长图")
-                            } else {
-                                None
-                            };
+                        let label = if gif_url || preview.as_ref().is_some_and(|preview| preview.gif) {
+                            Some("GIF")
+                        } else if tall {
+                            Some("长图")
+                        } else {
+                            None
+                        };
                         let badge = label.map(|label| {
                             let mut element = div()
                                 .relative()
@@ -358,9 +342,7 @@ mod tests {
                 73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
             ])
             .unwrap();
-        encoder
-            .encode_image(&DynamicImage::new_rgb8(56, 14))
-            .unwrap();
+        encoder.encode_image(&DynamicImage::new_rgb8(56, 14)).unwrap();
 
         let (image, _) = decode(jpeg).unwrap();
         assert_eq!(image.dimensions(), (14, 56));
@@ -375,11 +357,7 @@ mod tests {
     #[test]
     fn tall_preview_keeps_top_pixels_and_only_stores_the_visible_extent() {
         let image = RgbaImage::from_fn(6, 18, |_, y| {
-            Rgba(if y < 6 {
-                [255, 0, 0, 255]
-            } else {
-                [0, 0, 255, 255]
-            })
+            Rgba(if y < 6 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })
         });
         let size = cover_size(px(3.), px(3.), 1.);
         let tall = crop_preview(image.clone().into(), size, Crop::Top);

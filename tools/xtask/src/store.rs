@@ -50,19 +50,12 @@ pub fn run() -> Result<()> {
     }
     let credentials = Credentials::read()?;
     let template = ManifestIdentity::parse(MANIFEST_TEMPLATE)?;
-    let staging = tempfile::Builder::new()
-        .prefix("giligili-store-")
-        .tempdir()?;
+    let staging = tempfile::Builder::new().prefix("giligili-store-").tempdir()?;
     let package = staging.path().join(MSIX_NAME);
     let version = source
         .map(|id| {
-            let manifest = github::fetch_msix(
-                &setting("GITHUB_REPOSITORY")?,
-                BRANCH,
-                id,
-                attempt,
-                &package,
-            )?;
+            let manifest =
+                github::fetch_msix(&setting("GITHUB_REPOSITORY")?, BRANCH, id, attempt, &package)?;
             let version = MsixVersion::from_cargo_manifest(&manifest)?;
             template.verify_package(&package, version)?;
             println!("Verified {MSIX_NAME} from run {id} with version {version}.");
@@ -92,15 +85,9 @@ pub fn run() -> Result<()> {
         );
     }
     if submit {
-        store.submit(
-            &package,
-            version.context("No verified Store package.")?,
-            &published.id,
-        )
+        store.submit(&package, version.context("No verified Store package.")?, &published.id)
     } else {
-        println!(
-            "Authenticated to Microsoft Store product {PRODUCT_ID} and verified its identity."
-        );
+        println!("Authenticated to Microsoft Store product {PRODUCT_ID} and verified its identity.");
         Ok(())
     }
 }
@@ -122,9 +109,7 @@ fn run_number(name: &str) -> Result<Option<NonZeroU64>> {
         !value.starts_with('0') && value.bytes().all(|byte| byte.is_ascii_digit()),
         "{name} must be a positive integer."
     );
-    Ok(Some(
-        value.parse().with_context(|| format!("Invalid {name}."))?,
-    ))
+    Ok(Some(value.parse().with_context(|| format!("Invalid {name}."))?))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,12 +135,7 @@ impl MsixVersion {
         let major = u16::try_from(version.major)?
             .checked_add(1)
             .context("MSIX major version overflow.")?;
-        Ok(Self([
-            major,
-            version.minor.try_into()?,
-            version.patch.try_into()?,
-            0,
-        ]))
+        Ok(Self([major, version.minor.try_into()?, version.patch.try_into()?, 0]))
     }
 }
 
@@ -173,10 +153,7 @@ impl FromStr for MsixVersion {
         let mut fields = value.split('.');
         let mut version = [0; 4];
         for component in &mut version {
-            *component = fields
-                .next()
-                .context("Incomplete Store package version.")?
-                .parse()?;
+            *component = fields.next().context("Incomplete Store package version.")?.parse()?;
         }
         ensure!(fields.next().is_none(), "Invalid Store package version.");
         Ok(Self(version))
@@ -192,13 +169,8 @@ impl ManifestIdentity {
             .root_element()
             .children()
             .filter(|node| node.has_tag_name((APPX_NAMESPACE, "Identity")));
-        let identity = identities
-            .next()
-            .context("Missing MSIX package identity.")?;
-        ensure!(
-            identities.next().is_none(),
-            "Duplicate MSIX package identity."
-        );
+        let identity = identities.next().context("Missing MSIX package identity.")?;
+        ensure!(identities.next().is_none(), "Duplicate MSIX package identity.");
         Ok(Self(
             identity
                 .attributes()
@@ -219,9 +191,7 @@ impl ManifestIdentity {
     fn verify_package(&self, package: &Path, version: MsixVersion) -> Result<()> {
         let mut archive = ZipArchive::new(File::open(package)?)?;
         ensure!(
-            !archive
-                .file_names_raw()
-                .any(|name| name == b"AppxSignature.p7x"),
+            !archive.file_names_raw().any(|name| name == b"AppxSignature.p7x"),
             "The Store package should be unsigned."
         );
         let mut xml = String::new();
@@ -306,9 +276,7 @@ impl Store {
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| {
-                anyhow::anyhow!("Could not initialize the Microsoft Store HTTP client.")
-            })?;
+            .map_err(|_| anyhow::anyhow!("Could not initialize the Microsoft Store HTTP client."))?;
         let mut endpoint = Url::parse("https://login.microsoftonline.com")?;
         endpoint
             .path_segments_mut()
@@ -353,10 +321,8 @@ impl Store {
         let bundle = package.with_extension("zip");
         let upload_name = format!("giligili-windows-{ARCHITECTURE}-{version}.msix");
         archive_package(package, &bundle, &upload_name)?;
-        let mut draft: Value = receive_json(
-            self.request(Method::POST, &submissions),
-            "Creating a Store submission",
-        )?;
+        let mut draft: Value =
+            receive_json(self.request(Method::POST, &submissions), "Creating a Store submission")?;
         let id = draft
             .get("id")
             .and_then(Value::as_str)
@@ -405,10 +371,7 @@ impl Store {
             ),
             "Store submission {id} did not enter certification. Check Partner Center."
         );
-        println!(
-            "Microsoft Store accepted submission {id}. Status: {}.",
-            commit.status
-        );
+        println!("Microsoft Store accepted submission {id}. Status: {}.", commit.status);
         Ok(())
     }
 }
@@ -501,10 +464,7 @@ mod tests {
     fn store_version_comes_from_the_build_manifest() -> Result<()> {
         let manifest = br#"[workspace.package]
 version = "0.12.3-rc.1+ci.4""#;
-        assert_eq!(
-            MsixVersion::from_cargo_manifest(manifest)?.to_string(),
-            "1.12.3.0"
-        );
+        assert_eq!(MsixVersion::from_cargo_manifest(manifest)?.to_string(), "1.12.3.0");
         assert!("1.12.3.0".parse::<MsixVersion>()? > "1.9.20.0".parse::<MsixVersion>()?);
         Ok(())
     }
@@ -521,17 +481,11 @@ version = "0.12.3-rc.1+ci.4""#;
         });
         let version = "1.2.0.0".parse()?;
         update_packages(&mut draft, version, "new.msix")?;
-        assert_eq!(
-            draft["applicationPackages"][0]["fileStatus"],
-            "PendingDelete"
-        );
+        assert_eq!(draft["applicationPackages"][0]["fileStatus"], "PendingDelete");
         assert_eq!(draft["applicationPackages"][0]["fileName"], "old.msix");
         assert_eq!(draft["applicationPackages"][1], arm);
         assert_eq!(draft["applicationPackages"][2]["fileName"], "new.msix");
-        assert_eq!(
-            draft["applicationPackages"][2]["fileStatus"],
-            "PendingUpload"
-        );
+        assert_eq!(draft["applicationPackages"][2]["fileStatus"], "PendingUpload");
         assert_eq!(draft["listings"]["en-us"]["title"], "App");
         Ok(())
     }
@@ -556,8 +510,7 @@ version = "0.12.3-rc.1+ci.4""#;
         let package = |filename: &str, xml: &str, signed| -> Result<_> {
             let path = staging.path().join(filename);
             let mut archive = ZipWriter::new(File::create_new(&path)?);
-            let options =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
             archive.start_file(APPX_MANIFEST, options)?;
             archive.write_all(xml.as_bytes())?;
             if signed {
@@ -568,11 +521,7 @@ version = "0.12.3-rc.1+ci.4""#;
         };
         let matching = package("matching.msix", &xml, false)?;
         template.verify_package(&matching, version)?;
-        assert!(
-            template
-                .verify_package(&matching, "1.3.0.0".parse()?)
-                .is_err()
-        );
+        assert!(template.verify_package(&matching, "1.3.0.0".parse()?).is_err());
         let wrong_identity = package("wrong.msix", &xml.replace("x64", "arm64"), false)?;
         assert!(template.verify_package(&wrong_identity, version).is_err());
         let signed = package("signed.msix", &xml, true)?;

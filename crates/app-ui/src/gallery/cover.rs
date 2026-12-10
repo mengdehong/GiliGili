@@ -40,10 +40,7 @@ impl VideoCover {
     pub(crate) fn bind(card: Stateful<Div>, cover: Option<Self>) -> Stateful<Div> {
         let Some(cover) = cover else { return card };
         card.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            window.dispatch_action(
-                Box::new(CoverActivation::Hold(cover.clone(), event.position)),
-                cx,
-            );
+            window.dispatch_action(Box::new(CoverActivation::Hold(cover.clone(), event.position)), cx);
         })
     }
 }
@@ -86,10 +83,7 @@ impl MainView {
                         }
                     });
                 });
-                self.cover_press = Some(CoverPress {
-                    origin,
-                    _task: task,
-                });
+                self.cover_press = Some(CoverPress { origin, _task: task });
             }
         }
     }
@@ -106,10 +100,7 @@ impl MainView {
     fn open_video_cover(&mut self, cover: VideoCover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_gallery(Some(window), cx);
         TextSelection::clear(window, cx);
-        let panel = Panel {
-            cover,
-            later: Later::Ready,
-        };
+        let panel = Panel { cover, later: Later::Ready };
         self.gallery = Some(cx.new(|cx| Gallery::new(panel, window, cx)));
         cx.notify();
     }
@@ -263,9 +254,7 @@ impl Gallery {
                                     )),
                             )
                             .children(
-                                self.saving
-                                    .message()
-                                    .map(|message| ui::notice(palette, message, None)),
+                                self.saving.message().map(|message| ui::notice(palette, message, None)),
                             )
                             .when_some(
                                 match &panel.later {

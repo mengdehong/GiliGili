@@ -1,6 +1,5 @@
 use app_core::list::{
-    AddedOrder, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterFilter,
-    WatchLaterTransfer,
+    AddedOrder, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterFilter, WatchLaterTransfer,
 };
 use chrono::Local;
 use gpui_kit::{
@@ -40,9 +39,7 @@ impl LibraryView {
                 let filters = [WatchLaterFilter::All, WatchLaterFilter::Unfinished];
                 let filter = segmented_filter("watch-later-filter")
                     .children(["全部", "未看完"])
-                    .selected_index(usize::from(
-                        self.watch_later.filter == WatchLaterFilter::Unfinished,
-                    ))
+                    .selected_index(usize::from(self.watch_later.filter == WatchLaterFilter::Unfinished))
                     .on_click(cx.listener(move |view, &index, _, cx| {
                         if !view.actions.working() && view.watch_later.filter != filters[index] {
                             view.watch_later.filter = filters[index];
@@ -63,24 +60,20 @@ impl LibraryView {
                         .dropdown_caret(true)
                         .disabled(self.actions.working())
                         .dropdown_menu(move |menu, _, _| {
-                            [
-                                (AddedOrder::Newest, "最近添加"),
-                                (AddedOrder::Oldest, "最早添加"),
-                            ]
-                            .into_iter()
-                            .fold(menu, |menu, (order, label)| {
-                                menu.item(
-                                    menu_item(&view, label, false, move |view, _, cx| {
-                                        if !view.actions.working()
-                                            && view.watch_later.order != order
-                                        {
-                                            view.watch_later.order = order;
-                                            view.submit(cx);
-                                        }
-                                    })
-                                    .checked(current == order),
-                                )
-                            })
+                            [(AddedOrder::Newest, "最近添加"), (AddedOrder::Oldest, "最早添加")]
+                                .into_iter()
+                                .fold(menu, |menu, (order, label)| {
+                                    menu.item(
+                                        menu_item(&view, label, false, move |view, _, cx| {
+                                            if !view.actions.working() && view.watch_later.order != order
+                                            {
+                                                view.watch_later.order = order;
+                                                view.submit(cx);
+                                            }
+                                        })
+                                        .checked(current == order),
+                                    )
+                                })
                         }),
                 )
             }
@@ -129,8 +122,7 @@ impl LibraryView {
                             let category = category.clone();
                             menu.item(
                                 menu_item(&view, label.clone(), false, move |view, _, cx| {
-                                    if !view.actions.working() && view.history_category != category
-                                    {
+                                    if !view.actions.working() && view.history_category != category {
                                         view.history_category = category.clone();
                                         view.submit(cx);
                                     }
@@ -158,9 +150,7 @@ impl LibraryView {
             None => (Err("正在查询记录状态…"), false),
         };
         more_button("library-more")
-            .when(matches!(list, LibraryList::WatchLater), |button| {
-                button.h(CONTROL_HEIGHT)
-            })
+            .when(matches!(list, LibraryList::WatchLater), |button| button.h(CONTROL_HEIGHT))
             .disabled(self.actions.working() || self.entries().is_none())
             .dropdown_menu(move |menu, _, _| match list {
                 LibraryList::History => {
@@ -207,10 +197,7 @@ impl LibraryView {
                         menu_item(&view, label, false, move |view, window, cx| {
                             view.change(Change::ClearLater(cleanup), window, cx)
                         })
-                        .when(
-                            matches!(cleanup, WatchLaterCleanup::All),
-                            PopupMenuItem::danger,
-                        ),
+                        .when(matches!(cleanup, WatchLaterCleanup::All), PopupMenuItem::danger),
                     )
                 }),
             })
@@ -246,12 +233,7 @@ impl LibraryView {
                     cx.emit(LibraryEvent::WatchSync(*enabled));
                 })),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.muted))
-                    .child(label),
-            )
+            .child(div().text_sm().text_color(rgb(self.palette.muted)).child(label))
     }
 
     fn selection_bar(&self, cx: &Context<Self>) -> Option<Div> {
@@ -282,32 +264,20 @@ impl LibraryView {
                         .ghost()
                         .label("删除所选")
                         .disabled(busy || empty)
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.delete_selected(window, cx)),
-                        ),
+                        .on_click(cx.listener(|view, _, window, cx| view.delete_selected(window, cx))),
                 )
                 .when(matches!(self.list, LibraryList::WatchLater), |bar| {
                     bar.children(
                         [
-                            (
-                                "copy-later-to-favorites",
-                                "复制到收藏夹",
-                                WatchLaterTransfer::Copy,
-                            ),
-                            (
-                                "move-later-to-favorites",
-                                "移动到收藏夹",
-                                WatchLaterTransfer::Move,
-                            ),
+                            ("copy-later-to-favorites", "复制到收藏夹", WatchLaterTransfer::Copy),
+                            ("move-later-to-favorites", "移动到收藏夹", WatchLaterTransfer::Move),
                         ]
                         .map(|(id, label, operation)| {
-                            Button::new(id)
-                                .ghost()
-                                .label(label)
-                                .disabled(busy || empty)
-                                .on_click(cx.listener(move |view, _, window, cx| {
+                            Button::new(id).ghost().label(label).disabled(busy || empty).on_click(
+                                cx.listener(move |view, _, window, cx| {
                                     view.choose_transfer(operation, window, cx)
-                                }))
+                                }),
+                            )
                         }),
                     )
                     .children(self.transfer_menu(cx))
@@ -351,30 +321,25 @@ impl LibraryView {
         };
         match &self.contents {
             Read::Idle | Read::Loading { .. } => ui::append_loading(cx),
-            Read::Failed(error) if error.needs_sign_in() => ui::status(
-                self.palette,
-                ui::Notice::SignIn,
-                "需要登录",
-                Some(&error.to_string()),
-            )
-            .child(crate::account_view::login_button(
-                "login-library",
-                self.list.purpose(),
-                cx,
-                |view, _, cx| view.refresh_account(cx),
-            )),
-            Read::Failed(error) => ui::status(
-                self.palette,
-                ui::Notice::Error,
-                "无法加载列表",
-                Some(&error.to_string()),
-            )
-            .child(
-                Button::new("retry-library")
-                    .label("重试")
-                    .disabled(self.actions.working())
-                    .on_click(cx.listener(|view, _, _, cx| view.first_page(&[], cx))),
-            ),
+            Read::Failed(error) if error.needs_sign_in() => {
+                ui::status(self.palette, ui::Notice::SignIn, "需要登录", Some(&error.to_string())).child(
+                    crate::account_view::login_button(
+                        "login-library",
+                        self.list.purpose(),
+                        cx,
+                        |view, _, cx| view.refresh_account(cx),
+                    ),
+                )
+            }
+            Read::Failed(error) => {
+                ui::status(self.palette, ui::Notice::Error, "无法加载列表", Some(&error.to_string()))
+                    .child(
+                        Button::new("retry-library")
+                            .label("重试")
+                            .disabled(self.actions.working())
+                            .on_click(cx.listener(|view, _, _, cx| view.first_page(&[], cx))),
+                    )
+            }
             Read::Ready(Contents::Guest) => match self.list {
                 LibraryList::History => AuthGateEmptyState::History,
                 LibraryList::WatchLater => AuthGateEmptyState::WatchLater,
@@ -409,9 +374,7 @@ impl LibraryView {
                     ("未注明日期", Vec::new()),
                 ];
                 for (index, item) in entries.items.iter().enumerate() {
-                    let group = match item
-                        .viewed_at
-                        .map(|date| date.with_timezone(&Local).date_naive())
+                    let group = match item.viewed_at.map(|date| date.with_timezone(&Local).date_naive())
                     {
                         Some(date) if date == today => 0,
                         Some(date) if Some(date) == yesterday => 1,
@@ -420,11 +383,9 @@ impl LibraryView {
                     };
                     groups[group].1.push((index, item));
                 }
-                rows.gap_3().children(
-                    groups
-                        .into_iter()
-                        .filter(|(_, group)| !group.is_empty())
-                        .map(|(label, group)| {
+                rows.gap_3()
+                    .children(groups.into_iter().filter(|(_, group)| !group.is_empty()).map(
+                        |(label, group)| {
                             let count = group.len();
                             div()
                                 .flex()
@@ -443,8 +404,8 @@ impl LibraryView {
                                         self.entry(index, item, metrics, position + 1 < count, cx)
                                     },
                                 ))
-                        }),
-                )
+                        },
+                    ))
             }
         }
     }
@@ -540,9 +501,7 @@ impl LibraryView {
         let content = match (video, self.list) {
             (Some(video), list) => {
                 let video = video.on_play(cx.listener(move |view, _, _, cx| {
-                    if let Some(LibraryEvent::Open {
-                        target, progress, ..
-                    }) = &play
+                    if let Some(LibraryEvent::Open { target, progress, .. }) = &play
                         && !view.actions.working()
                     {
                         view.open_item(
@@ -580,26 +539,15 @@ impl LibraryView {
             .gap_3()
             .min_h(metrics.height)
             .p_2()
-            .when(divider, |row| {
-                row.border_b_1().border_color(rgb(self.palette.border))
-            })
+            .when(divider, |row| row.border_b_1().border_color(rgb(self.palette.border)))
             .when_some(self.selection.as_ref(), |row, selection| {
-                row.child(
-                    div()
-                        .w_6()
-                        .flex_none()
-                        .children(item.key.clone().map(|key| {
-                            Checkbox::new(("select-library-entry", index))
-                                .accessibility_label(format!("选择 {}", item.title))
-                                .checked(selection.contains(&key))
-                                .disabled(busy)
-                                .on_click(
-                                    cx.listener(move |view, _, _, cx| {
-                                        view.toggle_selected(&key, cx)
-                                    }),
-                                )
-                        })),
-                )
+                row.child(div().w_6().flex_none().children(item.key.clone().map(|key| {
+                    Checkbox::new(("select-library-entry", index))
+                        .accessibility_label(format!("选择 {}", item.title))
+                        .checked(selection.contains(&key))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |view, _, _, cx| view.toggle_selected(&key, cx)))
+                })))
             })
             .child(content)
             .when_some(item.key.clone(), |row, key| {
@@ -610,9 +558,7 @@ impl LibraryView {
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 let change = match &key {
                                     ListKey::WatchLater(aid) => Change::RemoveLater(vec![*aid]),
-                                    ListKey::History(key) => {
-                                        Change::RemoveHistory(vec![key.clone()])
-                                    }
+                                    ListKey::History(key) => Change::RemoveHistory(vec![key.clone()]),
                                 };
                                 view.change(change, window, cx);
                             })),
@@ -633,16 +579,11 @@ impl LibraryView {
         let disabled = self.actions.working() || aid.is_none();
         let view = cx.weak_entity();
         move || {
-            menu_item(
-                &view,
-                "从稍后再看移除",
-                disabled,
-                move |view, window, cx| {
-                    if let Some(aid) = aid {
-                        view.change(Change::RemoveLater(vec![aid]), window, cx);
-                    }
-                },
-            )
+            menu_item(&view, "从稍后再看移除", disabled, move |view, window, cx| {
+                if let Some(aid) = aid {
+                    view.change(Change::RemoveLater(vec![aid]), window, cx);
+                }
+            })
             .danger()
         }
     }
@@ -695,9 +636,7 @@ fn menu_item(
 impl Render for LibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.actions.working();
-        let has_items = self
-            .entries()
-            .is_some_and(|entries| !entries.items.is_empty());
+        let has_items = self.entries().is_some_and(|entries| !entries.items.is_empty());
         let metrics = ui::MediaRow::new(
             self.width - 2. * f32::from(window.rem_size()),
             cx.global::<crate::CurrentSettings>().0.scale(),
@@ -778,12 +717,7 @@ impl Render for LibraryView {
                     .child(notice.clone())
             }))
             .when(busy, |list| {
-                list.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(self.palette.muted))
-                        .child("正在处理…"),
-                )
+                list.child(div().text_sm().text_color(rgb(self.palette.muted)).child("正在处理…"))
             })
             .child(body)
             .children(self.append_status(cx));

@@ -20,10 +20,7 @@ fn starts_after_file_restart_and_first_frame_even_at_deadline() {
     stream.observe(StreamEvent::Restarted);
     assert_eq!(stream.prepare(before_deadline, false, || false), Ok(false));
     assert!(!stream.should_report(true));
-    assert_eq!(
-        stream.prepare(deadline, false, || false),
-        Err(StreamError::Timeout)
-    );
+    assert_eq!(stream.prepare(deadline, false, || false), Err(StreamError::Timeout));
     assert_eq!(stream.prepare(deadline, true, || false), Ok(true));
     assert!(stream.should_report(true));
     assert!(!stream.should_report(false));
@@ -89,10 +86,7 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
     stream.observe(StreamEvent::Loaded);
     stream.observe(StreamEvent::Restarted);
     assert_eq!(stream.prepare(Duration::ZERO, false, || true), Ok(true));
-    let mut status = Status {
-        speed: 1.,
-        ..Status::default()
-    };
+    let mut status = Status { speed: 1., ..Status::default() };
     let now = Instant::now();
     let at = |position, seeking| PositionSample {
         position: Some(position),
@@ -102,16 +96,11 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
 
     stream.update_status(&mut status, at(29.5, Some(false)), now);
     assert_eq!(
-        status
-            .danmaku_clock
-            .position(now + Duration::from_millis(10)),
+        status.danmaku_clock.position(now + Duration::from_millis(10)),
         Some((29.51, true))
     );
 
-    stream.command(&Command::SeekTo {
-        position: 30.,
-        revision: 7,
-    });
+    stream.command(&Command::SeekTo { position: 30., revision: 7 });
     stream.update_status(&mut status, at(29.5, Some(false)), now);
     assert_eq!(status.seek_revision, 0);
     assert_eq!(status.confirmed_position, None);
@@ -124,10 +113,7 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
     assert!(stream.should_report(false));
     stream.update_status(&mut status, at(30.2505, Some(false)), now);
     assert_eq!(status.seek_revision, 7);
-    assert_eq!(
-        status.confirmed_position,
-        Some(Duration::from_millis(30250))
-    );
+    assert_eq!(status.confirmed_position, Some(Duration::from_millis(30250)));
     assert_eq!(status.danmaku_clock.position(now), Some((30.2505, true)));
 
     stream.begin_poll();

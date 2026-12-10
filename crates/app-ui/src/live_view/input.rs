@@ -58,8 +58,7 @@ impl LiveView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.hint =
-            crate::ui::player::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
+        self.hint = crate::ui::player::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
         cx.notify();
     }
 
@@ -126,10 +125,7 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.controls_locked
-            && !matches!(
-                shortcut,
-                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
-            )
+            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
         {
             return true;
         }
@@ -211,9 +207,7 @@ impl LiveView {
         let current = if self.controls_focus.contains_focused(window, cx) {
             Some(0)
         } else {
-            regions
-                .iter()
-                .position(|focus| focus.contains_focused(window, cx))
+            regions.iter().position(|focus| focus.contains_focused(window, cx))
         };
         let next = match (current, backwards) {
             (Some(index), true) => (index + regions.len() - 1) % regions.len(),
@@ -238,10 +232,7 @@ impl LiveView {
             return false;
         }
         if self.controls_locked
-            && !matches!(
-                shortcut,
-                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
-            )
+            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
         {
             return false;
         }

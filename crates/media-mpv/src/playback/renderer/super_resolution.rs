@@ -97,17 +97,12 @@ fn set_shader(mpv: &Mpv, path: Option<&Path>) -> Result<(), String> {
             #[cfg(unix)]
             let bytes = path.as_os_str().as_bytes();
             #[cfg(windows)]
-            let bytes = path
-                .to_str()
-                .ok_or("播放器无法识别 shader 路径")?
-                .as_bytes();
+            let bytes = path.to_str().ok_or("播放器无法识别 shader 路径")?.as_bytes();
             CString::new(bytes).map_err(|error| error.to_string())
         })
         .transpose()?;
     let mut value = path.as_ref().map(|path| sys::mpv_node {
-        u: sys::mpv_node__bindgen_ty_1 {
-            string: path.as_ptr().cast_mut(),
-        },
+        u: sys::mpv_node__bindgen_ty_1 { string: path.as_ptr().cast_mut() },
         format: sys::mpv_format_MPV_FORMAT_STRING,
     });
     let mut list = sys::mpv_node_list {

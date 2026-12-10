@@ -14,10 +14,7 @@ pub fn initialize_linux() {
         const ARENA_MAX: libc::c_int = 2;
 
         if unsafe { libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX) } == 0 {
-            let _ = writeln!(
-                std::io::stderr(),
-                "Could not set glibc M_ARENA_MAX to {ARENA_MAX}"
-            );
+            let _ = writeln!(std::io::stderr(), "Could not set glibc M_ARENA_MAX to {ARENA_MAX}");
         }
     }
 }

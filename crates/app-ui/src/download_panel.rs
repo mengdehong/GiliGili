@@ -8,8 +8,8 @@ use app_core::{
     offline::{Kind, Options},
 };
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, ScrollHandle,
-    Subscription, Window,
+    App, Context, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, ScrollHandle, Subscription,
+    Window,
     base::input::{InputEvent, InputState},
     component::{
         Disableable, Icon, Placement, Sizable, WindowExt,
@@ -49,14 +49,11 @@ struct AvailableStreams {
 impl Selection {
     fn options(&self, kind: Kind, play_info: bool) -> Option<Options> {
         match kind {
-            Kind::Video => self.video.map(|video| Options::Video {
-                video,
-                audio: self.audio,
-                play_info,
-            }),
-            Kind::Audio => self
-                .audio
-                .map(|audio_quality| Options::Audio { audio_quality }),
+            Kind::Video => {
+                self.video
+                    .map(|video| Options::Video { video, audio: self.audio, play_info })
+            }
+            Kind::Audio => self.audio.map(|audio_quality| Options::Audio { audio_quality }),
         }
     }
 }
@@ -83,12 +80,7 @@ pub enum Origin {
 }
 
 impl DownloadPanel {
-    pub fn new(
-        source: Source,
-        origin: Origin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(source: Source, origin: Origin, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜集数或标题"));
         let query_events = cx.subscribe(&query, |panel, query, event, cx| {
             if matches!(event, InputEvent::Change)
@@ -125,8 +117,7 @@ impl DownloadPanel {
                 .background_executor()
                 .spawn(async move {
                     let account = api.playback_account()?;
-                    api.downloads()
-                        .download_catalog(&source, account.cookie.as_ref())
+                    api.downloads().download_catalog(&source, account.cookie.as_ref())
                 })
                 .await;
             let _ = this.update(cx, |panel, cx| {
@@ -180,22 +171,17 @@ impl DownloadPanel {
             let executor = cx.background_executor();
             let mut selected = reference;
             let account_api = api.clone();
-            let result = match executor
-                .spawn(async move { account_api.playback_account() })
-                .await
-            {
+            let result = match executor.spawn(async move { account_api.playback_account() }).await {
                 Ok(account) => {
                     let identity = account.uid.map_or(Identity::Guest, Identity::Saved);
-                    let mut result = Err(RequestError::Unavailable(
-                        "所选分集没有可缓存的视频流。".into(),
-                    ));
+                    let mut result =
+                        Err(RequestError::Unavailable("所选分集没有可缓存的视频流。".into()));
                     for (index, episode) in candidates {
                         let api = api.clone();
                         let cookie = account.cookie.clone();
                         result = executor
                             .spawn(async move {
-                                api.downloads()
-                                    .download_streams(&episode, 127, cookie.as_ref())
+                                api.downloads().download_streams(&episode, 127, cookie.as_ref())
                             })
                             .await;
                         if result.is_ok() {
@@ -203,10 +189,7 @@ impl DownloadPanel {
                             break;
                         }
                     }
-                    result.map(|streams| AvailableStreams {
-                        account: identity,
-                        streams,
-                    })
+                    result.map(|streams| AvailableStreams { account: identity, streams })
                 }
                 Err(error) => Err(error),
             };
@@ -245,8 +228,7 @@ impl DownloadPanel {
             return;
         }
         let selected = selection.picker.selected();
-        if (!selected.contains(&selection.reference)
-            || !matches!(selection.streams, Read::Ready(_)))
+        if (!selected.contains(&selection.reference) || !matches!(selection.streams, Read::Ready(_)))
             && let Some(next) = prefer
                 .filter(|id| selected.contains(id) && available.contains(id))
                 .or_else(|| selected.intersection(&available).next().copied())
@@ -271,8 +253,7 @@ impl DownloadPanel {
             return;
         }
         reveal_current(&self.episode_scroll, &selection.picker);
-        self.query
-            .update(cx, |query, cx| query.set_value("", window, cx));
+        self.query.update(cx, |query, cx| query.set_value("", window, cx));
         self.notice = None;
         cx.notify();
     }
@@ -303,9 +284,8 @@ impl DownloadPanel {
             return;
         }
         self.notice = None;
-        match downloads::global(cx).update(cx, |queue, cx| {
-            queue.enqueue(episodes, options, account, cx)
-        }) {
+        match downloads::global(cx).update(cx, |queue, cx| queue.enqueue(episodes, options, account, cx))
+        {
             Ok(0) => window.push_notification("所选分集已在离线缓存中。", cx),
             Ok(count) => {
                 selection.picker.clear();
@@ -337,12 +317,11 @@ impl DownloadPanel {
             .when(show_episodes, |panel| {
                 panel.child(self.episodes(picker, &available, palette, cx))
             })
-            .children(self.notice.as_ref().map(|notice| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(notice.clone())
-            }))
+            .children(
+                self.notice
+                    .as_ref()
+                    .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone())),
+            )
             .child(
                 flow()
                     .when(self.kind == Kind::Video, |row| {
@@ -372,11 +351,7 @@ impl DownloadPanel {
                                     text_button("cache-none", "清空")
                                         .disabled(picker.selected().is_empty())
                                         .on_click(cx.listener(|panel, _, _, cx| {
-                                            panel.change_selection(
-                                                None,
-                                                |picker, _| picker.clear(),
-                                                cx,
-                                            );
+                                            panel.change_selection(None, |picker, _| picker.clear(), cx);
                                         })),
                                 )
                             })
@@ -392,9 +367,9 @@ impl DownloadPanel {
                                     )
                                     .disabled(!can_queue)
                                     .label(format!("开始缓存 · {count} 集"))
-                                    .on_click(cx.listener(|panel, _, window, cx| {
-                                        panel.enqueue(window, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|panel, _, window, cx| panel.enqueue(window, cx)),
+                                    ),
                             ),
                     ),
             )
@@ -423,13 +398,12 @@ impl DownloadPanel {
                     .text_color(rgb(palette.muted))
                     .child("正在读取缓存格式…"),
             ),
-            Read::Failed(error) => row
-                .flex_wrap()
-                .child(div().text_sm().child(error.to_string()))
-                .child(
+            Read::Failed(error) => {
+                row.flex_wrap().child(div().text_sm().child(error.to_string())).child(
                     text_button("reload-cache-formats", "重试")
                         .on_click(cx.listener(|panel, _, _, cx| panel.load_qualities(cx))),
-                ),
+                )
+            }
             Read::Ready(available) => row
                 .when(self.kind == Kind::Video, |row| {
                     row.child(self.quality(Kind::Video, selection, &available.streams, palette, cx))
@@ -440,11 +414,7 @@ impl DownloadPanel {
             text_button("view-offline-cache", "离线缓存")
                 .flex_none()
                 .ml_auto()
-                .child(
-                    Icon::empty()
-                        .path("iconoir/external-link.svg")
-                        .size(px(12.)),
-                )
+                .child(Icon::empty().path("iconoir/external-link.svg").size(px(12.)))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOffline), cx)),
         )
     }
@@ -508,9 +478,7 @@ impl DownloadPanel {
         let view = cx.weak_entity();
         let focus = focus.clone();
         let dropdown = trigger
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus, cx)
-            })
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
             .dropdown_menu(move |mut menu, _, _| {
                 for (id, name, detail) in &choices {
                     let id = *id;
@@ -571,11 +539,7 @@ impl DownloadPanel {
                                 text_button("cache-current", "仅当前集")
                                     .disabled(!available.contains(&current))
                                     .on_click(cx.listener(move |panel, _, _, cx| {
-                                        panel.change_selection(
-                                            Some(current),
-                                            Picker::only_current,
-                                            cx,
-                                        );
+                                        panel.change_selection(Some(current), Picker::only_current, cx);
                                     })),
                             )
                             .child("·")
@@ -686,16 +650,13 @@ impl DownloadPanel {
                 .tooltip(label.clone())
                 .accessibility_label(format!("合集 · {label}"))
                 .track_focus(&self.group_focus)
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.focus(&focus, cx)
-                })
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
                 .dropdown_menu(move |mut menu, _, _| {
                     for (group, label) in labels.iter().enumerate() {
                         let view = view.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .checked(index == group)
-                                .on_click(move |_, window, cx| {
+                            PopupMenuItem::new(label.clone()).checked(index == group).on_click(
+                                move |_, window, cx| {
                                     let _ = view.update(cx, |panel, cx| {
                                         panel.change_scope(
                                             |picker| picker.show_group(group),
@@ -703,7 +664,8 @@ impl DownloadPanel {
                                             cx,
                                         );
                                     });
-                                }),
+                                },
+                            ),
                         );
                     }
                     menu.scrollable(true).max_h(px(288.))
@@ -749,9 +711,7 @@ impl DownloadPanel {
                 .checked(checked)
                 .disabled(!enabled)
                 .when(checked, |row| row.bg(rgb(palette.selection)))
-                .when(enabled && !checked, |row| {
-                    row.hover(move |row| row.bg(rgb(palette.hover)))
-                })
+                .when(enabled && !checked, |row| row.hover(move |row| row.bg(rgb(palette.hover))))
                 .child(
                     div()
                         .flex()
@@ -802,13 +762,12 @@ impl Render for DownloadPanel {
             .child(match &self.selection {
                 Read::Ready(selection) => self.ready(selection, palette, cx),
                 Read::Idle | Read::Loading { .. } => ui::notice(palette, "正在读取缓存分集…", None),
-                Read::Failed(error) => {
-                    ui::notice(palette, "无法读取缓存分集", Some(&error.to_string())).child(
+                Read::Failed(error) => ui::notice(palette, "无法读取缓存分集", Some(&error.to_string()))
+                    .child(
                         Button::new("retry-download-catalog")
                             .label("重试")
                             .on_click(cx.listener(|panel, _, _, cx| panel.load(cx))),
-                    )
-                }
+                    ),
             })
     }
 }
@@ -833,10 +792,7 @@ fn quality_text(kind: Kind, quality: &Quality) -> (&str, Option<&str>) {
     match kind {
         Kind::Video => {
             let name = ui::quality::video_label(quality.id, description);
-            (
-                name,
-                (!description.is_empty() && name != description).then_some(description),
-            )
+            (name, (!description.is_empty() && name != description).then_some(description))
         }
         Kind::Audio => (
             ui::quality::audio_label(quality.id, description),
@@ -875,10 +831,7 @@ fn flow() -> Div {
 fn soft_picker(id: impl Into<ElementId>, label: &str, palette: Palette, cx: &App) -> Button {
     ui::browse::filter_select(
         id,
-        ui::browse::FilterSelection::ValueOnly {
-            placeholder: label,
-            selected: None,
-        },
+        ui::browse::FilterSelection::ValueOnly { placeholder: label, selected: None },
         palette,
         cx,
     )
@@ -889,11 +842,7 @@ fn soft_picker(id: impl Into<ElementId>, label: &str, palette: Palette, cx: &App
 
 fn reveal_current(scroll: &ScrollHandle, picker: &Picker) {
     scroll.set_offset(Default::default());
-    if let Some(position) = picker
-        .visible()
-        .iter()
-        .position(|&id| id == picker.catalog().selected)
-    {
+    if let Some(position) = picker.visible().iter().position(|&id| id == picker.catalog().selected) {
         scroll.scroll_to_item(position / EPISODE_COLUMNS);
     }
 }

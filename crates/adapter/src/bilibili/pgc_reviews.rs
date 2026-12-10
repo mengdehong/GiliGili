@@ -81,12 +81,9 @@ impl Reviews for Api {
         if response.code != 0 {
             return Err(api_error(response.code, response.message));
         }
-        let review = response
-            .result
-            .and_then(|result| result.review)
-            .ok_or_else(|| {
-                RequestError::Unavailable("哔哩哔哩未返回主账号的评分信息，请检查登录状态。".into())
-            })?;
+        let review = response.result.and_then(|result| result.review).ok_or_else(|| {
+            RequestError::Unavailable("哔哩哔哩未返回主账号的评分信息，请检查登录状态。".into())
+        })?;
         Ok(review.short_review.and_then(|short| {
             Some(OwnShortReview {
                 id: short.review_id.and_then(ReviewId::new)?,
@@ -107,24 +104,19 @@ impl Reviews for Api {
         csrf: &str,
     ) -> Result<Option<OwnShortReview>, RequestError> {
         if csrf.is_empty() {
-            return Err(RequestError::Unavailable(
-                "当前登录缺少 CSRF 凭据，请重新登录。".into(),
-            ));
+            return Err(RequestError::Unavailable("当前登录缺少 CSRF 凭据，请重新登录。".into()));
         }
         if content.chars().count() > SHORT_REVIEW_LIMIT {
-            return Err(RequestError::Unavailable(format!(
-                "短评最多 {SHORT_REVIEW_LIMIT} 字。"
-            )));
+            return Err(RequestError::Unavailable(format!("短评最多 {SHORT_REVIEW_LIMIT} 字。")));
         }
         let (path, extra) = match action {
             ShortReviewAction::Publish { share_to_dynamics } => (
                 "/pgc/review/short/post",
                 share_to_dynamics.then_some(("share_feed", "1".to_owned())),
             ),
-            ShortReviewAction::Edit(id) => (
-                "/pgc/review/short/modify",
-                Some(("review_id", id.0.to_string())),
-            ),
+            ShortReviewAction::Edit(id) => {
+                ("/pgc/review/short/modify", Some(("review_id", id.0.to_string())))
+            }
         };
         let data = Envelope::<SubmitResponse>::read(
             self.transport

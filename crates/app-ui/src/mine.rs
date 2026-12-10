@@ -157,8 +157,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.history.current(), Route::List(Page::Mine(page), _) if *page == tab.page())
-        {
+        if !matches!(self.history.current(), Route::List(Page::Mine(page), _) if *page == tab.page()) {
             return;
         }
         match tab {
@@ -203,10 +202,7 @@ impl MainView {
                     Location::Subscriptions
                 };
                 let (view, events) = Self::favorites_view(location, window, cx);
-                PageContent::Favorites {
-                    view,
-                    _events: events,
-                }
+                PageContent::Favorites { view, _events: events }
             }
             MineTab::Library(Library::Offline) => PageContent::Offline(CachePage::new(window, cx)),
             MineTab::Profile | MineTab::Connections => PageContent::MineAccount(Default::default()),
@@ -236,17 +232,12 @@ impl MainView {
             let view = crate::application(cx).space_client().map(|client| {
                 client.uid().map(|uid| match tab {
                     MineTab::Profile => {
-                        let (view, events) =
-                            Self::space_view(SpaceLink::home(uid), true, window, cx);
-                        AccountPageView::Profile {
-                            view,
-                            _events: events,
-                        }
+                        let (view, events) = Self::space_view(SpaceLink::home(uid), true, window, cx);
+                        AccountPageView::Profile { view, _events: events }
                     }
                     _ => {
-                        let view = cx.new(|cx| {
-                            RelationsView::for_connections(uid, connection_tab, window, cx)
-                        });
+                        let view =
+                            cx.new(|cx| RelationsView::for_connections(uid, connection_tab, window, cx));
                         let events = cx.subscribe_in(
                             &view,
                             window,
@@ -270,10 +261,7 @@ impl MainView {
                                 }
                             },
                         );
-                        AccountPageView::Connections {
-                            view,
-                            _events: [events, tabs],
-                        }
+                        AccountPageView::Connections { view, _events: [events, tabs] }
                     }
                 })
             });
@@ -302,10 +290,8 @@ impl MainView {
         let PageContent::MineAccount(account) = &self.current_page()?.content else {
             return None;
         };
-        std::cell::Ref::filter_map(account.borrow(), |page| {
-            page.as_ref()?.view.as_ref().ok()?.as_ref()
-        })
-        .ok()
+        std::cell::Ref::filter_map(account.borrow(), |page| page.as_ref()?.view.as_ref().ok()?.as_ref())
+            .ok()
     }
 
     pub(crate) fn mine_profile(&self) -> Option<Entity<SpaceView>> {
@@ -357,9 +343,7 @@ impl MainView {
                 let account = account.borrow();
                 match account.as_ref().map(|page| &page.view) {
                     Some(Ok(Some(AccountPageView::Profile { view, .. }))) => {
-                        view.update(cx, |view, cx| {
-                            view.set_layout(width, palette, &self.settings, cx)
-                        });
+                        view.update(cx, |view, cx| view.set_layout(width, palette, &self.settings, cx));
                         return view.clone().into_any_element();
                     }
                     Some(Ok(Some(AccountPageView::Connections { view, .. }))) => {
@@ -367,28 +351,21 @@ impl MainView {
                         return view.clone().into_any_element();
                     }
                     Some(Ok(None)) => {
-                        return AuthGateEmptyState::Mine
-                            .render(palette, cx)
-                            .into_any_element();
+                        return AuthGateEmptyState::Mine.render(palette, cx).into_any_element();
                     }
-                    Some(Err(error)) => {
-                        ui::notice(palette, "无法读取主账号", Some(&error.to_string())).child(
-                            Button::new("mine-retry-account")
-                                .label("重试")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.refresh_mine_account(true, window, cx);
-                                })),
-                        )
-                    }
+                    Some(Err(error)) => ui::notice(palette, "无法读取主账号", Some(&error.to_string()))
+                        .child(Button::new("mine-retry-account").label("重试").on_click(cx.listener(
+                            |view, _, window, cx| {
+                                view.refresh_mine_account(true, window, cx);
+                            },
+                        ))),
                     None => ui::notice(palette, "正在读取主账号…", None),
                 }
                 .into_any_element()
             }
             PageContent::Offline(_) => return self.offline_page(&page.scroll, palette, cx),
             PageContent::MineBlacklist => {
-                return self
-                    .blacklist_page(&page.scroll, palette, cx)
-                    .into_any_element();
+                return self.blacklist_page(&page.scroll, palette, cx).into_any_element();
             }
             _ => unreachable!(),
         };
@@ -487,15 +464,7 @@ impl MainView {
             .when(layout.sidebar.is_some(), |pane| pane.pl(inset))
             .when(layout.sidebar.is_none(), |pane| pane.flex_col())
             .child(navigation)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(content),
-            )
+            .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(content))
     }
 
     fn mine_nav_group(
@@ -580,12 +549,6 @@ impl MainView {
                             .flex_none(),
                     ),
             );
-        self.account_popover(
-            "mine-accounts",
-            button,
-            Anchor::TopLeft,
-            MouseButton::Left,
-            palette,
-        )
+        self.account_popover("mine-accounts", button, Anchor::TopLeft, MouseButton::Left, palette)
     }
 }

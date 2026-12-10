@@ -30,9 +30,7 @@ use crate::{
     },
 };
 
-use super::{
-    Chat, ChatAction, ChatPane, Conversation, Load, Message, MessagesView, Peer, ReportReason,
-};
+use super::{Chat, ChatAction, ChatPane, Conversation, Load, Message, MessagesView, Peer, ReportReason};
 
 impl MessagesView {
     pub(in crate::messages_view) fn inbox_view(
@@ -72,26 +70,27 @@ impl MessagesView {
                     .collect();
                 let no_matches =
                     entries.is_empty() && !query.is_empty() && !self.inbox.entries.items.is_empty();
-                let sessions =
-                    self.scroll_panel(
-                        "session-list",
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(entries.into_iter().map(|(index, entry)| {
-                                self.inbox_row(index, entry, compact_rows, cx)
-                            }))
-                            .children(no_matches.then(|| self.caption("没有匹配的会话").px_2()))
-                            .child(self.list_status(
-                                &self.inbox.entries,
-                                "暂无会话",
-                                "加载更多会话",
-                                "more-sessions",
-                                Self::load_inbox,
-                                cx,
-                            )),
-                    );
+                let sessions = self.scroll_panel(
+                    "session-list",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(
+                            entries
+                                .into_iter()
+                                .map(|(index, entry)| self.inbox_row(index, entry, compact_rows, cx)),
+                        )
+                        .children(no_matches.then(|| self.caption("没有匹配的会话").px_2()))
+                        .child(self.list_status(
+                            &self.inbox.entries,
+                            "暂无会话",
+                            "加载更多会话",
+                            "more-sessions",
+                            Self::load_inbox,
+                            cx,
+                        )),
+                );
                 row.child(
                     div()
                         .flex()
@@ -101,12 +100,7 @@ impl MessagesView {
                         .relative()
                         .when(narrow, |column| column.flex_1())
                         .when(!narrow, |column| column.w(width).flex_none())
-                        .child(
-                            div()
-                                .px_3()
-                                .pt_3()
-                                .child(ui::page::search_input(&filter, cx).w_full()),
-                        )
+                        .child(div().px_3().pt_3().child(ui::page::search_input(&filter, cx).w_full()))
                         .child(sessions.when(!narrow, |list| list.mr(px(5.))))
                         .when(!narrow, |column| {
                             column.child(horizontal_split_handle(
@@ -161,38 +155,22 @@ impl MessagesView {
                         .child(self.title(self.inbox.title.clone()))
                 })
                 .children(menu.filter(|menu| menu.clear).map(|_| {
-                    self.write_button("clear-group", "清空会话").on_click(
-                        cx.listener(|view, _, window, cx| view.act_on_group(true, window, cx)),
-                    )
+                    self.write_button("clear-group", "清空会话")
+                        .on_click(cx.listener(|view, _, window, cx| view.act_on_group(true, window, cx)))
                 }))
         })
     }
 
-    pub(in crate::messages_view) fn mark_group_read_button(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<Button> {
-        self.inbox
-            .menu
-            .as_ref()
-            .filter(|menu| menu.read_all)
-            .map(|_| {
-                self.write_button("mark-group-read", "一键已读")
-                    .ghost()
-                    .icon(IconName::CheckCheck)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.act_on_group(false, window, cx)),
-                    )
-            })
+    pub(in crate::messages_view) fn mark_group_read_button(&self, cx: &Context<Self>) -> Option<Button> {
+        self.inbox.menu.as_ref().filter(|menu| menu.read_all).map(|_| {
+            self.write_button("mark-group-read", "一键已读")
+                .ghost()
+                .icon(IconName::CheckCheck)
+                .on_click(cx.listener(|view, _, window, cx| view.act_on_group(false, window, cx)))
+        })
     }
 
-    fn inbox_row(
-        &self,
-        index: usize,
-        entry: &InboxEntry,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn inbox_row(&self, index: usize, entry: &InboxEntry, compact: bool, cx: &Context<Self>) -> Div {
         let (name, avatar, preview, count, selected) = match entry {
             InboxEntry::Conversation(conversation) => (
                 &conversation.name,
@@ -204,20 +182,10 @@ impl MessagesView {
                     .as_ref()
                     .is_some_and(|chat| chat.peer.id == conversation.id),
             ),
-            InboxEntry::Group {
-                title,
-                preview,
-                avatar,
-                unread,
-                ..
-            } => (title, avatar.as_ref(), preview, *unread, false),
-            InboxEntry::Link {
-                title,
-                preview,
-                avatar,
-                unread,
-                target,
-            } => {
+            InboxEntry::Group { title, preview, avatar, unread, .. } => {
+                (title, avatar.as_ref(), preview, *unread, false)
+            }
+            InboxEntry::Link { title, preview, avatar, unread, target } => {
                 let unread = match target {
                     InboxLink::SystemNotices => {
                         self.unread_counts().map_or(*unread, |counts| counts.system)
@@ -240,9 +208,7 @@ impl MessagesView {
             _ => None,
         };
         let menu = match entry {
-            InboxEntry::Conversation(conversation) => {
-                Some(self.conversation_menu(conversation, cx))
-            }
+            InboxEntry::Conversation(conversation) => Some(self.conversation_menu(conversation, cx)),
             _ => None,
         };
         let metadata = div()
@@ -316,9 +282,7 @@ impl MessagesView {
             .rounded_md()
             .min_h(px(64. * scale))
             .when(selected, |row| row.bg(rgb(self.palette.selection)))
-            .when(!selected, |row| {
-                row.hover(|style| style.bg(rgb(self.palette.hover)))
-            })
+            .when(!selected, |row| row.hover(|style| style.bg(rgb(self.palette.hover))))
             .child(self.avatar(avatar, name).size(avatar_size))
             .child(
                 div()
@@ -336,9 +300,7 @@ impl MessagesView {
                 InboxEntry::Conversation(conversation) => {
                     view.open_chat(Peer::from(conversation), window, cx);
                 }
-                InboxEntry::Group { group, title, .. } => {
-                    view.open_group(*group, title.clone(), cx)
-                }
+                InboxEntry::Group { group, title, .. } => view.open_group(*group, title.clone(), cx),
                 InboxEntry::Link { target, .. } => match target {
                     InboxLink::SystemNotices => view.open_notices(NoticeKind::System, cx),
                     InboxLink::Url(url) => cx.emit(MessageEvent::Open(url.clone())),
@@ -456,11 +418,7 @@ impl MessagesView {
             .child(match &chat.pane {
                 ChatPane::Messages => self.chat_history(chat, cx),
                 ChatPane::Settings(settings) => self.chat_settings_view(chat, settings, cx),
-                ChatPane::Report {
-                    message,
-                    reason,
-                    details,
-                } => {
+                ChatPane::Report { message, reason, details } => {
                     let kind = if message.is_some() {
                         "举报消息"
                     } else {
@@ -473,35 +431,27 @@ impl MessagesView {
                         .flex_col()
                         .gap_3()
                         .child(self.title(kind))
-                        .child(
-                            div().flex().flex_wrap().gap_1().children(
-                                ReportReason::ALL
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(index, option)| {
-                                        Button::new(("chat-report-reason", index))
-                                            .label(option.label())
-                                            .selected(*reason == option)
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                if let Some(Chat {
-                                                    pane: ChatPane::Report { reason, .. },
-                                                    ..
-                                                }) = &mut view.inbox.chat
-                                                {
-                                                    *reason = option;
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    }),
-                            ),
-                        )
+                        .child(div().flex().flex_wrap().gap_1().children(
+                            ReportReason::ALL.into_iter().enumerate().map(|(index, option)| {
+                                Button::new(("chat-report-reason", index))
+                                    .label(option.label())
+                                    .selected(*reason == option)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if let Some(Chat {
+                                            pane: ChatPane::Report { reason, .. }, ..
+                                        }) = &mut view.inbox.chat
+                                        {
+                                            *reason = option;
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        ))
                         .child(Input::new(details))
                         .child(
-                            self.write_button("submit-chat-report", "提交举报")
-                                .primary()
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.submit_report(window, cx)
-                                })),
+                            self.write_button("submit-chat-report", "提交举报").primary().on_click(
+                                cx.listener(|view, _, window, cx| view.submit_report(window, cx)),
+                            ),
                         )
                 }
             })
@@ -521,16 +471,12 @@ impl MessagesView {
             .summary(Identity::Saved(account.mid))
             .and_then(|profile| profile.avatar.as_ref());
         let peer_avatar = chat.peer.avatar.as_ref().or_else(|| {
-            self.inbox
-                .entries
-                .items
-                .iter()
-                .find_map(|entry| match entry {
-                    InboxEntry::Conversation(conversation) if conversation.id == chat.peer.id => {
-                        conversation.avatar.as_ref()
-                    }
-                    _ => None,
-                })
+            self.inbox.entries.items.iter().find_map(|entry| match entry {
+                InboxEntry::Conversation(conversation) if conversation.id == chat.peer.id => {
+                    conversation.avatar.as_ref()
+                }
+                _ => None,
+            })
         });
         let can_send = chat.picture.is_some() || !chat.composer.read(cx).value().trim().is_empty();
         div()
@@ -554,36 +500,27 @@ impl MessagesView {
                         Self::load_history,
                         cx,
                     )))
-                    .children(
-                        chat.messages
-                            .items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, message)| {
-                                let previous = index.checked_sub(1).and_then(|index| {
-                                    chat.messages
-                                        .items
-                                        .get(index)
-                                        .map(|message| message.timestamp)
-                                });
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .children(
-                                        time_separator(previous, message.timestamp)
-                                            .map(|time| self.chat_time_separator(time)),
-                                    )
-                                    .child(self.message_row(
-                                        index,
-                                        (account, own_avatar),
-                                        peer_avatar,
-                                        chat,
-                                        message,
-                                        cx,
-                                    ))
-                            }),
-                    ),
+                    .children(chat.messages.items.iter().enumerate().map(|(index, message)| {
+                        let previous = index.checked_sub(1).and_then(|index| {
+                            chat.messages.items.get(index).map(|message| message.timestamp)
+                        });
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .children(
+                                time_separator(previous, message.timestamp)
+                                    .map(|time| self.chat_time_separator(time)),
+                            )
+                            .child(self.message_row(
+                                index,
+                                (account, own_avatar),
+                                peer_avatar,
+                                chat,
+                                message,
+                                cx,
+                            ))
+                    })),
             ))
             .child(self.divider())
             .child(
@@ -624,14 +561,14 @@ impl MessagesView {
                                             IconName::X,
                                             "移除图片",
                                         )
-                                        .on_click(
-                                            cx.listener(|view, _, _, cx| {
+                                        .on_click(cx.listener(
+                                            |view, _, _, cx| {
                                                 if let Some(chat) = &mut view.inbox.chat {
                                                     chat.picture = None;
                                                     cx.notify();
                                                 }
-                                            }),
-                                        ),
+                                            },
+                                        )),
                                     )
                             }))
                             .child(
@@ -646,12 +583,8 @@ impl MessagesView {
                                             IconName::Image,
                                             "添加图片",
                                         )
-                                        .disabled(
-                                            self.work.is_some() || chat.picture_prompt.is_some(),
-                                        )
-                                        .on_click(
-                                            cx.listener(|view, _, _, cx| view.choose_picture(cx)),
-                                        ),
+                                        .disabled(self.work.is_some() || chat.picture_prompt.is_some())
+                                        .on_click(cx.listener(|view, _, _, cx| view.choose_picture(cx))),
                                     )
                                     .child(
                                         Button::new("message-emoji")
@@ -666,9 +599,7 @@ impl MessagesView {
                                             .accessibility_label("表情")
                                             .selected(chat.emoji_open)
                                             .on_click(
-                                                cx.listener(|view, _, _, cx| {
-                                                    view.toggle_emotes(cx)
-                                                }),
+                                                cx.listener(|view, _, _, cx| view.toggle_emotes(cx)),
                                             ),
                                     )
                                     .child(div().flex_1().min_w_0())
@@ -714,13 +645,10 @@ impl MessagesView {
     fn emote_picker(&self, chat: &Chat, cx: &Context<Self>) -> Div {
         match chat.emotes.as_ref() {
             Some(Load::Ready(emotes)) if emotes.is_empty() => self.caption("暂无表情"),
-            Some(Load::Ready(emotes)) => div().child(
-                div()
-                    .id("message-emotes")
-                    .max_h(px(152.))
-                    .overflow_y_scroll()
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        emotes.iter().enumerate().map(|(index, emote)| {
+            Some(Load::Ready(emotes)) => {
+                div().child(div().id("message-emotes").max_h(px(152.)).overflow_y_scroll().child(
+                    div().flex().flex_wrap().gap_2().children(emotes.iter().enumerate().map(
+                        |(index, emote)| {
                             let token = emote.token.clone();
                             div()
                                 .id(("chat-emote", index))
@@ -741,9 +669,10 @@ impl MessagesView {
                                         cx.notify();
                                     }
                                 }))
-                        }),
+                        },
                     )),
-            ),
+                ))
+            }
             Some(Load::Failed(error)) => div()
                 .flex()
                 .items_center()
@@ -790,30 +719,22 @@ impl MessagesView {
                     let view = view.clone();
                     let message = target.clone();
                     menu = menu.item(PopupMenuItem::new("撤回").on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            view.recall_message(id, message.clone(), window, cx)
-                        });
+                        let _ = view
+                            .update(cx, |view, cx| view.recall_message(id, message.clone(), window, cx));
                     }));
                 }
                 if report {
                     let view = view.clone();
                     let message = target.clone();
-                    menu = menu.item(PopupMenuItem::new("举报消息").on_click(
-                        move |_, window, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.open_report(Some(message.clone()), window, cx)
-                            });
-                        },
-                    ));
+                    menu = menu.item(PopupMenuItem::new("举报消息").on_click(move |_, window, cx| {
+                        let _ = view
+                            .update(cx, |view, cx| view.open_report(Some(message.clone()), window, cx));
+                    }));
                 }
                 menu
             };
         let card_url = match &message.body {
-            MessageBody::Card {
-                url,
-                expired: false,
-                ..
-            } => url.clone(),
+            MessageBody::Card { url, expired: false, .. } => url.clone(),
             _ => None,
         };
         let bubble = div()
@@ -846,9 +767,7 @@ impl MessagesView {
                     .tab_stop(true)
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(self.palette.selection)))
-                    .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(MessageEvent::Open(url.clone()))),
-                    )
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(MessageEvent::Open(url.clone()))))
             })
             .child(self.message_body(chat, &message.body, cx));
         let bubble = if (key.is_some() || recall || report) && self.work.is_none() {
@@ -911,13 +830,9 @@ impl MessagesView {
 
     fn message_body(&self, chat: &Chat, body: &MessageBody, cx: &Context<Self>) -> Div {
         match body {
-            MessageBody::Text(text) => div()
-                .text_sm()
-                .child(self.message_text(chat, text))
-                .children(
-                    LinkTarget::parse(text)
-                        .map(|_| self.content_button(text.clone(), "打开链接", cx)),
-                ),
+            MessageBody::Text(text) => div().text_sm().child(self.message_text(chat, text)).children(
+                LinkTarget::parse(text).map(|_| self.content_button(text.clone(), "打开链接", cx)),
+            ),
             MessageBody::Image { url, width, height } => {
                 let ratio = (*width as f32 / (*height).max(1) as f32).clamp(0.45, 2.5);
                 div()
@@ -935,19 +850,10 @@ impl MessagesView {
                     )
                     .child(self.content_button(url.clone(), "查看原图", cx))
             }
-            MessageBody::Card {
-                title,
-                description,
-                cover,
-                url,
-                expired,
-            } => {
-                let video = url
-                    .as_deref()
-                    .and_then(LinkTarget::parse)
-                    .is_some_and(|link| {
-                        matches!(link, LinkTarget::Video(_) | LinkTarget::VideoComment(..))
-                    });
+            MessageBody::Card { title, description, cover, url, expired } => {
+                let video = url.as_deref().and_then(LinkTarget::parse).is_some_and(|link| {
+                    matches!(link, LinkTarget::Video(_) | LinkTarget::VideoComment(..))
+                });
                 div()
                     .flex()
                     .gap_3()
@@ -968,9 +874,8 @@ impl MessagesView {
                             .gap_1()
                             .child(self.title(title.clone()).text_sm().line_clamp(2))
                             .children(
-                                (!description.is_empty()).then(|| {
-                                    self.caption(description.clone()).text_xs().truncate()
-                                }),
+                                (!description.is_empty())
+                                    .then(|| self.caption(description.clone()).text_xs().truncate()),
                             )
                             .children((*expired).then(|| self.caption("该内容已失效"))),
                     )
@@ -1000,54 +905,47 @@ impl MessagesView {
                 ),
             Load::Ready(settings) => {
                 let options = [
-                    (
-                        "内容推送",
-                        settings.push.map(|push| (push, ChatAction::Push(!push))),
-                    ),
+                    ("内容推送", settings.push.map(|push| (push, ChatAction::Push(!push)))),
                     (
                         "免打扰",
                         id.is_direct()
                             .then_some((settings.muted, ChatAction::Mute(!settings.muted))),
                     ),
-                    (
-                        "置顶会话",
-                        Some((settings.pinned, ChatAction::Pin(!settings.pinned))),
-                    ),
+                    ("置顶会话", Some((settings.pinned, ChatAction::Pin(!settings.pinned)))),
                     (
                         "拉黑聊天对象",
                         id.is_direct()
                             .then_some((settings.blocked, ChatAction::Block(!settings.blocked))),
                     ),
                 ];
-                div().flex().flex_col().gap_2().children(
-                    options
-                        .into_iter()
-                        .enumerate()
-                        .filter_map(|(index, (label, state))| {
-                            let (enabled, action) = state?;
-                            Some(
-                                div()
-                                    .flex()
-                                    .gap_4()
-                                    .items_center()
-                                    .justify_between()
-                                    .p_2()
-                                    .child(label)
-                                    .child(
-                                        self.write_button(
-                                            ("chat-setting", index),
-                                            if enabled { "已开启" } else { "已关闭" },
-                                        )
-                                        .selected(enabled)
-                                        .on_click(
-                                            cx.listener(move |view, _, window, cx| {
-                                                view.act_on_chat(id, action, window, cx)
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        }),
-                )
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(options.into_iter().enumerate().filter_map(|(index, (label, state))| {
+                        let (enabled, action) = state?;
+                        Some(
+                            div()
+                                .flex()
+                                .gap_4()
+                                .items_center()
+                                .justify_between()
+                                .p_2()
+                                .child(label)
+                                .child(
+                                    self.write_button(
+                                        ("chat-setting", index),
+                                        if enabled { "已开启" } else { "已关闭" },
+                                    )
+                                    .selected(enabled)
+                                    .on_click(cx.listener(
+                                        move |view, _, window, cx| {
+                                            view.act_on_chat(id, action, window, cx)
+                                        },
+                                    )),
+                                ),
+                        )
+                    }))
             }
         };
         div().flex_1().min_h_0().flex().flex_col().child(
@@ -1057,11 +955,7 @@ impl MessagesView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(
-                        self.title("聊天设置")
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD),
-                    )
+                    .child(self.title("聊天设置").text_lg().font_weight(FontWeight::BOLD))
                     .child(list)
                     .child(self.divider())
                     .child(
@@ -1071,10 +965,11 @@ impl MessagesView {
                             .gap_2()
                             .when(id.is_direct(), |row| {
                                 row.child(
-                                    self.write_button("report-chat-peer", "举报聊天对象")
-                                        .on_click(cx.listener(|view, _, window, cx| {
+                                    self.write_button("report-chat-peer", "举报聊天对象").on_click(
+                                        cx.listener(|view, _, window, cx| {
                                             view.open_report(None, window, cx)
-                                        })),
+                                        }),
+                                    ),
                                 )
                             })
                             .child(self.write_button("delete-open-chat", "删除会话").on_click(

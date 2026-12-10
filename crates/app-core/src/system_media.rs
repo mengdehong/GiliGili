@@ -50,14 +50,8 @@ mod tests {
 
     #[test]
     fn track_buttons_use_the_queue_without_wrapping_or_falling_back_at_the_ends() {
-        let first = Some(EpisodeNeighbors {
-            previous: false,
-            next: true,
-        });
-        assert_eq!(
-            MediaTrackButtons::Episodes.action(TrackButton::Previous, first, true),
-            None,
-        );
+        let first = Some(EpisodeNeighbors { previous: false, next: true });
+        assert_eq!(MediaTrackButtons::Episodes.action(TrackButton::Previous, first, true), None,);
         assert_eq!(
             MediaTrackButtons::Episodes.action(TrackButton::Next, first, false),
             Some(TrackButtonAction::Episode),
@@ -70,9 +64,6 @@ mod tests {
             MediaTrackButtons::Seek.action(TrackButton::Previous, first, true),
             Some(TrackButtonAction::Seek),
         );
-        assert_eq!(
-            MediaTrackButtons::Episodes.action(TrackButton::Next, None, false),
-            None,
-        );
+        assert_eq!(MediaTrackButtons::Episodes.action(TrackButton::Next, None, false), None,);
     }
 }

@@ -9,15 +9,15 @@ use app_core::{
     accounts::Session,
     comments::Picture,
     dynamics::{
-        ATTACHMENT_DELAY, Attachment, PICTURE_LIMIT, Post, RESERVATION_TITLE_LIMIT,
-        ReservationDraft, VOTE_DESCRIPTION_LIMIT, VOTE_OPTION_LIMIT, VOTE_OPTIONS,
-        VOTE_TITLE_LIMIT, VoteDraft, VoteOptionDraft,
+        ATTACHMENT_DELAY, Attachment, PICTURE_LIMIT, Post, RESERVATION_TITLE_LIMIT, ReservationDraft,
+        VOTE_DESCRIPTION_LIMIT, VOTE_OPTION_LIMIT, VOTE_OPTIONS, VOTE_TITLE_LIMIT, VoteDraft,
+        VoteOptionDraft,
     },
 };
 use chrono::{Local, TimeDelta};
 use gpui_kit::{
-    AppContext, ClipboardEntry, Context, Div, Entity, ExternalPaths, FontWeight, Image,
-    ImageFormat, ObjectFit, PathPromptOptions, Window,
+    AppContext, ClipboardEntry, Context, Div, Entity, ExternalPaths, FontWeight, Image, ImageFormat,
+    ObjectFit, PathPromptOptions, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -39,10 +39,7 @@ use crate::ui::{self, Palette};
 #[derive(Clone)]
 pub(super) enum PictureDraft {
     Local(PictureSource),
-    Uploaded {
-        picture: Picture,
-        source: Option<PictureSource>,
-    },
+    Uploaded { picture: Picture, source: Option<PictureSource> },
 }
 
 #[derive(Clone)]
@@ -84,10 +81,7 @@ impl PictureSource {
 
 impl PictureDraft {
     pub(super) fn remote(picture: Picture) -> Self {
-        Self::Uploaded {
-            picture,
-            source: None,
-        }
+        Self::Uploaded { picture, source: None }
     }
 
     fn source(&self) -> Option<&PictureSource> {
@@ -196,10 +190,7 @@ impl Card {
     }
 
     pub(super) fn is_vote(&self) -> bool {
-        matches!(
-            self,
-            Self::Vote(_) | Self::Attached(Attachment::Vote { .. })
-        )
+        matches!(self, Self::Vote(_) | Self::Attached(Attachment::Vote { .. }))
     }
 
     pub(super) fn prepare(
@@ -246,20 +237,15 @@ impl CardSubmission {
                     }
                 }
                 let title = draft.title.clone();
-                let id = api.dynamic_attachments().create_dynamic_vote(
-                    session,
-                    cookie,
-                    draft.clone(),
-                )?;
+                let id =
+                    api.dynamic_attachments()
+                        .create_dynamic_vote(session, cookie, draft.clone())?;
                 Attachment::Vote { id, title }
             }
-            Self::Reservation(draft) => {
-                Attachment::Reservation(api.dynamic_attachments().create_dynamic_reservation(
-                    session,
-                    cookie,
-                    draft.clone(),
-                )?)
-            }
+            Self::Reservation(draft) => Attachment::Reservation(
+                api.dynamic_attachments()
+                    .create_dynamic_reservation(session, cookie, draft.clone())?,
+            ),
             Self::Attached(attachment) => return Ok(attachment.clone()),
         };
         *self = Self::Attached(attachment.clone());
@@ -291,8 +277,7 @@ impl ComposerView {
     pub(super) fn add_reservation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cards.push(Card::Reservation(ReservationForm {
             title: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(format!("最多 {RESERVATION_TITLE_LIMIT} 字"))
+                InputState::new(window, cx).placeholder(format!("最多 {RESERVATION_TITLE_LIMIT} 字"))
             }),
             starts_at: new_date(Local::now() + TimeDelta::days(1), window, cx),
             members_only: false,
@@ -361,8 +346,7 @@ impl ComposerView {
                 };
                 if !supported_picture(&path) {
                     self.message = Some("请选择 PNG、JPEG 或 WebP 图片。".into());
-                } else if let Some(option) =
-                    self.vote_mut().and_then(|vote| vote.options.get_mut(index))
+                } else if let Some(option) = self.vote_mut().and_then(|vote| vote.options.get_mut(index))
                 {
                     option.picture = Some(PictureDraft::Local(PictureSource::File(path)));
                 }
@@ -415,12 +399,10 @@ impl ComposerView {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
-        let has_images_or_files = item.entries().iter().any(|entry| {
-            matches!(
-                entry,
-                ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
-            )
-        });
+        let has_images_or_files = item
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)));
         if !has_images_or_files {
             let Some(paths) = item.text().as_deref().and_then(clipboard_image_paths) else {
                 return false;
@@ -474,57 +456,55 @@ impl ComposerView {
                 &format!("图片 {} / {PICTURE_LIMIT}", self.pictures.len()),
                 self.palette,
             ))
-            .child(
-                flow().children(self.pictures.iter().enumerate().map(|(index, picture)| {
-                    let preview = picture.clone();
-                    let path = match picture.source() {
-                        Some(PictureSource::File(path)) => path.file_name(),
-                        _ => None,
-                    };
-                    let label = path.map_or_else(
-                        || format!("预览图片 {}", index + 1),
-                        |name| name.to_string_lossy().into_owned(),
-                    );
-                    let palette = self.palette;
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Button::new(("dynamic-preview-picture", index))
-                                .ghost()
-                                .accessibility_label(label.clone())
-                                .tooltip(label)
-                                .disabled(disabled)
-                                .child(thumbnail(picture, palette))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.preview = Some(preview.clone());
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            flow()
-                                .child(self.move_picture_button(index, false, cx))
-                                .child(self.move_picture_button(index, true, cx))
-                                .gap_0()
-                                .child(
-                                    Button::new(("dynamic-remove-picture", index))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .accessibility_label(format!("移除图片 {}", index + 1))
-                                        .tooltip("移除图片")
-                                        .disabled(disabled)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.pictures.remove(index);
-                                            view.preview = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                })),
-            )
+            .child(flow().children(self.pictures.iter().enumerate().map(|(index, picture)| {
+                let preview = picture.clone();
+                let path = match picture.source() {
+                    Some(PictureSource::File(path)) => path.file_name(),
+                    _ => None,
+                };
+                let label = path.map_or_else(
+                    || format!("预览图片 {}", index + 1),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let palette = self.palette;
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new(("dynamic-preview-picture", index))
+                            .ghost()
+                            .accessibility_label(label.clone())
+                            .tooltip(label)
+                            .disabled(disabled)
+                            .child(thumbnail(picture, palette))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.preview = Some(preview.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        flow()
+                            .child(self.move_picture_button(index, false, cx))
+                            .child(self.move_picture_button(index, true, cx))
+                            .gap_0()
+                            .child(
+                                Button::new(("dynamic-remove-picture", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label(format!("移除图片 {}", index + 1))
+                                    .tooltip("移除图片")
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.pictures.remove(index);
+                                        view.preview = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+            })))
     }
 
     fn move_picture_button(&self, index: usize, forward: bool, cx: &Context<Self>) -> Button {
@@ -569,18 +549,14 @@ impl ComposerView {
             .rounded_md()
             .p_2()
             .child(
-                flow()
-                    .justify_between()
-                    .child(caption("图片预览", self.palette))
-                    .child(
-                        Button::new("dynamic-close-preview")
-                            .ghost()
-                            .label("关闭预览")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.preview = None;
-                                cx.notify();
-                            })),
+                flow().justify_between().child(caption("图片预览", self.palette)).child(
+                    Button::new("dynamic-close-preview").ghost().label("关闭预览").on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.preview = None;
+                            cx.notify();
+                        }),
                     ),
+                ),
             )
             .child(
                 div()
@@ -654,10 +630,7 @@ impl VoteForm {
                 if self.pictures && option.picture.is_none() {
                     return Err(format!("请为{label}添加图片。"));
                 }
-                Ok(VoteOptionDraft {
-                    text,
-                    picture: None,
-                })
+                Ok(VoteOptionDraft { text, picture: None })
             })
             .collect::<Result<Vec<_>, String>>()?;
         let pictures = self
@@ -694,36 +667,25 @@ impl VoteForm {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                flow().children(
-                    [(false, "文字投票"), (true, "图片投票")]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (pictures, label))| {
-                            Button::new(("dynamic-vote-style", index))
-                                .secondary()
-                                .label(label)
-                                .selected(self.pictures == pictures)
-                                .disabled(busy)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if let Some(vote) = view.vote_mut() {
-                                        vote.pictures = pictures;
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
+            .child(flow().children(
+                [(false, "文字投票"), (true, "图片投票")].into_iter().enumerate().map(
+                    |(index, (pictures, label))| {
+                        Button::new(("dynamic-vote-style", index))
+                            .secondary()
+                            .label(label)
+                            .selected(self.pictures == pictures)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(vote) = view.vote_mut() {
+                                    vote.pictures = pictures;
+                                    cx.notify();
+                                }
+                            }))
+                    },
                 ),
-            )
-            .child(field(
-                "投票标题",
-                Input::new(&self.title).disabled(busy),
-                palette,
             ))
-            .child(field(
-                "投票说明",
-                Input::new(&self.description).disabled(busy),
-                palette,
-            ))
+            .child(field("投票标题", Input::new(&self.title).disabled(busy), palette))
+            .child(field("投票说明", Input::new(&self.description).disabled(busy), palette))
             .children(self.options.iter().enumerate().map(|(index, option)| {
                 let can_remove = option_count > *VOTE_OPTIONS.start();
                 let picture_label = if option.picture.is_some() {
@@ -815,11 +777,11 @@ impl VoteForm {
                         }),
                 ),
             )
-            .child(
-                flow()
-                    .child(caption("截止时间（本地）", palette))
-                    .child(date_input(&self.ends_at, "投票截止时间", busy)),
-            )
+            .child(flow().child(caption("截止时间（本地）", palette)).child(date_input(
+                &self.ends_at,
+                "投票截止时间",
+                busy,
+            )))
     }
 }
 
@@ -854,40 +816,33 @@ impl ReservationForm {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                flow().children(
-                    [(false, "公开直播"), (true, "大航海直播")]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (members_only, label))| {
-                            Button::new(("dynamic-reservation-access", index))
-                                .secondary()
-                                .label(label)
-                                .selected(self.members_only == members_only)
-                                .disabled(busy)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if let Some(Card::Reservation(reservation)) = view
-                                        .cards
-                                        .iter_mut()
-                                        .find(|card| matches!(card, Card::Reservation(_)))
-                                    {
-                                        reservation.members_only = members_only;
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
+            .child(flow().children(
+                [(false, "公开直播"), (true, "大航海直播")].into_iter().enumerate().map(
+                    |(index, (members_only, label))| {
+                        Button::new(("dynamic-reservation-access", index))
+                            .secondary()
+                            .label(label)
+                            .selected(self.members_only == members_only)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(Card::Reservation(reservation)) = view
+                                    .cards
+                                    .iter_mut()
+                                    .find(|card| matches!(card, Card::Reservation(_)))
+                                {
+                                    reservation.members_only = members_only;
+                                    cx.notify();
+                                }
+                            }))
+                    },
                 ),
-            )
-            .child(field(
-                "直播预约标题",
-                Input::new(&self.title).disabled(busy),
-                palette,
             ))
-            .child(
-                flow()
-                    .child(caption("预约时间（本地）", palette))
-                    .child(date_input(&self.starts_at, "直播预约时间", busy)),
-            )
+            .child(field("直播预约标题", Input::new(&self.title).disabled(busy), palette))
+            .child(flow().child(caption("预约时间（本地）", palette)).child(date_input(
+                &self.starts_at,
+                "直播预约时间",
+                busy,
+            )))
     }
 }
 
@@ -928,11 +883,7 @@ fn attachment_time(
 }
 
 fn clipboard_image_paths(text: &str) -> Option<Vec<PathBuf>> {
-    let mut lines = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .peekable();
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).peekable();
     if matches!(lines.peek(), Some(&"copy" | &"cut")) {
         lines.next();
     }
@@ -952,10 +903,7 @@ fn supported_picture(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp"
-            )
+            matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
         })
 }
 

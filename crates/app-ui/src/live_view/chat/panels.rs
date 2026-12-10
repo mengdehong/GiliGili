@@ -1,8 +1,6 @@
 use std::num::NonZeroU64;
 
-use app_core::live_interaction::{
-    FanMedal, MedalDisplayOption, RankPeriod, ShieldEdit, ShieldUser,
-};
+use app_core::live_interaction::{FanMedal, MedalDisplayOption, RankPeriod, ShieldEdit, ShieldUser};
 use gpui_kit::{Context, Focusable, Window, component::WindowExt};
 
 use super::{LiveView, Load, MedalList, Pane, Selection};
@@ -21,12 +19,7 @@ impl MedalList {
 }
 
 impl LiveView {
-    pub(super) fn toggle_chat_pane(
-        &mut self,
-        pane: Pane,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn toggle_chat_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.follow_tail();
         let open = self.chat.session.pane != Some(pane);
         self.chat.session.pane = open.then_some(pane);
@@ -116,10 +109,7 @@ impl LiveView {
                 cx.notify();
                 return;
             };
-            ShieldEdit::AddUser(ShieldUser {
-                uid,
-                name: String::new(),
-            })
+            ShieldEdit::AddUser(ShieldUser { uid, name: String::new() })
         } else {
             ShieldEdit::AddKeyword(value.clone())
         };
@@ -202,13 +192,7 @@ impl LiveView {
                             view.chat
                                 .shield_input
                                 .update(cx, |state, cx| state.set_value("", window, cx));
-                            if view
-                                .chat
-                                .shield_input
-                                .read(cx)
-                                .focus_handle(cx)
-                                .is_focused(window)
-                            {
+                            if view.chat.shield_input.read(cx).focus_handle(cx).is_focused(window) {
                                 window.focus(&view.focus, cx);
                             }
                         }
@@ -223,12 +207,7 @@ impl LiveView {
         cx.notify();
     }
 
-    pub(super) fn load_rank(
-        &mut self,
-        period: RankPeriod,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn load_rank(&mut self, period: RankPeriod, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.session.period == period && !self.chat.session.rank.needs_load() {
             return;
         }
@@ -392,10 +371,7 @@ impl LiveView {
     }
 
     pub(super) fn toggle_auto_wear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_display(
-            |display| display.auto_wear_medal = !display.auto_wear_medal,
-            cx,
-        );
+        self.edit_display(|display| display.auto_wear_medal = !display.auto_wear_medal, cx);
         self.maybe_auto_wear(window, cx);
     }
 
@@ -424,10 +400,8 @@ impl LiveView {
                     .await;
                 match result {
                     Ok(list) => {
-                        if let Some(medal) = list
-                            .items
-                            .into_iter()
-                            .find(|item| item.anchor == Some(anchor))
+                        if let Some(medal) =
+                            list.items.into_iter().find(|item| item.anchor == Some(anchor))
                         {
                             break Ok((!medal.wearing).then_some(medal));
                         }
@@ -494,12 +468,8 @@ impl LiveView {
                     Ok(()) => {
                         if let Load::Ready(display) = &mut panel.display {
                             match option {
-                                MedalDisplayOption::HideProfile => {
-                                    display.hide_profile = Some(value)
-                                }
-                                MedalDisplayOption::OnlyWearing => {
-                                    display.only_wearing = Some(value)
-                                }
+                                MedalDisplayOption::HideProfile => display.hide_profile = Some(value),
+                                MedalDisplayOption::OnlyWearing => display.only_wearing = Some(value),
                             }
                         }
                     }

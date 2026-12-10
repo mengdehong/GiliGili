@@ -68,10 +68,7 @@ struct Paths {
 
 impl HeatLayer {
     pub(super) fn new(heat: Heatmap) -> Self {
-        Self {
-            heat,
-            geometry: RefCell::default(),
-        }
+        Self { heat, geometry: RefCell::default() }
     }
 
     pub(super) fn paint(
@@ -165,10 +162,7 @@ fn paint_watched(
         if end <= start {
             continue;
         }
-        let bounds = Bounds::new(
-            point(start, bounds.top()),
-            size(end - start, bounds.size.height),
-        );
+        let bounds = Bounds::new(point(start, bounds.top()), size(end - start, bounds.size.height));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             paint(bounds, fill, outline, window);
         });

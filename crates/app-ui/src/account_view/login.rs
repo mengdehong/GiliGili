@@ -69,12 +69,12 @@ pub(super) fn open(intent: LoginIntent, window: &mut Window, cx: &mut App) {
             .child(login.clone())
             .footer(
                 div().flex().justify_end().child(
-                    Button::new("close-login-dialog").label("关闭").on_click(
-                        move |_, window, cx| {
+                    Button::new("close-login-dialog")
+                        .label("关闭")
+                        .on_click(move |_, window, cx| {
                             let _ = close_button.update(cx, |login, cx| login.cancel(window, cx));
                             window.close_dialog(cx);
-                        },
-                    ),
+                        }),
                 ),
             )
             .on_close(move |_, window, cx| {
@@ -107,11 +107,8 @@ impl Login {
         let mut login = Self {
             intent: Some(intent),
             method: Method::Qr,
-            cookie: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("粘贴 B 站 Cookie")
-                    .masked(true)
-            }),
+            cookie: cx
+                .new(|cx| InputState::new(window, cx).placeholder("粘贴 B 站 Cookie").masked(true)),
             qr: QrState::Idle,
             polling: None,
             importing_cookie: None,
@@ -155,8 +152,7 @@ impl Login {
         self.importing_cookie = None;
         self.saving_qr = None;
         self.watch_sync_choice = None;
-        self.cookie
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.cookie.update(cx, |input, cx| input.set_value("", window, cx));
     }
 }
 
@@ -238,8 +234,7 @@ impl Login {
                                         match result {
                                             Ok(()) => {
                                                 notification.dismiss(window, cx);
-                                                window
-                                                    .push_notification("已切换推荐与搜索账号", cx);
+                                                window.push_notification("已切换推荐与搜索账号", cx);
                                             }
                                             Err(error) => window.push_notification(
                                                 format!("无法切换推荐与搜索账号。{error}"),
@@ -463,9 +458,7 @@ impl Render for Login {
             .min_h_0()
             .children(self.intent.as_ref().and_then(|intent| match intent {
                 LoginIntent::Add => None,
-                LoginIntent::Refresh(uid) => {
-                    Some(muted(palette, format!("请重新登录 UID {uid}。")))
-                }
+                LoginIntent::Refresh(uid) => Some(muted(palette, format!("请重新登录 UID {uid}。"))),
                 LoginIntent::ForPurpose(target, resume) => {
                     let purpose = target.purpose.label();
                     Some(muted(
@@ -482,13 +475,7 @@ impl Render for Login {
                     ))
                 }
             }))
-            .child(
-                div()
-                    .id("login-form")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(content),
-            )
+            .child(div().id("login-form").min_h_0().overflow_y_scroll().child(content))
             .children(watch_sync_choice.map(|enabled| {
                 div()
                     .flex()
@@ -517,8 +504,7 @@ impl Render for Login {
                             view.notice = None;
                             match other_method {
                                 Method::Qr => {
-                                    view.cookie
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    view.cookie.update(cx, |input, cx| input.set_value("", window, cx));
                                     view.start_qr(window, cx);
                                 }
                                 Method::Cookie => {
@@ -531,11 +517,7 @@ impl Render for Login {
                 ),
             )
             .when(busy, |form| form.child(muted(palette, "正在验证 Cookie…")))
-            .children(
-                self.notice
-                    .as_ref()
-                    .map(|status| muted(palette, status.clone())),
-            )
+            .children(self.notice.as_ref().map(|status| muted(palette, status.clone())))
     }
 }
 
@@ -551,23 +533,20 @@ impl Login {
                 .items_center()
                 .justify_center()
         };
-        let mut qr = div().flex().flex_col().items_center().gap(px(8.)).child(
-            muted(palette, "扫码后可使用账号的 Web 端、桌面端和 App 端推荐。").text_center(),
-        );
+        let mut qr = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .child(muted(palette, "扫码后可使用账号的 Web 端、桌面端和 App 端推荐。").text_center());
         qr = match &self.qr {
             QrState::Idle => qr.child(placeholder().child("二维码不可用")),
             QrState::Loading => qr.child(placeholder().child("正在获取二维码…")),
             QrState::Expired => qr.child(placeholder().child("二维码已过期")),
-            QrState::Ready {
-                content: image,
-                expires_at,
-                scanned,
-            } => {
+            QrState::Ready { content: image, expires_at, scanned } => {
                 let link = image.link.clone();
                 let pixels = image.pixels.clone();
-                let remaining = expires_at
-                    .saturating_duration_since(Instant::now())
-                    .as_secs();
+                let remaining = expires_at.saturating_duration_since(Instant::now()).as_secs();
                 let status = if *scanned {
                     "已扫码，请在哔哩哔哩 App 确认"
                 } else {
@@ -586,29 +565,17 @@ impl Login {
                                 |button| button,
                             ))
                             .child(
-                                button(
-                                    "save-login-qr",
-                                    "保存二维码",
-                                    false,
-                                    self.saving_qr.is_some(),
-                                )
-                                .on_click(cx.listener(
-                                    move |view, _, window, cx| {
+                                button("save-login-qr", "保存二维码", false, self.saving_qr.is_some())
+                                    .on_click(cx.listener(move |view, _, window, cx| {
                                         view.save_qr(pixels.clone(), window, cx)
-                                    },
-                                )),
+                                    })),
                             ),
                     )
             }
         };
         qr.child(
-            button(
-                "refresh-login-code",
-                "刷新二维码",
-                false,
-                matches!(self.qr, QrState::Loading),
-            )
-            .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
+            button("refresh-login-code", "刷新二维码", false, matches!(self.qr, QrState::Loading))
+                .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
         )
     }
 }

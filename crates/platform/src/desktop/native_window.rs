@@ -24,10 +24,7 @@ pub fn set_pip_bounds(window: &mut Window, bounds: Bounds<Pixels>, cx: &App) {
     if let Some(native) = ns_window(window) {
         use objc2_foundation::{NSPoint, NSRect, NSSize};
         let frame = NSRect::new(
-            NSPoint::new(
-                f64::from(f32::from(bounds.left())),
-                -f64::from(f32::from(bounds.bottom())),
-            ),
+            NSPoint::new(f64::from(f32::from(bounds.left())), -f64::from(f32::from(bounds.bottom()))),
             NSSize::new(
                 f64::from(f32::from(bounds.size.width)),
                 f64::from(f32::from(bounds.size.height)),
@@ -50,8 +47,7 @@ pub fn set_pip_bounds(window: &mut Window, bounds: Bounds<Pixels>, cx: &App) {
 
         let mut outer = RECT::default();
         let mut client = POINT::default();
-        if unsafe { GetWindowRect(hwnd, &mut outer) != 0 && ClientToScreen(hwnd, &mut client) != 0 }
-        {
+        if unsafe { GetWindowRect(hwnd, &mut outer) != 0 && ClientToScreen(hwnd, &mut client) != 0 } {
             let scale = window.scale_factor();
             let coordinate = |value| (f32::from(value) * scale).round() as i32;
             let width = coordinate(bounds.size.width)
@@ -91,10 +87,7 @@ pub fn set_pip_bounds(window: &mut Window, bounds: Bounds<Pixels>, cx: &App) {
 fn appkit_bounds(rect: objc2_foundation::NSRect) -> Bounds<Pixels> {
     use gpui_kit::{point, px, size};
     Bounds::new(
-        point(
-            px(rect.origin.x as f32),
-            px(-(rect.origin.y + rect.size.height) as f32),
-        ),
+        point(px(rect.origin.x as f32), px(-(rect.origin.y + rect.size.height) as f32)),
         size(px(rect.size.width as f32), px(rect.size.height as f32)),
     )
 }
@@ -117,8 +110,7 @@ use objc2_app_kit::{
 
 #[cfg(target_os = "macos")]
 fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> + use<>> {
-    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
-    else {
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
     let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
@@ -150,8 +142,7 @@ pub fn hide_after_transition(window: &Window, cx: &App) {
 
 #[cfg(target_os = "macos")]
 pub fn activate_for_transition(window: &Window, duration: std::time::Duration, cx: &App) {
-    let Some(native) = ns_window(window).filter(|_| !cx.reduce_motion() && !duration.is_zero())
-    else {
+    let Some(native) = ns_window(window).filter(|_| !cx.reduce_motion() && !duration.is_zero()) else {
         window.activate_window();
         return;
     };
@@ -309,10 +300,7 @@ pub fn transition_window(
                 animator.setFrame_display(destination, false);
             }
         });
-        NSAnimationContext::runAnimationGroup_completionHandler(
-            &changes,
-            Some(&completion_handler),
-        );
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&completion_handler));
         let _ = completion.recv().await;
     })
 }
@@ -337,8 +325,7 @@ pub(super) fn is_frontmost(window: &Window) -> bool {
 
 #[cfg(windows)]
 fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
-    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
-    else {
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
     Some(handle.hwnd.get() as _)
@@ -441,8 +428,7 @@ fn shell_popup(hwnd: windows_sys::Win32::Foundation::HWND, shell: u32) -> bool {
         && unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            style & WS_CAPTION != WS_CAPTION
-                || ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
+            style & WS_CAPTION != WS_CAPTION || ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
         }
 }
 
@@ -452,8 +438,8 @@ fn frontmost_app_window(shell: u32) -> windows_sys::Win32::Foundation::HWND {
         Foundation::{HWND, LPARAM},
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         UI::WindowsAndMessaging::{
-            EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, IsIconic, IsWindowVisible,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, IsIconic, IsWindowVisible, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
         },
     };
 
@@ -468,8 +454,7 @@ fn frontmost_app_window(shell: u32) -> windows_sys::Win32::Foundation::HWND {
         let regular = unsafe {
             IsWindowVisible(hwnd) != 0
                 && IsIconic(hwnd) == 0
-                && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
-                    & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+                && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
                     == 0
                 && !shell_popup(hwnd, search.shell)
                 && (DwmGetWindowAttribute(
@@ -487,10 +472,7 @@ fn frontmost_app_window(shell: u32) -> windows_sys::Win32::Foundation::HWND {
         0
     }
 
-    let mut search = Search {
-        shell,
-        first: std::ptr::null_mut(),
-    };
+    let mut search = Search { shell, first: std::ptr::null_mut() };
     unsafe { EnumWindows(Some(visit), (&raw mut search) as LPARAM) };
     search.first
 }

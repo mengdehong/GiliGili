@@ -25,14 +25,9 @@ pub(super) fn segments(content: &str) -> Vec<SystemNoticeSegment> {
         }
         let span = capture.get(0).expect("inline link match");
         if span.start() > position {
-            segments.push(SystemNoticeSegment::Text(
-                content[position..span.start()].to_owned(),
-            ));
+            segments.push(SystemNoticeSegment::Text(content[position..span.start()].to_owned()));
         }
-        segments.push(SystemNoticeSegment::Link {
-            label: label.to_owned(),
-            url,
-        });
+        segments.push(SystemNoticeSegment::Link { label: label.to_owned(), url });
         position = span.end();
     }
     if position < content.len() {
@@ -65,8 +60,6 @@ mod tests {
     fn leaves_malformed_or_unsupported_markup_as_text() {
         let content =
             r#"#{查看}{javascript:alert(1)} #{其他}{"https://example.com} https://example.com"#;
-        assert!(
-            matches!(&segments(content)[..], [SystemNoticeSegment::Text(text)] if text == content)
-        );
+        assert!(matches!(&segments(content)[..], [SystemNoticeSegment::Text(text)] if text == content));
     }
 }

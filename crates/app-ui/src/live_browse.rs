@@ -30,8 +30,8 @@ use crate::{
     account_view::AccountChanges,
     browse_nav::{BrowseSubpage, LiveTab},
     content::{
-        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
-        copy_link_menu, selection_outline,
+        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category, copy_link_menu,
+        selection_outline,
     },
     detail::VideoIdentity,
     live_view::room_from_url,
@@ -64,11 +64,7 @@ struct AreaSelection {
 }
 
 impl Scope {
-    fn load(
-        self,
-        api: &Application,
-        page: NonZeroU32,
-    ) -> Result<Option<LiveRoomPage>, RequestError> {
+    fn load(self, api: &Application, page: NonZeroU32) -> Result<Option<LiveRoomPage>, RequestError> {
         match self {
             Self::Hot => api.live_directory().live_hot(page).map(Some),
             Self::Following => {
@@ -79,10 +75,9 @@ impl Scope {
                     .live_following(page, identity.account().cookie)
                     .map(Some)
             }
-            Self::Area(AreaSelection { parent, child }) => api
-                .live_directory()
-                .live_area_rooms(parent, child, page)
-                .map(Some),
+            Self::Area(AreaSelection { parent, child }) => {
+                api.live_directory().live_area_rooms(parent, child, page).map(Some)
+            }
         }
     }
 }
@@ -164,12 +159,7 @@ impl LiveBrowse {
                         .filter(|id| parent.children.iter().any(|area| area.id == *id)),
                 })
             })
-            .or_else(|| {
-                areas.first().map(|area| AreaSelection {
-                    parent: area.id,
-                    child: None,
-                })
-            });
+            .or_else(|| areas.first().map(|area| AreaSelection { parent: area.id, child: None }));
         if self.area != selection {
             self.area = selection;
             if self.tab == LiveTab::Area {
@@ -248,10 +238,7 @@ impl MainView {
         }
         if let Some(page) = self.current_page()
             && let PageContent::Live(state) = &page.content
-            && matches!(
-                state.borrow().list.load,
-                AppendPage::Available(NonZeroU32::MIN)
-            )
+            && matches!(state.borrow().list.load, AppendPage::Available(NonZeroU32::MIN))
         {
             Self::load_live_rooms(page, cx);
         }
@@ -342,11 +329,8 @@ impl MainView {
         let head = mode == LoadMode::Refresh;
         let page_number = if head {
             NonZeroU32::MIN
-        } else if let Some(page) = state
-            .list
-            .load
-            .page_to_load()
-            .filter(|_| state.list.refresh.is_none())
+        } else if let Some(page) =
+            state.list.load.page_to_load().filter(|_| state.list.refresh.is_none())
         {
             page
         } else {
@@ -373,24 +357,13 @@ impl MainView {
                         if head {
                             list.rooms.clear();
                         }
-                        let mut seen = list
-                            .rooms
-                            .iter()
-                            .map(|room| room.room)
-                            .collect::<HashSet<_>>();
-                        list.rooms.extend(
-                            result
-                                .rooms
-                                .into_iter()
-                                .filter(|room| seen.insert(room.room)),
-                        );
+                        let mut seen = list.rooms.iter().map(|room| room.room).collect::<HashSet<_>>();
+                        list.rooms
+                            .extend(result.rooms.into_iter().filter(|room| seen.insert(room.room)));
                         AppendPage::after(page_number, result.has_next)
                     }
                     Ok(None) => AppendPage::LoginRequired,
-                    Err(error) => AppendPage::Failed {
-                        page: page_number,
-                        error,
-                    },
+                    Err(error) => AppendPage::Failed { page: page_number, error },
                 };
                 cx.notify();
             });
@@ -463,22 +436,11 @@ impl MainView {
                     return false;
                 };
                 let parents: Vec<_> = areas.iter().map(|area| area.id).collect();
-                let parent = adjacent_category(
-                    &parents,
-                    selection.parent,
-                    command == GridCommand::NextCategory,
-                );
+                let parent =
+                    adjacent_category(&parents, selection.parent, command == GridCommand::NextCategory);
                 drop(state);
                 if let Some(parent) = parent {
-                    self.select_live_area(
-                        &page,
-                        AreaSelection {
-                            parent,
-                            child: None,
-                        },
-                        window,
-                        cx,
-                    );
+                    self.select_live_area(&page, AreaSelection { parent, child: None }, window, cx);
                 }
             }
             _ => {
@@ -537,9 +499,7 @@ impl MainView {
         let view = cx.weak_entity();
         let input = self.live_input.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let invalid = view
-                .upgrade()
-                .is_some_and(|view| view.read(cx).live_input_invalid);
+            let invalid = view.upgrade().is_some_and(|view| view.read(cx).live_input_invalid);
             let palette = Palette::current(window, cx);
             let view = view.clone();
             ui::dialog(dialog, window, DialogSize::Small)
@@ -564,13 +524,10 @@ impl MainView {
     pub(crate) fn submit_live_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.live_input.read(cx).value();
         let text = text.trim();
-        let room = text
-            .parse()
-            .ok()
-            .or_else(|| match LinkTarget::parse(text)? {
-                LinkTarget::Page(url) => room_from_url(&url),
-                _ => None,
-            });
+        let room = text.parse().ok().or_else(|| match LinkTarget::parse(text)? {
+            LinkTarget::Page(url) => room_from_url(&url),
+            _ => None,
+        });
         self.live_input_invalid = room.is_none();
         if let Some(room) = room {
             window.close_dialog(cx);
@@ -594,8 +551,7 @@ impl MainView {
                 return ui::notice(palette, "正在加载分区…", None);
             }
             Read::Failed(error) => {
-                return ui::notice(palette, "分区加载失败", Some(&error.to_string()))
-                    .child(retry());
+                return ui::notice(palette, "分区加载失败", Some(&error.to_string())).child(retry());
             }
             Read::Ready(areas) if areas.is_empty() => {
                 return ui::notice(palette, "暂无直播分区", None).child(retry());
@@ -608,28 +564,10 @@ impl MainView {
             areas.iter().map(|area| {
                 let parent = area.id;
                 let selected = selection.is_some_and(|selection| selection.parent == parent);
-                sub_tab(
-                    ("live-area", parent.get()),
-                    area.name.clone(),
-                    None,
-                    selected,
-                    palette,
-                )
-                .on_click(Self::live_click(
-                    page,
-                    cx,
-                    move |view, page, window, cx| {
-                        view.select_live_area(
-                            page,
-                            AreaSelection {
-                                parent,
-                                child: None,
-                            },
-                            window,
-                            cx,
-                        );
-                    },
-                ))
+                sub_tab(("live-area", parent.get()), area.name.clone(), None, selected, palette)
+                    .on_click(Self::live_click(page, cx, move |view, page, window, cx| {
+                        view.select_live_area(page, AreaSelection { parent, child: None }, window, cx);
+                    }))
             }),
             palette,
             SubTabAlignment::Start,
@@ -669,29 +607,28 @@ impl MainView {
             }
             AppendPage::Loading { .. } => Some(ui::append_loading(cx).into_any_element()),
             AppendPage::Failed { error, .. } => {
-                let retry = ui::button("live-load-rooms", "重新加载", false).on_click(
-                    Self::live_click(page, cx, |_, page, _, cx| Self::load_live_rooms(page, cx)),
-                );
+                let retry = ui::button("live-load-rooms", "重新加载", false).on_click(Self::live_click(
+                    page,
+                    cx,
+                    |_, page, _, cx| Self::load_live_rooms(page, cx),
+                ));
                 Some(
-                    ui::status(
-                        palette,
-                        ui::Notice::Error,
-                        "直播列表加载失败",
-                        Some(&error.to_string()),
-                    )
-                    .child(retry)
-                    .into_any_element(),
+                    ui::status(palette, ui::Notice::Error, "直播列表加载失败", Some(&error.to_string()))
+                        .child(retry)
+                        .into_any_element(),
                 )
             }
-            AppendPage::LoginRequired => Some(
-                ui::status(palette, ui::Notice::SignIn, "登录后查看关注的直播", None)
-                    .child(ui::button("live-sign-in", "账号与登录", true).on_click(
-                        Self::live_click(page, cx, |view, _, window, cx| {
-                            view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
-                        }),
-                    ))
-                    .into_any_element(),
-            ),
+            AppendPage::LoginRequired => {
+                Some(
+                    ui::status(palette, ui::Notice::SignIn, "登录后查看关注的直播", None)
+                        .child(ui::button("live-sign-in", "账号与登录", true).on_click(
+                            Self::live_click(page, cx, |view, _, window, cx| {
+                                view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
+                            }),
+                        ))
+                        .into_any_element(),
+                )
+            }
             AppendPage::Finished if empty => {
                 Some(ui::notice(palette, state.tab.empty_text(), None).into_any_element())
             }
@@ -711,10 +648,7 @@ impl MainView {
                 let layout = BrowseCardLayout::new(grid.width * 9. / 16., scale, window);
                 let size = [grid.width, f32::from(layout.cover)];
                 let preview = self.live_preview.as_ref().and_then(|preview| {
-                    let index = list
-                        .rooms
-                        .iter()
-                        .position(|room| room.room == preview.room)?;
+                    let index = list.rooms.iter().position(|room| room.room == preview.room)?;
                     Some((index / usize::from(grid.columns), preview.frame.entity_id()))
                 });
                 let show_status = list.rooms.iter().any(|card| !card.live);
@@ -752,9 +686,7 @@ impl MainView {
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
                                         .when(room.live, |element| {
-                                            Self::live_card_hover(
-                                                element, &page, scope, room, size, cx,
-                                            )
+                                            Self::live_card_hover(element, &page, scope, room, size, cx)
                                         })
                                         .child(
                                             Self::live_room_card(
@@ -891,10 +823,7 @@ mod tests {
             vec![LiveArea {
                 id: NonZeroU32::MIN,
                 name: "音乐".into(),
-                children: vec![LiveSubarea {
-                    id: NonZeroU32::MAX,
-                    name: "演奏".into(),
-                }],
+                children: vec![LiveSubarea { id: NonZeroU32::MAX, name: "演奏".into() }],
             }]
         };
         let store = Snapshots::stale();
@@ -906,14 +835,8 @@ mod tests {
             (true, true)
         );
         page.sync_area_selection();
-        assert_eq!(
-            page.area.map(|selection| selection.parent),
-            Some(NonZeroU32::MIN)
-        );
-        assert_eq!(
-            page.areas.ready().unwrap()[0].children[0].id,
-            NonZeroU32::MAX
-        );
+        assert_eq!(page.area.map(|selection| selection.parent), Some(NonZeroU32::MIN));
+        assert_eq!(page.areas.ready().unwrap()[0].children[0].id, NonZeroU32::MAX);
         assert!(!page.areas.finish(Ok(areas())));
         assert_eq!(
             page.areas.begin(
@@ -923,11 +846,7 @@ mod tests {
             ),
             (false, true)
         );
-        assert!(
-            !page
-                .areas
-                .finish(Err(RequestError::Retryable("offline".into())))
-        );
+        assert!(!page.areas.finish(Err(RequestError::Retryable("offline".into()))));
         assert_eq!(page.areas.ready().unwrap()[0].name, "音乐");
     }
 

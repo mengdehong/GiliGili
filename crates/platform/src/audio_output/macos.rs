@@ -100,12 +100,7 @@ impl Output {
             kAudioObjectPropertyScopeGlobal,
         )
         .filter(|&id| id != kAudioObjectUnknown as AudioObjectID)?;
-        if value(
-            id,
-            kAudioDevicePropertyDeviceIsAlive,
-            kAudioObjectPropertyScopeGlobal,
-        ) == Some(0)
-        {
+        if value(id, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal) == Some(0) {
             return None;
         }
         Some(Self {
@@ -130,40 +125,20 @@ impl Output {
             return self.jack_connected && !next.jack_connected
                 || self.headphones_selected && !next.headphones_selected;
         }
-        value(
-            self.id,
-            kAudioDevicePropertyDeviceIsAlive,
-            kAudioObjectPropertyScopeGlobal,
-        ) != Some(1)
+        value(self.id, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal) != Some(1)
             || self.jack_connected
-                && value(
-                    self.id,
-                    kAudioDevicePropertyJackIsConnected,
-                    kAudioObjectPropertyScopeOutput,
-                ) == Some(0)
+                && value(self.id, kAudioDevicePropertyJackIsConnected, kAudioObjectPropertyScopeOutput)
+                    == Some(0)
             || self.headphones_selected
-                && value(
-                    self.id,
-                    kAudioDevicePropertyDataSource,
-                    kAudioObjectPropertyScopeOutput,
-                )
-                .is_some_and(|source| source != HEADPHONES_DATA_SOURCE)
+                && value(self.id, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput)
+                    .is_some_and(|source| source != HEADPHONES_DATA_SOURCE)
     }
 
     fn listeners(self, changed: &Sender<()>) -> impl Iterator<Item = Listener> {
         [
-            (
-                kAudioDevicePropertyDeviceIsAlive,
-                kAudioObjectPropertyScopeGlobal,
-            ),
-            (
-                kAudioDevicePropertyDataSource,
-                kAudioObjectPropertyScopeOutput,
-            ),
-            (
-                kAudioDevicePropertyJackIsConnected,
-                kAudioObjectPropertyScopeOutput,
-            ),
+            (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal),
+            (kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput),
+            (kAudioDevicePropertyJackIsConnected, kAudioObjectPropertyScopeOutput),
         ]
         .into_iter()
         .filter_map(move |(selector, scope)| Listener::new(self.id, selector, scope, changed))
@@ -173,15 +148,12 @@ impl Output {
 pub(super) fn watch(cx: &App, disconnected: impl Fn() + 'static) -> Task<()> {
     cx.spawn(async move |cx| {
         let (send, changed) = async_channel::bounded(1);
-        let system = [
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioHardwarePropertyDevices,
-        ]
-        .into_iter()
-        .filter_map(|selector| {
-            Listener::new(SYSTEM, selector, kAudioObjectPropertyScopeGlobal, &send)
-        })
-        .collect::<Vec<_>>();
+        let system = [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices]
+            .into_iter()
+            .filter_map(|selector| {
+                Listener::new(SYSTEM, selector, kAudioObjectPropertyScopeGlobal, &send)
+            })
+            .collect::<Vec<_>>();
         if system.is_empty() {
             eprintln!("无法监听系统音频输出设备变更。");
             return;
@@ -194,9 +166,7 @@ pub(super) fn watch(cx: &App, disconnected: impl Fn() + 'static) -> Task<()> {
         while changed.recv().await.is_ok() {
             let mut next = Output::current();
             if next.is_none() && output.is_some_and(|old| !old.disconnected(None)) {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
+                cx.background_executor().timer(Duration::from_millis(50)).await;
                 next = Output::current();
                 if next.is_none() && output.is_some_and(|old| !old.disconnected(None)) {
                     continue;

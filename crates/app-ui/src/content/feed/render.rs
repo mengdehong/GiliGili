@@ -81,31 +81,33 @@ impl MainView {
             }
             _ => {}
         }
-        let (feed, target) =
-            {
-                let home = self.home_feed().borrow();
-                let Some((feed, state)) = home
-                    .current(tab)
-                    .and_then(|feed| home.lists.get(&feed).map(|state| (feed, state)))
-                else {
-                    return false;
-                };
-                let mut keyboard = state.keyboard.borrow_mut();
-                if let Some((target, _)) = home.focus.borrow().iter().find(|(_, focus)| {
-                    focus.play.is_focused(window) || focus.later.is_focused(window)
-                }) {
-                    keyboard.select(target);
-                }
-                let Some(target) = keyboard.navigate(command) else {
-                    return false;
-                };
-                if !state.cards.iter().any(|card| {
-                    card.target == target && self.home_feeds.allows(&self.settings.feed, feed, card)
-                }) {
-                    return false;
-                }
-                (feed, target)
+        let (feed, target) = {
+            let home = self.home_feed().borrow();
+            let Some((feed, state)) = home
+                .current(tab)
+                .and_then(|feed| home.lists.get(&feed).map(|state| (feed, state)))
+            else {
+                return false;
             };
+            let mut keyboard = state.keyboard.borrow_mut();
+            if let Some((target, _)) = home
+                .focus
+                .borrow()
+                .iter()
+                .find(|(_, focus)| focus.play.is_focused(window) || focus.later.is_focused(window))
+            {
+                keyboard.select(target);
+            }
+            let Some(target) = keyboard.navigate(command) else {
+                return false;
+            };
+            if !state.cards.iter().any(|card| {
+                card.target == target && self.home_feeds.allows(&self.settings.feed, feed, card)
+            }) {
+                return false;
+            }
+            (feed, target)
+        };
         match command {
             GridCommand::Open => {
                 *self.feed_page().resume_focus.borrow_mut() = Some(self.grid_focus.clone());
@@ -170,10 +172,7 @@ impl MainView {
         let notice = if busy {
             Some("正在处理…")
         } else {
-            actions
-                .notice
-                .as_deref()
-                .or(self.home_feeds.platform_notice.as_deref())
+            actions.notice.as_deref().or(self.home_feeds.platform_notice.as_deref())
         };
         let notice = notice?;
         Some(
@@ -187,12 +186,7 @@ impl MainView {
                 .bg(rgb(palette.surface))
                 .border_b_1()
                 .border_color(rgb(palette.border))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child(notice.to_owned()),
-                )
+                .child(div().text_sm().text_color(rgb(palette.muted)).child(notice.to_owned()))
                 .when(actions.notice.is_some(), |row| {
                     row.child(
                         Button::new("close-feed-notice")
@@ -249,12 +243,7 @@ impl MainView {
                                     })),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(title.clone()),
-                    )
+                    .child(div().text_sm().text_color(rgb(palette.muted)).child(title.clone()))
                     .child(summary.summary.clone())
                     .children(summary.sections.iter().map(|section| {
                         div()
@@ -262,11 +251,7 @@ impl MainView {
                             .flex_col()
                             .gap_1()
                             .text_sm()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(section.title.clone()),
-                            )
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(section.title.clone()))
                             .children(section.points.iter().map(|point| {
                                 div().child(format!(
                                     "{}  {}",
@@ -286,16 +271,13 @@ impl MainView {
             .iter()
             .enumerate()
             .filter_map(|(index, card)| {
-                self.home_feeds
-                    .allows(&self.settings.feed, feed, card)
-                    .then_some(index)
+                self.home_feeds.allows(&self.settings.feed, feed, card).then_some(index)
             })
             .collect();
-        state.keyboard.borrow_mut().layout(
-            indices
-                .iter()
-                .map(|&index| state.cards[index].target.clone()),
-        );
+        state
+            .keyboard
+            .borrow_mut()
+            .layout(indices.iter().map(|&index| state.cards[index].target.clone()));
         let visible_cards = indices.len();
         let any = visible_cards > 0;
         if any {
@@ -303,17 +285,14 @@ impl MainView {
             let card = VideoTile::new(grid.width, scale, window);
             let columns = usize::from(grid.columns);
             let mut title_style = window.text_style();
-            title_style.font_family = cx
-                .global::<InterfaceFonts>()
-                .resolve(&self.settings)
-                .to_owned()
-                .into();
+            title_style.font_family =
+                cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned().into();
             title_style.font_weight = VideoTile::TITLE_WEIGHT;
             let cards = |first, indices: Vec<usize>| {
                 let heights = indices.chunks(columns).map(|row| {
-                    let wraps = row.iter().any(|&index| {
-                        card.title_wraps(&state.cards[index].title, &title_style, window)
-                    });
+                    let wraps = row
+                        .iter()
+                        .any(|&index| card.title_wraps(&state.cards[index].title, &title_style, window));
                     let lines = if wraps { 2. } else { 1. };
                     card.height_without_title() + card.title_line * lines
                 });
@@ -335,14 +314,16 @@ impl MainView {
                         {
                             let view = view.clone();
                             window.defer(cx, move |window, cx| {
-                                let _ =
-                                    view.update(cx, |view, cx| {
-                                        if view.home_feeds.preview.as_ref().is_some_and(|preview| {
-                                            preview.frame.entity_id() == frame
-                                        }) {
-                                            view.stop_feed_preview(window, cx);
-                                        }
-                                    });
+                                let _ = view.update(cx, |view, cx| {
+                                    if view
+                                        .home_feeds
+                                        .preview
+                                        .as_ref()
+                                        .is_some_and(|preview| preview.frame.entity_id() == frame)
+                                    {
+                                        view.stop_feed_preview(window, cx);
+                                    }
+                                });
                             });
                         }
                         if rows.is_empty() {
@@ -359,8 +340,7 @@ impl MainView {
                                 let ordered = rows.cover_visible(row_index, card.cover_height)
                                     && indices.iter().any(|&index| reveal.tracks(index));
                                 let images = ordered.then(|| {
-                                    let cover_size =
-                                        gpui_kit::size(px(card.width), card.cover_height);
+                                    let cover_size = gpui_kit::size(px(card.width), card.cover_height);
                                     indices
                                         .iter()
                                         .map(|&index| {
@@ -373,9 +353,7 @@ impl MainView {
                                 if let Some(images) = &images {
                                     reveal.row(
                                         indices,
-                                        images
-                                            .iter()
-                                            .map(|image| image.as_ref().map(Option::is_some)),
+                                        images.iter().map(|image| image.as_ref().map(Option::is_some)),
                                     );
                                 }
                                 row.children(indices.iter().enumerate().map(|(column, &index)| {
@@ -452,43 +430,28 @@ impl MainView {
             Status::Loading { visible: false, .. } => {}
             Status::Failed(kind, error) if matches!(feed, Feed::Recommended(_)) && any => {
                 let kind = *kind;
-                body =
-                    body.child(
-                        ui::browse::pagination_footer(palette)
-                            .child(format!("加载失败 · {error}"))
-                            .child(ui::button("retry-feed", "点击重试", false).on_click(
-                                cx.listener(move |view, _, _, cx| {
-                                    Self::load_home_feed(view.feed_page(), feed, kind, cx)
-                                }),
-                            )),
-                    );
+                body = body.child(
+                    ui::browse::pagination_footer(palette)
+                        .child(format!("加载失败 · {error}"))
+                        .child(ui::button("retry-feed", "点击重试", false).on_click(cx.listener(
+                            move |view, _, _, cx| Self::load_home_feed(view.feed_page(), feed, kind, cx),
+                        ))),
+                );
             }
             Status::Failed(kind, error) => {
                 let kind = *kind;
                 body = body.child(
-                    ui::status(
-                        palette,
-                        ui::Notice::Error,
-                        "列表加载失败",
-                        Some(&error.to_string()),
-                    )
-                    .child(
-                        Button::new("retry-feed")
-                            .primary()
-                            .mt_2()
-                            .label("重试")
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                    ui::status(palette, ui::Notice::Error, "列表加载失败", Some(&error.to_string()))
+                        .child(Button::new("retry-feed").primary().mt_2().label("重试").on_click(
+                            cx.listener(move |view, _, _, cx| {
                                 Self::load_home_feed(view.feed_page(), feed, kind, cx)
-                            })),
-                    ),
+                            }),
+                        )),
                 );
             }
-            Status::Ready if !any => {
-                body = body.child(ui::notice(palette, "暂无符合条件的内容", None))
-            }
+            Status::Ready if !any => body = body.child(ui::notice(palette, "暂无符合条件的内容", None)),
             Status::Ready if matches!(feed, Feed::Recommended(_)) && state.next.is_none() => {
-                body =
-                    body.child(ui::browse::pagination_footer(palette).child("— 已显示全部结果 —"));
+                body = body.child(ui::browse::pagination_footer(palette).child("— 已显示全部结果 —"));
             }
             Status::Ready => {}
         }
@@ -516,20 +479,12 @@ impl MainView {
                 body = body.child(
                     ui::browse::pagination_footer(palette)
                         .child("这批没有可显示的新推荐")
-                        .child(
-                            ui::button("more-recommendations", "点击重试", false).on_click(
-                                cx.listener(move |view, _, _, cx| {
-                                    let page = view.feed_page().clone();
-                                    view.append_home_feed(
-                                        &page,
-                                        feed,
-                                        cursor,
-                                        AppendTrigger::Button,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        ),
+                        .child(ui::button("more-recommendations", "点击重试", false).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                let page = view.feed_page().clone();
+                                view.append_home_feed(&page, feed, cursor, AppendTrigger::Button, cx);
+                            }),
+                        )),
                 );
             }
         }
@@ -540,11 +495,7 @@ impl MainView {
         let card_width = grid.width;
         let scale = self.settings.scale();
         let placeholder = |width: f32, height: f32| {
-            div()
-                .w(px(width))
-                .h(px(height))
-                .rounded(px(4.))
-                .bg(rgb(palette.hover))
+            div().w(px(width)).h(px(height)).rounded(px(4.)).bg(rgb(palette.hover))
         };
         div()
             .flex()
@@ -563,9 +514,7 @@ impl MainView {
                         .child(placeholder(card_width * 0.42, 12. * scale))
                 }),
             ))
-            .when(cx.reduce_motion(), |status| {
-                status.child(div().text_center().child("加载中"))
-            })
+            .when(cx.reduce_motion(), |status| status.child(div().text_center().child("加载中")))
     }
 
     fn feed_card(
@@ -596,11 +545,7 @@ impl MainView {
             CardTarget::Video(id) => {
                 let play = id.clone();
                 let menu = VideoCardMenu::new(
-                    VideoLink {
-                        id: id.clone(),
-                        part: None,
-                        start: None,
-                    },
+                    VideoLink { id: id.clone(), part: None, start: None },
                     &card.title,
                     card.cover.as_deref(),
                     VideoCreator::known(card.owner_id, &card.owner),
@@ -608,30 +553,21 @@ impl MainView {
                 .on_play(cx.listener(move |view, _, window, cx| {
                     view.open_feed_video(feed, &play, true, window, cx);
                 }));
-                let preview = self
-                    .home_feeds
-                    .preview
-                    .as_ref()
-                    .filter(|preview| preview.id == *id);
+                let preview = self.home_feeds.preview.as_ref().filter(|preview| preview.id == *id);
                 let id = id.clone();
                 let accounts = super::AccountRevision::read(cx);
-                let later =
-                    Self::icon_button("watch-later", IconName::Clock, "稍后再看", 28. * scale)
-                        .track_focus(&focus.later)
-                        .bg(rgb(palette.popover))
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.stop_feed_preview(window, cx);
-                            if view.card_accounts_current(accounts, cx) {
-                                MenuAction::Later(id.clone()).run(view, window, cx);
-                            }
-                        }));
-                (
-                    Some(menu),
-                    preview.map(|preview| preview.frame.clone()),
-                    Some(later),
-                )
+                let later = Self::icon_button("watch-later", IconName::Clock, "稍后再看", 28. * scale)
+                    .track_focus(&focus.later)
+                    .bg(rgb(palette.popover))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.stop_feed_preview(window, cx);
+                        if view.card_accounts_current(accounts, cx) {
+                            MenuAction::Later(id.clone()).run(view, window, cx);
+                        }
+                    }));
+                (Some(menu), preview.map(|preview| preview.frame.clone()), Some(later))
             }
             _ => (None, None, None),
         };
@@ -686,12 +622,10 @@ impl MainView {
             CardTarget::Dynamic(_) => Some("动态"),
             CardTarget::Video(_) => card.badge.as_deref(),
         };
-        let open = Rc::new(
-            cx.listener(move |view, _: &gpui_kit::ClickEvent, window, cx| {
-                *view.feed_page().resume_focus.borrow_mut() = Some(play_focus.clone());
-                view.open_card(feed, &target, false, window, cx);
-            }),
-        );
+        let open = Rc::new(cx.listener(move |view, _: &gpui_kit::ClickEvent, window, cx| {
+            *view.feed_page().resume_focus.borrow_mut() = Some(play_focus.clone());
+            view.open_card(feed, &target, false, window, cx);
+        }));
         let open_cover = open.clone();
         let cover = layout
             .cover_content(
@@ -706,15 +640,10 @@ impl MainView {
                     .left(px(6. * scale))
                     .child(ui::badge(palette, label.to_owned(), None, false))
             }));
-        let selected = self.home_feed().borrow().lists[&feed]
-            .keyboard
-            .borrow()
-            .active()
-            == Some(&card.target);
+        let selected =
+            self.home_feed().borrow().lists[&feed].keyboard.borrow().active() == Some(&card.target);
         let id = match &card.target {
-            CardTarget::Video(VideoId::Av(id)) => {
-                gpui_kit::ElementId::from(("feed-card-av", id.get()))
-            }
+            CardTarget::Video(VideoId::Av(id)) => gpui_kit::ElementId::from(("feed-card-av", id.get())),
             CardTarget::Video(VideoId::Bv(id)) => format!("feed-card-{id}").into(),
             CardTarget::Season(url) => format!("feed-card-season-{url}").into(),
             CardTarget::Dynamic(url) => format!("feed-card-dynamic-{url}").into(),
@@ -766,10 +695,7 @@ impl MainView {
                 layout
                     .metadata(palette)
                     .child(div().flex_1().min_w_0().truncate().child(creator))
-                    .children(
-                        card.followed
-                            .then(|| ui::badge(palette, "已关注", None, false)),
-                    )
+                    .children(card.followed.then(|| ui::badge(palette, "已关注", None, false)))
                     .children(
                         (width >= 350. * scale)
                             .then_some(date)
@@ -777,22 +703,14 @@ impl MainView {
                             .map(|date| div().flex_none().child(date)),
                     )
                     .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
-                    .children(
-                        card.danmaku
-                            .map(|count| layout.metric(IconName::Captions, count)),
-                    )
-                    .child(
-                        layout
-                            .more_button("feed-card-more")
-                            .dropdown_menu_with_anchor(
-                                Anchor::TopRight,
-                                self.card_menu_items(feed, card, true, cx),
-                            ),
-                    ),
+                    .children(card.danmaku.map(|count| layout.metric(IconName::Captions, count)))
+                    .child(layout.more_button("feed-card-more").dropdown_menu_with_anchor(
+                        Anchor::TopRight,
+                        self.card_menu_items(feed, card, true, cx),
+                    )),
             );
-        let element = element.when(selected, |element| {
-            element.child(super::super::selection_outline(palette))
-        });
+        let element =
+            element.when(selected, |element| element.child(super::super::selection_outline(palette)));
         let menu = self.card_menu_items(feed, card, video.is_none(), cx);
         VideoCardMenu::bind_with_menu(element, video, menu)
     }
@@ -825,13 +743,9 @@ impl MainView {
             }
             if standalone {
                 let link = match &card.target {
-                    CardTarget::Video(id) => VideoLink {
-                        id: id.clone(),
-                        part: None,
-                        start: None,
-                    }
-                    .to_url()
-                    .to_string(),
+                    CardTarget::Video(id) => VideoLink { id: id.clone(), part: None, start: None }
+                        .to_url()
+                        .to_string(),
                     CardTarget::Season(url) | CardTarget::Dynamic(url) => url.to_string(),
                 };
                 menu = menu.item(ui::feedback::copy_text_item("复制链接", link));
@@ -844,10 +758,8 @@ impl MainView {
                     menu = menu.item(action("加入稍后再看", MenuAction::Later(id.clone())));
                 }
                 if ai {
-                    menu = menu.item(action(
-                        "AI 总结",
-                        MenuAction::Summary(feed, Box::new(card.clone())),
-                    ));
+                    menu =
+                        menu.item(action("AI 总结", MenuAction::Summary(feed, Box::new(card.clone()))));
                 }
             }
             if let Feed::Recommended(source) = feed {
@@ -866,26 +778,21 @@ impl MainView {
                                     let reason = reason.clone();
                                     let target = target.clone();
                                     let feedback = feedback.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(reason.label.clone()).on_click(
-                                            move |_, window, cx| {
-                                                let _ = view.update(cx, |view, cx| {
-                                                    if view.card_accounts_current(accounts, cx) {
-                                                        view.submit_feedback(
-                                                            source,
-                                                            target.clone(),
-                                                            Feedback::App(
-                                                                feedback.clone(),
-                                                                reason.clone(),
-                                                            ),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                });
-                                            },
-                                        ),
-                                    );
+                                    menu = menu.item(PopupMenuItem::new(reason.label.clone()).on_click(
+                                        move |_, window, cx| {
+                                            let _ = view.update(cx, |view, cx| {
+                                                if view.card_accounts_current(accounts, cx) {
+                                                    view.submit_feedback(
+                                                        source,
+                                                        target.clone(),
+                                                        Feedback::App(feedback.clone(), reason.clone()),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                        },
+                                    ));
                                 }
                                 menu
                             },
@@ -902,14 +809,8 @@ impl MainView {
                 menu = menu
                     .separator()
                     .item(action("打开 UP 主主页", MenuAction::Creator(uid)))
-                    .item(action(
-                        "本地屏蔽 UP 主",
-                        MenuAction::Hide(uid, card.owner.clone()),
-                    ))
-                    .item(action(
-                        "拉黑 UP 主",
-                        MenuAction::Block(uid, card.owner.clone()),
-                    ));
+                    .item(action("本地屏蔽 UP 主", MenuAction::Hide(uid, card.owner.clone())))
+                    .item(action("拉黑 UP 主", MenuAction::Block(uid, card.owner.clone())));
             }
             menu
         }
@@ -918,11 +819,9 @@ impl MainView {
 
 fn card_link(target: &CardTarget) -> LinkTarget {
     match target {
-        CardTarget::Video(id) => LinkTarget::Video(VideoLink {
-            id: id.clone(),
-            part: None,
-            start: None,
-        }),
+        CardTarget::Video(id) => {
+            LinkTarget::Video(VideoLink { id: id.clone(), part: None, start: None })
+        }
         CardTarget::Season(url) | CardTarget::Dynamic(url) => LinkTarget::Page(url.clone()),
     }
 }
@@ -962,13 +861,8 @@ struct WatchLater {
 
 impl RenderOnce for WatchLater {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let opacity = ui::player::presence(
-            "watch-later-fade",
-            self.visible,
-            self.keyboard_focus,
-            window,
-            cx,
-        );
+        let opacity =
+            ui::player::presence("watch-later-fade", self.visible, self.keyboard_focus, window, cx);
         div()
             .absolute()
             .top(px(6. * self.scale))

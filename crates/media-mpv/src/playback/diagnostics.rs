@@ -28,10 +28,7 @@ pub(super) struct Measurements {
 
 impl Measurements {
     pub(super) fn new(online: bool) -> Self {
-        Self {
-            online,
-            ..Self::default()
-        }
+        Self { online, ..Self::default() }
     }
 
     pub(super) fn read(
@@ -43,8 +40,7 @@ impl Measurements {
     ) -> PlaybackStats {
         if self.next_sample.is_none_or(|next| now >= next) {
             self.next_sample = Some(now + STATS_INTERVAL);
-            self.stats =
-                playback_stats(mpv, info.video.is_some(), info.audio.is_some(), self.online);
+            self.stats = playback_stats(mpv, info.video.is_some(), info.audio.is_some(), self.online);
         }
         self.stats.render_fps = self.render.sample(now, rendering && info.video.is_some());
         self.stats.clone()
@@ -78,10 +74,7 @@ impl RenderRate {
             *self = Self::default();
             return None;
         }
-        let window = self.window.get_or_insert(RenderWindow {
-            started: now,
-            frames: 0,
-        });
+        let window = self.window.get_or_insert(RenderWindow { started: now, frames: 0 });
         let elapsed = now.duration_since(window.started);
         if elapsed >= STATS_INTERVAL {
             self.fps = Some(f64::from(window.frames) / elapsed.as_secs_f64());
@@ -112,12 +105,7 @@ pub(super) fn playback_info(mpv: &Mpv, source: Option<&MediaCandidate>) -> Playb
             main_audio_cdn
         }
     });
-    PlaybackInfo {
-        video,
-        audio,
-        video_cdn,
-        audio_cdn,
-    }
+    PlaybackInfo { video, audio, video_cdn, audio_cdn }
 }
 
 fn video_info(mpv: &Mpv) -> VideoStreamInfo {
@@ -127,30 +115,26 @@ fn video_info(mpv: &Mpv) -> VideoStreamInfo {
     let pixel_format = named(mpv, "video-dec-params/hw-pixelformat")
         .or_else(|| named(mpv, "video-dec-params/pixelformat"));
     let bit_depth = pixel_format.as_deref().and_then(pixel_depth);
-    let dynamic_range =
-        if let Some(profile) = positive(mpv, "current-tracks/video/dolby-vision-profile") {
-            Some(DynamicRange::DolbyVision {
-                profile,
-                level: positive(mpv, "current-tracks/video/dolby-vision-level"),
-            })
-        } else if matrix.as_deref() == Some("dolbyvision") {
-            None
-        } else {
-            dynamic_range(
-                primaries.as_deref(),
-                transfer.as_deref(),
-                bit_depth,
-                finite(mpv, "video-dec-params/max-luma").is_some_and(|value| value > 0.),
-            )
-        };
+    let dynamic_range = if let Some(profile) = positive(mpv, "current-tracks/video/dolby-vision-profile")
+    {
+        Some(DynamicRange::DolbyVision {
+            profile,
+            level: positive(mpv, "current-tracks/video/dolby-vision-level"),
+        })
+    } else if matrix.as_deref() == Some("dolbyvision") {
+        None
+    } else {
+        dynamic_range(
+            primaries.as_deref(),
+            transfer.as_deref(),
+            bit_depth,
+            finite(mpv, "video-dec-params/max-luma").is_some_and(|value| value > 0.),
+        )
+    };
     let dimensions = |w, h| positive(mpv, w).zip(positive(mpv, h)).map(|(w, h)| [w, h]);
     VideoStreamInfo {
-        resolution: dimensions("video-dec-params/w", "video-dec-params/h").or_else(|| {
-            dimensions(
-                "current-tracks/video/demux-w",
-                "current-tracks/video/demux-h",
-            )
-        }),
+        resolution: dimensions("video-dec-params/w", "video-dec-params/h")
+            .or_else(|| dimensions("current-tracks/video/demux-w", "current-tracks/video/demux-h")),
         codec: named(mpv, "current-tracks/video/codec"),
         source_fps: finite(mpv, "current-tracks/video/demux-fps").filter(|fps| *fps > 0.),
         color: VideoColor {
@@ -166,10 +150,7 @@ fn video_info(mpv: &Mpv) -> VideoStreamInfo {
             "no" => HardwareDecoder::Software,
             _ => HardwareDecoder::Hardware(decoder),
         }),
-        hardware_decoder_mode: mpv
-            .get_property::<String>("hwdec")
-            .ok()
-            .filter(|mode| !mode.is_empty()),
+        hardware_decoder_mode: mpv.get_property::<String>("hwdec").ok().filter(|mode| !mode.is_empty()),
     }
 }
 
@@ -217,8 +198,8 @@ fn pixel_depth(format: &str) -> Option<u8> {
         format => {
             let bits = [
                 "yuv420p", "yuv422p", "yuv444p", "yuv440p", "yuv411p", "yuv410p", "yuva420p",
-                "yuva422p", "yuva444p", "yuvj420p", "yuvj422p", "yuvj444p", "yuvj440p", "gbrp",
-                "gbrap", "gray",
+                "yuva422p", "yuva444p", "yuvj420p", "yuvj422p", "yuvj444p", "yuvj440p", "gbrp", "gbrap",
+                "gray",
             ]
             .into_iter()
             .find_map(|family| format.strip_prefix(family))?;
@@ -259,16 +240,12 @@ fn cdn_endpoint(source: &str) -> Option<CdnEndpoint> {
 fn playback_stats(mpv: &Mpv, video: bool, audio: bool, online: bool) -> PlaybackStats {
     let cache = mpv.get_property::<MpvNode>("demuxer-cache-state").ok();
     PlaybackStats {
-        decoder_dropped_frames: video
-            .then(|| unsigned(mpv, "decoder-frame-drop-count"))
-            .flatten(),
+        decoder_dropped_frames: video.then(|| unsigned(mpv, "decoder-frame-drop-count")).flatten(),
         output_dropped_frames: video.then(|| unsigned(mpv, "frame-drop-count")).flatten(),
         video_bitrate: video.then(|| unsigned(mpv, "video-bitrate")).flatten(),
         audio_bitrate: audio.then(|| unsigned(mpv, "audio-bitrate")).flatten(),
         av_offset_seconds: (video && audio).then(|| finite(mpv, "avsync")).flatten(),
-        buffer_seconds: cache
-            .as_ref()
-            .and_then(|cache| cache.nonnegative(c"cache-duration")),
+        buffer_seconds: cache.as_ref().and_then(|cache| cache.nonnegative(c"cache-duration")),
         buffer_bytes: cache.as_ref().and_then(|cache| cache.unsigned(c"fw-bytes")),
         input_bytes_per_second: cache
             .as_ref()
@@ -285,9 +262,7 @@ fn named(mpv: &Mpv, property: &str) -> Option<String> {
 }
 
 fn finite(mpv: &Mpv, property: &str) -> Option<f64> {
-    mpv.get_property::<f64>(property)
-        .ok()
-        .filter(|value| value.is_finite())
+    mpv.get_property::<f64>(property).ok().filter(|value| value.is_finite())
 }
 
 fn unsigned<T: TryFrom<i64>>(mpv: &Mpv, property: &str) -> Option<T> {

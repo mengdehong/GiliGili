@@ -1,8 +1,8 @@
 use std::num::NonZeroU64;
 
 use app_core::segments::{
-    Action, Category, CommunitySegment, ConnectionError, LOOKUP_TIMEOUT, PgcKind, SegmentSpec,
-    Segments, Vote, server_url, valid_user_id,
+    Action, Category, CommunitySegment, ConnectionError, LOOKUP_TIMEOUT, PgcKind, SegmentSpec, Segments,
+    Vote, server_url, valid_user_id,
 };
 use http::{StatusCode, header};
 use reqwest::blocking::Response;
@@ -169,9 +169,7 @@ impl Segments for Api {
 
 fn check_user_id(user_id: &str) -> Result<(), RequestError> {
     if !valid_user_id(user_id) {
-        return Err(RequestError::Unavailable(
-            "请在设置中填写有效的私人用户 ID。".into(),
-        ));
+        return Err(RequestError::Unavailable("请在设置中填写有效的私人用户 ID。".into()));
     }
     Ok(())
 }
@@ -235,10 +233,8 @@ fn decode_segments(
         }
         let entry: WireSegment =
             serde_json::from_value(entry).map_err(|_| ConnectionError::UnsupportedResponse)?;
-        let entry_cid: NonZeroU64 = entry
-            .cid
-            .parse()
-            .map_err(|_| ConnectionError::UnsupportedResponse)?;
+        let entry_cid: NonZeroU64 =
+            entry.cid.parse().map_err(|_| ConnectionError::UnsupportedResponse)?;
         if cid != entry_cid {
             continue;
         }
@@ -254,9 +250,7 @@ fn decode_segments(
         segments.push(CommunitySegment {
             spec,
             uuid: entry.uuid.filter(|id| !id.trim().is_empty()),
-            description: entry
-                .description
-                .filter(|description| !description.trim().is_empty()),
+            description: entry.description.filter(|description| !description.trim().is_empty()),
         });
     }
     segments.sort_by(|left, right| {
@@ -310,10 +304,7 @@ mod tests {
     #[test]
     fn recognizes_empty_api_responses_but_rejects_unrelated_404s() {
         assert_eq!(lookup_response(200, "application/json", "[]"), Ok(vec![]));
-        assert_eq!(
-            lookup_response(404, "text/plain; charset=utf-8", "Not Found"),
-            Ok(vec![])
-        );
+        assert_eq!(lookup_response(404, "text/plain; charset=utf-8", "Not Found"), Ok(vec![]));
         assert_eq!(
             lookup_response(404, "text/html", "<html><h1>404 Not Found</h1></html>"),
             Err(ConnectionError::UnsupportedResponse)
@@ -348,9 +339,7 @@ mod tests {
     #[test]
     fn keeps_server_prefix_and_rejects_addresses_with_credentials() {
         assert_eq!(
-            endpoint("https://bsbsb.top/test/", "skipSegments")
-                .unwrap()
-                .as_str(),
+            endpoint("https://bsbsb.top/test/", "skipSegments").unwrap().as_str(),
             "https://bsbsb.top/test/api/skipSegments"
         );
         assert!(server_url("https://secret@bsbsb.top").is_err());

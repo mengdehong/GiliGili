@@ -176,10 +176,7 @@ impl FeedCovers {
             .keys()
             .filter(|cached| cached.url == key.url)
             .max_by_key(|cached| {
-                (
-                    cached.resolution.satisfies(key.resolution),
-                    cached.resolution.bytes(),
-                )
+                (cached.resolution.satisfies(key.resolution), cached.resolution.bytes())
             })
             .cloned()
     }
@@ -188,10 +185,7 @@ impl FeedCovers {
         if self.loading.contains_key(key) {
             return Some(key.clone());
         }
-        self.loading
-            .keys()
-            .find(|pending| pending.url == key.url)
-            .cloned()
+        self.loading.keys().find(|pending| pending.url == key.url).cloned()
     }
 
     fn retry_allowed(&mut self, key: &CoverKey, now: Instant) -> bool {
@@ -212,12 +206,7 @@ impl FeedCovers {
         }
     }
 
-    fn image(
-        key: CoverKey,
-        visible: bool,
-        window: &Window,
-        cx: &mut App,
-    ) -> Option<Arc<RenderImage>> {
+    fn image(key: CoverKey, visible: bool, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
         Self::ensure(cx);
         let window_id = window.window_handle().window_id();
         let view = window.current_view();
@@ -294,13 +283,9 @@ impl FeedCovers {
                 let _ = cx.update(|cx| Self::loaded(key, now, image, cx));
             }
         });
-        cx.global_mut::<Self>().loading.insert(
-            key,
-            LoadingCover {
-                _task: task,
-                views: HashSet::from([view]),
-            },
-        );
+        cx.global_mut::<Self>()
+            .loading
+            .insert(key, LoadingCover { _task: task, views: HashSet::from([view]) });
     }
 
     fn reserved_bytes(&self, key: &CoverKey) -> usize {
@@ -317,9 +302,9 @@ impl FeedCovers {
             .chain(self.loading.keys())
             .cloned()
             .collect::<HashSet<_>>();
-        let bytes = reserved.iter().fold(0usize, |total, key| {
-            total.saturating_add(self.reserved_bytes(key))
-        });
+        let bytes = reserved
+            .iter()
+            .fold(0usize, |total, key| total.saturating_add(self.reserved_bytes(key)));
         WarmBudget { reserved, bytes }
     }
 
@@ -376,17 +361,13 @@ impl FeedCovers {
         if let Some(image) = image {
             let bytes = image.as_bytes(0).unwrap().len();
             covers.bytes += bytes;
-            covers
-                .decoded
-                .insert(key, DecodedCover { image, bytes, used });
+            covers.decoded.insert(key, DecodedCover { image, bytes, used });
         } else {
             covers.forget_cover(&key);
             if covers.failed.len() == MAX_FAILURES {
                 covers.failed.pop_front();
             }
-            covers
-                .failed
-                .push_back((key.url, Instant::now() + RETRY_DELAY));
+            covers.failed.push_back((key.url, Instant::now() + RETRY_DELAY));
         }
         let mut waiters = mem::take(&mut covers.waiting_for_capacity);
         waiters.extend(loading.views);
@@ -414,17 +395,9 @@ impl FeedCovers {
         let (key, _) = self
             .decoded
             .iter()
-            .filter(|(key, _)| {
-                !self
-                    .windows
-                    .values()
-                    .any(|window| window.active.contains(key))
-            })
+            .filter(|(key, _)| !self.windows.values().any(|window| window.active.contains(key)))
             .min_by_key(|(key, cover)| {
-                let warm = self
-                    .windows
-                    .values()
-                    .any(|window| window.warm.contains(key));
+                let warm = self.windows.values().any(|window| window.warm.contains(key));
                 (warm, cover.used)
             })?;
         let key = key.clone();
@@ -466,9 +439,7 @@ impl FeedCovers {
                 continue;
             }
             if self.windows.values().any(|window| {
-                window.active.contains(&key)
-                    || window.warm.contains(&key)
-                    || window.home.contains(&key)
+                window.active.contains(&key) || window.warm.contains(&key) || window.home.contains(&key)
             }) {
                 released
                     .shared
@@ -507,10 +478,7 @@ impl FeedCovers {
     }
 
     fn retain_small_cover(&mut self, url: Arc<str>, image: &RenderImage) {
-        let key = CoverKey {
-            url,
-            resolution: CoverResolution::Return,
-        };
+        let key = CoverKey { url, resolution: CoverResolution::Return };
         if self.decoded.contains_key(&key) {
             return;
         }
@@ -518,10 +486,7 @@ impl FeedCovers {
         let width: u32 = size.width.into();
         let height: u32 = size.height.into();
         let output = RETURN_SIZE;
-        let (max_width, max_height) = (
-            u32::from(output.width.get()),
-            u32::from(output.height.get()),
-        );
+        let (max_width, max_height) = (u32::from(output.width.get()), u32::from(output.height.get()));
         let Some(pixels) = image.as_bytes(0) else {
             return;
         };
@@ -532,30 +497,19 @@ impl FeedCovers {
         {
             return;
         }
-        let ratio = (f64::from(max_width) / f64::from(width))
-            .min(f64::from(max_height) / f64::from(height));
+        let ratio =
+            (f64::from(max_width) / f64::from(width)).min(f64::from(max_height) / f64::from(height));
         let w = ((f64::from(width) * ratio).round() as u32).max(1);
         let h = ((f64::from(height) * ratio).round() as u32).max(1);
         let bgra = image::RgbaImage::from_fn(w, h, |x, y| {
             let index = ((y * height / h * width + x * width / w) * 4) as usize;
-            image::Rgba([
-                pixels[index],
-                pixels[index + 1],
-                pixels[index + 2],
-                pixels[index + 3],
-            ])
+            image::Rgba([pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]])
         });
         let bytes = bgra.len();
         let image = Arc::new(RenderImage::new(smallvec![image::Frame::new(bgra)]));
         self.bytes += bytes;
-        self.decoded.insert(
-            key,
-            DecodedCover {
-                image,
-                bytes,
-                used: Instant::now(),
-            },
-        );
+        self.decoded
+            .insert(key, DecodedCover { image, bytes, used: Instant::now() });
     }
 
     fn forget_cover(&mut self, key: &CoverKey) {
@@ -577,11 +531,7 @@ pub(crate) fn begin_feed_cover_frame(window: &Window, frame: FeedCoverFrame, cx:
     FeedCovers::ensure(cx);
     let covers = cx.global_mut::<FeedCovers>();
     let window_id = window.window_handle().window_id();
-    covers
-        .windows
-        .entry(window_id)
-        .or_default()
-        .begin_frame(frame);
+    covers.windows.entry(window_id).or_default().begin_frame(frame);
     if covers.bytes > CACHE_BYTES {
         cx.defer(FeedCovers::trim);
     }
@@ -609,8 +559,7 @@ pub(crate) fn release_home_covers(window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn decoded_bytes(cx: &App) -> u64 {
-    cx.try_global::<FeedCovers>()
-        .map_or(0, |covers| covers.bytes as u64)
+    cx.try_global::<FeedCovers>().map_or(0, |covers| covers.bytes as u64)
 }
 
 pub(super) fn clear(window: &mut Window, cx: &mut App) {
@@ -661,10 +610,7 @@ pub(crate) fn present_feed_cover(image: Option<Arc<RenderImage>>, opacity: f32, 
 }
 
 fn cover_placeholder(cx: &App) -> Div {
-    div()
-        .size_full()
-        .rounded(super::COVER_RADIUS)
-        .bg(cx.theme().skeleton)
+    div().size_full().rounded(super::COVER_RADIUS).bg(cx.theme().skeleton)
 }
 
 fn paint_cover(
@@ -675,14 +621,7 @@ fn paint_cover(
 ) {
     if bounds.intersects(&window.content_mask().bounds) {
         let image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
-        let _ = window.paint_image(
-            bounds,
-            image_bounds,
-            super::COVER_RADIUS.into(),
-            image,
-            0,
-            false,
-        );
+        let _ = window.paint_image(bounds, image_bounds, super::COVER_RADIUS.into(), image, 0, false);
     }
 }
 
@@ -700,10 +639,7 @@ impl RenderOnce for FeedCover {
                     let visible = bounds.intersects(&window.content_mask().bounds);
                     let key = CoverKey {
                         url,
-                        resolution: CoverResolution::for_display(
-                            bounds.size,
-                            window.scale_factor(),
-                        ),
+                        resolution: CoverResolution::for_display(bounds.size, window.scale_factor()),
                     };
                     FeedCovers::image(key, visible, window, cx)
                 },
@@ -724,10 +660,7 @@ mod tests {
     use image::DynamicImage;
 
     fn display(width: f32, height: f32, scale: f32) -> CoverResolution {
-        CoverResolution::for_display(
-            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-            scale,
-        )
+        CoverResolution::for_display(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)), scale)
     }
 
     #[test]
@@ -793,12 +726,7 @@ mod tests {
                 ..CoverWindow::default()
             },
         );
-        covers
-            .windows
-            .entry(search)
-            .or_default()
-            .active
-            .insert(visible.clone());
+        covers.windows.entry(search).or_default().active.insert(visible.clone());
         covers
             .windows
             .entry(other_home)
@@ -828,30 +756,17 @@ mod tests {
         let full = render_cover(DynamicImage::new_rgba8(672, 378));
         let bytes = full.as_bytes(0).unwrap().len();
         covers.bytes = bytes;
-        covers.decoded.insert(
-            key.clone(),
-            DecodedCover {
-                image: full,
-                bytes,
-                used: Instant::now(),
-            },
-        );
         covers
-            .windows
-            .entry(window)
-            .or_default()
-            .home
-            .insert(key.clone());
+            .decoded
+            .insert(key.clone(), DecodedCover { image: full, bytes, used: Instant::now() });
+        covers.windows.entry(window).or_default().home.insert(key.clone());
         let released = covers.release_home(window);
         assert_eq!(released.unshared.len(), 1);
         assert!(!covers.decoded.contains_key(&key));
         assert_eq!(covers.bytes, 192 * 108 * 4);
         assert!(matches!(
             covers.cached(&key),
-            Some(CoverKey {
-                resolution: CoverResolution::Return,
-                ..
-            })
+            Some(CoverKey { resolution: CoverResolution::Return, .. })
         ));
     }
 
@@ -869,21 +784,12 @@ mod tests {
             resolution: display(336., 189., 2.),
         };
         for key in [owned.clone(), shared.clone()] {
-            covers.loading.insert(
-                key.clone(),
-                LoadingCover {
-                    _task: Task::ready(()),
-                    views: HashSet::new(),
-                },
-            );
+            covers
+                .loading
+                .insert(key.clone(), LoadingCover { _task: Task::ready(()), views: HashSet::new() });
             covers.windows.entry(home).or_default().home.insert(key);
         }
-        covers
-            .windows
-            .entry(other)
-            .or_default()
-            .active
-            .insert(shared.clone());
+        covers.windows.entry(other).or_default().active.insert(shared.clone());
 
         covers.release_home(home);
 
@@ -900,15 +806,8 @@ mod tests {
             url: url.clone(),
             resolution: display(236., 133., 1.),
         };
-        for resolution in [
-            CoverResolution::Return,
-            display(236., 133., 2.),
-            request.resolution,
-        ] {
-            let key = CoverKey {
-                url: url.clone(),
-                resolution,
-            };
+        for resolution in [CoverResolution::Return, display(236., 133., 2.), request.resolution] {
+            let key = CoverKey { url: url.clone(), resolution };
             covers.decoded.insert(
                 key.clone(),
                 DecodedCover {
@@ -917,11 +816,7 @@ mod tests {
                     used: now,
                 },
             );
-            assert!(
-                covers
-                    .cached(&request)
-                    .is_some_and(|selected| selected == key)
-            );
+            assert!(covers.cached(&request).is_some_and(|selected| selected == key));
         }
     }
 
@@ -931,10 +826,7 @@ mod tests {
         let id = WindowId::from(1);
         let resolution = display(1200., 675., 2.);
         let now = Instant::now();
-        let keys = ["first", "second", "nearby"].map(|url| CoverKey {
-            url: Arc::from(url),
-            resolution,
-        });
+        let keys = ["first", "second", "nearby"].map(|url| CoverKey { url: Arc::from(url), resolution });
         let [first, second, nearby] = keys;
         let window = covers.windows.entry(id).or_default();
         window.begin_frame(FeedCoverFrame::Home);
@@ -967,11 +859,8 @@ mod tests {
         let id = WindowId::from(1);
         let resolution = display(960., 540., 2.);
         let now = Instant::now();
-        let [visible, pending, nearby, cold] =
-            ["visible", "pending", "nearby", "cold"].map(|url| CoverKey {
-                url: Arc::from(url),
-                resolution,
-            });
+        let [visible, pending, nearby, cold] = ["visible", "pending", "nearby", "cold"]
+            .map(|url| CoverKey { url: Arc::from(url), resolution });
         covers
             .windows
             .entry(id)
@@ -988,13 +877,9 @@ mod tests {
         covers.bytes = CACHE_BYTES;
 
         assert!(covers.warm_budget().reserve(&nearby, resolution.bytes()));
-        covers.loading.insert(
-            pending,
-            LoadingCover {
-                _task: Task::ready(()),
-                views: HashSet::new(),
-            },
-        );
+        covers
+            .loading
+            .insert(pending, LoadingCover { _task: Task::ready(()), views: HashSet::new() });
         assert!(!covers.warm_budget().reserve(&nearby, resolution.bytes()));
     }
 }

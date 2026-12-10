@@ -31,17 +31,11 @@ pub(super) struct PlaybackAccounts {
 impl DetailView {
     pub(crate) fn set_accounts(&mut self, view: Entity<AccountView>, cx: &mut Context<Self>) {
         let subscription = cx.observe(&view, |_, _, cx| cx.notify());
-        self.media.accounts = Some(PlaybackAccounts {
-            view,
-            _subscription: subscription,
-        });
+        self.media.accounts = Some(PlaybackAccounts { view, _subscription: subscription });
     }
 
     fn playback_accounts<'a>(&self, cx: &'a App) -> Option<&'a AccountView> {
-        self.media
-            .accounts
-            .as_ref()
-            .map(|accounts| accounts.view.read(cx))
+        self.media.accounts.as_ref().map(|accounts| accounts.view.read(cx))
     }
 
     pub(in crate::detail) fn refresh_playback_memberships(&self, cx: &mut Context<Self>) {
@@ -51,12 +45,10 @@ impl DetailView {
     }
 
     fn catalog_identity(&self) -> Option<Identity> {
-        self.media.streams.as_ref().map(|streams| {
-            streams
-                .catalog
-                .account_uid
-                .map_or(Identity::Guest, Identity::Saved)
-        })
+        self.media
+            .streams
+            .as_ref()
+            .map(|streams| streams.catalog.account_uid.map_or(Identity::Guest, Identity::Saved))
     }
 
     pub(super) fn catalog_membership(&self, cx: &App) -> Membership {
@@ -82,10 +74,7 @@ impl DetailView {
         } else {
             saved.selected(Purpose::Playback)
         };
-        if matches!(
-            membership_status(accounts.summary(current)),
-            Membership::Active { .. }
-        ) {
+        if matches!(membership_status(accounts.summary(current)), Membership::Active { .. }) {
             return Vec::new();
         }
         saved
@@ -121,10 +110,9 @@ impl DetailView {
         };
         let Ok(selection) = video.start else { return };
         let bvid = video.detail.bvid.clone();
-        let mut start = self.selection_start().unwrap_or_else(|| Start {
-            position: selection.position.time(),
-            paused: false,
-        });
+        let mut start = self
+            .selection_start()
+            .unwrap_or_else(|| Start { position: selection.position.time(), paused: false });
         if self.media.is_preview()
             && matches!(&self.playback, Playback::Active { status, .. } if status.phase == Phase::Ended)
         {
@@ -141,35 +129,20 @@ impl DetailView {
         start.position = Some(start.position.unwrap_or(Duration::ZERO));
 
         if let Err(error) = self.api.accounts().and_then(|store| {
-            AccountChanges::switch(
-                store.as_ref(),
-                Some(Purpose::Playback),
-                Identity::Saved(uid),
-                cx,
-            )
+            AccountChanges::switch(store.as_ref(), Some(Purpose::Playback), Identity::Saved(uid), cx)
         }) {
             self.player_hint(format!("无法切换取流账号。{error}"), window, cx);
             return;
         }
         self.close_control_panel();
-        self.load_media(
-            bvid,
-            selection.cid,
-            PlaybackLoad::AccountSwitch(start),
-            window,
-            cx,
-        );
+        self.load_media(bvid, selection.cid, PlaybackLoad::AccountSwitch(start), window, cx);
     }
 
     pub(in crate::detail) fn episode_restriction(
         &self,
         restriction: PlaybackRestriction,
     ) -> PlaybackRestriction {
-        restriction.specific_or(
-            self.mode
-                .season()
-                .and_then(|season| season.episode().restriction),
-        )
+        restriction.specific_or(self.mode.season().and_then(|season| season.episode().restriction))
     }
 
     pub(in crate::detail) fn official_episode_button(&self) -> Option<Button> {
@@ -200,9 +173,7 @@ impl DetailView {
         let (uid, name) = self.vip_playback_choices(cx).into_iter().next()?;
         Some(
             ui::button("switch-trial-account", &format!("用 {name} 播放"), false).on_click(
-                cx.listener(move |view, _, window, cx| {
-                    view.switch_playback_account(uid, window, cx)
-                }),
+                cx.listener(move |view, _, window, cx| view.switch_playback_account(uid, window, cx)),
             ),
         )
     }
@@ -232,10 +203,7 @@ impl DetailView {
                     .bg(gpui_kit::rgba(player_color::OVERLAY))
                     .text_color(rgb(player_color::INK))
                     .child(notice)
-                    .children(
-                        self.preview_account_action(restriction, cx)
-                            .map(ButtonVariants::ghost),
-                    )
+                    .children(self.preview_account_action(restriction, cx).map(ButtonVariants::ghost))
                     .children(self.official_episode_button().map(ButtonVariants::ghost)),
             ),
         )

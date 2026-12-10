@@ -2,8 +2,8 @@ use std::{cell::RefCell, num::NonZeroU64, ops::Range, rc::Rc};
 
 use gpui_kit::{
     App, AvailableSpace, Bounds, DispatchPhase, Hitbox, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled,
-    WeakEntity, Window, black, canvas, div, fill, point, prelude::*, px, size,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, WeakEntity,
+    Window, black, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::super::panel::HOVER_HEIGHT;
@@ -63,12 +63,7 @@ struct Drawn {
 }
 
 impl Drawn {
-    fn contains(
-        &self,
-        position: Point<Pixels>,
-        sprites: &[Bounds<Pixels>],
-        margin: Pixels,
-    ) -> bool {
+    fn contains(&self, position: Point<Pixels>, sprites: &[Bounds<Pixels>], margin: Pixels) -> bool {
         self.bounds.dilate(margin).contains(&position)
             && sprites[self.sprites.clone()]
                 .iter()
@@ -97,11 +92,7 @@ impl Interaction {
 
     pub(super) fn prepaint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Hitbox {
         let clip = bounds.intersect(&window.content_mask().bounds);
-        if self
-            .hitbox
-            .as_ref()
-            .is_some_and(|hitbox| hitbox.bounds != clip)
-        {
+        if self.hitbox.as_ref().is_some_and(|hitbox| hitbox.bounds != clip) {
             self.clear();
         }
         window.insert_hitbox(clip, HitboxBehavior::Normal)
@@ -128,17 +119,8 @@ impl Interaction {
         let first = self.sprites.len();
         window.with_sprite_bounds(&mut self.sprites, paint);
         let sprites = first..self.sprites.len();
-        if let Some(bounds) = self.sprites[sprites.clone()]
-            .iter()
-            .copied()
-            .reduce(|a, b| a.union(&b))
-        {
-            self.drawn.push(Drawn {
-                id,
-                placement,
-                bounds,
-                sprites,
-            });
+        if let Some(bounds) = self.sprites[sprites.clone()].iter().copied().reduce(|a, b| a.union(&b)) {
+            self.drawn.push(Drawn { id, placement, bounds, sprites });
         }
     }
 
@@ -174,20 +156,14 @@ impl Interaction {
                 .drawn
                 .last()
                 .filter(|item| {
-                    let hover = Hover {
-                        text: item.bounds,
-                        ..previous
-                    };
+                    let hover = Hover { text: item.bounds, ..previous };
                     let stays = on_menu
                         || (hitbox.is_hovered_ignoring_last_input(window)
                             && (hover.highlight().contains(&position)
                                 || hover.moving_to_menu(position, menu)));
                     held && item.id == Some(previous.id) && stays && window.is_window_hovered()
                 })
-                .map(|item| Hover {
-                    text: item.bounds,
-                    ..previous
-                });
+                .map(|item| Hover { text: item.bounds, ..previous });
         } else if !self.pointer_down
             && window.captured_hitbox().is_none()
             && window.is_window_hovered()
@@ -205,14 +181,8 @@ impl Interaction {
         self.pointer_down = event.pressed_button.is_some();
         let position = event.position;
         let previous = self.hover;
-        let on_menu = self
-            .menu
-            .as_ref()
-            .is_some_and(|menu| menu.is_hovered(window));
-        let on_overlay = self
-            .hitbox
-            .as_ref()
-            .is_some_and(|hitbox| hitbox.is_hovered(window));
+        let on_menu = self.menu.as_ref().is_some_and(|menu| menu.is_hovered(window));
+        let on_overlay = self.hitbox.as_ref().is_some_and(|hitbox| hitbox.is_hovered(window));
         let menu = self.menu.as_ref().map(|menu| menu.bounds);
         if on_menu {
             return false;
@@ -238,8 +208,7 @@ impl Interaction {
 pub(super) fn listen(state: Rc<RefCell<State>>, window: &mut Window) {
     let moving = state.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-        if phase == DispatchPhase::Capture && moving.borrow_mut().interaction.move_to(event, window)
-        {
+        if phase == DispatchPhase::Capture && moving.borrow_mut().interaction.move_to(event, window) {
             window.refresh();
         }
     });
@@ -265,10 +234,7 @@ pub(super) fn listen(state: Rc<RefCell<State>>, window: &mut Window) {
     });
 }
 
-pub(super) fn controls(
-    state: Rc<RefCell<State>>,
-    owner: WeakEntity<DetailView>,
-) -> impl IntoElement {
+pub(super) fn controls(state: Rc<RefCell<State>>, owner: WeakEntity<DetailView>) -> impl IntoElement {
     let painting = state.clone();
     canvas(
         move |bounds, window, cx| {
@@ -279,17 +245,9 @@ pub(super) fn controls(
             let (top, above) = hover.menu_top(clip)?;
             let owner = owner.upgrade()?;
             let mut element = div()
-                .when_else(
-                    above,
-                    |bridge| bridge.pb(HOVER_GAP),
-                    |bridge| bridge.pt(HOVER_GAP),
-                )
+                .when_else(above, |bridge| bridge.pb(HOVER_GAP), |bridge| bridge.pt(HOVER_GAP))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    owner
-                        .read(cx)
-                        .danmaku_hover_actions(hover.id, owner.downgrade(), cx),
-                )
+                .child(owner.read(cx).danmaku_hover_actions(hover.id, owner.downgrade(), cx))
                 .into_any_element();
             let menu_size = element.layout_as_root(
                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),

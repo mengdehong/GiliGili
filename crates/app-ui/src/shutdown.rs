@@ -24,11 +24,7 @@ pub struct Expired {
 
 enum State {
     Idle,
-    Counting {
-        deadline: Instant,
-        vod: bool,
-        _task: Task<()>,
-    },
+    Counting { deadline: Instant, vod: bool, _task: Task<()> },
     Waiting(Action),
 }
 
@@ -145,10 +141,7 @@ impl Timer {
                     };
                     let counting = Instant::now() < deadline;
                     if !counting {
-                        let event = Expired {
-                            action: timer.action,
-                            wait: vod && timer.wait,
-                        };
+                        let event = Expired { action: timer.action, wait: vod && timer.wait };
                         timer.state = State::Idle;
                         cx.emit(event);
                     }
@@ -160,11 +153,7 @@ impl Timer {
                 }
             }
         });
-        self.state = State::Counting {
-            deadline,
-            vod: !self.live,
-            _task: task,
-        };
+        self.state = State::Counting { deadline, vod: !self.live, _task: task };
         self.error = None;
         cx.notify();
     }
@@ -197,30 +186,26 @@ impl Render for Timer {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .children(
-                        [(Action::Pause, "暂停播放"), (Action::Quit, "关闭应用")].map(
-                            |(action, label)| {
-                                ui::button(label, label, self.action == action).on_click(
-                                    cx.listener(move |timer, _, _, cx| {
-                                        timer.action = action;
-                                        if let State::Waiting(current) = &mut timer.state {
-                                            *current = action;
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                            },
-                        ),
-                    )
-                    .when(!self.live, |row| {
-                        row.child(
-                            ui::button("sleep-finish", "到时等本集播完", self.wait).on_click(
-                                cx.listener(|timer, _, _, cx| {
-                                    timer.wait = !timer.wait;
+                    .children([(Action::Pause, "暂停播放"), (Action::Quit, "关闭应用")].map(
+                        |(action, label)| {
+                            ui::button(label, label, self.action == action).on_click(cx.listener(
+                                move |timer, _, _, cx| {
+                                    timer.action = action;
+                                    if let State::Waiting(current) = &mut timer.state {
+                                        *current = action;
+                                    }
                                     cx.notify();
-                                }),
-                            ),
-                        )
+                                },
+                            ))
+                        },
+                    ))
+                    .when(!self.live, |row| {
+                        row.child(ui::button("sleep-finish", "到时等本集播完", self.wait).on_click(
+                            cx.listener(|timer, _, _, cx| {
+                                timer.wait = !timer.wait;
+                                cx.notify();
+                            }),
+                        ))
                     }),
             )
             .child(
@@ -239,11 +224,9 @@ impl Render for Timer {
                                 "播完本集",
                                 matches!(self.state, State::Waiting(_)),
                             )
-                            .on_click(cx.listener(
-                                |timer, _, _, cx| {
-                                    timer.wait_for_end(timer.action, cx);
-                                },
-                            )),
+                            .on_click(cx.listener(|timer, _, _, cx| {
+                                timer.wait_for_end(timer.action, cx);
+                            })),
                         )
                     })
                     .children([15_u64, 30, 60].map(|minutes| {
@@ -277,10 +260,7 @@ impl Render for Timer {
 }
 
 fn remaining(deadline: Instant) -> String {
-    let left = deadline
-        .saturating_duration_since(Instant::now())
-        .as_secs_f64()
-        .ceil() as u64;
+    let left = deadline.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64;
     let hours = left / 3600;
     let minutes = left % 3600 / 60;
     let seconds = left % 60;
@@ -295,9 +275,9 @@ fn custom_duration(value: &str) -> Option<Duration> {
     let first = parts.next()?.ok()?;
     let seconds = match (parts.next(), parts.next(), parts.next()) {
         (None, None, None) => first.checked_mul(60)?,
-        (Some(Ok(minutes)), Some(Ok(seconds)), None) if minutes < 60 && seconds < 60 => first
-            .checked_mul(3600)?
-            .checked_add(minutes * 60 + seconds)?,
+        (Some(Ok(minutes)), Some(Ok(seconds)), None) if minutes < 60 && seconds < 60 => {
+            first.checked_mul(3600)?.checked_add(minutes * 60 + seconds)?
+        }
         _ => return None,
     };
     (1..=24 * 3600)

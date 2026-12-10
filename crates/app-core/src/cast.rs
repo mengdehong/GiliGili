@@ -29,18 +29,8 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn new(
-        id: DeviceId,
-        name: String,
-        address: IpAddr,
-        receiver: impl Receiver + 'static,
-    ) -> Self {
-        Self {
-            id,
-            name,
-            address,
-            receiver: Arc::new(receiver),
-        }
+    pub fn new(id: DeviceId, name: String, address: IpAddr, receiver: impl Receiver + 'static) -> Self {
+        Self { id, name, address, receiver: Arc::new(receiver) }
     }
 
     pub fn protocol(&self) -> Protocol {
@@ -52,10 +42,7 @@ impl Device {
 
     pub fn start(self, media: Media, title: &str, position: f64) -> Result<Session, String> {
         let playback = self.receiver.start(media, title, position)?;
-        Ok(Session {
-            device: self,
-            playback,
-        })
+        Ok(Session { device: self, playback })
     }
 }
 

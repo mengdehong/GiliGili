@@ -6,9 +6,9 @@ use std::{
 
 use app_core::comments::Comment;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, FocusHandle,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Size, TextStyle,
-    WeakEntity, Window, div, prelude::*, px, size,
+    AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Size, TextStyle, WeakEntity, Window, div,
+    prelude::*, px, size,
 };
 
 use super::{CommentsPresentation, CommentsView, Id};
@@ -152,9 +152,7 @@ impl CommentsView {
 impl ViewportRow {
     fn build(&self, window: &Window, cx: &mut App) -> AnyElement {
         self.owner
-            .update(cx, |view, cx| {
-                view.feed_row(&self.comment, self.separated, window, cx)
-            })
+            .update(cx, |view, cx| view.feed_row(&self.comment, self.separated, window, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
 
@@ -226,10 +224,7 @@ impl Element for ViewportRow {
             window.on_next_frame(move |window, cx| {
                 let _ = owner.update(cx, |view, cx| {
                     if view.scroll.presentation == presentation
-                        && view
-                            .history_anchor
-                            .take_if(|(anchor, _)| *anchor == id)
-                            .is_some()
+                        && view.history_anchor.take_if(|(anchor, _)| *anchor == id).is_some()
                     {
                         let scroll = &view.scroll.active().target;
                         scroll.shift(px(top) - (current_top - scroll.bounds().top()));
@@ -265,10 +260,7 @@ impl Element for ViewportRow {
         if visible {
             let mut element = self.build(window, cx);
             let measured = element.layout_as_root(
-                size(
-                    AvailableSpace::Definite(bounds.size.width),
-                    AvailableSpace::MaxContent,
-                ),
+                size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent),
                 window,
                 cx,
             );

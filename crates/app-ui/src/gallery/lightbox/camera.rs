@@ -52,13 +52,9 @@ impl Camera {
         if tall(native) && image.height > bottom - top {
             origin.y = origin.y.clamp(bottom - image.height, top);
         } else {
-            origin.y = origin
-                .y
-                .clamp(px(40.) - image.height, viewport.height - px(62.));
+            origin.y = origin.y.clamp(px(40.) - image.height, viewport.height - px(62.));
         }
-        origin.x = origin
-            .x
-            .clamp(px(36.) - image.width, viewport.width - px(36.));
+        origin.x = origin.x.clamp(px(36.) - image.width, viewport.width - px(36.));
         Bounds::new(origin, image)
     }
 
@@ -78,12 +74,7 @@ impl Camera {
         )
     }
 
-    pub(super) fn pan(
-        &mut self,
-        native: Size<Pixels>,
-        viewport: Size<Pixels>,
-        delta: Point<Pixels>,
-    ) {
+    pub(super) fn pan(&mut self, native: Size<Pixels>, viewport: Size<Pixels>, delta: Point<Pixels>) {
         let frame = self.frame(native, viewport);
         self.offset = frame.origin - self.base_origin(native, viewport, frame.size) + delta;
     }
@@ -183,9 +174,6 @@ mod tests {
         let before = camera.frame(native, viewport);
         camera.zoom(native, viewport, anchor, 2.);
         let after = camera.frame(native, viewport);
-        assert_eq!(
-            anchor - after.origin,
-            (anchor - before.origin).map(|axis| axis * 2.)
-        );
+        assert_eq!(anchor - after.origin, (anchor - before.origin).map(|axis| axis * 2.));
     }
 }

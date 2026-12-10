@@ -51,15 +51,12 @@ impl MainView {
             .find(|subarea| Some(subarea.id) == child)
             .map(|subarea| subarea.name.as_str());
         let parent = area.id;
-        let items = std::iter::once(SubareaOption {
-            id: None,
-            label: "全部".into(),
-        })
-        .chain(area.children.iter().map(|subarea| SubareaOption {
-            id: Some(subarea.id),
-            label: subarea.name.clone().into(),
-        }))
-        .collect::<Vec<_>>();
+        let items = std::iter::once(SubareaOption { id: None, label: "全部".into() })
+            .chain(area.children.iter().map(|subarea| SubareaOption {
+                id: Some(subarea.id),
+                label: subarea.name.clone().into(),
+            }))
+            .collect::<Vec<_>>();
         let view = cx.weak_entity();
         let visit = Rc::downgrade(page);
         Popover::new(("live-subareas-popover", parent.get()))
@@ -68,10 +65,7 @@ impl MainView {
             .p_1()
             .trigger(filter_select(
                 "live-subareas",
-                FilterSelection::ValueOnly {
-                    placeholder: "子分区",
-                    selected,
-                },
+                FilterSelection::ValueOnly { placeholder: "子分区", selected },
                 palette,
                 cx,
             ))
@@ -104,9 +98,7 @@ impl MainView {
                                             .xsmall()
                                             .flex_shrink_0(),
                                         )
-                                        .child(
-                                            div().min_w_0().truncate().child(item.label.clone()),
-                                        ),
+                                        .child(div().min_w_0().truncate().child(item.label.clone())),
                                 )
                         },
                         first_visible: None,

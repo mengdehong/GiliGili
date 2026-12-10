@@ -58,11 +58,7 @@ struct MaskBytes {
 impl MaskBytes {
     fn segment(&self, index: usize, start: u64, next: Option<u64>) -> Option<Segment> {
         let offset = *self.offsets.get(index)?;
-        let end_offset = self
-            .offsets
-            .get(index + 1)
-            .copied()
-            .unwrap_or(self.data.len());
+        let end_offset = self.offsets.get(index + 1).copied().unwrap_or(self.data.len());
         let mut bytes = Vec::new();
         GzDecoder::new(&self.data[offset..end_offset])
             .take(SEGMENT_LIMIT + 1)
@@ -101,42 +97,25 @@ impl MaskBytes {
                 Some(frame) if previous_svg == image => frame.coverage.clone(),
                 _ => {
                     encoded.clear();
-                    encoded.extend(
-                        image
-                            .iter()
-                            .copied()
-                            .filter(|byte| !byte.is_ascii_whitespace()),
-                    );
+                    encoded.extend(image.iter().copied().filter(|byte| !byte.is_ascii_whitespace()));
                     svg.clear();
                     STANDARD.decode_vec(&encoded, &mut svg).ok()?;
                     render_coverage(&svg, &options, &mut pixmap)?
                 }
             };
-            if frames
-                .last()
-                .is_some_and(|frame| frame.position == position)
-            {
+            if frames.last().is_some_and(|frame| frame.position == position) {
                 frames.pop();
             }
             frames.push(Frame { position, coverage });
             previous_svg = image;
             bytes = tail;
         }
-        let end = next.unwrap_or(
-            frames
-                .last()?
-                .position
-                .saturating_add(self.frame_period_ms + 1),
-        );
+        let end = next.unwrap_or(frames.last()?.position.saturating_add(self.frame_period_ms + 1));
         Some(Segment::new(frames, end))
     }
 }
 
-fn render_coverage(
-    svg: &[u8],
-    options: &usvg::Options<'_>,
-    pixmap: &mut Pixmap,
-) -> Option<Coverage> {
+fn render_coverage(svg: &[u8], options: &usvg::Options<'_>, pixmap: &mut Pixmap) -> Option<Coverage> {
     let tree = usvg::Tree::from_data(svg, options).ok()?;
     let view = tree.size();
     pixmap.fill(Color::TRANSPARENT);

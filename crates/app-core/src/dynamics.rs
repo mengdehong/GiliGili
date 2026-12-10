@@ -41,13 +41,8 @@ impl AlbumId {
     }
 
     pub fn url(self) -> Url {
-        Url::parse(&format!(
-            "https://{}/{}?type={}",
-            Self::HOST,
-            self.0,
-            Self::QUERY_TYPE
-        ))
-        .expect("valid numeric album ID")
+        Url::parse(&format!("https://{}/{}?type={}", Self::HOST, self.0, Self::QUERY_TYPE))
+            .expect("valid numeric album ID")
     }
 }
 
@@ -78,11 +73,8 @@ pub struct Topic {
 
 impl Topic {
     pub fn url(&self) -> Url {
-        Url::parse(&format!(
-            "https://www.bilibili.com/v/topic/detail?topic_id={}",
-            self.id
-        ))
-        .expect("valid numeric topic ID")
+        Url::parse(&format!("https://www.bilibili.com/v/topic/detail?topic_id={}", self.id))
+            .expect("valid numeric topic ID")
     }
 }
 
@@ -335,11 +327,7 @@ pub trait DynamicRead {
         cookie: Option<&HeaderValue>,
     ) -> Result<Vec<Person>, RequestError>;
 
-    fn dynamic_vote(
-        &self,
-        id: NonZeroU64,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<Vote, RequestError>;
+    fn dynamic_vote(&self, id: NonZeroU64, cookie: Option<&HeaderValue>) -> Result<Vote, RequestError>;
 }
 
 pub trait DynamicReactions {
@@ -424,11 +412,7 @@ pub enum DynamicAction {
     Delete,
     Pin(bool),
     Access(Access),
-    Report {
-        author: NonZeroU64,
-        reason: u32,
-        detail: String,
-    },
+    Report { author: NonZeroU64, reason: u32, detail: String },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -447,9 +431,7 @@ impl Draft {
             return Err(unavailable(format!("动态标题最多 {TITLE_LIMIT} 字。")));
         }
         if self.pictures.len() > PICTURE_LIMIT {
-            return Err(unavailable(format!(
-                "动态最多添加 {PICTURE_LIMIT} 张图片。"
-            )));
+            return Err(unavailable(format!("动态最多添加 {PICTURE_LIMIT} 张图片。")));
         }
         if self.repost.is_none()
             && self.pictures.is_empty()
@@ -550,14 +532,10 @@ impl VoteDraft {
 
     pub fn validate_at(&self, now: i64) -> Result<(), RequestError> {
         if self.title.trim().is_empty() || self.title.chars().count() > VOTE_TITLE_LIMIT {
-            return Err(unavailable(format!(
-                "请填写不超过 {VOTE_TITLE_LIMIT} 字的投票标题。"
-            )));
+            return Err(unavailable(format!("请填写不超过 {VOTE_TITLE_LIMIT} 字的投票标题。")));
         }
         if self.description.chars().count() > VOTE_DESCRIPTION_LIMIT {
-            return Err(unavailable(format!(
-                "投票说明最多 {VOTE_DESCRIPTION_LIMIT} 字。"
-            )));
+            return Err(unavailable(format!("投票说明最多 {VOTE_DESCRIPTION_LIMIT} 字。")));
         }
         if !VOTE_OPTIONS.contains(&self.options.len()) {
             return Err(unavailable(format!(
@@ -572,9 +550,7 @@ impl VoteDraft {
         let with_pictures = self.options.iter().any(|option| option.picture.is_some());
         for option in &self.options {
             if option.text.trim().is_empty() || option.text.chars().count() > VOTE_OPTION_LIMIT {
-                return Err(unavailable(format!(
-                    "请填写不超过 {VOTE_OPTION_LIMIT} 字的选项文字。"
-                )));
+                return Err(unavailable(format!("请填写不超过 {VOTE_OPTION_LIMIT} 字的选项文字。")));
             }
             if with_pictures && option.picture.is_none() {
                 return Err(unavailable("请为图片投票的每个选项添加图片。"));

@@ -71,23 +71,22 @@ impl CachePage {
         });
         Rc::new_cyclic(|page: &std::rc::Weak<RefCell<Self>>| {
             let page = page.clone();
-            let queue = cx.observe(&downloads::global(cx), move |_, queue, cx| {
-                let Some(page) = page.upgrade() else { return };
-                let mut page = page.borrow_mut();
-                let queue = queue.read(cx);
-                let tab = page.tab;
-                if let Some(selection) = &mut page.selection {
-                    selection.retain(|key| queue.get(key).is_some_and(|entry| tab.includes(entry)));
-                }
-                if page.inspect.as_ref().is_some_and(|key| {
-                    queue
-                        .get(key)
-                        .is_none_or(|entry| entry.state != State::Complete)
-                }) {
-                    page.inspect = None;
-                }
-                cx.notify();
-            });
+            let queue =
+                cx.observe(&downloads::global(cx), move |_, queue, cx| {
+                    let Some(page) = page.upgrade() else { return };
+                    let mut page = page.borrow_mut();
+                    let queue = queue.read(cx);
+                    let tab = page.tab;
+                    if let Some(selection) = &mut page.selection {
+                        selection.retain(|key| queue.get(key).is_some_and(|entry| tab.includes(entry)));
+                    }
+                    if page.inspect.as_ref().is_some_and(|key| {
+                        queue.get(key).is_none_or(|entry| entry.state != State::Complete)
+                    }) {
+                        page.inspect = None;
+                    }
+                    cx.notify();
+                });
             RefCell::new(Self {
                 query,
                 tab: OfflineTab::default(),
@@ -211,26 +210,22 @@ impl MainView {
             .filter(|entry| OfflineTab::Cached.includes(entry))
             .count();
         let tabs = [
-            (
-                "cached-tab",
-                OfflineTab::Cached,
-                format!("已缓存 · {cached}"),
-            ),
+            ("cached-tab", OfflineTab::Cached, format!("已缓存 · {cached}")),
             (
                 "downloading-tab",
                 OfflineTab::Queue,
                 format!("下载任务 · {}", entries.len() - cached),
             ),
         ];
-        header = header.filter(page::underline_tabs("offline-tabs").children(
-            tabs.into_iter().map(|(id, target, label)| {
+        header = header.filter(page::underline_tabs("offline-tabs").children(tabs.into_iter().map(
+            |(id, target, label)| {
                 page::underline_tab(id, label, tab == target, palette).on_click(cx.listener(
                     move |view, _, window, cx| {
                         view.open_subpage(Subpage::Mine(MineSubpage::Offline(target)), window, cx);
                     },
                 ))
-            }),
-        ));
+            },
+        )));
         if tab == OfflineTab::Cached && cached > 0 {
             let checking = queue.checking_media();
             header = header.tool(
@@ -255,15 +250,13 @@ impl MainView {
         } else {
             (IconName::CircleCheck, "批量选择")
         };
-        header = header.tool(
-            page::icon_button("toggle-cache-selection", icon, label).on_click(cx.listener(
-                |view, _, _, cx| {
-                    let mut page = view.offline().borrow_mut();
-                    page.selection = page.selection.is_none().then(BTreeSet::new);
-                    cx.notify();
-                },
-            )),
-        );
+        header = header.tool(page::icon_button("toggle-cache-selection", icon, label).on_click(
+            cx.listener(|view, _, _, cx| {
+                let mut page = view.offline().borrow_mut();
+                page.selection = page.selection.is_none().then(BTreeSet::new);
+                cx.notify();
+            }),
+        ));
 
         let query = cache.query.read(cx).value().trim().to_lowercase();
         let visible = entries
@@ -295,14 +288,7 @@ impl MainView {
                     .map(|entry| self.cache_row(entry, &[], queue, palette, cx)),
             )
         } else {
-            self.cached_groups(
-                entries,
-                &query,
-                queue,
-                cache.selection.as_ref(),
-                palette,
-                cx,
-            )
+            self.cached_groups(entries, &query, queue, cache.selection.as_ref(), palette, cx)
         };
         let notices = [queue.notice.as_deref(), queue.cache_refresh_notice()];
         page::PageLayout::new(
@@ -310,10 +296,7 @@ impl MainView {
             header,
             content
                 .children(notices.into_iter().flatten().map(|notice| {
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child(notice.to_owned())
+                    div().text_sm().text_color(rgb(palette.muted)).child(notice.to_owned())
                 }))
                 .child(list),
         )
@@ -331,10 +314,7 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let mut groups: BTreeMap<(GroupKey, Kind), Vec<&Entry>> = BTreeMap::new();
-        for entry in entries
-            .iter()
-            .filter(|entry| OfflineTab::Cached.includes(entry))
-        {
+        for entry in entries.iter().filter(|entry| OfflineTab::Cached.includes(entry)) {
             groups
                 .entry((group_key(entry), entry.options.kind()))
                 .or_default()
@@ -354,9 +334,8 @@ impl MainView {
                 let first = *shown.first()?;
                 let playlist = episodes.iter().map(|entry| entry.key()).collect::<Vec<_>>();
                 let title = group_title(first);
-                let show_heading = episodes.len() > 1
-                    || first.episode.group.is_some()
-                    || title != episode_title(first);
+                let show_heading =
+                    episodes.len() > 1 || first.episode.group.is_some() || title != episode_title(first);
                 Some(
                     div()
                         .flex()
@@ -383,9 +362,7 @@ impl MainView {
                                         },
                                     ))
                                     .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(title.to_owned()),
+                                        div().font_weight(FontWeight::SEMIBOLD).child(title.to_owned()),
                                     )
                                     .child(
                                         div()
@@ -416,13 +393,7 @@ impl MainView {
         let disabled = selection.is_empty() || busy;
         let selected = selection.iter().cloned().collect::<Vec<_>>();
         flow()
-            .child(Self::cache_group_checkbox(
-                "select-all-cache",
-                "全选",
-                keys,
-                selection,
-                cx,
-            ))
+            .child(Self::cache_group_checkbox("select-all-cache", "全选", keys, selection, cx))
             .child(
                 page::selection_count(selection.len())
                     .text_color(rgb(palette.muted))
@@ -503,21 +474,17 @@ impl MainView {
         };
         let busy = queue.refreshing();
         let cache = self.offline().borrow();
-        let checked = cache
-            .selection
-            .as_ref()
-            .map(|selection| selection.contains(&key));
+        let checked = cache.selection.as_ref().map(|selection| selection.contains(&key));
         let inspect = cache.inspect.as_ref() == Some(&key);
         let title = episode_title(entry);
         let action = match entry.state {
-            State::Complete => matches!(media, Some(MediaAvailability::Available { .. }))
-                .then_some((
-                    IconName::Play,
-                    match key.kind {
-                        Kind::Video => "播放",
-                        Kind::Audio => "播放音频",
-                    },
-                )),
+            State::Complete => matches!(media, Some(MediaAvailability::Available { .. })).then_some((
+                IconName::Play,
+                match key.kind {
+                    Kind::Video => "播放",
+                    Kind::Audio => "播放音频",
+                },
+            )),
             State::Downloading => Some((IconName::Pause, "暂停")),
             State::Queued => Some((IconName::ArrowUp, "优先下载")),
             State::Paused | State::Failed(_) => Some((IconName::Download, "继续下载")),
@@ -570,13 +537,10 @@ impl MainView {
                             .flex_1()
                             .items_center()
                             .gap_3()
-                            .when(action.is_some(), |body| {
-                                body.cursor_pointer().on_click(activate())
-                            })
+                            .when(action.is_some(), |body| body.cursor_pointer().on_click(activate()))
                             .when(cached, |body| {
-                                let cover =
-                                    cache_cover(app.offline().cover(entry), ObjectFit::Cover)
-                                        .bg(rgb(palette.border));
+                                let cover = cache_cover(app.offline().cover(entry), ObjectFit::Cover)
+                                    .bg(rgb(palette.border));
                                 let duration = Duration::from_millis(entry.episode.duration_ms);
                                 let progress =
                                     Progress::Elapsed(Duration::from_millis(entry.position_ms));
@@ -591,15 +555,12 @@ impl MainView {
                                     .flex_1()
                                     .flex_col()
                                     .gap_1()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_ellipsis()
-                                            .child(match key.kind {
-                                                Kind::Audio => format!("{title} · 音频"),
-                                                Kind::Video => title.to_owned(),
-                                            }),
-                                    )
+                                    .child(div().font_weight(FontWeight::MEDIUM).text_ellipsis().child(
+                                        match key.kind {
+                                            Kind::Audio => format!("{title} · 音频"),
+                                            Kind::Video => title.to_owned(),
+                                        },
+                                    ))
                                     .child(
                                         div()
                                             .text_sm()
@@ -701,8 +662,8 @@ impl MainView {
                         .on_click(move |_, _, cx| {
                             let _ = view.update(cx, |view, cx| {
                                 let mut cache = view.offline().borrow_mut();
-                                cache.inspect = (cache.inspect.as_ref() != Some(&target))
-                                    .then(|| target.clone());
+                                cache.inspect =
+                                    (cache.inspect.as_ref() != Some(&target)).then(|| target.clone());
                                 cx.notify();
                             });
                         }),
@@ -733,12 +694,7 @@ impl MainView {
         )
     }
 
-    fn confirm_cache_removal(
-        &mut self,
-        keys: Vec<Key>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_cache_removal(&mut self, keys: Vec<Key>, window: &mut Window, cx: &mut Context<Self>) {
         let answer = ui::confirm(
             window,
             cx,
@@ -748,9 +704,8 @@ impl MainView {
         );
         cx.spawn(async move |_, cx| {
             if answer.recv().await == Ok(true) {
-                let _ = cx.update(|cx| {
-                    downloads::global(cx).update(cx, |queue, cx| queue.remove(keys, cx))
-                });
+                let _ =
+                    cx.update(|cx| downloads::global(cx).update(cx, |queue, cx| queue.remove(keys, cx)));
             }
         })
         .detach();
@@ -759,10 +714,9 @@ impl MainView {
     pub(crate) fn cache_path_controls(&self, cx: &Context<Self>) -> (Div, Div) {
         let editor = &self.maintenance.cache_path;
         let root = downloads::global(cx).read(cx).root().cloned();
-        let location = root.as_ref().map_or_else(
-            |error| (*error).to_owned(),
-            |path| path.display().to_string(),
-        );
+        let location = root
+            .as_ref()
+            .map_or_else(|error| (*error).to_owned(), |path| path.display().to_string());
         let root = root.ok();
         let weak = cx.weak_entity();
         let customized = self.settings.offline_cache_path.is_some();
@@ -775,11 +729,9 @@ impl MainView {
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let edit = weak.clone();
                 let reset = weak.clone();
-                menu.item(
-                    PopupMenuItem::new("手动输入路径").on_click(move |_, window, cx| {
-                        let _ = edit.update(cx, |view, cx| view.edit_cache_path(window, cx));
-                    }),
-                )
+                menu.item(PopupMenuItem::new("手动输入路径").on_click(move |_, window, cx| {
+                    let _ = edit.update(cx, |view, cx| view.edit_cache_path(window, cx));
+                }))
                 .when_some(root.as_ref(), |menu, path| {
                     let open = path.clone();
                     let copy = path.clone();
@@ -795,18 +747,14 @@ impl MainView {
                             }
                         }
                     }))
-                    .item(ui::feedback::copy_text_item(
-                        "复制路径",
-                        copy.display().to_string(),
-                    ))
+                    .item(ui::feedback::copy_text_item("复制路径", copy.display().to_string()))
                 })
                 .item(
                     PopupMenuItem::new("恢复默认目录")
                         .danger()
                         .disabled(!customized || DataSettings::busy(cx))
                         .on_click(move |_, window, cx| {
-                            let _ =
-                                reset.update(cx, |view, cx| view.set_cache_path(None, window, cx));
+                            let _ = reset.update(cx, |view, cx| view.set_cache_path(None, window, cx));
                         }),
                 )
             });
@@ -945,12 +893,7 @@ impl MainView {
         .detach();
     }
 
-    fn set_cache_path(
-        &mut self,
-        path: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_cache_path(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let directory = match path.as_ref() {
             Some(path) if path.is_absolute() => Ok(path.clone()),
             Some(_) => Err("请输入完整的缓存目录路径。".into()),
@@ -1018,34 +961,21 @@ fn metadata_details(info: std::io::Result<Metadata>, palette: Palette) -> Div {
 
 fn refresh_items(menu: PopupMenu, keys: &[Key]) -> PopupMenu {
     let all = keys.to_vec();
-    let menu = menu.item(
-        PopupMenuItem::new("更新全部资料").on_click(move |_, _, cx| {
-            downloads::global(cx).update(cx, |queue, cx| {
-                queue.refresh(
-                    downloads::RefreshRequest::CachePage {
-                        keys: &all,
-                        kinds: &UpdateKind::ALL,
-                    },
-                    cx,
-                )
-            });
-        }),
-    );
+    let menu = menu.item(PopupMenuItem::new("更新全部资料").on_click(move |_, _, cx| {
+        downloads::global(cx).update(cx, |queue, cx| {
+            queue.refresh(
+                downloads::RefreshRequest::CachePage { keys: &all, kinds: &UpdateKind::ALL },
+                cx,
+            )
+        });
+    }));
     UpdateKind::ALL.into_iter().fold(menu, |menu, kind| {
         let keys = keys.to_vec();
-        menu.item(
-            PopupMenuItem::new(format!("更新{}", kind.label())).on_click(move |_, _, cx| {
-                downloads::global(cx).update(cx, |queue, cx| {
-                    queue.refresh(
-                        downloads::RefreshRequest::CachePage {
-                            keys: &keys,
-                            kinds: &[kind],
-                        },
-                        cx,
-                    )
-                });
-            }),
-        )
+        menu.item(PopupMenuItem::new(format!("更新{}", kind.label())).on_click(move |_, _, cx| {
+            downloads::global(cx).update(cx, |queue, cx| {
+                queue.refresh(downloads::RefreshRequest::CachePage { keys: &keys, kinds: &[kind] }, cx)
+            });
+        }))
     })
 }
 
@@ -1076,10 +1006,7 @@ fn cache_status(entry: &Entry, media: Option<MediaAvailability>, fraction: Optio
     let size = format!(
         "{phase} · {} / {}",
         ui::format_bytes(entry.progress.bytes),
-        entry
-            .progress
-            .total
-            .map_or_else(|| "待获取".into(), ui::format_bytes)
+        entry.progress.total.map_or_else(|| "待获取".into(), ui::format_bytes)
     );
     match fraction {
         Some(fraction) => format!("{size} · {:.1}%", fraction * 100.),

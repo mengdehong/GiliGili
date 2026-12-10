@@ -7,10 +7,8 @@ use url::Url;
 const LINK_START: &str = r"(?i:[a-z][a-z0-9+.-]*://|(?://)?(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*/)";
 
 static PROSE_LINKS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"{LINK_START}[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+"
-    ))
-    .expect("valid prose link pattern")
+    Regex::new(&format!(r"{LINK_START}[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+"))
+        .expect("valid prose link pattern")
 });
 
 static DESCRIPTION_PARTS: LazyLock<Regex> = LazyLock::new(|| {
@@ -41,13 +39,12 @@ pub(crate) fn in_prose(text: &str) -> impl Iterator<Item = (Range<usize>, Url)> 
 }
 
 fn matched_link<'a>(text: &'a str, part: Match<'a>) -> Option<(&'a str, Url)> {
-    let label = part
-        .as_str()
-        .trim_end_matches(['.', ',', ';', '!', '?', ')', ']', '}']);
+    let label = part.as_str().trim_end_matches(['.', ',', ';', '!', '?', ')', ']', '}']);
     if !label.contains("://")
-        && text[..part.start()].chars().next_back().is_some_and(|ch| {
-            ch.is_ascii_alphanumeric() || matches!(ch, '.' | '/' | '@' | '_' | '-')
-        })
+        && text[..part.start()]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '/' | '@' | '_' | '-'))
     {
         return None;
     }
@@ -67,11 +64,7 @@ pub(crate) fn description_markup(description: &str) -> Option<String> {
         };
 
         html.push_str(&escape(&description[end..part.start()]).replace('\n', "<br>"));
-        html.push_str(&format!(
-            "<a href=\"{}\">{}</a>",
-            escape(&href),
-            escape(label)
-        ));
+        html.push_str(&format!("<a href=\"{}\">{}</a>", escape(&href), escape(label)));
         end = part.start() + label.len();
     }
     if end == 0 {
@@ -84,17 +77,14 @@ pub(crate) fn description_markup(description: &str) -> Option<String> {
 
 fn seek_seconds(text: &str, part: Match<'_>) -> Option<u64> {
     let in_number = |ch: char| ch.is_ascii_digit() || ch == ':';
-    if text[..part.start()]
-        .chars()
-        .next_back()
-        .is_some_and(in_number)
+    if text[..part.start()].chars().next_back().is_some_and(in_number)
         || text[part.end()..].chars().next().is_some_and(in_number)
     {
         return None;
     }
-    part.as_str().split(':').try_fold(0_u64, |seconds, value| {
-        Some(seconds * 60 + value.parse::<u64>().ok()?)
-    })
+    part.as_str()
+        .split(':')
+        .try_fold(0_u64, |seconds, value| Some(seconds * 60 + value.parse::<u64>().ok()?))
 }
 
 fn escape(text: &str) -> String {
@@ -127,9 +117,7 @@ mod tests {
     #[test]
     fn only_autolinks_unschemed_web_addresses_with_native_targets() {
         let text = "//www.bilibili.com/v/topic/detail?topic_id=456 space.bilibili.com/123/lists/456?type=series example.org/path";
-        let targets = in_prose(text)
-            .map(|(_, url)| String::from(url))
-            .collect::<Vec<_>>();
+        let targets = in_prose(text).map(|(_, url)| String::from(url)).collect::<Vec<_>>();
         assert_eq!(
             targets,
             [
@@ -152,9 +140,6 @@ mod tests {
                 "<a href=\"https://example.com/?a=1&amp;b=2\">https://example.com/?a=1&amp;b=2</a></p>",
             )),
         );
-        assert_eq!(
-            description_markup("file://path/00:15 bilibili://unsupported/123"),
-            None
-        );
+        assert_eq!(description_markup("file://path/00:15 bilibili://unsupported/123"), None);
     }
 }

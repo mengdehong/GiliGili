@@ -66,12 +66,12 @@ impl MainView {
                     .child("哔哩哔哩 · Aa 123"),
             )
             .child("· 支持导入 .ttf / .otf")
-            .children(fonts.stored.as_ref().map(|file| {
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .child(format!("· {}", file.name))
-            }))
+            .children(
+                fonts
+                    .stored
+                    .as_ref()
+                    .map(|file| div().max_w_full().truncate().child(format!("· {}", file.name))),
+            )
             .when(fonts.restart_needed(), |detail| {
                 detail.child(
                     div()
@@ -121,17 +121,15 @@ impl MainView {
                         ("替换字体…", Self::open_font, false),
                         ("移除字体", Self::remove_font, true),
                     ];
-                    actions
-                        .into_iter()
-                        .fold(menu, |menu, (label, action, danger)| {
-                            let view = view.clone();
-                            let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                if !DataSettings::busy(cx) {
-                                    let _ = view.update(cx, |view, cx| action(view, window, cx));
-                                }
-                            });
-                            menu.item(if danger { item.danger() } else { item })
-                        })
+                    actions.into_iter().fold(menu, |menu, (label, action, danger)| {
+                        let view = view.clone();
+                        let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            if !DataSettings::busy(cx) {
+                                let _ = view.update(cx, |view, cx| action(view, window, cx));
+                            }
+                        });
+                        menu.item(if danger { item.danger() } else { item })
+                    })
                 })
                 .into_any_element()
         } else {

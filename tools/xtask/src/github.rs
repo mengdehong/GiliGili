@@ -135,12 +135,7 @@ impl<'a> GitHub<'a> {
 
     fn api(&self, path: &str) -> Command {
         let mut command = Command::new("gh");
-        command.args([
-            "api",
-            "--method",
-            "GET",
-            &format!("repos/{}/{path}", self.repository),
-        ]);
+        command.args(["api", "--method", "GET", &format!("repos/{}/{path}", self.repository)]);
         command
     }
 
@@ -167,19 +162,11 @@ impl<'a> GitHub<'a> {
             .flat_map(|page| page.workflow_runs)
             .filter(|run| run.head_sha == commit && run.matches(self.repository, self.branch))
             .max_by_key(|run| run.id)
-            .with_context(|| {
-                format!(
-                    "No successful manual build for {commit} on {}.",
-                    self.branch
-                )
-            })
+            .with_context(|| format!("No successful manual build for {commit} on {}.", self.branch))
     }
 
     fn run(&self, id: NonZeroU64) -> Result<Run> {
-        let run: Run = json(
-            self.api(&format!("actions/runs/{id}")),
-            "reading the release build run",
-        )?;
+        let run: Run = json(self.api(&format!("actions/runs/{id}")), "reading the release build run")?;
         ensure!(
             run.id == id && run.matches(self.repository, self.branch),
             "Run {id} is not a successful release build from {}.",
@@ -230,11 +217,7 @@ fn output(mut command: Command, operation: &str) -> Result<Vec<u8>> {
         .stderr(Stdio::inherit())
         .output()
         .with_context(|| format!("GitHub: {operation}"))?;
-    ensure!(
-        output.status.success(),
-        "GitHub: {operation} failed ({}).",
-        output.status
-    );
+    ensure!(output.status.success(), "GitHub: {operation} failed ({}).", output.status);
     Ok(output.stdout)
 }
 
@@ -252,10 +235,7 @@ fn release_metadata(artifacts: &[Artifact]) -> Result<HashMap<&str, VerifiedMeta
     let mut by_name = HashMap::new();
     for artifact in artifacts {
         let metadata = artifact.metadata()?;
-        ensure!(
-            ids.insert(metadata.id),
-            "Duplicate release build artifact ID."
-        );
+        ensure!(ids.insert(metadata.id), "Duplicate release build artifact ID.");
         ensure!(
             by_name.insert(artifact.name.as_str(), metadata).is_none(),
             "Duplicate release build artifact name: {}.",
@@ -264,9 +244,7 @@ fn release_metadata(artifacts: &[Artifact]) -> Result<HashMap<&str, VerifiedMeta
     }
     ensure!(
         by_name.contains_key(MSIX_NAME)
-            && RELEASE_ARTIFACTS
-                .iter()
-                .all(|(name, _)| by_name.contains_key(name)),
+            && RELEASE_ARTIFACTS.iter().all(|(name, _)| by_name.contains_key(name)),
         "Unexpected set of release build artifacts."
     );
     Ok(by_name)
@@ -276,24 +254,16 @@ pub fn stage(repository: &str, branch: &str, commit: &str, destination: &Path) -
     fn check_destination(destination: &Path) -> Result<()> {
         match fs::symlink_metadata(destination) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => {
-                Err(error).with_context(|| format!("Checking {}.", destination.display()))
-            }
+            Err(error) => Err(error).with_context(|| format!("Checking {}.", destination.display())),
             Ok(_) => bail!("Destination already exists: {}.", destination.display()),
         }
     }
 
-    ensure!(
-        destination.file_name().is_some(),
-        "Expected a staging destination directory."
-    );
+    ensure!(destination.file_name().is_some(), "Expected a staging destination directory.");
     check_destination(destination)?;
     let github = GitHub::new(repository, branch)?;
     let run = github.latest_run(commit)?;
-    eprintln!(
-        "Using build run {}, attempt {}, for {commit}.",
-        run.id, run.run_attempt
-    );
+    eprintln!("Using build run {}, attempt {}, for {commit}.", run.id, run.run_attempt);
     let artifacts = github.artifacts(&run)?;
     let mut metadata = release_metadata(&artifacts)?;
     let parent = destination
@@ -335,16 +305,11 @@ pub fn fetch_msix(
         "Run {id} is no longer at its expected attempt."
     );
     let artifacts = github.artifacts(&run)?;
-    let mut packages = artifacts
-        .iter()
-        .filter(|artifact| artifact.name == MSIX_NAME);
+    let mut packages = artifacts.iter().filter(|artifact| artifact.name == MSIX_NAME);
     let package = packages
         .next()
         .with_context(|| format!("Run {id} lacks {MSIX_NAME}."))?;
-    ensure!(
-        packages.next().is_none(),
-        "Run {id} has multiple {MSIX_NAME} artifacts."
-    );
+    ensure!(packages.next().is_none(), "Run {id} has multiple {MSIX_NAME} artifacts.");
     github.download(MSIX_NAME, destination, package.metadata()?)?;
     github.confirm(&run)?;
     let mut command = github.api(&format!("contents/Cargo.toml?ref={}", run.head_sha));

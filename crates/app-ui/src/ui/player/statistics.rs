@@ -14,19 +14,18 @@ const UNKNOWN: &str = "未报告";
 pub(crate) fn body(status: Option<&Status>, media_id: Option<String>, palette: Palette) -> Div {
     let body = div().text_size(px(12.)).line_height(px(18.));
     match report(status, media_id) {
-        Some(groups) => body.children(groups.into_iter().filter(|group| !group.is_empty()).map(
-            |group| {
+        Some(groups) => {
+            body.children(groups.into_iter().filter(|group| !group.is_empty()).map(|group| {
                 div()
                     .px_2()
                     .py_1()
                     .border_t_1()
                     .border_color(rgb(palette.border))
                     .children(group.into_iter().map(|row| row.render(palette)))
-            },
-        )),
+            }))
+        }
         None => body.px_2().py_1().text_color(rgb(palette.muted)).child(
-            if status
-                .is_some_and(|status| matches!(status.phase, media_core::playback::Phase::Loading))
+            if status.is_some_and(|status| matches!(status.phase, media_core::playback::Phase::Loading))
             {
                 "正在读取播放信息…"
             } else {
@@ -51,42 +50,24 @@ pub(crate) fn copy_text(status: &Status, media_id: Option<String>) -> Option<Str
         }
     }
 
-    for (label, endpoint) in [
-        ("视频 CDN URL", &info.video_cdn),
-        ("音频 CDN URL", &info.audio_cdn),
-    ] {
-        write_field(
-            &mut text,
-            label,
-            endpoint.as_ref().map(|cdn| cdn.url.as_str()),
-        );
+    for (label, endpoint) in [("视频 CDN URL", &info.video_cdn), ("音频 CDN URL", &info.audio_cdn)] {
+        write_field(&mut text, label, endpoint.as_ref().map(|cdn| cdn.url.as_str()));
     }
     if let Some(video) = &info.video {
         write_field(&mut text, "视频编码标识", video.codec.as_deref());
         write_field(&mut text, "视频解码器", video.decoder.as_deref());
-        write_field(
-            &mut text,
-            "硬解配置",
-            video.hardware_decoder_mode.as_deref(),
-        );
+        write_field(&mut text, "硬解配置", video.hardware_decoder_mode.as_deref());
         write_field(&mut text, "源像素格式", video.color.pixel_format.as_deref());
         write_field(&mut text, "色彩矩阵", video.color.matrix.as_deref());
         write_field(&mut text, "传递函数", video.color.transfer.as_deref());
-        if let Some(DynamicRange::DolbyVision {
-            level: Some(level), ..
-        }) = video.color.dynamic_range
-        {
+        if let Some(DynamicRange::DolbyVision { level: Some(level), .. }) = video.color.dynamic_range {
             let _ = write!(text, "\nDolby Vision Level  {level}");
         }
         for (label, count) in [
             ("mpv 解码丢帧", status.stats.decoder_dropped_frames),
             ("mpv 输出丢帧", status.stats.output_dropped_frames),
         ] {
-            write_field(
-                &mut text,
-                label,
-                count.map(|value| value.to_string()).as_deref(),
-            );
+            write_field(&mut text, label, count.map(|value| value.to_string()).as_deref());
         }
         text.push_str("\n帧率口径  播放器交付 / 片源");
     }
@@ -111,9 +92,7 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
             Row::new(
                 "视频流",
                 join([
-                    video
-                        .resolution
-                        .map(|[width, height]| format!("{width}×{height}")),
+                    video.resolution.map(|[width, height]| format!("{width}×{height}")),
                     video.codec.as_deref().map(codec_name).map(str::to_owned),
                     stats
                         .video_bitrate
@@ -180,11 +159,7 @@ struct Row {
 
 impl Row {
     fn new(key: &'static str, value: impl Into<String>) -> Self {
-        Self {
-            key,
-            value: value.into(),
-            drops: None,
-        }
+        Self { key, value: value.into(), drops: None }
     }
 
     fn render(self, palette: Palette) -> Div {
@@ -214,9 +189,7 @@ impl Row {
                         div()
                             .min_w_0()
                             .truncate()
-                            .when(drops.count > 0, |value| {
-                                value.text_color(rgb(palette.warning.ink))
-                            })
+                            .when(drops.count > 0, |value| value.text_color(rgb(palette.warning.ink)))
                             .child(format!("· {}", drops.label))
                     })),
             )
@@ -236,10 +209,7 @@ fn drop_count(stats: &PlaybackStats) -> Option<Drops> {
         (None, Some(output)) => ("输出丢帧", output),
         (None, None) => return None,
     };
-    Some(Drops {
-        count,
-        label: format!("{key} {count}"),
-    })
+    Some(Drops { count, label: format!("{key} {count}") })
 }
 
 fn frame_rate(render: Option<f64>, source: Option<f64>) -> String {
@@ -309,11 +279,7 @@ fn decoder_name(decoder: &str) -> String {
         other => other,
     }
     .to_owned()
-        + if decoder.ends_with("-copy") {
-            "-copy"
-        } else {
-            ""
-        }
+        + if decoder.ends_with("-copy") { "-copy" } else { "" }
 }
 
 fn sample_rate(hz: u32) -> String {
@@ -342,10 +308,9 @@ fn channels(audio: &AudioStreamInfo) -> Option<String> {
 
 fn buffer_summary(stats: &PlaybackStats) -> String {
     let buffer = match (stats.buffer_seconds, stats.buffer_bytes) {
-        (Some(seconds), Some(bytes)) => Some(format!(
-            "{seconds:.1} 秒 ({:.1} MiB)",
-            bytes as f64 / 1_048_576.
-        )),
+        (Some(seconds), Some(bytes)) => {
+            Some(format!("{seconds:.1} 秒 ({:.1} MiB)", bytes as f64 / 1_048_576.))
+        }
         (Some(seconds), None) => Some(format!("{seconds:.1} 秒")),
         (None, Some(bytes)) => Some(format!("{:.1} MiB", bytes as f64 / 1_048_576.)),
         (None, None) => None,
@@ -392,10 +357,7 @@ mod tests {
 
     #[test]
     fn shared_cdn_has_one_row_and_two_clipboard_urls() {
-        let endpoint = |host, url: &str| CdnEndpoint {
-            host: String::from(host),
-            url: url.to_owned(),
-        };
+        let endpoint = |host, url: &str| CdnEndpoint { host: String::from(host), url: url.to_owned() };
         let mut info = PlaybackInfo {
             video_cdn: Some(endpoint("media.example", "https://media.example/video.m4s")),
             audio_cdn: Some(endpoint("media.example", "https://media.example/audio.m4s")),
@@ -405,8 +367,7 @@ mod tests {
             info: Some(Arc::new(info.clone())),
             ..Status::default()
         };
-        let copied =
-            copy_text(&status, Some("BV1xx411c7mD · CID 1".to_owned())).unwrap_or_default();
+        let copied = copy_text(&status, Some("BV1xx411c7mD · CID 1".to_owned())).unwrap_or_default();
         assert!(copied.contains("\nCDN  media.example\n"));
         assert!(copied.contains("\n视频 CDN URL  https://media.example/video.m4s"));
         assert!(copied.contains("\n音频 CDN URL  https://media.example/audio.m4s"));

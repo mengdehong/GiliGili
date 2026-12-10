@@ -11,22 +11,19 @@ use windows::{
     Win32::Graphics::{
         Direct3D::{
             D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_9_3,
-            D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0,
-            D3D_FL9_1_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION,
+            D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D_FL9_1_REQ_TEXTURE2D_U_OR_V_DIMENSION,
+            D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION,
         },
         Direct3D11::{
             D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
             D3D11_MAPPED_SUBRESOURCE, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D11_SDK_VERSION,
-            D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-            ID3D11Texture2D,
+            D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
         },
     },
     core::Interface,
 };
 
-use super::{
-    RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState,
-};
+use super::{RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState};
 
 const D3D11_INIT_PARAMS: sys::mpv_render_param_type = 21;
 const D3D11_FBO: sys::mpv_render_param_type = 22;
@@ -93,9 +90,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
             let (device, context) = create_device(None)?;
             (device, context, Output::Pixels(None))
         };
-        let mut init = D3d11InitParams {
-            device: device.as_raw(),
-        };
+        let mut init = D3d11InitParams { device: device.as_raw() };
         let render = RenderContext::new(
             mpv,
             c"d3d11",
@@ -105,9 +100,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
         let max_size = match feature.0 {
             feature if feature >= D3D_FEATURE_LEVEL_11_0.0 => D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION,
             feature if feature >= D3D_FEATURE_LEVEL_10_0.0 => 8192,
-            feature if feature >= D3D_FEATURE_LEVEL_9_3.0 => {
-                D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION
-            }
+            feature if feature >= D3D_FEATURE_LEVEL_9_3.0 => D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION,
             _ => D3D_FL9_1_REQ_TEXTURE2D_U_OR_V_DIMENSION,
         };
         Ok(Self {
@@ -166,11 +159,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
             self.redraw = true;
         }
         let has_frame = self.render.has_frame();
-        if !has_frame
-            && self
-                .layout
-                .is_none_or(|previous| previous == layout && !self.redraw)
-        {
+        if !has_frame && self.layout.is_none_or(|previous| previous == layout && !self.redraw) {
             return Ok(None);
         }
         self.super_resolution.update()?;
@@ -179,9 +168,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
             let feedback = shared.feedback.clone();
             let frame = match shared.acquire(&self.device, size) {
                 Ok(Some(slot)) => {
-                    let texture = Arc::get_mut(slot)
-                        .expect("leased D3D11 slot")
-                        .render_target();
+                    let texture = Arc::get_mut(slot).expect("leased D3D11 slot").render_target();
                     draw(&self.render, Some(texture))?;
                     slot.publish(&self.context, feedback)
                         .map(|frame| Frame::Shared(SharedFrame::D3d11(Arc::new(frame))))
@@ -255,8 +242,7 @@ impl SharedOutput {
         if self.slots.len() == MAX_SLOTS {
             return Ok(None);
         }
-        self.slots
-            .push(Arc::new(Slot::new(device, &self.target, size)?));
+        self.slots.push(Arc::new(Slot::new(device, &self.target, size)?));
         Ok(self.slots.last_mut())
     }
 }
@@ -287,9 +273,7 @@ fn create_device(target: Option<&Target>) -> Result<(ID3D11Device, ID3D11DeviceC
         )
     }
     .map_err(|error| error.to_string())?;
-    device
-        .zip(context)
-        .ok_or_else(|| "D3D11 未返回渲染设备".into())
+    device.zip(context).ok_or_else(|| "D3D11 未返回渲染设备".into())
 }
 
 fn draw(render: &RenderContext<'_>, texture: Option<&ID3D11Texture2D>) -> Result<(), String> {

@@ -95,11 +95,7 @@ pub(super) struct Notices {
 impl MessagesView {
     pub(super) fn open_notices(&mut self, kind: NoticeKind, cx: &mut Context<Self>) {
         self.change_screen(
-            Screen::Notices(Notices {
-                kind,
-                entries: Paged::default(),
-                likes: None,
-            }),
+            Screen::Notices(Notices { kind, entries: Paged::default(), likes: None }),
             cx,
         );
         self.load_notices(true, cx);
@@ -134,12 +130,8 @@ impl MessagesView {
                 |view, result, cx| {
                     view.notice_emote_request = None;
                     if let Ok(emotes) = result {
-                        view.notice_emotes = Some(
-                            emotes
-                                .into_iter()
-                                .map(|emote| (emote.token.clone(), emote))
-                                .collect(),
-                        );
+                        view.notice_emotes =
+                            Some(emotes.into_iter().map(|emote| (emote.token.clone(), emote)).collect());
                         cx.notify();
                     }
                 },
@@ -152,9 +144,7 @@ impl MessagesView {
             move |client| {
                 let page = client.notifications(kind, cursor.as_ref())?;
                 let ack = if kind == NoticeKind::System && cursor.is_none() {
-                    page.items
-                        .first()
-                        .map(|notice| client.mark_notice_read(notice))
+                    page.items.first().map(|notice| client.mark_notice_read(notice))
                 } else {
                     None
                 };
@@ -184,21 +174,14 @@ impl MessagesView {
 
     fn open_likes(&mut self, notice: Notification, cx: &mut Context<Self>) {
         if let Screen::Notices(page) = &mut self.screen {
-            page.likes = Some(Likes {
-                notice,
-                people: Paged::default(),
-            });
+            page.likes = Some(Likes { notice, people: Paged::default() });
             self.load_likes(true, cx);
         }
     }
 
     fn load_likes(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let (
-            Screen::Notices(Notices {
-                likes: Some(likes), ..
-            }),
-            Ok(Some(client)),
-        ) = (&mut self.screen, self.client.as_ref().cloned())
+        let (Screen::Notices(Notices { likes: Some(likes), .. }), Ok(Some(client))) =
+            (&mut self.screen, self.client.as_ref().cloned())
         else {
             return;
         };
@@ -213,13 +196,8 @@ impl MessagesView {
             move |client| client.like_details(&notice, cursor.as_ref()),
             |view, result, cx| {
                 view.page_request = None;
-                if let Screen::Notices(Notices {
-                    likes: Some(likes), ..
-                }) = &mut view.screen
-                {
-                    likes
-                        .people
-                        .complete(result.map(|page| (page.items, page.next)), false);
+                if let Screen::Notices(Notices { likes: Some(likes), .. }) = &mut view.screen {
+                    likes.people.complete(result.map(|page| (page.items, page.next)), false);
                     cx.notify();
                 }
             },
@@ -281,18 +259,16 @@ impl MessagesView {
                         .w_full()
                         .max_w(px(NOTICE_WIDTH))
                         .mx_auto()
-                        .children(
-                            page.entries.items.iter().enumerate().map(
-                                |(index, notice)| match notice.kind {
-                                    NoticeKind::System => self
-                                        .system_notice(index, index != last, notice, cx)
-                                        .into_any_element(),
-                                    _ => self
-                                        .compact_notice(index, index != last, notice, cx)
-                                        .into_any_element(),
-                                },
-                            ),
-                        )
+                        .children(page.entries.items.iter().enumerate().map(|(index, notice)| {
+                            match notice.kind {
+                                NoticeKind::System => self
+                                    .system_notice(index, index != last, notice, cx)
+                                    .into_any_element(),
+                                _ => self
+                                    .compact_notice(index, index != last, notice, cx)
+                                    .into_any_element(),
+                            }
+                        }))
                         .child(self.list_status(
                             &page.entries,
                             "暂无通知",
@@ -457,15 +433,12 @@ impl MessagesView {
             .gap_3()
             .px_2()
             .py_2()
-            .when(divider, |row| {
-                row.border_b_1().border_color(rgb(palette.border))
-            })
+            .when(divider, |row| row.border_b_1().border_color(rgb(palette.border)))
             .hover(move |row| row.bg(rgb(palette.hover).opacity(0.42)))
             .when_some(href, |row, url| {
-                row.cursor_pointer()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(MessageEvent::Open(url.clone()));
-                    }))
+                row.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(MessageEvent::Open(url.clone()));
+                }))
             })
             .child(avatar)
             .child(
@@ -482,13 +455,12 @@ impl MessagesView {
                             .flex_wrap()
                             .items_center()
                             .gap_x_1()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
-                                if names.is_empty() {
-                                    "用户".into()
-                                } else {
-                                    names
-                                },
-                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(if names.is_empty() { "用户".into() } else { names }),
+                            )
                             .child(div().text_xs().text_color(rgb(palette.muted)).child(action))
                             .when(!notice.timestamp.is_empty(), |header| {
                                 header.child(
@@ -496,10 +468,7 @@ impl MessagesView {
                                         .text_xs()
                                         .text_color(rgb(palette.muted))
                                         .font_features(ui::tabular_numbers())
-                                        .child(format!(
-                                            "· {}",
-                                            short_notice_time(&notice.timestamp)
-                                        )),
+                                        .child(format!("· {}", short_notice_time(&notice.timestamp))),
                                 )
                             }),
                     )
@@ -595,16 +564,15 @@ impl MessagesView {
                     .gap_3()
                     .px_3()
                     .py_2()
-                    .child(
-                        self.header_button("close-likes", "返回", IconName::ArrowLeft)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.page_request = None;
-                                if let Screen::Notices(page) = &mut view.screen {
-                                    page.likes = None;
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                    .child(self.header_button("close-likes", "返回", IconName::ArrowLeft).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.page_request = None;
+                            if let Screen::Notices(page) = &mut view.screen {
+                                page.likes = None;
+                                cx.notify();
+                            }
+                        }),
+                    ))
                     .child(self.title("点赞详情")),
             )
             .child(self.divider())
@@ -615,32 +583,25 @@ impl MessagesView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .children(
-                            likes
-                                .people
-                                .items
-                                .iter()
-                                .enumerate()
-                                .map(|(index, person)| {
-                                    div()
-                                        .id(("like-person", index))
-                                        .flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .p_2()
-                                        .rounded_md()
-                                        .bg(rgb(self.palette.surface))
-                                        .child(self.avatar(person.avatar.as_ref(), &person.name))
-                                        .child(self.title(person.name.clone()).flex_1())
-                                        .children(person.uid.map(|id| {
-                                            self.content_button(
-                                                LinkTarget::user_home(id).to_string(),
-                                                "查看空间",
-                                                cx,
-                                            )
-                                        }))
-                                }),
-                        )
+                        .children(likes.people.items.iter().enumerate().map(|(index, person)| {
+                            div()
+                                .id(("like-person", index))
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(self.palette.surface))
+                                .child(self.avatar(person.avatar.as_ref(), &person.name))
+                                .child(self.title(person.name.clone()).flex_1())
+                                .children(person.uid.map(|id| {
+                                    self.content_button(
+                                        LinkTarget::user_home(id).to_string(),
+                                        "查看空间",
+                                        cx,
+                                    )
+                                }))
+                        }))
                         .child(self.list_status(
                             &likes.people,
                             "暂无点赞详情",

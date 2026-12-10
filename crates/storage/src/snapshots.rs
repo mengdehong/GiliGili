@@ -147,14 +147,10 @@ impl PageSnapshots {
         else {
             return Ok(SnapshotLookup::Miss);
         };
-        let lookup = if now >= expires || version != schema_version || hash != fingerprint(&payload)
-        {
+        let lookup = if now >= expires || version != schema_version || hash != fingerprint(&payload) {
             SnapshotLookup::Miss
         } else {
-            policy.classify(
-                Duration::from_nanos(now.saturating_sub(updated).max(0) as u64),
-                payload,
-            )
+            policy.classify(Duration::from_nanos(now.saturating_sub(updated).max(0) as u64), payload)
         };
         let matching = params![scope, key, updated, hash, version];
         if matches!(lookup, SnapshotLookup::Miss) {
@@ -249,15 +245,8 @@ impl PageSnapshots {
         state
             .connect(true)
             .and_then(|connection| {
-                self.write_entry(
-                    connection,
-                    &scope_name(scope),
-                    key,
-                    version,
-                    bytes,
-                    max_stale,
-                )
-                .ok()
+                self.write_entry(connection, &scope_name(scope), key, version, bytes, max_stale)
+                    .ok()
             })
             .unwrap_or(SnapshotWrite::Skipped)
     }
@@ -267,10 +256,8 @@ impl PageSnapshots {
         state.revision = state.revision.wrapping_add(1);
         if let Some(connection) = state.connect(false) {
             let result = match scope {
-                Some(scope) => connection.execute(
-                    "DELETE FROM page_snapshots WHERE scope = ?1",
-                    [scope_name(scope)],
-                ),
+                Some(scope) => connection
+                    .execute("DELETE FROM page_snapshots WHERE scope = ?1", [scope_name(scope)]),
                 None => connection.execute("DELETE FROM page_snapshots", []),
             };
             if result.is_ok() {
@@ -377,10 +364,7 @@ impl SnapshotStore for PageSnapshots {
     }
 
     fn revision(&self) -> u64 {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .revision
+        self.state.lock().unwrap_or_else(|error| error.into_inner()).revision
     }
 }
 
@@ -443,10 +427,7 @@ mod tests {
 
         clock.advance(Duration::from_secs(1));
         let store = clock.open(&path, MAX_BYTES);
-        assert_eq!(
-            read(&store, PUBLIC, KEY),
-            SnapshotLookup::Stale(b"page".to_vec())
-        );
+        assert_eq!(read(&store, PUBLIC, KEY), SnapshotLookup::Stale(b"page".to_vec()));
         clock.advance(POLICY.max_stale - POLICY.fresh_for);
         assert_eq!(read(&store, PUBLIC, KEY), SnapshotLookup::Miss);
         assert_eq!(store.stats(), SnapshotStats::default());
@@ -466,10 +447,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Clock::default();
         let database = store.open(&directory.path().join(FILENAME), MAX_BYTES);
-        assert_eq!(
-            write(&database, PUBLIC, KEY, "first"),
-            SnapshotWrite::Updated
-        );
+        assert_eq!(write(&database, PUBLIC, KEY, "first"), SnapshotWrite::Updated);
         database
             .state
             .lock()
@@ -482,47 +460,25 @@ mod tests {
             )
             .unwrap();
         store.advance(POLICY.fresh_for);
-        assert_eq!(
-            read(&database, PUBLIC, KEY),
-            SnapshotLookup::Stale(b"first".to_vec())
-        );
-        assert_eq!(
-            write(&database, PUBLIC, KEY, "first"),
-            SnapshotWrite::Unchanged
-        );
-        assert_eq!(
-            read(&database, PUBLIC, KEY),
-            SnapshotLookup::Fresh(b"first".to_vec())
-        );
+        assert_eq!(read(&database, PUBLIC, KEY), SnapshotLookup::Stale(b"first".to_vec()));
+        assert_eq!(write(&database, PUBLIC, KEY, "first"), SnapshotWrite::Unchanged);
+        assert_eq!(read(&database, PUBLIC, KEY), SnapshotLookup::Fresh(b"first".to_vec()));
         store.advance(POLICY.max_stale - POLICY.fresh_for);
-        assert_eq!(
-            read(&database, PUBLIC, KEY),
-            SnapshotLookup::Stale(b"first".to_vec())
-        );
+        assert_eq!(read(&database, PUBLIC, KEY), SnapshotLookup::Stale(b"first".to_vec()));
     }
 
     #[test]
     fn schema_changes_and_invalid_json_are_misses_and_can_be_replaced() {
         let directory = tempfile::tempdir().unwrap();
         let database = Clock::default().open(&directory.path().join(FILENAME), MAX_BYTES);
-        assert_eq!(
-            write(&database, PUBLIC, KEY, "invalid"),
-            SnapshotWrite::Updated
-        );
+        assert_eq!(write(&database, PUBLIC, KEY, "invalid"), SnapshotWrite::Updated);
         assert_eq!(
             read_json::<Vec<u64>>(&database, PUBLIC, KEY, SCHEMA, POLICY),
             SnapshotLookup::Miss
         );
 
         assert_eq!(
-            write_json(
-                &database,
-                PUBLIC,
-                KEY,
-                SCHEMA,
-                &vec![1_u64],
-                POLICY.max_stale
-            ),
+            write_json(&database, PUBLIC, KEY, SCHEMA, &vec![1_u64], POLICY.max_stale),
             SnapshotWrite::Updated
         );
         assert_eq!(
@@ -535,14 +491,7 @@ mod tests {
         );
 
         assert_eq!(
-            write_json(
-                &database,
-                PUBLIC,
-                KEY,
-                SCHEMA + 1,
-                &vec![1_u64],
-                POLICY.max_stale
-            ),
+            write_json(&database, PUBLIC, KEY, SCHEMA + 1, &vec![1_u64], POLICY.max_stale),
             SnapshotWrite::Updated
         );
         assert_eq!(
@@ -562,10 +511,7 @@ mod tests {
         let store = clock.open(&path, MAX_BYTES);
         for (scope, value) in [(PUBLIC, "public"), (a, "one"), (b, "two")] {
             assert_eq!(write(&store, scope, KEY, value), SnapshotWrite::Updated);
-            assert_eq!(
-                read(&store, scope, KEY),
-                SnapshotLookup::Fresh(value.as_bytes().to_vec())
-            );
+            assert_eq!(read(&store, scope, KEY), SnapshotLookup::Fresh(value.as_bytes().to_vec()));
         }
         store.set_persist_enabled(false);
         store.remove_account(uid);
@@ -573,10 +519,7 @@ mod tests {
         let store = clock.open(&path, MAX_BYTES);
         assert_eq!(read(&store, a, KEY), SnapshotLookup::Miss);
         assert_eq!(read(&store, b, KEY), SnapshotLookup::Fresh(b"two".to_vec()));
-        assert_eq!(
-            read(&store, PUBLIC, KEY),
-            SnapshotLookup::Fresh(b"public".to_vec())
-        );
+        assert_eq!(read(&store, PUBLIC, KEY), SnapshotLookup::Fresh(b"public".to_vec()));
     }
 
     #[test]
@@ -586,10 +529,7 @@ mod tests {
         let clock = Clock::default();
         let store = clock.open(&path, MAX_BYTES);
         store.set_persist_enabled(false);
-        assert_eq!(
-            write(&store, PUBLIC, KEY, "private"),
-            SnapshotWrite::Skipped
-        );
+        assert_eq!(write(&store, PUBLIC, KEY, "private"), SnapshotWrite::Skipped);
         assert_eq!(read(&store, PUBLIC, KEY), SnapshotLookup::Miss);
         assert!(!path.exists());
 
@@ -598,23 +538,16 @@ mod tests {
         store.set_persist_enabled(false);
         clock.advance(POLICY.fresh_for);
         assert_eq!(write(&store, PUBLIC, KEY, "normal"), SnapshotWrite::Skipped);
-        assert_eq!(
-            write(&store, PUBLIC, "new", "private"),
-            SnapshotWrite::Skipped
-        );
+        assert_eq!(write(&store, PUBLIC, "new", "private"), SnapshotWrite::Skipped);
         assert_eq!(read(&store, PUBLIC, KEY), SnapshotLookup::Miss);
         drop(store);
         let reopened = clock.open(&path, MAX_BYTES);
-        assert_eq!(
-            read(&reopened, PUBLIC, KEY),
-            SnapshotLookup::Stale(b"normal".to_vec())
-        );
+        assert_eq!(read(&reopened, PUBLIC, KEY), SnapshotLookup::Stale(b"normal".to_vec()));
         assert_eq!(read(&reopened, PUBLIC, "new"), SnapshotLookup::Miss);
     }
 
     #[test]
-    fn capacity_evicts_the_least_recently_used_snapshot_and_clear_is_visible_on_other_connections()
-    {
+    fn capacity_evicts_the_least_recently_used_snapshot_and_clear_is_visible_on_other_connections() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(FILENAME);
         let clock = Clock::default();
@@ -623,30 +556,15 @@ mod tests {
         clock.advance(Duration::from_secs(1));
         write(&store, PUBLIC, "evict", "two");
         clock.advance(Duration::from_secs(1));
-        assert!(matches!(
-            read(&store, PUBLIC, "keep"),
-            SnapshotLookup::Fresh(_)
-        ));
+        assert!(matches!(read(&store, PUBLIC, "keep"), SnapshotLookup::Fresh(_)));
         clock.advance(Duration::from_secs(1));
         write(&store, PUBLIC, "new", "new");
 
         let reopened = clock.open(&path, 6);
-        assert_eq!(
-            reopened.stats(),
-            SnapshotStats {
-                entries: 2,
-                bytes: 6
-            }
-        );
+        assert_eq!(reopened.stats(), SnapshotStats { entries: 2, bytes: 6 });
         assert_eq!(read(&reopened, PUBLIC, "evict"), SnapshotLookup::Miss);
-        assert!(matches!(
-            read(&reopened, PUBLIC, "keep"),
-            SnapshotLookup::Fresh(_)
-        ));
-        assert!(matches!(
-            read(&reopened, PUBLIC, "new"),
-            SnapshotLookup::Fresh(_)
-        ));
+        assert!(matches!(read(&reopened, PUBLIC, "keep"), SnapshotLookup::Fresh(_)));
+        assert!(matches!(read(&reopened, PUBLIC, "new"), SnapshotLookup::Fresh(_)));
         store.clear();
         assert_eq!(reopened.stats(), SnapshotStats::default());
         assert_eq!(read(&reopened, PUBLIC, "keep"), SnapshotLookup::Miss);
@@ -680,9 +598,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Clock::default().open(directory.path(), MAX_BYTES);
         assert_eq!(write(&store, PUBLIC, KEY, "memory"), SnapshotWrite::Updated);
-        assert_eq!(
-            read(&store, PUBLIC, KEY),
-            SnapshotLookup::Fresh(b"memory".to_vec())
-        );
+        assert_eq!(read(&store, PUBLIC, KEY), SnapshotLookup::Fresh(b"memory".to_vec()));
     }
 }

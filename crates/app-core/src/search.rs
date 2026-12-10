@@ -134,11 +134,7 @@ pub struct PublishedRange {
 }
 
 impl PublishedRange {
-    pub fn for_local_dates(
-        start: NaiveDate,
-        end: NaiveDate,
-        timezone: &impl TimeZone,
-    ) -> Option<Self> {
+    pub fn for_local_dates(start: NaiveDate, end: NaiveDate, timezone: &impl TimeZone) -> Option<Self> {
         if start > end {
             return None;
         }

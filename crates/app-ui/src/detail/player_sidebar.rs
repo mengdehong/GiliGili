@@ -60,10 +60,7 @@ impl Sidebar {
     }
 
     pub(super) fn continuation(self) -> Self {
-        Self {
-            preview_width: None,
-            ..self
-        }
+        Self { preview_width: None, ..self }
     }
 }
 
@@ -84,8 +81,7 @@ impl DetailView {
         let viewport = self.player_sidebar_viewport_width(window);
         if let Some(width) = width {
             let width = PlayerSidebarWidth::dragged(f32::from(*width), viewport);
-            let preview =
-                (f32::from(u16::from(width)) != saved.fits(viewport).floor()).then_some(width);
+            let preview = (f32::from(u16::from(width)) != saved.fits(viewport).floor()).then_some(width);
             if std::mem::replace(&mut self.player_sidebar.preview_width, preview) != preview {
                 cx.notify();
             }
@@ -133,23 +129,13 @@ impl DetailView {
             || matches!(self.detail, Load::Loading) && self.comments_enabled();
         [
             (SidebarTab::Comments, comments),
-            (
-                SidebarTab::Related,
-                self.playback_kind().supports_related_videos(),
-            ),
-            (
-                SidebarTab::Episodes,
-                self.player_sidebar_episode_tab().is_some(),
-            ),
+            (SidebarTab::Related, self.playback_kind().supports_related_videos()),
+            (SidebarTab::Episodes, self.player_sidebar_episode_tab().is_some()),
         ]
     }
 
     pub(super) fn player_sidebar_available(&self) -> bool {
-        !self.media.audio_only
-            && self
-                .player_sidebar_tabs()
-                .into_iter()
-                .any(|(_, available)| available)
+        !self.media.audio_only && self.player_sidebar_tabs().into_iter().any(|(_, available)| available)
     }
 
     pub(super) fn player_sidebar_toggle_available(&self, window: &Window) -> bool {
@@ -159,11 +145,7 @@ impl DetailView {
             && self.player_sidebar_available()
     }
 
-    pub(super) fn player_sidebar_button(
-        &self,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Button> {
+    pub(super) fn player_sidebar_button(&self, window: &Window, cx: &Context<Self>) -> Option<Button> {
         if !self.player_sidebar_toggle_available(window) {
             return None;
         }
@@ -215,11 +197,7 @@ impl DetailView {
         }
     }
 
-    pub(super) fn close_player_sidebar(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn close_player_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.player_sidebar.close() {
             return false;
         }
@@ -289,20 +267,12 @@ impl DetailView {
         if let Some(comments) = &comments {
             comments.update(cx, |comments, cx| {
                 comments.set_presentation(CommentsPresentation::PlayerSidebar, cx);
-                comments.set_layout(
-                    content_width,
-                    palette,
-                    &self.comment_prefs,
-                    self.interactions,
-                    cx,
-                );
+                comments.set_layout(content_width, palette, &self.comment_prefs, self.interactions, cx);
             });
         }
         let count = self.video_comment_target().and_then(|(subject, _)| {
             let comments = self.comments.as_ref()?.read(cx);
-            comments
-                .total_count()
-                .filter(|_| comments.subject() == Some(subject))
+            comments.total_count().filter(|_| comments.subject() == Some(subject))
         });
         let episode_tab = self.player_sidebar_episode_tab();
         let tabs = ui::player::sidebar_tabs(palette)
@@ -316,31 +286,29 @@ impl DetailView {
                     .items_center()
                     .gap_1()
                     .overflow_x_scroll()
-                    .children(self.player_sidebar_tabs().into_iter().filter_map(
-                        |(tab, available)| {
-                            if !available && tab != selected {
-                                return None;
+                    .children(self.player_sidebar_tabs().into_iter().filter_map(|(tab, available)| {
+                        if !available && tab != selected {
+                            return None;
+                        }
+                        let label = match tab {
+                            SidebarTab::Comments => count.map_or_else(
+                                || "评论".into(),
+                                |count| format!("评论 {}", ui::grouped_count(count)),
+                            ),
+                            SidebarTab::Related => "相关推荐".into(),
+                            SidebarTab::Episodes => {
+                                episode_tab.map_or("选集", |(_, label)| label).into()
                             }
-                            let label = match tab {
-                                SidebarTab::Comments => count.map_or_else(
-                                    || "评论".into(),
-                                    |count| format!("评论 {}", ui::grouped_count(count)),
-                                ),
-                                SidebarTab::Related => "相关推荐".into(),
-                                SidebarTab::Episodes => {
-                                    episode_tab.map_or("选集", |(_, label)| label).into()
-                                }
-                            };
-                            Some(
-                                ui::chip(tab.id(), label, tab == selected, palette)
-                                    .flex_none()
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.player_sidebar.tab = tab;
-                                        cx.notify();
-                                    })),
-                            )
-                        },
-                    )),
+                        };
+                        Some(
+                            ui::chip(tab.id(), label, tab == selected, palette)
+                                .flex_none()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.player_sidebar.tab = tab;
+                                    cx.notify();
+                                })),
+                        )
+                    })),
             )
             .child(
                 ui::page::icon_button("player-sidebar-close", IconName::X, "收起侧栏")
@@ -385,10 +353,7 @@ impl DetailView {
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .capture_any_mouse_up(cx.listener(Self::commit_player_sidebar_width))
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(Self::commit_player_sidebar_width),
-                )
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::commit_player_sidebar_width))
                 .child(tabs)
                 .child(body)
                 .children(resize)

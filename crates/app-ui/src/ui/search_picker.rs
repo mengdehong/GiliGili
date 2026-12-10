@@ -1,6 +1,6 @@
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, Focusable, Hsla, ScrollStrategy, Subscription,
-    Task, WeakEntity, Window,
+    App, Context, ElementId, Entity, FocusHandle, Focusable, Hsla, ScrollStrategy, Subscription, Task,
+    WeakEntity, Window,
     assets::IconName,
     base::actions::{Cancel, Confirm, SelectDown, SelectUp},
     component::{
@@ -77,10 +77,7 @@ where
                 list.update(cx, |list, cx| list.set_query(&query, window, cx));
             }
         });
-        SearchField {
-            input,
-            _subscription: subscription,
-        }
+        SearchField { input, _subscription: subscription }
     });
     let search = FilterSearch {
         input: field.read(cx).input.clone(),
@@ -155,20 +152,14 @@ where
                 }
             }
         });
-        Picker {
-            list,
-            _subscription: subscription,
-        }
+        Picker { list, _subscription: subscription }
     });
     picker.read(cx).list.clone()
 }
 
 fn focus_on_open(focus: FocusHandle, popover: WeakEntity<PopoverState>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
-        if popover
-            .upgrade()
-            .is_some_and(|popover| popover.read(cx).is_open())
-        {
+        if popover.upgrade().is_some_and(|popover| popover.read(cx).is_open()) {
             window.focus(&focus, cx);
         }
     });
@@ -211,13 +202,7 @@ where
             .capture_action({
                 let focus = focus.clone();
                 move |action: &Enter, window, cx| {
-                    focus.dispatch_action(
-                        &Confirm {
-                            secondary: action.secondary,
-                        },
-                        window,
-                        cx,
-                    );
+                    focus.dispatch_action(&Confirm { secondary: action.secondary }, window, cx);
                     cx.stop_propagation();
                 }
             })
@@ -273,18 +258,11 @@ where
         Some((self.render_row)(index, self.items.item(index)?))
     }
 
-    fn render_empty(
-        &mut self,
-        _: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> impl IntoElement {
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
         div()
             .p_3()
             .text_sm()
-            .text_color(
-                self.empty_color
-                    .unwrap_or_else(|| cx.theme().muted_foreground),
-            )
+            .text_color(self.empty_color.unwrap_or_else(|| cx.theme().muted_foreground))
             .child(self.empty_label)
     }
 

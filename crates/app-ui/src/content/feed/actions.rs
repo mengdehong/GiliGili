@@ -89,12 +89,7 @@ impl MainView {
         false
     }
 
-    pub(super) fn add_watch_later(
-        &mut self,
-        id: VideoId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn add_watch_later(&mut self, id: VideoId, window: &mut Window, cx: &mut Context<Self>) {
         let revision = AccountRevision::read(cx).main;
         self.request_card(
             window,
@@ -129,10 +124,7 @@ impl MainView {
             window,
             cx,
             Purpose::Main,
-            move |api, reader| {
-                api.feed_actions()
-                    .ai_summary(reader.cookie().as_ref(), &card)
-            },
+            move |api, reader| api.feed_actions().ai_summary(reader.cookie().as_ref(), &card),
             move |view, summary, _, cx| {
                 if AccountRevision::read(cx).main == revision {
                     view.home_feeds.actions.summary = Some((feed, title, summary));
@@ -148,11 +140,10 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-            store
-                .block_author(uid, name)
-                .map_err(|error| error.to_string())
-        });
+        let result = cx
+            .global::<LocalHistory>()
+            .store()
+            .and_then(|store| store.block_author(uid, name).map_err(|error| error.to_string()));
         self.home_feeds.actions.notice = None;
         match result {
             Ok(()) => {
@@ -238,12 +229,7 @@ impl MainView {
             move |api, reader| {
                 feedback.submit(&api, &reader, false)?;
                 let uid = reader.uid().expect("feedback requires an account");
-                Ok(Receipt {
-                    source,
-                    target,
-                    uid,
-                    feedback,
-                })
+                Ok(Receipt { source, target, uid, feedback })
             },
             |view, receipt, window, cx| {
                 let message = match receipt.feedback {
@@ -252,11 +238,7 @@ impl MainView {
                 };
                 let receipt = Rc::new(receipt);
                 view.home_feeds.actions.undo.push(receipt.clone());
-                if view
-                    .home_feeds
-                    .feedback_uid(Feed::Recommended(receipt.source))
-                    != Some(receipt.uid)
-                {
+                if view.home_feeds.feedback_uid(Feed::Recommended(receipt.source)) != Some(receipt.uid) {
                     return;
                 }
                 let view = cx.weak_entity();
@@ -272,9 +254,8 @@ impl MainView {
                                 .ghost()
                                 .label("撤销反馈")
                                 .on_click(cx.listener(move |note, _, window, cx| {
-                                    let started = view.update(cx, |view, cx| {
-                                        view.undo_receipt(&receipt, window, cx)
-                                    });
+                                    let started = view
+                                        .update(cx, |view, cx| view.undo_receipt(&receipt, window, cx));
                                     if matches!(started, Ok(true)) {
                                         note.dismiss(window, cx);
                                     }
@@ -314,9 +295,7 @@ impl MainView {
             feedback.purpose(),
             move |api, reader| {
                 if reader.uid() != Some(uid) {
-                    return Err(RequestError::Unavailable(
-                        "请切回提交反馈时使用的账号。".into(),
-                    ));
+                    return Err(RequestError::Unavailable("请切回提交反馈时使用的账号。".into()));
                 }
                 feedback.submit(&api, &reader, true)
             },
@@ -351,10 +330,7 @@ impl MainView {
         };
         let api = crate::application(cx);
         let task = cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { run(api, reader) })
-                .await;
+            let result = cx.background_executor().spawn(async move { run(api, reader) }).await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.home_feeds.actions.work = None;
                 match result {

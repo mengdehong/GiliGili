@@ -3,7 +3,9 @@ use std::{collections::BTreeSet, future::Future, num::NonZeroU64};
 use app_core::{
     Application, RequestError,
     favorites::Folder,
-    list::{HistoryKey, List, ListAction, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer},
+    list::{
+        HistoryKey, List, ListAction, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer,
+    },
 };
 use gpui_kit::{Context, SharedString, Task, Window, component::WindowExt};
 
@@ -69,11 +71,9 @@ impl Change {
                 None,
                 ConfirmAction::Danger("删除"),
             ),
-            Self::ClearHistory => (
-                "清空账号的全部观看记录？".into(),
-                None,
-                ConfirmAction::Danger("清空"),
-            ),
+            Self::ClearHistory => {
+                ("清空账号的全部观看记录？".into(), None, ConfirmAction::Danger("清空"))
+            }
             Self::PauseHistory(_) | Self::TransferLater(_, _, WatchLaterTransfer::Copy) => {
                 return None;
             }
@@ -83,9 +83,10 @@ impl Change {
 
     fn submit(&self, api: &Application, account: &LibraryAccount) -> Result<(), RequestError> {
         let cookie = &account.cookie;
-        let csrf = account.csrf.as_deref().ok_or_else(|| {
-            RequestError::Unavailable("当前登录缺少操作凭据，请重新登录。".into())
-        })?;
+        let csrf = account
+            .csrf
+            .as_deref()
+            .ok_or_else(|| RequestError::Unavailable("当前登录缺少操作凭据，请重新登录。".into()))?;
         match self {
             Self::RemoveLater(aids) => api.library().delete_watch_later(cookie, csrf, aids),
             Self::ClearLater(cleanup) => api.library().clear_watch_later(cookie, csrf, *cleanup),
@@ -147,8 +148,7 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
         request: impl FnOnce(Application) -> Result<T, RequestError> + Send + 'static,
-        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>)
-        + 'static,
+        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let api = crate::application(cx);
         let task = cx.background_executor().spawn(async move { request(api) });
@@ -160,8 +160,7 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
         request: impl Future<Output = Result<T, RequestError>> + 'static,
-        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>)
-        + 'static,
+        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let revision = self.account_revision;
         self.actions.notice = None;
@@ -271,11 +270,7 @@ impl LibraryView {
     }
 
     pub(super) fn delete_completed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.change(
-            Change::RemoveHistory(self.completed_history().cloned().collect()),
-            window,
-            cx,
-        );
+        self.change(Change::RemoveHistory(self.completed_history().cloned().collect()), window, cx);
     }
 
     pub(super) fn choose_transfer(
@@ -294,10 +289,7 @@ impl LibraryView {
         self.run_action(
             window,
             cx,
-            move |api| {
-                api.favorites()
-                    .favorite_folders(account.uid, &account.cookie)
-            },
+            move |api| api.favorites().favorite_folders(account.uid, &account.cookie),
             move |view, result, _, _| match result {
                 Ok(folders) if folders.is_empty() => {
                     view.actions.notice = Some("当前账号没有收藏夹".into())
@@ -315,11 +307,7 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change(
-            Change::TransferLater(self.selected_aids(), folder, operation),
-            window,
-            cx,
-        );
+        self.change(Change::TransferLater(self.selected_aids(), folder, operation), window, cx);
     }
 
     pub(super) fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -365,10 +353,9 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) {
         let operation = change.clone();
-        let complete =
-            move |view: &mut Self, result, window: &mut Window, cx: &mut Context<Self>| {
-                view.complete_change(change, result, window, cx);
-            };
+        let complete = move |view: &mut Self, result, window: &mut Window, cx: &mut Context<Self>| {
+            view.complete_change(change, result, window, cx);
+        };
         if matches!(self.list, LibraryList::History) {
             let refresh_shadow = matches!(operation, Change::PauseHistory(_));
             let response = watch_sync::mutate_history(
@@ -389,12 +376,7 @@ impl LibraryView {
                 complete,
             );
         } else {
-            self.run_action(
-                window,
-                cx,
-                move |api| operation.submit(&api, &account),
-                complete,
-            );
+            self.run_action(window, cx, move |api| operation.submit(&api, &account), complete);
         }
     }
 
@@ -448,11 +430,7 @@ impl LibraryView {
                         cursor.as_ref(),
                         &account.cookie,
                     )?;
-                    episodes.extend(
-                        page.items
-                            .into_iter()
-                            .filter_map(ListItem::into_queued_episode),
-                    );
+                    episodes.extend(page.items.into_iter().filter_map(ListItem::into_queued_episode));
                     let Some(next) = page.next else {
                         break;
                     };
@@ -463,8 +441,7 @@ impl LibraryView {
             move |view, result, _, cx| match result {
                 Ok(episodes) => match crate::ListPlayback::new(episodes, action, cx) {
                     Some(playback) => cx.emit(LibraryEvent::Playlist(playback)),
-                    None => view.actions.notice =
-                        Some("当前列表没有可连续播放的普通视频。".into()),
+                    None => view.actions.notice = Some("当前列表没有可连续播放的普通视频。".into()),
                 },
                 Err(error) => view.actions.notice = Some(error.to_string()),
             },

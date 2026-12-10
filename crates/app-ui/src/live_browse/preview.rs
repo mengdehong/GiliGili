@@ -6,8 +6,8 @@ use app_core::{
     streams::{LiveQuality, LiveStream},
 };
 use gpui_kit::{
-    AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, ObjectFit, Stateful, Task, Window,
-    div, prelude::*, px,
+    AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, ObjectFit, Stateful, Task, Window, div,
+    prelude::*, px,
 };
 use media_core::{
     playback::{Mode, Phase, PictureFit, Player},
@@ -58,17 +58,15 @@ impl MainView {
         let title = card.title.clone();
         let visit = Rc::downgrade(page);
         element
-            .on_mouse_move(
-                cx.listener(move |view, event: &MouseMoveEvent, window, cx| {
-                    if !event.dragging()
-                        && view
-                            .active_page(&visit)
-                            .is_some_and(|page| page.live().borrow().scope() == scope)
-                    {
-                        view.hover_live_room(room, &title, size, window, cx);
-                    }
-                }),
-            )
+            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, window, cx| {
+                if !event.dragging()
+                    && view
+                        .active_page(&visit)
+                        .is_some_and(|page| page.live().borrow().scope() == scope)
+                {
+                    view.hover_live_room(room, &title, size, window, cx);
+                }
+            }))
             .on_hover(cx.listener(move |view, &hovered: &bool, window, cx| {
                 if !hovered && view.live_preview_matches(room) {
                     view.stop_live_preview(Some(window), cx);
@@ -84,9 +82,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.live_preview_matches(room)
-            || !window.is_window_active()
-            || self.browse_resize.pressed()
+        if self.live_preview_matches(room) || !window.is_window_active() || self.browse_resize.pressed()
         {
             return;
         }
@@ -106,9 +102,7 @@ impl MainView {
                 if !eligible {
                     return;
                 }
-                let source = executor
-                    .spawn(async move { preview_source(&api, room) })
-                    .await;
+                let source = executor.spawn(async move { preview_source(&api, room) }).await;
                 let Some(source) = source else { return };
                 let updates = update_in_owner_window(&view, cx, |view, window, cx| {
                     if !view.live_preview_is(id) || !view.live_preview_can_play(window, cx) {
@@ -133,9 +127,10 @@ impl MainView {
                     return;
                 };
                 while let Some(update) = updates.next().await {
-                    if update.status.is_some_and(|status| {
-                        matches!(status.phase, Phase::Ended | Phase::Failed(_))
-                    }) {
+                    if update
+                        .status
+                        .is_some_and(|status| matches!(status.phase, Phase::Ended | Phase::Failed(_)))
+                    {
                         break;
                     }
                     if let Some(frame) = update.frame {
@@ -169,12 +164,7 @@ impl MainView {
                 });
             })
         });
-        self.live_preview = Some(LivePreview {
-            room,
-            frame,
-            task,
-            player: None,
-        });
+        self.live_preview = Some(LivePreview { room, frame, task, player: None });
         cx.notify();
     }
 
@@ -194,38 +184,23 @@ impl MainView {
     }
 
     fn live_preview_matches(&self, room: NonZeroU64) -> bool {
-        self.live_preview
-            .as_ref()
-            .is_some_and(|preview| preview.room == room)
+        self.live_preview.as_ref().is_some_and(|preview| preview.room == room)
     }
 
-    pub(crate) fn stop_live_preview(
-        &mut self,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn stop_live_preview(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(mut preview) = self.live_preview.take() {
             preview.stop_video(window, cx);
             cx.notify();
         }
     }
 
-    pub(crate) fn reduce_live_preview_motion(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn reduce_live_preview_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preview) = self.live_preview.as_mut() {
             preview.stop_video(Some(window), cx);
         }
     }
 
-    pub(super) fn live_card_cover(
-        &self,
-        card: &LiveRoomCard,
-        size: [f32; 2],
-        window: &Window,
-    ) -> Div {
+    pub(super) fn live_card_cover(&self, card: &LiveRoomCard, size: [f32; 2], window: &Window) -> Div {
         let cover = card.cover.as_ref().or(card.first_frame.as_ref());
         let preview = self
             .live_preview
@@ -271,12 +246,7 @@ fn preview_source(api: &Application, room: NonZeroU64) -> Option<Source> {
         .ok()?;
     let stream = api
         .streams()
-        .live_room(
-            room,
-            Some(LiveQuality::Fluent.code()),
-            false,
-            account.cookie.as_ref(),
-        )
+        .live_room(room, Some(LiveQuality::Fluent.code()), false, account.cookie.as_ref())
         .map_err(|_| eprintln!("无法解析直播间 {room} 的悬停预览流"))
         .ok()?
         .stream?;
@@ -328,15 +298,9 @@ mod tests {
                 vec![],
                 Media {
                     referer: "https://live.bilibili.com/1".into(),
-                    candidates: [
-                        "https://primary.example/live",
-                        "https://mirror.example/live",
-                    ]
-                    .map(|url| MediaCandidate {
-                        url: url.into(),
-                        audio: None,
-                    })
-                    .into(),
+                    candidates: ["https://primary.example/live", "https://mirror.example/live"]
+                        .map(|url| MediaCandidate { url: url.into(), audio: None })
+                        .into(),
                 },
             )
         };

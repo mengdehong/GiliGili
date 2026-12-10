@@ -38,11 +38,7 @@ pub(super) struct KeyboardList {
 }
 
 impl KeyboardList {
-    pub(super) fn new(
-        focus: &FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<CommentsView>,
-    ) -> Self {
+    pub(super) fn new(focus: &FocusHandle, window: &mut Window, cx: &mut Context<CommentsView>) -> Self {
         Self {
             cursor: None,
             advancing: None,
@@ -128,15 +124,8 @@ impl CommentsView {
         let thread = self.inline_thread();
         for comment in self.displayed_feed() {
             rows.push((
-                Row {
-                    id: comment.id,
-                    section: Section::Feed,
-                },
-                thread::Row {
-                    comment,
-                    depth: 0,
-                    branch: false,
-                },
+                Row { id: comment.id, section: Section::Feed },
+                thread::Row { comment, depth: 0, branch: false },
             ));
             if let Some(thread) = thread.filter(|thread| thread.root == comment.id) {
                 rows.extend(self.displayed_replies(thread).into_iter().map(|reply| {
@@ -172,19 +161,17 @@ impl CommentsView {
             rows.get(position.map_or(0, |index| index + 1))
                 .filter(|(row, _)| row.section == section)
         });
-        let selected = next
-            .or_else(|| position.map(|index| &rows[index]))
-            .or_else(|| {
-                rows.iter()
-                    .find(|(row, _)| Some(row.id) == self.selected)
-                    .or_else(|| {
-                        let Section::Replies(root) = current?.section else {
-                            return None;
-                        };
-                        rows.iter().find(|(row, _)| row.id == root)
-                    })
-                    .or_else(|| rows.first())
-            });
+        let selected = next.or_else(|| position.map(|index| &rows[index])).or_else(|| {
+            rows.iter()
+                .find(|(row, _)| Some(row.id) == self.selected)
+                .or_else(|| {
+                    let Section::Replies(root) = current?.section else {
+                        return None;
+                    };
+                    rows.iter().find(|(row, _)| row.id == root)
+                })
+                .or_else(|| rows.first())
+        });
         let reply_target = selected.and_then(|(_, row)| self.reply_target(row));
         let selected = selected.map(|(row, _)| *row);
         let advanced = next.is_some();
@@ -265,9 +252,7 @@ impl CommentsView {
                     {
                         super::pictures::open(comment.pictures.clone().into(), 0, window, cx);
                     }
-                    CommentCommand::Like => {
-                        self.vote(comment.id, comment.vote, Vote::Like, window, cx)
-                    }
+                    CommentCommand::Like => self.vote(comment.id, comment.vote, Vote::Like, window, cx),
                     CommentCommand::Reply if self.work.is_none() => {
                         let comment = comment.clone();
                         self.reply_to(&comment, window, cx)
@@ -326,8 +311,7 @@ impl CommentsView {
     }
 
     pub(super) fn keyboard_row_focused(&self, id: Id, window: &Window) -> bool {
-        self.keyboard_focus.is_focused(window)
-            && self.keyboard.row().is_some_and(|row| row.id == id)
+        self.keyboard_focus.is_focused(window) && self.keyboard.row().is_some_and(|row| row.id == id)
     }
 
     pub(super) fn keyboard_row_to_reveal(&self, window: &Window) -> Option<Id> {
@@ -337,11 +321,7 @@ impl CommentsView {
             .map(|cursor| cursor.row.id)
     }
 
-    pub(super) fn keyboard_reveal_marker(
-        &self,
-        id: Id,
-        cx: &Context<Self>,
-    ) -> gpui_kit::Canvas<()> {
+    pub(super) fn keyboard_reveal_marker(&self, id: Id, cx: &Context<Self>) -> gpui_kit::Canvas<()> {
         let owner = cx.weak_entity();
         let presentation = self.scroll.presentation;
         let scroll = self.scroll.active().target.clone();

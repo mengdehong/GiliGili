@@ -8,13 +8,7 @@ use std::{
 };
 use url::Url;
 
-pub const SHORT_LINK_HOSTS: [&str; 5] = [
-    "b23.tv",
-    "bili22.cn",
-    "bili23.cn",
-    "bili33.cn",
-    "bili2233.cn",
-];
+pub const SHORT_LINK_HOSTS: [&str; 5] = ["b23.tv", "bili22.cn", "bili23.cn", "bili33.cn", "bili2233.cn"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -103,11 +97,7 @@ impl VideoLink {
     pub fn parse(input: &str) -> Option<Self> {
         let input = input.trim();
         if let Some(id) = VideoId::parse(input) {
-            return Some(Self {
-                id,
-                part: None,
-                start: None,
-            });
+            return Some(Self { id, part: None, start: None });
         }
 
         let (url, path) = web_url(input)?;
@@ -122,11 +112,7 @@ impl VideoLink {
         let part = url
             .query_pairs()
             .find_map(|(name, value)| (name == "p").then(|| value.parse().ok()).flatten());
-        Some(Self {
-            id,
-            part,
-            start: Self::playback_offset(url),
-        })
+        Some(Self { id, part, start: Self::playback_offset(url) })
     }
 
     pub fn playback_offset(url: &Url) -> Option<Duration> {
@@ -198,9 +184,7 @@ impl PageLink {
                     "channel/collectiondetail" => {
                         CollectionId::Season(number(&query_param(url, "sid")?)?)
                     }
-                    "channel/seriesdetail" => {
-                        CollectionId::Series(number(&query_param(url, "sid")?)?)
-                    }
+                    "channel/seriesdetail" => CollectionId::Series(number(&query_param(url, "sid")?)?),
                     _ => {
                         let id = number(path.strip_prefix("lists/")?)?;
                         match query_param(url, "type")?.as_ref() {
@@ -292,10 +276,7 @@ pub enum SpaceSection {
 
 impl SpaceLink {
     pub fn home(uid: NonZeroU64) -> Self {
-        Self {
-            uid,
-            section: SpaceSection::Home,
-        }
+        Self { uid, section: SpaceSection::Home }
     }
 
     pub fn from_url(url: &Url) -> Option<Self> {
@@ -325,10 +306,7 @@ impl SpaceLink {
             "cheese" => SpaceSection::Courses,
             _ => return None,
         };
-        Some(Self {
-            uid: number(uid)?,
-            section,
-        })
+        Some(Self { uid: number(uid)?, section })
     }
 }
 
@@ -362,10 +340,7 @@ impl CommentAnchor {
         let query = url
             .query_pairs()
             .filter(|(name, _)| {
-                !matches!(
-                    name.as_ref(),
-                    "comment_on" | "comment_root_id" | "comment_secondary_id"
-                )
+                !matches!(name.as_ref(), "comment_on" | "comment_root_id" | "comment_secondary_id")
             })
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
             .collect::<Vec<_>>();
@@ -387,9 +362,7 @@ impl LinkTarget {
     pub fn parse_app_url(input: &str) -> Option<Self> {
         let (scheme, _) = input.split_once("://")?;
         if !scheme.eq_ignore_ascii_case("bilibili")
-            || input
-                .bytes()
-                .any(|byte| byte.is_ascii_control() || byte == b' ')
+            || input.bytes().any(|byte| byte.is_ascii_control() || byte == b' ')
         {
             return None;
         }
@@ -410,12 +383,10 @@ impl LinkTarget {
             })
             .or_else(|| {
                 input
-                    .split(|ch: char| {
-                        ch.is_whitespace() || matches!(ch, '】' | '》' | '：' | '<' | '>')
-                    })
+                    .split(|ch: char| ch.is_whitespace() || matches!(ch, '】' | '》' | '：' | '<' | '>'))
                     .find_map(|word| {
-                        let word = word
-                            .trim_matches(['(', ')', '[', ']', '"', '\'', ',', '。', '，', '！']);
+                        let word =
+                            word.trim_matches(['(', ')', '[', ']', '"', '\'', ',', '。', '，', '！']);
                         Self::from_address(word)
                     })
             })
@@ -434,11 +405,7 @@ impl LinkTarget {
         }
 
         let (route, suffix) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
-        let segments: Vec<_> = route
-            .strip_suffix('/')
-            .unwrap_or(route)
-            .split('/')
-            .collect();
+        let segments: Vec<_> = route.strip_suffix('/').unwrap_or(route).split('/').collect();
         let web = match segments.as_slice() {
             ["comment", "detail" | "msg_fold", kind, oid, root, ..] => {
                 return Self::from_app_comment(input, number(kind)?, number(oid)?, number(root)?);
@@ -477,17 +444,12 @@ impl LinkTarget {
         root: NonZeroU64,
     ) -> Option<Self> {
         let url = Url::parse(address).ok()?;
-        let id = url.query_pairs().find_map(|(key, value)| {
-            if key == "anchor" {
-                number(&value)
-            } else {
-                None
-            }
-        });
-        let anchor = CommentAnchor {
-            id: id.unwrap_or(root),
-            root: Some(root),
-        };
+        let id = url.query_pairs().find_map(
+            |(key, value)| {
+                if key == "anchor" { number(&value) } else { None }
+            },
+        );
+        let anchor = CommentAnchor { id: id.unwrap_or(root), root: Some(root) };
         if matches!(kind.get(), 11 | 12 | 16) {
             let target = url.query_pairs().find_map(|(key, value)| {
                 if key != "enterUri"
@@ -500,10 +462,7 @@ impl LinkTarget {
                 if let Some(Self::Page(target)) = Self::from_address(&value)
                     && matches!(
                         super::comments::Source::from_url(&target),
-                        Some(
-                            super::comments::Source::Dynamic(_)
-                                | super::comments::Source::Article(_)
-                        )
+                        Some(super::comments::Source::Dynamic(_) | super::comments::Source::Article(_))
                     )
                 {
                     return Some(target);
@@ -546,9 +505,9 @@ impl LinkTarget {
                 if SHORT_LINK_HOSTS.contains(&host)
                     && !code.is_empty()
                     && code.len() <= 64
-                    && code.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-                    }) =>
+                    && code
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) =>
             {
                 true
             }
@@ -568,11 +527,7 @@ impl LinkTarget {
             _ => return None,
         };
         url.set_scheme("https").ok()?;
-        Some(if short {
-            Self::Short(url)
-        } else {
-            Self::Page(url)
-        })
+        Some(if short { Self::Short(url) } else { Self::Page(url) })
     }
 
     fn from_comment_page(url: &Url) -> Option<Self> {
@@ -592,18 +547,11 @@ impl LinkTarget {
         }
         let oid = oid?;
         let root = root?;
-        let anchor = CommentAnchor {
-            id: id.unwrap_or(root),
-            root: Some(root),
-        };
+        let anchor = CommentAnchor { id: id.unwrap_or(root), root: Some(root) };
         Self::from_comment_subject(kind?, oid, anchor)
     }
 
-    fn from_comment_subject(
-        kind: NonZeroU64,
-        oid: NonZeroU64,
-        anchor: CommentAnchor,
-    ) -> Option<Self> {
+    fn from_comment_subject(kind: NonZeroU64, oid: NonZeroU64, anchor: CommentAnchor) -> Option<Self> {
         let path = match kind.get() {
             1 => format!("video/av{oid}"),
             12 => format!("read/cv{oid}"),
@@ -664,10 +612,7 @@ fn query_param<'a>(url: &'a Url, key: &str) -> Option<Cow<'a, str>> {
 
 fn has_video_locator(url: &Url) -> bool {
     url.query_pairs().any(|(name, _)| {
-        matches!(
-            name.as_ref(),
-            "aid" | "bvid" | "cid" | "oid" | "p" | "t" | "start_progress"
-        )
+        matches!(name.as_ref(), "aid" | "bvid" | "cid" | "oid" | "p" | "t" | "start_progress")
     })
 }
 

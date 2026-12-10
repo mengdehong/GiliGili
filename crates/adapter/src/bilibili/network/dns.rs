@@ -18,9 +18,7 @@ pub(super) struct BilibiliDns {
 
 impl BilibiliDns {
     pub(super) fn new(use_hickory: bool) -> Self {
-        Self {
-            hickory: use_hickory.then(Arc::default),
-        }
+        Self { hickory: use_hickory.then(Arc::default) }
     }
 }
 
@@ -63,17 +61,13 @@ impl HickoryDns {
         let name = format!("{}.", host.trim_end_matches('.'));
         match tokio::time::timeout(FALLBACK_AFTER, resolver.lookup_ip(name)).await {
             Ok(Ok(lookup)) => {
-                let addrs = lookup
-                    .iter()
-                    .map(|ip| SocketAddr::new(ip, 0))
-                    .collect::<Vec<_>>();
+                let addrs = lookup.iter().map(|ip| SocketAddr::new(ip, 0)).collect::<Vec<_>>();
                 (!addrs.is_empty()).then(|| Box::new(addrs.into_iter()) as Addrs)
             }
             Ok(Err(error)) if error.is_no_records_found() => None,
             _ => {
                 let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-                if matches!(&*state, HickoryState::Active(active) if Arc::ptr_eq(active, &resolver))
-                {
+                if matches!(&*state, HickoryState::Active(active) if Arc::ptr_eq(active, &resolver)) {
                     *state = HickoryState::RetryAt(Instant::now() + RELOAD_AFTER);
                 }
                 None
@@ -111,9 +105,6 @@ fn system_hickory() -> Option<TokioResolver> {
 fn uses_hickory(host: &str) -> bool {
     let host = host.trim_end_matches('.');
     ["bilibili.com", "hdslb.com"].into_iter().any(|domain| {
-        host == domain
-            || host
-                .strip_suffix(domain)
-                .is_some_and(|prefix| prefix.ends_with('.'))
+        host == domain || host.strip_suffix(domain).is_some_and(|prefix| prefix.ends_with('.'))
     })
 }

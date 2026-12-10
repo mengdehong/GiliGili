@@ -29,9 +29,7 @@ pub struct PlaybackSettings {
 
 impl Default for PlaybackSettings {
     fn default() -> Self {
-        Self {
-            seek_seconds: SEEK_SECONDS,
-        }
+        Self { seek_seconds: SEEK_SECONDS }
     }
 }
 
@@ -105,11 +103,7 @@ pub struct SentComment {
     pub created_at: u64,
 }
 
-pub fn sent_comment_roots(
-    links: &[String],
-    subject: Subject,
-    content_url: &Url,
-) -> Vec<NonZeroU64> {
+pub fn sent_comment_roots(links: &[String], subject: Subject, content_url: &Url) -> Vec<NonZeroU64> {
     let source = Source::from_url(content_url);
     let video = VideoLink::parse(content_url.as_str()).map(|link| link.id);
     let canonical_bvid = Bvid::from_aid(subject.oid).map(VideoId::Bv);
@@ -190,26 +184,12 @@ pub trait PlaybackHistory {
         bvids: &[Bvid],
     ) -> HistoryResult<HashMap<Bvid, Vec<PlaybackActivity>>>;
     fn save_resume(&self, bvid: &Bvid, point: ResumePoint) -> HistoryResult<()>;
-    fn save_guest_completion(
-        &self,
-        bvid: &Bvid,
-        cid: NonZeroU64,
-        part: NonZeroU32,
-    ) -> HistoryResult<()>;
+    fn save_guest_completion(&self, bvid: &Bvid, cid: NonZeroU64, part: NonZeroU32)
+    -> HistoryResult<()>;
     fn clear_resume(&self, bvid: &Bvid, cid: NonZeroU64) -> HistoryResult<()>;
     fn account_resume(&self, uid: NonZeroU64, bvid: &Bvid) -> HistoryResult<AccountResume>;
-    fn save_account_resume(
-        &self,
-        uid: NonZeroU64,
-        bvid: &Bvid,
-        watch: LocalWatch,
-    ) -> HistoryResult<()>;
-    fn save_synced_resume(
-        &self,
-        uid: NonZeroU64,
-        bvid: &Bvid,
-        point: WatchPoint,
-    ) -> HistoryResult<()>;
+    fn save_account_resume(&self, uid: NonZeroU64, bvid: &Bvid, watch: LocalWatch) -> HistoryResult<()>;
+    fn save_synced_resume(&self, uid: NonZeroU64, bvid: &Bvid, point: WatchPoint) -> HistoryResult<()>;
 }
 
 pub trait SearchRecords {

@@ -33,18 +33,11 @@ pub struct LiveStream {
 
 impl LiveStream {
     pub fn new(quality: u32, qualities: Vec<(u32, String)>, media: Media) -> Self {
-        Self {
-            quality,
-            qualities,
-            media,
-        }
+        Self { quality, qualities, media }
     }
 
     pub fn cdn_hosts(&self) -> Vec<String> {
-        self.cdn_probes()
-            .into_iter()
-            .map(|endpoint| endpoint.host)
-            .collect()
+        self.cdn_probes().into_iter().map(|endpoint| endpoint.host).collect()
     }
 
     pub fn cdn_probes(&self) -> Vec<CdnEndpoint> {

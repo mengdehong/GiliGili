@@ -67,10 +67,7 @@ impl FontFile {
     pub fn new(name: String, bytes: &[u8]) -> Self {
         let mut hasher = DefaultHasher::new();
         bytes.hash(&mut hasher);
-        Self {
-            name,
-            content_id: hasher.finish(),
-        }
+        Self { name, content_id: hasher.finish() }
     }
 }
 
@@ -131,10 +128,7 @@ pub struct UninstallScope {
 
 impl Default for UninstallScope {
     fn default() -> Self {
-        Self {
-            cache_and_logs: true,
-            configuration: false,
-        }
+        Self { cache_and_logs: true, configuration: false }
     }
 }
 

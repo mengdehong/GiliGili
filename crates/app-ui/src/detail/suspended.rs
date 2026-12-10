@@ -44,8 +44,7 @@ impl DetailView {
         self.media.reset_quality_monitor();
         self.watched.break_continuity();
         self.detach_player_surface(Some(window), cx);
-        self.frame
-            .update(cx, |frame, cx| frame.clear(Some(window), cx));
+        self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
         self.return_playback = Some(restart);
         if let Some(watch) = &mut self.watch {
             watch.flush(cx);
@@ -74,16 +73,9 @@ impl DetailView {
         let Some(restart) = self.return_playback.take() else {
             return;
         };
-        if let Playback::Active {
-            player,
-            media_track,
-            ..
-        } = &mut self.playback
-        {
+        if let Playback::Active { player, media_track, .. } = &mut self.playback {
             media_track.resume(window, cx);
-            player.send(Command::Resume {
-                paused: restart.start.paused,
-            });
+            player.send(Command::Resume { paused: restart.start.paused });
             self.surface = PlaybackSurface::Page;
         }
     }

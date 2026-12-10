@@ -179,10 +179,7 @@ impl FavoriteCategories for Api {
                                 subtitle: card.details.join(" · "),
                                 cover: image(card.cover.as_deref()),
                                 link: Some(page_target("bangumi/play/ss", item.id)),
-                                action: Some(FavoriteEntryTarget::Pgc {
-                                    season: item.id,
-                                    status,
-                                }),
+                                action: Some(FavoriteEntryTarget::Pgc { season: item.id, status }),
                             }
                         })
                         .collect(),
@@ -210,10 +207,7 @@ impl FavoriteCategories for Api {
                                     .content
                                     .filter(|text| !text.trim().is_empty())
                                     .unwrap_or_else(|| "专栏".into()),
-                                subtitle: item
-                                    .author
-                                    .and_then(|author| author.name)
-                                    .unwrap_or_default(),
+                                subtitle: item.author.and_then(|author| author.name).unwrap_or_default(),
                                 cover: image(item.cover.and_then(|cover| cover.url).as_deref()),
                                 link: Some(page_target("opus/", id)),
                                 action: Some(FavoriteEntryTarget::Article(id)),
@@ -243,10 +237,7 @@ impl FavoriteCategories for Api {
                 let notes = data.and_then(|data| data.list).unwrap_or_default();
                 Ok(FavoriteEntryPage {
                     has_more: notes.len() >= per_page,
-                    items: notes
-                        .into_iter()
-                        .map(|note| note.into_entry(kind))
-                        .collect(),
+                    items: notes.into_iter().map(|note| note.into_entry(kind)).collect(),
                 })
             }
             FavoriteCategory::Topics => {
@@ -263,10 +254,7 @@ impl FavoriteCategories for Api {
                     )?
                     .into_data()?;
                 let Some(data) = data.topic_list else {
-                    return Ok(FavoriteEntryPage {
-                        items: Vec::new(),
-                        has_more: false,
-                    });
+                    return Ok(FavoriteEntryPage { items: Vec::new(), has_more: false });
                 };
                 let topics = data.topic_items.unwrap_or_default();
                 let more = data
@@ -279,11 +267,9 @@ impl FavoriteCategories for Api {
                         .into_iter()
                         .filter_map(|topic| {
                             let id = topic.id.and_then(NonZeroU64::new)?;
-                            let mut url =
-                                url::Url::parse("https://www.bilibili.com/v/topic/detail/")
-                                    .expect("Bilibili topic URL");
-                            url.query_pairs_mut()
-                                .append_pair("topic_id", &id.to_string());
+                            let mut url = url::Url::parse("https://www.bilibili.com/v/topic/detail/")
+                                .expect("Bilibili topic URL");
+                            url.query_pairs_mut().append_pair("topic_id", &id.to_string());
                             Some(FavoriteEntry {
                                 title: topic.name.unwrap_or_else(|| "话题".into()),
                                 subtitle: String::new(),
@@ -349,13 +335,7 @@ impl FavoriteCategories for Api {
             FavoriteEntryTarget::Topic(id) => ("/x/topic/fav/sub/cancel", "topic_id", id),
             FavoriteEntryTarget::Course(id) => ("/pugv/app/web/favorite/del", "season_id", id),
         };
-        self.web_post(
-            endpoint,
-            account.cookie,
-            account.csrf()?,
-            [(key, id.to_string())],
-            [],
-        )
+        self.web_post(endpoint, account.cookie, account.csrf()?, [(key, id.to_string())], [])
     }
 
     fn delete_notes(
@@ -371,17 +351,7 @@ impl FavoriteCategories for Api {
             NoteKind::Private => ("/x/note/del", "note_ids"),
             NoteKind::Published => ("/x/note/publish/del", "cvids"),
         };
-        let ids = ids
-            .iter()
-            .map(NonZeroU64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        self.web_post(
-            endpoint,
-            account.cookie,
-            account.csrf()?,
-            [(parameter, ids)],
-            [],
-        )
+        let ids = ids.iter().map(NonZeroU64::to_string).collect::<Vec<_>>().join(",");
+        self.web_post(endpoint, account.cookie, account.csrf()?, [(parameter, ids)], [])
     }
 }

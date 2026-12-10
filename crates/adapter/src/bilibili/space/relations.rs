@@ -39,9 +39,7 @@ impl RawPage {
         let read = page.get().saturating_mul(u64::from(PAGE_SIZE));
         let has_more = !raw.is_empty()
             && limit.is_none_or(|limit| read < limit)
-            && self
-                .total
-                .map_or(raw.len() >= PAGE_SIZE as usize, |total| read < total);
+            && self.total.map_or(raw.len() >= PAGE_SIZE as usize, |total| read < total);
         let users = raw
             .into_iter()
             .filter_map(|user| {
@@ -71,10 +69,7 @@ impl SpaceClient {
         self.get_for::<WireRelationship>(
             "/x/relation",
             LinkTarget::user_home(target).as_str(),
-            &[
-                ("fid", &target.to_string()),
-                ("web_location", SPACE_LOCATION),
-            ],
+            &[("fid", &target.to_string()), ("web_location", SPACE_LOCATION)],
         )
         .map(Into::into)
     }
@@ -88,10 +83,7 @@ impl SpaceClient {
         let directions: Directions = self.get_wbi(
             "/x/space/wbi/acc/relation",
             LinkTarget::user_home(target).as_str(),
-            [
-                ("mid", target.to_string()),
-                ("web_location", SPACE_LOCATION.into()),
-            ],
+            [("mid", target.to_string()), ("web_location", SPACE_LOCATION.into())],
         )?;
         Ok(matches!(directions.be_relation.attribute, 2 | 6))
     }
@@ -151,18 +143,9 @@ impl SpaceClient {
             }
             RelationList::Blacklist => self.get(
                 "/x/relation/blacks",
-                &[
-                    ("pn", &pn),
-                    ("ps", &ps),
-                    ("re_version", "0"),
-                    ("csrf", self.csrf()?),
-                ],
+                &[("pn", &pn), ("ps", &ps), ("re_version", "0"), ("csrf", self.csrf()?)],
             )?,
-            RelationList::Group {
-                owner,
-                group,
-                order,
-            } => {
+            RelationList::Group { owner, group, order } => {
                 self.require_owner(*owner)?;
                 let response: Envelope<Vec<RawUser>> = self.get_response(
                     "/x/relation/tag",
@@ -176,10 +159,7 @@ impl SpaceClient {
                     ],
                     false,
                 )?;
-                RawPage {
-                    list: checked(response)?,
-                    total: None,
-                }
+                RawPage { list: checked(response)?, total: None }
             }
             RelationList::SearchFollowing { owner, name } => {
                 self.require_owner(*owner)?;
@@ -231,15 +211,11 @@ impl SpaceClient {
         .map(|groups| groups.into_iter().map(Into::into).collect())
     }
 
-    pub fn edit_relations(
-        &self,
-        owner: NonZeroU64,
-        edit: RelationEdit,
-    ) -> Result<(), RequestError> {
+    pub fn edit_relations(&self, owner: NonZeroU64, edit: RelationEdit) -> Result<(), RequestError> {
         self.require_owner(owner)?;
-        let _write = RELATION_WRITE.try_lock().map_err(|_| {
-            RequestError::Retryable("另一项关注关系操作正在提交，请稍后重试。".into())
-        })?;
+        let _write = RELATION_WRITE
+            .try_lock()
+            .map_err(|_| RequestError::Retryable("另一项关注关系操作正在提交，请稍后重试。".into()))?;
         match edit {
             RelationEdit::Relationship(target, change) => {
                 self.require_other(owner, target)?;
@@ -256,10 +232,7 @@ impl SpaceClient {
                         ("extend_content", &extend),
                     ],
                 )?;
-                if matches!(
-                    change,
-                    RelationshipChange::Block | RelationshipChange::Unblock
-                ) {
+                if matches!(change, RelationshipChange::Block | RelationshipChange::Unblock) {
                     self.api.blocklists.clear();
                 }
                 Ok(())
@@ -276,11 +249,9 @@ impl SpaceClient {
                     &[("fid", &target.to_string())],
                 )
             }
-            RelationEdit::CreateGroup(name) => self.post_relation(
-                "/x/relation/tag/create",
-                owner,
-                &[("tag", group_name(&name)?)],
-            ),
+            RelationEdit::CreateGroup(name) => {
+                self.post_relation("/x/relation/tag/create", owner, &[("tag", group_name(&name)?)])
+            }
             RelationEdit::RenameGroup(id, name) => {
                 require_custom(id)?;
                 self.post_relation(
@@ -291,11 +262,7 @@ impl SpaceClient {
             }
             RelationEdit::DeleteGroup(id) => {
                 require_custom(id)?;
-                self.post_relation(
-                    "/x/relation/tag/del",
-                    owner,
-                    &[("tagid", &id.0.to_string())],
-                )
+                self.post_relation("/x/relation/tag/del", owner, &[("tagid", &id.0.to_string())])
             }
             RelationEdit::SortGroups(ids) => {
                 for &id in &ids {
@@ -304,11 +271,7 @@ impl SpaceClient {
                 if ids.is_empty() {
                     return Ok(());
                 }
-                self.post_relation(
-                    "/x/relation/tags/update_sort",
-                    owner,
-                    &[("tagids", &group_ids(ids))],
-                )
+                self.post_relation("/x/relation/tags/update_sort", owner, &[("tagids", &group_ids(ids))])
             }
             RelationEdit::AssignGroups(target, ids) => {
                 self.require_other(owner, target)?;
@@ -326,11 +289,7 @@ impl SpaceClient {
                     &[("fids", &target.to_string()), ("tagids", &tags)],
                 )
             }
-            RelationEdit::Report {
-                target,
-                content,
-                reason,
-            } => {
+            RelationEdit::Report { target, content, reason } => {
                 self.require_other(owner, target)?;
                 if content.is_empty() {
                     return Err(RequestError::Unavailable("请选择至少一项举报内容。".into()));
@@ -357,9 +316,7 @@ impl SpaceClient {
                     Ok(())
                 } else {
                     Err(RequestError::Retryable(
-                        response
-                            .message
-                            .unwrap_or_else(|| "举报失败，请稍后重试。".into()),
+                        response.message.unwrap_or_else(|| "举报失败，请稍后重试。".into()),
                     ))
                 }
             }
@@ -390,14 +347,12 @@ impl SpaceClient {
         fields: &[(&str, &str)],
     ) -> Result<(), RequestError> {
         let mut url = Url::parse(&endpoint_url(endpoint)).expect("valid relation endpoint");
-        url.query_pairs_mut()
-            .append_pair("x-bili-device-req-json", DEVICE);
+        url.query_pairs_mut().append_pair("x-bili-device-req-json", DEVICE);
         if endpoint == "/x/relation/modify" {
             url.query_pairs_mut()
                 .append_pair("statistics", r#"{"appId":100,"platform":5}"#);
         }
-        let response: Envelope<serde_json::Value> =
-            self.relation_form(url.as_str(), target, fields)?;
+        let response: Envelope<serde_json::Value> = self.relation_form(url.as_str(), target, fields)?;
         checked(response).map(drop)
     }
 
@@ -408,10 +363,7 @@ impl SpaceClient {
         fields: &[(&str, &str)],
     ) -> Result<T, RequestError> {
         let csrf = self.csrf()?;
-        let cookie = self
-            .cookie
-            .as_ref()
-            .expect("authenticated space client has a cookie");
+        let cookie = self.cookie.as_ref().expect("authenticated space client has a cookie");
         self.api
             .transport
             .post(endpoint)
@@ -435,10 +387,7 @@ fn require_custom(id: GroupId) -> Result<(), RequestError> {
 }
 
 fn group_ids(ids: impl IntoIterator<Item = GroupId>) -> String {
-    ids.into_iter()
-        .map(|id| id.0.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
+    ids.into_iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(",")
 }
 
 fn group_name(name: &str) -> Result<&str, RequestError> {
@@ -446,9 +395,7 @@ fn group_name(name: &str) -> Result<&str, RequestError> {
     if (1..=16).contains(&name.chars().count()) {
         Ok(name)
     } else {
-        Err(RequestError::Unavailable(
-            "分组名称需要 1 至 16 个字符。".into(),
-        ))
+        Err(RequestError::Unavailable("分组名称需要 1 至 16 个字符。".into()))
     }
 }
 
@@ -504,12 +451,7 @@ impl From<WireRelationship> for Relationship {
             blocked: value.attribute == 128,
             special: value.special == 1,
             followed_at: value.followed_at,
-            groups: value
-                .groups
-                .unwrap_or_default()
-                .into_iter()
-                .map(GroupId)
-                .collect(),
+            groups: value.groups.unwrap_or_default().into_iter().map(GroupId).collect(),
         }
     }
 }

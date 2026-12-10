@@ -144,10 +144,11 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
     let account = MenuItem::submenu(
         Menu::new("账号与会话").items([
             MenuItem::action(
-                state.account.main.as_ref().map_or_else(
-                    || "无法读取主账号".into(),
-                    |name| format!("主账号 · {name}"),
-                ),
+                state
+                    .account
+                    .main
+                    .as_ref()
+                    .map_or_else(|| "无法读取主账号".into(), |name| format!("主账号 · {name}")),
                 NoAction,
             )
             .disabled(true),
@@ -157,16 +158,12 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
             MenuItem::action("管理账号", OpenSettings::Section(Section::Accounts)),
         ]),
     );
-    let appearance = MenuItem::submenu(Menu::new("外观").items(
-        AppearanceMode::ALL.into_iter().map(|(mode, title)| {
+    let appearance = MenuItem::submenu(Menu::new("外观").items(AppearanceMode::ALL.into_iter().map(
+        |(mode, title)| {
             MenuItem::action(title, Command::Appearance(mode)).checked(state.appearance == mode)
-        }),
-    ));
-    let mut go = vec![
-        MenuItem::action("后退", Back),
-        MenuItem::action("前进", Forward),
-        sep(),
-    ];
+        },
+    )));
+    let mut go = vec![MenuItem::action("后退", Back), MenuItem::action("前进", Forward), sep()];
     go.extend(state.navigation.iter().map(|(destination, position)| {
         MenuItem::action(destination.label(), NavigatePrimary(*position))
     }));
@@ -184,10 +181,7 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
         ]
         .map(|page| MenuItem::action(page.label(), ShellAction::Library(page))),
     );
-    go.push(MenuItem::action(
-        "消息通知",
-        ShellAction::Go(Destination::Messages),
-    ));
+    go.push(MenuItem::action("消息通知", ShellAction::Go(Destination::Messages)));
 
     [
         Menu::new(APP_NAME).items([
@@ -239,12 +233,7 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
             MenuItem::action("最小化", Command::Minimize),
             MenuItem::action("缩放", Command::Zoom),
             MenuItem::action("窗口置顶", Command::Pin)
-                .checked(
-                    state
-                        .playback
-                        .as_ref()
-                        .is_some_and(|state| state.controls.pinned),
-                )
+                .checked(state.playback.as_ref().is_some_and(|state| state.controls.pinned))
                 .disabled(state.playback.is_none()),
             sep(),
             MenuItem::action("显示主窗口", Command::ShowMain),
@@ -272,11 +261,12 @@ fn playback(state: Option<&MenuPlayback>) -> [MenuItem; 15] {
     } else {
         "画中画"
     };
-    let rates = Menu::new("播放倍速")
-        .disabled(state.is_none_or(|state| state.controls.rate.is_none()))
-        .items([50, 75, 100, 125, 150, 175, 200].map(|rate| {
-            playback_item(state, crate::detail::rate_label(rate), MenuAction::Rate(rate))
-        }));
+    let rates =
+        Menu::new("播放倍速")
+            .disabled(state.is_none_or(|state| state.controls.rate.is_none()))
+            .items([50, 75, 100, 125, 150, 175, 200].map(|rate| {
+                playback_item(state, crate::detail::rate_label(rate), MenuAction::Rate(rate))
+            }));
     [
         item(toggle, MenuAction::PlayPause),
         item("静音", MenuAction::Mute),
@@ -326,12 +316,10 @@ fn open_link(window: &mut Window, cx: &mut gpui_kit::Context<crate::MainView>) {
             .title("打开链接")
             .child(Input::new(&input).accessibility_id("open-link"))
             .on_ok(|_, _, _| false)
-            .footer(
-                ui::button("confirm-open-link", "打开", true).on_click(move |_, window, cx| {
-                    let input = submit.read(cx).value();
-                    let _ = open.update(cx, |view, cx| open_address(view, &input, window, cx));
-                }),
-            )
+            .footer(ui::button("confirm-open-link", "打开", true).on_click(move |_, window, cx| {
+                let input = submit.read(cx).value();
+                let _ = open.update(cx, |view, cx| open_address(view, &input, window, cx));
+            }))
     });
 }
 

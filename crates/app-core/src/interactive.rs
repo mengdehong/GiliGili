@@ -15,16 +15,8 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn new(
-        title: String,
-        questions: Vec<Question>,
-        initial_variables: Vec<(String, f64)>,
-    ) -> Self {
-        Self {
-            title,
-            questions,
-            initial_variables,
-        }
+    pub fn new(title: String, questions: Vec<Question>, initial_variables: Vec<(String, f64)>) -> Self {
+        Self { title, questions, initial_variables }
     }
 }
 
@@ -36,16 +28,9 @@ pub struct Question {
 
 #[derive(Clone, Copy)]
 pub enum Schedule {
-    End {
-        automatic: bool,
-    },
-    Countdown {
-        length: f64,
-    },
-    MidVideo {
-        start: StartTime,
-        length: Option<f64>,
-    },
+    End { automatic: bool },
+    Countdown { length: f64 },
+    MidVideo { start: StartTime, length: Option<f64> },
 }
 
 #[derive(Clone, Copy)]
@@ -106,20 +91,14 @@ impl Question {
                 }
                 .clamp(0., duration);
                 match length {
-                    Some(length) => Timing::Timed {
-                        start,
-                        deadline: (start + length).min(duration),
-                    },
+                    Some(length) => Timing::Timed { start, deadline: (start + length).min(duration) },
                     None => Timing::Pause { start },
                 }
             }
         }
     }
 
-    pub fn choices<'a>(
-        &'a self,
-        variables: &'a Variables,
-    ) -> impl Iterator<Item = (usize, &'a Choice)> {
+    pub fn choices<'a>(&'a self, variables: &'a Variables) -> impl Iterator<Item = (usize, &'a Choice)> {
         self.choices
             .iter()
             .enumerate()
@@ -146,9 +125,7 @@ impl Choice {
     pub fn available(&self, variables: &Variables) -> bool {
         self.destination().is_some()
             && (self.condition.trim().is_empty()
-                || variables
-                    .evaluate(&self.condition)
-                    .is_some_and(|value| value != 0.))
+                || variables.evaluate(&self.condition).is_some_and(|value| value != 0.))
     }
 
     pub fn apply(&self, variables: &Variables) -> Option<Variables> {
@@ -171,10 +148,7 @@ impl Choice {
 
 impl Variables {
     fn evaluate(&self, source: &str) -> Option<f64> {
-        let mut parser = Expression {
-            rest: source.trim(),
-            variables: self,
-        };
+        let mut parser = Expression { rest: source.trim(), variables: self };
         let value = parser.value(1, 0)?;
         parser.rest.is_empty().then_some(value)
     }
@@ -203,9 +177,8 @@ const OPERATORS: &[(&str, u8)] = &[
 impl Expression<'_> {
     fn value(&mut self, minimum: u8, depth: u8) -> Option<f64> {
         let mut left = self.atom(depth)?;
-        while let Some(&(operator, priority)) = OPERATORS
-            .iter()
-            .find(|(operator, _)| self.rest.starts_with(operator))
+        while let Some(&(operator, priority)) =
+            OPERATORS.iter().find(|(operator, _)| self.rest.starts_with(operator))
         {
             if priority < minimum {
                 break;
@@ -287,17 +260,11 @@ fn identifier_len(source: &str) -> usize {
     if !bytes.next().is_some_and(letter) {
         return 0;
     }
-    1 + bytes
-        .take_while(|byte| letter(*byte) || byte.is_ascii_digit())
-        .count()
+    1 + bytes.take_while(|byte| letter(*byte) || byte.is_ascii_digit()).count()
 }
 
 pub trait InteractiveVideo {
     fn interaction(&self, bvid: Bvid, cid: NonZeroU64) -> Result<(Graph, Node), RequestError>;
 
-    fn interaction_node(
-        &self,
-        graph: &Graph,
-        edge: Option<NonZeroU64>,
-    ) -> Result<Node, RequestError>;
+    fn interaction_node(&self, graph: &Graph, edge: Option<NonZeroU64>) -> Result<Node, RequestError>;
 }

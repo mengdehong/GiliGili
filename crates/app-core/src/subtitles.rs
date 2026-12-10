@@ -14,11 +14,7 @@ pub struct OnlineTrack {
 
 impl OnlineTrack {
     pub fn new(label: String, automatic: bool, url: Url) -> Self {
-        Self {
-            label,
-            automatic,
-            url,
-        }
+        Self { label, automatic, url }
     }
 
     pub fn url(&self) -> &Url {

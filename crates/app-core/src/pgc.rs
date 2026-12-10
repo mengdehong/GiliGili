@@ -180,10 +180,7 @@ impl SeasonEpisode {
 
     pub fn playback(&self, kind: SeasonKind) -> Option<PlaybackEpisode> {
         match kind {
-            SeasonKind::Course => Some(PlaybackEpisode::Course {
-                id: self.id,
-                aid: self.aid?,
-            }),
+            SeasonKind::Course => Some(PlaybackEpisode::Course { id: self.id, aid: self.aid? }),
             _ => Some(PlaybackEpisode::Bangumi(self.id)),
         }
     }
@@ -194,9 +191,7 @@ impl SeasonEpisode {
             bvid: self.bvid.clone()?,
             aid: self.aid,
             title: self.title.clone(),
-            owner: owner
-                .and_then(|owner| owner.name.clone())
-                .unwrap_or_default(),
+            owner: owner.and_then(|owner| owner.name.clone()).unwrap_or_default(),
             owner_id: owner.and_then(|owner| owner.id),
             owner_avatar: None,
             published_at: None,
@@ -219,10 +214,7 @@ impl SeasonEpisode {
                         .then(|| std::time::Duration::from_millis(self.duration_ms)),
                 })
                 .collect(),
-            playback: self
-                .cid
-                .map(|_| ())
-                .ok_or("哔哩哔哩未提供此分集的播放地址。"),
+            playback: self.cid.map(|_| ()).ok_or("哔哩哔哩未提供此分集的播放地址。"),
         })
     }
 }
@@ -250,11 +242,7 @@ impl FollowStatus {
 }
 
 pub trait SeasonCatalog {
-    fn season(
-        &self,
-        link: SeasonLink,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<Season, RequestError>;
+    fn season(&self, link: SeasonLink, cookie: Option<&HeaderValue>) -> Result<Season, RequestError>;
 
     fn related_seasons(
         &self,

@@ -63,11 +63,11 @@ pub(crate) fn item(
                 .w_full()
                 .items_center()
                 .gap(px(10. * scale))
-                .child(
-                    sidebar_icon(icon)
-                        .size(px(16. * scale))
-                        .text_color(rgb(if selected { palette.ink } else { palette.muted })),
-                )
+                .child(sidebar_icon(icon).size(px(16. * scale)).text_color(rgb(if selected {
+                    palette.ink
+                } else {
+                    palette.muted
+                })))
                 .child(div().truncate().text_left().child(label)),
         )
         .flex_none()

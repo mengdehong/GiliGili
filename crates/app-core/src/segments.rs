@@ -372,9 +372,7 @@ mod tests {
 
     use super::{Category, PgcKind, Policy, Preferences};
 
-    fn stored_preferences<'de>(
-        fields: impl IntoIterator<Item = (&'de str, &'de str)>,
-    ) -> Preferences {
+    fn stored_preferences<'de>(fields: impl IntoIterator<Item = (&'de str, &'de str)>) -> Preferences {
         Preferences::deserialize(MapDeserializer::<_, Error>::new(fields.into_iter())).unwrap()
     }
 
@@ -425,35 +423,21 @@ mod tests {
             preferences.configured_server().unwrap().as_str(),
             "https://bsb.prts.cc/sponsorblock",
         );
-        for server in [
-            "",
-            "not a URL",
-            "http://bsb.prts.cc",
-            "https://user@bsb.prts.cc",
-        ] {
-            assert!(
-                stored_preferences([("server", server)])
-                    .configured_server()
-                    .is_none()
-            );
+        for server in ["", "not a URL", "http://bsb.prts.cc", "https://user@bsb.prts.cc"] {
+            assert!(stored_preferences([("server", server)]).configured_server().is_none());
         }
     }
 
     #[test]
     fn poi_highlights_default_to_show_only() {
-        assert_eq!(
-            Preferences::default().for_category(Category::PoiHighlight),
-            Policy::ShowOnly,
-        );
+        assert_eq!(Preferences::default().for_category(Category::PoiHighlight), Policy::ShowOnly,);
     }
 
     #[test]
     fn explicit_poi_highlight_policies_take_precedence() {
         let mut preferences = Preferences::default();
         for policy in Policy::ALL {
-            preferences
-                .categories
-                .insert(Category::PoiHighlight, policy);
+            preferences.categories.insert(Category::PoiHighlight, policy);
             assert_eq!(preferences.for_category(Category::PoiHighlight), policy);
         }
     }
@@ -463,11 +447,7 @@ mod tests {
         let preferences = Preferences::default();
         for category in Category::ALL {
             if category != Category::PoiHighlight {
-                assert_eq!(
-                    preferences.for_category(category),
-                    Policy::SkipOnce,
-                    "{category:?}",
-                );
+                assert_eq!(preferences.for_category(category), Policy::SkipOnce, "{category:?}",);
             }
         }
         for kind in [PgcKind::Opening, PgcKind::Ending] {

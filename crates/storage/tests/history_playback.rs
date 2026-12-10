@@ -5,8 +5,8 @@ use app_core::{
     Episode,
     accounts::Identity,
     history::{
-        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory,
-        PlaybackSettings, RemotePlaybackActivity, ResumePoint, WatchPoint, WatchProgress,
+        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackSettings,
+        RemotePlaybackActivity, ResumePoint, WatchPoint, WatchProgress,
     },
     links::{Bvid, VideoId, VideoLink},
     list::{EpisodeHistory, EpisodeWatchStatus},
@@ -30,17 +30,11 @@ fn seek_settings_reopen_with_the_saved_preset() -> HistoryResult<()> {
     let directory = tempdir()?;
     let path = directory.path().join("history.sqlite");
     let store = HistoryStore::open(&path)?;
-    assert_eq!(
-        store.playback_settings()?,
-        PlaybackSettings { seek_seconds: 10 }
-    );
+    assert_eq!(store.playback_settings()?, PlaybackSettings { seek_seconds: 10 });
 
     let connection = Connection::open(&path)?;
     connection.execute("INSERT INTO playback_settings VALUES (1, 0, 5)", [])?;
-    assert_eq!(
-        store.playback_settings()?,
-        PlaybackSettings { seek_seconds: 5 }
-    );
+    assert_eq!(store.playback_settings()?, PlaybackSettings { seek_seconds: 5 });
     let settings = PlaybackSettings { seek_seconds: 15 };
     store.set_playback_settings(settings)?;
     drop(store);
@@ -58,15 +52,9 @@ fn legacy_playback_preferences_restore_seek_seconds() -> HistoryResult<()> {
     let mut preferences: HistoryPreferences = serde_json::from_value(backup).unwrap();
     preferences.normalize().unwrap();
     store.restore_preferences(&preferences)?;
-    assert_eq!(
-        store.playback_settings()?,
-        PlaybackSettings { seek_seconds: 15 }
-    );
+    assert_eq!(store.playback_settings()?, PlaybackSettings { seek_seconds: 15 });
     let exported = serde_json::to_value(store.backup_preferences()?).unwrap();
-    assert_eq!(
-        exported["playback"],
-        json!({"double_click_seek": true, "seek_seconds": 15})
-    );
+    assert_eq!(exported["playback"], json!({"double_click_seek": true, "seek_seconds": 15}));
     Ok(())
 }
 
@@ -101,13 +89,7 @@ fn playback_keeps_the_latest_part_per_video_and_clears_only_matching_cids() -> H
     reopened.clear_resume(&video, first.cid)?;
     reopened.save_resume(&video, resume_point(20, 1, 0))?;
     assert_eq!(reopened.resume(&video)?, Some(second));
-    reopened.save_resume(
-        &video,
-        ResumePoint {
-            position: Duration::from_micros(999),
-            ..second
-        },
-    )?;
+    reopened.save_resume(&video, ResumePoint { position: Duration::from_micros(999), ..second })?;
     assert_eq!(reopened.resume(&video)?, None);
     assert_eq!(reopened.resume(&another_video)?, Some(other));
     reopened.clear_resume(&another_video, other.cid)?;
@@ -162,23 +144,14 @@ fn playback_migrates_legacy_rows_without_changing_recency() -> HistoryResult<()>
     let first = Bvid::parse("BV1xx411c7mD").unwrap();
     let second = Bvid::parse("BV1Q541167Qg").unwrap();
     let store = HistoryStore::open(&path)?;
-    assert_eq!(
-        store.resume_with_recency(&first)?,
-        Some((4, resume_point(20, 1, 1_234)))
-    );
-    assert_eq!(
-        store.resume_with_recency(&second)?,
-        Some((12, resume_point(30, 2, 2_345)))
-    );
+    assert_eq!(store.resume_with_recency(&first)?, Some((4, resume_point(20, 1, 1_234))));
+    assert_eq!(store.resume_with_recency(&second)?, Some((12, resume_point(30, 2, 2_345))));
     let activity = store.playback_activity(Identity::Guest, &[first.clone(), second.clone()])?;
     assert_eq!(activity[&first][0].recency, 4);
     assert_eq!(activity[&first][0].cid, NonZeroU64::new(20));
     assert_eq!(activity[&first][0].watched_at, None);
     assert_eq!(activity[&second][0].recency, 12);
-    assert_eq!(
-        store.account_resume(NonZeroU64::MIN, &first)?,
-        AccountResume::default()
-    );
+    assert_eq!(store.account_resume(NonZeroU64::MIN, &first)?, AccountResume::default());
     let anonymous_rows: usize = Connection::open(&path)?.query_row(
         "SELECT count(*) FROM playback_resume WHERE account_uid = '0'",
         [],
@@ -322,10 +295,7 @@ fn playback_activity_persists_parts_independently_of_scoped_resume() -> HistoryR
         },
     )?;
     assert_eq!(store.playback_activity(guest, &targets)?, guest_activity);
-    assert_eq!(
-        store.playback_activity(account, &targets)?,
-        account_activity
-    );
+    assert_eq!(store.playback_activity(account, &targets)?, account_activity);
     store.save_guest_completion(&video, second.cid, second.part)?;
     assert_eq!(store.resume(&video)?, None);
     drop(store);
@@ -333,10 +303,7 @@ fn playback_activity_persists_parts_independently_of_scoped_resume() -> HistoryR
     let reopened = HistoryStore::open(&path)?;
     let activity = reopened.playback_activity(guest, &targets)?;
     assert_eq!(
-        activity[&video]
-            .iter()
-            .map(|event| event.part)
-            .collect::<Vec<_>>(),
+        activity[&video].iter().map(|event| event.part).collect::<Vec<_>>(),
         [second.part, first.part]
     );
     assert!(
@@ -345,18 +312,12 @@ fn playback_activity_persists_parts_independently_of_scoped_resume() -> HistoryR
             .all(|event| event.progress == WatchProgress::Completed)
     );
     assert!(activity[&video][0].recency > completed.recency);
-    assert_eq!(
-        reopened.playback_activity(account, &targets)?,
-        account_activity
-    );
+    assert_eq!(reopened.playback_activity(account, &targets)?, account_activity);
 
     reopened.save_resume(&video, first)?;
     let activity = reopened.playback_activity(guest, &targets)?;
     assert_eq!(activity[&video][0].part, first.part);
-    assert_eq!(
-        activity[&video][0].progress,
-        WatchProgress::At(first.position)
-    );
+    assert_eq!(activity[&video][0].progress, WatchProgress::At(first.position));
     assert!(activity[&video][0].recency > activity[&video][1].recency);
     Ok(())
 }
@@ -528,10 +489,7 @@ fn collection_orders_local_and_cloud_replays_and_preserves_completion() -> Histo
     assert_eq!(history.latest(), Some(0));
     assert_eq!(history.status(0), Some(EpisodeWatchStatus::Completed));
     assert_eq!(store.playback_activity(identity, &targets)?, activity);
-    assert_eq!(
-        store.account_resume(uid, &other_video)?,
-        AccountResume::default()
-    );
+    assert_eq!(store.account_resume(uid, &other_video)?, AccountResume::default());
     Ok(())
 }
 
@@ -555,39 +513,25 @@ fn playback_keeps_account_progress_and_its_sync_baseline_independent() -> Histor
         cid: completed.cid,
         progress: WatchProgress::At(Duration::ZERO),
     };
-    let local = LocalWatch {
-        point: at_start,
-        part: NonZeroU32::new(2).unwrap(),
-    };
-    let other_local = LocalWatch {
-        point: completed,
-        part: anonymous.part,
-    };
+    let local = LocalWatch { point: at_start, part: NonZeroU32::new(2).unwrap() };
+    let other_local = LocalWatch { point: completed, part: anonymous.part };
 
     let store = HistoryStore::open(&path)?;
     store.save_resume(&video, anonymous)?;
     assert_eq!(
-        store
-            .resume_for_account(account, &video)?
-            .map(|(_, point)| point),
+        store.resume_for_account(account, &video)?.map(|(_, point)| point),
         Some(anonymous)
     );
     store.save_synced_resume(account, &video, completed)?;
     assert_eq!(
         store.account_resume(account, &video)?,
-        AccountResume {
-            local: None,
-            last_synced: Some(completed),
-        }
+        AccountResume { local: None, last_synced: Some(completed) }
     );
     store.save_account_resume(account, &video, local)?;
     assert_eq!(store.resume_for_account(account, &video)?, None);
     assert_eq!(
         store.account_resume(account, &video)?,
-        AccountResume {
-            local: Some(local),
-            last_synced: Some(completed),
-        }
+        AccountResume { local: Some(local), last_synced: Some(completed) }
     );
     store.save_account_resume(other_account, &video, other_local)?;
     assert_eq!(store.resume(&video)?, Some(anonymous));
@@ -606,10 +550,7 @@ fn playback_keeps_account_progress_and_its_sync_baseline_independent() -> Histor
     );
     assert_eq!(
         reopened.account_resume(other_account, &video)?,
-        AccountResume {
-            local: Some(other_local),
-            last_synced: None,
-        }
+        AccountResume { local: Some(other_local), last_synced: None }
     );
     Ok(())
 }
@@ -632,11 +573,7 @@ fn latest_scoped_resume_is_based_on_local_writes_not_sync_acknowledgments() -> H
     store.save_account_resume(uid, &first, local)?;
     store.save_account_resume(uid, &second, local)?;
     store.save_synced_resume(uid, &first, local.point)?;
-    let rank = |bvid| {
-        store
-            .resume_for_account(uid, bvid)
-            .map(|result| result.unwrap().0)
-    };
+    let rank = |bvid| store.resume_for_account(uid, bvid).map(|result| result.unwrap().0);
     assert!(rank(&first)? < rank(&second)?);
     store.save_account_resume(uid, &first, local)?;
     assert!(rank(&first)? > rank(&second)?);

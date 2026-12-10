@@ -10,8 +10,7 @@ use std::{
 };
 
 use app_core::backup::{
-    ApplyReport, BackupInput, BackupSettings, CustomFont, FontFile, Format, LocalData,
-    PreparedImport,
+    ApplyReport, BackupInput, BackupSettings, CustomFont, FontFile, Format, LocalData, PreparedImport,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
@@ -79,9 +78,7 @@ impl<S: BackupSettings + Send + 'static> LocalData<S> for LocalFiles {
     }
 
     fn load_font(&self) -> Result<Option<CustomFont>, String> {
-        font::load_record(&data_dir()?)?
-            .map(font::decode_record)
-            .transpose()
+        font::load_record(&data_dir()?)?.map(font::decode_record).transpose()
     }
 
     fn install_font(&self, path: &Path) -> Result<FontFile, String> {
@@ -138,15 +135,9 @@ fn decode<S: BackupSettings>(format: Format, bytes: &[u8]) -> Result<Import<S>, 
     Ok(Import(import))
 }
 
-fn encode(
-    format: Format,
-    settings: &impl BackupSettings,
-    directory: &Path,
-) -> Result<Vec<u8>, String> {
+fn encode(format: Format, settings: &impl BackupSettings, directory: &Path) -> Result<Vec<u8>, String> {
     let bytes = match format {
-        Format::Settings => {
-            SettingsSnapshot::capture(settings, &history_store(directory)?)?.encode()?
-        }
+        Format::Settings => SettingsSnapshot::capture(settings, &history_store(directory)?)?.encode()?,
         Format::Accounts => encode_accounts(&account_store(directory)?)?,
         Format::Archive => archive::encode(settings, directory)?,
     };
@@ -192,10 +183,7 @@ struct Envelope<T> {
 }
 
 fn encode_json<T: Serialize>(value: &T, kind: Kind) -> Result<Vec<u8>, String> {
-    let envelope = Envelope {
-        header: Header::new(kind),
-        data: value,
-    };
+    let envelope = Envelope { header: Header::new(kind), data: value };
     serde_json::to_vec_pretty(&envelope).map_err(|_| "无法生成备份内容。".to_owned())
 }
 
@@ -235,13 +223,8 @@ fn serialize_settings<S: serde::Serializer>(
 
 impl<S: Serialize> SettingsSnapshot<S> {
     fn capture(settings: S, history: &HistoryStore) -> Result<Self, String> {
-        let preferences = history
-            .backup_preferences()
-            .map_err(|_| "无法读取播放和搜索偏好。")?;
-        Ok(Self {
-            settings,
-            preferences,
-        })
+        let preferences = history.backup_preferences().map_err(|_| "无法读取播放和搜索偏好。")?;
+        Ok(Self { settings, preferences })
     }
 
     fn encode(&self) -> Result<Vec<u8>, String> {
@@ -271,9 +254,7 @@ impl<S: BackupSettings> SettingsSnapshot<S> {
         }
         report.record(
             "播放和搜索偏好",
-            update_history(history, |store| {
-                store.restore_preferences(&self.preferences)
-            }),
+            update_history(history, |store| store.restore_preferences(&self.preferences)),
         );
     }
 }
@@ -356,8 +337,7 @@ fn update_history<E>(
     history: &Result<HistoryStore, String>,
     apply: impl FnOnce(&HistoryStore) -> Result<(), E>,
 ) -> Result<(), String> {
-    apply(history.as_ref().map_err(Clone::clone)?)
-        .map_err(|_| "无法写入本地历史数据库。".to_owned())
+    apply(history.as_ref().map_err(Clone::clone)?).map_err(|_| "无法写入本地历史数据库。".to_owned())
 }
 
 fn read_bounded(input: impl Read, limit: usize) -> Result<Vec<u8>, String> {

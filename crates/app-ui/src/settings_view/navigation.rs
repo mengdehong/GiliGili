@@ -63,12 +63,9 @@ impl PlacementGroup {
         self.slots()
             .iter()
             .flat_map(|slot| {
-                entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(move |(index, entry)| {
-                        (entry.item.sidebar_slot() == *slot).then_some(index)
-                    })
+                entries.iter().enumerate().filter_map(move |(index, entry)| {
+                    (entry.item.sidebar_slot() == *slot).then_some(index)
+                })
             })
             .collect()
     }
@@ -120,9 +117,7 @@ impl MainView {
                     ],
                     settings.navigation.layout,
                     |view, layout, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.navigation.layout = layout
-                        })
+                        view.edit_settings(window, cx, |settings| settings.navigation.layout = layout)
                     },
                     cx,
                 )
@@ -136,10 +131,7 @@ impl MainView {
                     "startup-page",
                     "默认启动页",
                     Destination::ALL.map(|value| (value, value.label())),
-                    (
-                        settings.navigation.startup,
-                        settings.navigation.startup.label(),
-                    ),
+                    (settings.navigation.startup, settings.navigation.startup.label()),
                     |view, destination, window, cx| {
                         view.edit_settings(window, cx, |settings| {
                             settings.navigation.startup = destination
@@ -179,18 +171,10 @@ impl MainView {
             )
             .filter_map(|(index, label, controls)| {
                 let note = group.note(navigation.destinations[index].item);
-                (group_matches
-                    || matches(card, label)
-                    || note.is_some_and(|note| matches(card, note)))
-                .then(|| {
-                    (
-                        card,
-                        SettingRow::new(label, controls)
-                            .inline_note(note)
-                            .render(cx)
-                            .id(label),
-                    )
-                })
+                (group_matches || matches(card, label) || note.is_some_and(|note| matches(card, note)))
+                    .then(|| {
+                        (card, SettingRow::new(label, controls).inline_note(note).render(cx).id(label))
+                    })
             })
             .peekable();
             if entries.peek().is_some() && !matches!(group, PlacementGroup::Bottom) {
@@ -218,12 +202,7 @@ impl MainView {
 
         let card = Card::HomeEntries;
         let reset_matches = reset_label(card).is_some_and(|label| matches(card, label));
-        let only_one_visible = navigation
-            .home_views
-            .iter()
-            .filter(|entry| entry.visible)
-            .count()
-            == 1;
+        let only_one_visible = navigation.home_views.iter().filter(|entry| entry.visible).count() == 1;
         let indices: Vec<_> = (0..navigation.home_views.len()).collect();
         rows.extend(
             Self::placement_controls(
@@ -257,25 +236,21 @@ impl MainView {
             )
             .into_any_element(),
         ));
-        let library = settings
-            .library
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                let label = entry.item.label();
-                row(
-                    Card::Library,
-                    label,
-                    "",
-                    settings_switch(("library-setting", index), label, entry.visible, cx)
-                        .on_change(cx.listener(move |view, &checked, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.library[index].visible = checked
-                            })
-                        }))
-                        .into_any_element(),
-                )
-            });
+        let library = settings.library.iter().enumerate().filter_map(|(index, entry)| {
+            let label = entry.item.label();
+            row(
+                Card::Library,
+                label,
+                "",
+                settings_switch(("library-setting", index), label, entry.visible, cx)
+                    .on_change(cx.listener(move |view, &checked, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.library[index].visible = checked
+                        })
+                    }))
+                    .into_any_element(),
+            )
+        });
         rows.extend(library);
         rows
     }
@@ -319,49 +294,43 @@ impl MainView {
         indices.iter().enumerate().map(move |(position, &index)| {
             let entry = &entries[index];
             let title = label(entry.item);
-            let toggle = settings_switch(
-                ("visibility", index),
-                format!("显示{title}"),
-                entry.visible,
-                cx,
-            )
-            .disabled(keep_visible(entry))
-            .on_change(cx.listener(move |view, &checked, window, cx| {
-                view.edit_settings(window, cx, |settings| {
-                    entries_mut(settings)[index].visible = checked;
-                });
-            }));
+            let toggle =
+                settings_switch(("visibility", index), format!("显示{title}"), entry.visible, cx)
+                    .disabled(keep_visible(entry))
+                    .on_change(cx.listener(move |view, &checked, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            entries_mut(settings)[index].visible = checked;
+                        });
+                    }));
             let controls = div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .when(reorder, |controls| {
                     controls.children(
-                        [
-                            (-1, IconName::ArrowUp, "上移"),
-                            (1, IconName::ArrowDown, "下移"),
-                        ]
-                        .map(|(step, icon, action)| {
-                            let target = position
-                                .checked_add_signed(step)
-                                .and_then(|position| indices.get(position))
-                                .copied();
-                            let label = format!("{action} {title}");
-                            Button::new((action, index))
-                                .ghost()
-                                .icon(icon)
-                                .small()
-                                .disabled(target.is_none())
-                                .tooltip(label.clone())
-                                .accessibility_label(label)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    if let Some(target) = target {
-                                        view.edit_settings(window, cx, |settings| {
-                                            entries_mut(settings).swap(index, target);
-                                        });
-                                    }
-                                }))
-                        }),
+                        [(-1, IconName::ArrowUp, "上移"), (1, IconName::ArrowDown, "下移")].map(
+                            |(step, icon, action)| {
+                                let target = position
+                                    .checked_add_signed(step)
+                                    .and_then(|position| indices.get(position))
+                                    .copied();
+                                let label = format!("{action} {title}");
+                                Button::new((action, index))
+                                    .ghost()
+                                    .icon(icon)
+                                    .small()
+                                    .disabled(target.is_none())
+                                    .tooltip(label.clone())
+                                    .accessibility_label(label)
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        if let Some(target) = target {
+                                            view.edit_settings(window, cx, |settings| {
+                                                entries_mut(settings).swap(index, target);
+                                            });
+                                        }
+                                    }))
+                            },
+                        ),
                     )
                 })
                 .child(toggle);

@@ -3,8 +3,7 @@ use super::*;
 #[test]
 fn endpoints_only_publish_http_origin_and_path() {
     let endpoint =
-        cdn_endpoint("https://name:password@first.example:8443/a;b?signature=SECRET#private")
-            .unwrap();
+        cdn_endpoint("https://name:password@first.example:8443/a;b?signature=SECRET#private").unwrap();
     assert_eq!(endpoint.host, "first.example");
     assert_eq!(endpoint.url, "https://first.example:8443/a;b");
 
@@ -36,10 +35,7 @@ fn segmented_playback_only_reports_the_first_segments_endpoint() {
     assert_eq!(endpoint.url, "https://first.example/%E7%89%87%E6%AE%B5;a");
 
     let edl = format!("edl://{second},0,10;{first}");
-    assert_eq!(
-        cdn_endpoint(&edl).unwrap().url,
-        "https://second.example/video"
-    );
+    assert_eq!(cdn_endpoint(&edl).unwrap().url, "https://second.example/video");
     assert!(cdn_endpoint("edl://%999%https://first.example").is_none());
     assert!(cdn_endpoint(&format!("edl:///local/path;{second}")).is_none());
 }
@@ -72,14 +68,8 @@ fn dynamic_range_needs_reported_color_metadata() {
         dynamic_range(Some("bt.2020"), Some("pq"), Some(10), false),
         Some(DynamicRange::Pq)
     );
-    assert_eq!(
-        dynamic_range(None, Some("hlg"), None, false),
-        Some(DynamicRange::Hlg)
-    );
-    assert_eq!(
-        dynamic_range(None, Some("bt.1886"), None, false),
-        Some(DynamicRange::Sdr)
-    );
+    assert_eq!(dynamic_range(None, Some("hlg"), None, false), Some(DynamicRange::Hlg));
+    assert_eq!(dynamic_range(None, Some("bt.1886"), None, false), Some(DynamicRange::Sdr));
 }
 
 #[test]
@@ -91,16 +81,9 @@ fn delivery_rate_measures_wall_time_and_restarts_after_pause_or_seek() {
     for _ in 0..30 {
         measurements.frame();
     }
+    assert_eq!(measurements.render.sample(start + Duration::from_millis(500), true), None);
     assert_eq!(
-        measurements
-            .render
-            .sample(start + Duration::from_millis(500), true),
-        None
-    );
-    assert_eq!(
-        measurements
-            .render
-            .sample(start + Duration::from_millis(1500), true),
+        measurements.render.sample(start + Duration::from_millis(1500), true),
         Some(20.)
     );
 
@@ -118,10 +101,5 @@ fn delivery_rate_measures_wall_time_and_restarts_after_pause_or_seek() {
     for _ in 0..24 {
         measurements.frame();
     }
-    assert_eq!(
-        measurements
-            .render
-            .sample(seeked + Duration::from_secs(1), true),
-        Some(24.)
-    );
+    assert_eq!(measurements.render.sample(seeked + Duration::from_secs(1), true), Some(24.));
 }

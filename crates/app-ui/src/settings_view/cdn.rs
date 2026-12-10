@@ -48,29 +48,19 @@ enum CdnTarget {
 }
 
 impl CdnTarget {
-    fn endpoints(
-        self,
-        app: &Application,
-        prefs: &MediaPrefs,
-    ) -> Result<Vec<CdnEndpoint>, RequestError> {
+    fn endpoints(self, app: &Application, prefs: &MediaPrefs) -> Result<Vec<CdnEndpoint>, RequestError> {
         let account = app.playback_account()?;
         let (bvid, cid, episode, track) = match self {
-            Self::Recent(sample) => (
-                sample.bvid,
-                sample.cid,
-                sample.episode,
-                Some((sample.quality, sample.codec)),
-            ),
+            Self::Recent(sample) => {
+                (sample.bvid, sample.cid, sample.episode, Some((sample.quality, sample.codec)))
+            }
             Self::Video(link) => {
                 let detail = app.catalog().detail_for_playback(
                     &link.id,
                     account.cookie.as_ref(),
                     account.authenticated,
                 )?;
-                let cid = detail
-                    .part(link.part)
-                    .map_err(RequestError::Unavailable)?
-                    .cid;
+                let cid = detail.part(link.part).map_err(RequestError::Unavailable)?.cid;
                 (detail.bvid, cid, None, None)
             }
         };
@@ -139,10 +129,7 @@ impl MainView {
                         Ok(bytes) => format!("{:.1} MiB/s", *bytes as f64 / 1_048_576.),
                         Err(error) => error.to_string(),
                     };
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .child(format!("{host} · {speed}"))
+                    div().truncate().text_sm().child(format!("{host} · {speed}"))
                 })
                 .collect(),
             CdnTest::Done(Err(error)) => {
@@ -178,11 +165,7 @@ impl MainView {
                         Button::new("test-video-cdn")
                             .small()
                             .secondary()
-                            .label(if running {
-                                "正在测速…"
-                            } else {
-                                "测试 CDN"
-                            })
+                            .label(if running { "正在测速…" } else { "测试 CDN" })
                             .disabled(running)
                             .on_click(cx.listener(|view, _, _, cx| view.test_video_cdn(cx))),
                     ),
@@ -201,9 +184,8 @@ impl MainView {
             VideoLink::parse(&value).map(CdnTarget::Video)
         };
         let Some(target) = target else {
-            self.cdn_settings.test = CdnTest::Done(Err(RequestError::Unavailable(
-                "请输入有效的视频链接或 BV 号。".into(),
-            )));
+            self.cdn_settings.test =
+                CdnTest::Done(Err(RequestError::Unavailable("请输入有效的视频链接或 BV 号。".into())));
             cx.notify();
             return;
         };

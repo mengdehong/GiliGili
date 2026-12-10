@@ -27,12 +27,8 @@ pub(crate) fn start_muted_preview(
         target: window.video_target(),
         startup_trace: None,
     };
-    let (player, updates) = playback_backend(cx).start(
-        source,
-        title,
-        options,
-        application(cx).catalog().user_agent(),
-    )?;
+    let (player, updates) =
+        playback_backend(cx).start(source, title, options, application(cx).catalog().user_agent())?;
     player.audio_gate().set_muted(true);
     player.resize(width, height, window.scale_factor());
     Ok((player, updates))

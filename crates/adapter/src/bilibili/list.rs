@@ -3,8 +3,8 @@ mod response;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use app_core::list::{
-    AddedOrder, Cursor, HistoryBusiness, HistoryCategory, HistoryKey, HistoryPosition, Library,
-    List, ListPage, WatchLaterCleanup, WatchLaterFilter, WatchLaterQuery, WatchLaterTransfer,
+    AddedOrder, Cursor, HistoryBusiness, HistoryCategory, HistoryKey, HistoryPosition, Library, List,
+    ListPage, WatchLaterCleanup, WatchLaterFilter, WatchLaterQuery, WatchLaterTransfer,
 };
 use app_core::pgc_browse::PgcWatchPage;
 use app_core::watch_sync::RecentWatchPage;
@@ -109,16 +109,8 @@ impl Api {
             [
                 ("type", category.into()),
                 ("ps", PAGE_SIZE.to_string()),
-                (
-                    "max",
-                    position.map_or(0, |position| position.item_id).to_string(),
-                ),
-                (
-                    "view_at",
-                    position
-                        .map_or(0, |position| position.viewed_at.get())
-                        .to_string(),
-                ),
+                ("max", position.map_or(0, |position| position.item_id).to_string()),
+                ("view_at", position.map_or(0, |position| position.viewed_at.get()).to_string()),
                 (
                     "business",
                     match position.and_then(|position| position.business) {
@@ -153,11 +145,7 @@ impl Api {
             cookie,
         )?;
         let next = next_page(page, data.has_more());
-        Ok(ListPage {
-            items: data.into_items(),
-            next,
-            categories: None,
-        })
+        Ok(ListPage { items: data.into_items(), next, categories: None })
     }
 
     fn list_get<T: DeserializeOwned>(
@@ -166,8 +154,7 @@ impl Api {
         params: impl IntoIterator<Item = (&'static str, String)>,
         cookie: &HeaderValue,
     ) -> Result<T, RequestError> {
-        self.get_envelope(endpoint, SITE, params, Some(cookie))?
-            .into_data()
+        self.get_envelope(endpoint, SITE, params, Some(cookie))?.into_data()
     }
 }
 
@@ -237,13 +224,7 @@ impl Library for Api {
     }
 
     fn clear_history(&self, cookie: &HeaderValue, csrf: &str) -> Result<(), RequestError> {
-        self.web_post(
-            "/x/v2/history/clear",
-            cookie,
-            csrf,
-            [("jsonp", "jsonp".into())],
-            [],
-        )
+        self.web_post("/x/v2/history/clear", cookie, csrf, [("jsonp", "jsonp".into())], [])
     }
 
     fn delete_watch_later(
@@ -309,8 +290,5 @@ fn category_name(category: Option<&HistoryCategory>) -> &str {
 }
 
 fn watch_later_resources(aids: &[NonZeroU64]) -> String {
-    aids.iter()
-        .map(NonZeroU64::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    aids.iter().map(NonZeroU64::to_string).collect::<Vec<_>>().join(",")
 }

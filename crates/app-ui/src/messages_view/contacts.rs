@@ -76,10 +76,7 @@ impl MessagesView {
                 search,
                 _search_events: search_events,
                 people: Paged::default(),
-                share: card.map(|card| ShareDraft {
-                    card,
-                    recipient: None,
-                }),
+                share: card.map(|card| ShareDraft { card, recipient: None }),
             }),
             cx,
         );
@@ -93,9 +90,7 @@ impl MessagesView {
         if contacts.tab != tab {
             contacts.tab = tab;
             contacts.query.clear();
-            contacts
-                .search
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            contacts.search.update(cx, |input, cx| input.set_value("", window, cx));
             self.load_contacts(true, cx);
         }
     }
@@ -121,14 +116,12 @@ impl MessagesView {
         let owner = client.owner();
         let target = match contacts.tab {
             ContactList::Fans => RelationList::Fans(owner),
-            ContactList::Following if contacts.query.is_empty() => RelationList::Following {
-                uid: owner,
-                order: FollowOrder::Recent,
-            },
-            ContactList::Following => RelationList::SearchFollowing {
-                owner,
-                name: contacts.query.clone(),
-            },
+            ContactList::Following if contacts.query.is_empty() => {
+                RelationList::Following { uid: owner, order: FollowOrder::Recent }
+            }
+            ContactList::Following => {
+                RelationList::SearchFollowing { owner, name: contacts.query.clone() }
+            }
         };
         let api = crate::application(cx);
         self.page_request = Some(Self::fetch(
@@ -170,10 +163,7 @@ impl MessagesView {
     }
 
     fn send_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Contacts(Contacts {
-            share: Some(draft), ..
-        }) = &self.screen
-        else {
+        let Screen::Contacts(Contacts { share: Some(draft), .. }) = &self.screen else {
             return;
         };
         let Some(recipient) = draft.recipient.clone() else {
@@ -238,8 +228,7 @@ impl MessagesView {
                             .child(self.title("分享到私信"))
                             .child(self.caption(draft.card.title.clone()).truncate())
                             .children(
-                                recipient
-                                    .map(|peer| self.caption(format!("收件人 {}", peer.name()))),
+                                recipient.map(|peer| self.caption(format!("收件人 {}", peer.name()))),
                             ),
                     )
                     .child(
@@ -249,9 +238,7 @@ impl MessagesView {
                     .children(recipient.map(|_| {
                         self.write_button("send-message-share", "确认发送")
                             .primary()
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.send_share(window, cx)),
-                            )
+                            .on_click(cx.listener(|view, _, window, cx| view.send_share(window, cx)))
                     }))
             }))
             .child(
@@ -319,10 +306,8 @@ impl MessagesView {
                         .gap_2()
                         .children(contacts.people.items.iter().map(|person| {
                             let uid = person.uid;
-                            let peer =
-                                Peer::direct(uid, person.name.clone(), person.avatar.clone());
-                            let chosen =
-                                recipient.is_some_and(|recipient| recipient.id() == peer.id());
+                            let peer = Peer::direct(uid, person.name.clone(), person.avatar.clone());
+                            let chosen = recipient.is_some_and(|recipient| recipient.id() == peer.id());
                             div()
                                 .flex()
                                 .items_center()

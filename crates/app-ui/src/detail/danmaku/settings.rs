@@ -65,32 +65,27 @@ impl DetailView {
                                 .child("当前分 P · 亮起为显示"),
                         ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .children(BLOCK_TYPES.map(|(kind, label)| {
-                                let shown = !state.blocks_type(kind);
-                                ui::chip(("block-danmaku", kind as usize), "", shown, palette)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(26.))
-                                    .px_0()
-                                    .rounded_full()
-                                    .toggled(shown)
-                                    .accessibility_label(format!("显示{label}弹幕"))
-                                    .child(div().child(label).when(!shown, |label| {
-                                        label.text_color(rgb(palette.muted)).line_through()
-                                    }))
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if let Some(quick) = view.danmaku_quick_mut(cx) {
-                                            quick.blocked.insert(kind, shown);
-                                            view.danmaku.rebuild_cues();
-                                            cx.notify();
-                                        }
-                                    }))
-                            })),
-                    ),
+                    .child(div().flex().gap_1().children(BLOCK_TYPES.map(|(kind, label)| {
+                        let shown = !state.blocks_type(kind);
+                        ui::chip(("block-danmaku", kind as usize), "", shown, palette)
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(26.))
+                            .px_0()
+                            .rounded_full()
+                            .toggled(shown)
+                            .accessibility_label(format!("显示{label}弹幕"))
+                            .child(div().child(label).when(!shown, |label| {
+                                label.text_color(rgb(palette.muted)).line_through()
+                            }))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(quick) = view.danmaku_quick_mut(cx) {
+                                    quick.blocked.insert(kind, shown);
+                                    view.danmaku.rebuild_cues();
+                                    cx.notify();
+                                }
+                            }))
+                    }))),
             )
             .child(
                 divider()
@@ -123,20 +118,10 @@ impl DetailView {
         let setting = kind.setting();
         let danmaku = &self.danmaku;
         let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
-        let NumericSetting {
-            minimum,
-            maximum,
-            step,
-            format,
-            ..
-        } = setting;
+        let NumericSetting { minimum, maximum, step, format, .. } = setting;
         let speed = kind == Numeric::ScrollDuration;
         let position = move |value| {
-            if speed {
-                minimum + maximum - value
-            } else {
-                value
-            }
+            if speed { minimum + maximum - value } else { value }
         };
         let selected = f32::from(position(value));
         let view = cx.weak_entity();
@@ -169,10 +154,7 @@ impl DetailView {
             slider.update(cx, |slider, cx| slider.set_value(selected, window, cx));
         }
         let display = if speed {
-            format!(
-                "{:.2}×",
-                f32::from(Prefs::default().scroll_duration) / f32::from(value)
-            )
+            format!("{:.2}×", f32::from(Prefs::default().scroll_duration) / f32::from(value))
         } else {
             format(value)
         };
@@ -184,11 +166,11 @@ impl DetailView {
             .h(px(28.))
             .child(div().w(px(74.)).flex_none().child(label))
             .child(
-                div().flex_1().min_w_0().px_1().child(
-                    Slider::new(&slider)
-                        .accessibility_label(label)
-                        .bg(rgb(palette.accent)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_1()
+                    .child(Slider::new(&slider).accessibility_label(label).bg(rgb(palette.accent))),
             )
             .child(div().w(px(44.)).flex_none().text_right().child(display))
     }
@@ -205,20 +187,14 @@ impl DetailView {
             .items_center()
             .gap_2()
             .h_8()
-            .child(
-                div()
-                    .w(px(74.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .child(label)
-                    .children((!AREA_PRESETS.contains(&value)).then(|| {
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(palette.muted))
-                            .child(format(value))
-                    })),
-            )
+            .child(div().w(px(74.)).flex_none().flex().flex_col().child(label).children(
+                (!AREA_PRESETS.contains(&value)).then(|| {
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(palette.muted))
+                        .child(format(value))
+                }),
+            ))
             .child(
                 div()
                     .flex()
@@ -255,14 +231,7 @@ impl DetailView {
         let setting = kind.setting();
         let danmaku = &self.danmaku;
         let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
-        let NumericSetting {
-            label,
-            minimum,
-            maximum,
-            step,
-            format,
-            ..
-        } = setting;
+        let NumericSetting { label, minimum, maximum, step, format, .. } = setting;
         let stepper = |id, symbol, action, next| {
             panel_button(id, symbol)
                 .disabled(value == next)

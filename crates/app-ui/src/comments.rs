@@ -61,12 +61,7 @@ impl HistoryComments {
         std::mem::size_of::<Self>()
             + self.expanded.len() * std::mem::size_of::<Id>()
             + self.page.next.as_ref().map_or(0, String::len)
-            + self
-                .page
-                .items
-                .iter()
-                .map(history_comment_bytes)
-                .sum::<usize>()
+            + self.page.items.iter().map(history_comment_bytes).sum::<usize>()
     }
 }
 
@@ -99,9 +94,7 @@ fn history_comment_bytes(comment: &Comment) -> usize {
         + comment
             .mentions
             .iter()
-            .map(|(name, id)| {
-                std::mem::size_of::<String>() + name.len() + std::mem::size_of_val(id)
-            })
+            .map(|(name, id)| std::mem::size_of::<String>() + name.len() + std::mem::size_of_val(id))
             .sum::<usize>()
         + comment
             .links
@@ -156,10 +149,9 @@ impl Reader {
             }),
             Some(session) => {
                 let cookie = session.cookie_header(buvid.as_ref());
-                let writer = session.csrf().map(|csrf| CommentAccount {
-                    cookie: cookie.clone(),
-                    csrf: csrf.to_owned(),
-                });
+                let writer = session
+                    .csrf()
+                    .map(|csrf| CommentAccount { cookie: cookie.clone(), csrf: csrf.to_owned() });
                 Ok(Self {
                     account: Some(session.account().clone()),
                     cookie: Some(cookie),
@@ -294,16 +286,7 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(
-            None,
-            url,
-            Load::Ready(content),
-            anchor,
-            scroll,
-            None,
-            window,
-            cx,
-        )
+        Self::new(None, url, Load::Ready(content), anchor, scroll, None, window, cx)
     }
 
     pub(crate) fn inline_in_list(
@@ -360,16 +343,7 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(
-            None,
-            url,
-            Load::Ready(content),
-            anchor,
-            scroll,
-            Some(history),
-            window,
-            cx,
-        )
+        Self::new(None, url, Load::Ready(content), anchor, scroll, Some(history), window, cx)
     }
 
     pub(crate) fn history_snapshot(&self) -> Option<HistoryComments> {
@@ -384,13 +358,8 @@ impl CommentsView {
         let index = anchor.and_then(|(id, _)| rows.iter().position(|row| row.id == id));
         let range = history_comment_range(rows.len(), index);
         let truncated = self.history_truncated || range.start > 0 || range.end < rows.len();
-        let next = (range.end == rows.len())
-            .then(|| page.next.clone())
-            .flatten();
-        let items = rows[range]
-            .iter()
-            .map(|row| (*row).clone())
-            .collect::<Vec<_>>();
+        let next = (range.end == rows.len()).then(|| page.next.clone()).flatten();
+        let items = rows[range].iter().map(|row| (*row).clone()).collect::<Vec<_>>();
         Some(HistoryComments {
             subject: self.subject()?,
             reader: self.uid(),
@@ -400,14 +369,8 @@ impl CommentsView {
                 .filter(|row| self.expanded.contains(&row.id))
                 .map(|row| row.id)
                 .collect(),
-            selected: self
-                .selected
-                .filter(|id| items.iter().any(|row| row.id == *id)),
-            page: Page {
-                items,
-                next,
-                total: page.total,
-            },
+            selected: self.selected.filter(|id| items.iter().any(|row| row.id == *id)),
+            page: Page { items, next, total: page.total },
             anchor,
             truncated,
         })
@@ -588,10 +551,7 @@ impl CommentsView {
     }
 
     fn cookie(&self) -> Option<HeaderValue> {
-        self.reader
-            .as_ref()
-            .ok()
-            .and_then(|reader| reader.cookie.clone())
+        self.reader.as_ref().ok().and_then(|reader| reader.cookie.clone())
     }
 
     fn uid(&self) -> Option<Id> {
@@ -725,18 +685,12 @@ impl CommentsView {
                 match result.1 {
                     Some(Ok(row)) => {
                         if let Some(root) = row.root {
-                            view.open_thread(
-                                Thread::new(root, Some(ThreadTarget::Link(row.id))),
-                                cx,
-                            );
+                            view.open_thread(Thread::new(root, Some(ThreadTarget::Link(row.id))), cx);
                         } else {
                             let id = row.id;
                             if !matches!(view.page, Load::Ready(_)) {
-                                view.page = Load::Ready(Page {
-                                    items: Vec::new(),
-                                    next: None,
-                                    total: None,
-                                });
+                                view.page =
+                                    Load::Ready(Page { items: Vec::new(), next: None, total: None });
                             }
                             if let Load::Ready(page) = &mut view.page
                                 && !page.items.iter().any(|item| item.id == id)
@@ -768,10 +722,7 @@ impl CommentsView {
 
     fn can_open_replies(&self, row: &Comment) -> bool {
         row.root.is_none()
-            && (row.reply_count > 0
-                || self
-                    .inline_thread()
-                    .is_some_and(|thread| thread.root == row.id))
+            && (row.reply_count > 0 || self.inline_thread().is_some_and(|thread| thread.root == row.id))
     }
 
     fn toggle_reply_branch(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -784,10 +735,7 @@ impl CommentsView {
     }
 
     fn open_thread_from_list(&mut self, root: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .inline_thread()
-            .is_some_and(|thread| thread.root == root)
-        {
+        if self.inline_thread().is_some_and(|thread| thread.root == root) {
             self.close_panel(window, cx);
             return;
         }
@@ -981,11 +929,7 @@ impl CommentsView {
         cx: &mut Context<Self>,
     ) {
         if self.request.is_none() && self.thread_request.is_none() {
-            let next = if previous == target {
-                Vote::None
-            } else {
-                target
-            };
+            let next = if previous == target { Vote::None } else { target };
             self.action(id, Action::Vote { previous, next }, window, cx);
         }
     }
@@ -1007,18 +951,14 @@ impl CommentsView {
             let (action, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result =
-                        api.comments()
-                            .comment_action(subject, id, action.clone(), &account);
+                    let result = api.comments().comment_action(subject, id, action.clone(), &account);
                     (action, result)
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 match result {
-                    Ok(()) if view.uid() == uid => {
-                        view.apply_action(subject, id, action, window, cx)
-                    }
+                    Ok(()) if view.uid() == uid => view.apply_action(subject, id, action, window, cx),
                     Ok(()) => {}
                     Err(error) if matches!(action, Action::Report { .. }) => {
                         view.notice = Some(error.to_string());
@@ -1077,9 +1017,7 @@ impl CommentsView {
                     }
                 }
                 if let Some(root) = parent {
-                    self.edit_comment(root, |row| {
-                        row.reply_count = row.reply_count.saturating_sub(1)
-                    });
+                    self.edit_comment(root, |row| row.reply_count = row.reply_count.saturating_sub(1));
                 }
                 self.change_comment_count(subject, CommentCountChange::Removed(removed), cx);
                 if matches!(self.page, Load::Loading) && matches!(self.panel, Panel::Comments) {
@@ -1159,11 +1097,7 @@ impl CommentsView {
     }
 
     fn link_for(&self, row: &Comment) -> Url {
-        CommentAnchor {
-            id: row.id,
-            root: row.root,
-        }
-        .url(&self.url)
+        CommentAnchor { id: row.id, root: row.root }.url(&self.url)
     }
 }
 
@@ -1216,10 +1150,7 @@ fn guest_visible(
     anchor: CommentAnchor,
 ) -> Result<bool, RequestError> {
     let Some(root) = anchor.root.filter(|root| *root != anchor.id) else {
-        return api
-            .comments()
-            .comment_at(subject, anchor.id, None)
-            .map(|_| true);
+        return api.comments().comment_at(subject, anchor.id, None).map(|_| true);
     };
     let mut page = NonZeroU32::MIN;
     loop {
@@ -1255,10 +1186,7 @@ mod tests {
         page.set_offset(page_offset);
 
         scroll.presentation = CommentsPresentation::PlayerSidebar;
-        assert_eq!(
-            scroll.active().target.area().offset(),
-            gpui_kit::Point::default()
-        );
+        assert_eq!(scroll.active().target.area().offset(), gpui_kit::Point::default());
         scroll.active().target.area().set_offset(sidebar_offset);
 
         scroll.presentation = CommentsPresentation::Page;

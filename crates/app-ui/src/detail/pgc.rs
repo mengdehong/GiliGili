@@ -7,9 +7,7 @@ use app_core::{
     accounts::Purpose,
     links::VideoLink,
     messages::{ShareCard, ShareSource},
-    pgc::{
-        FollowStatus, PlaybackEpisode, RelatedSeason, Season, SeasonEpisode, SeasonKind, SeasonLink,
-    },
+    pgc::{FollowStatus, PlaybackEpisode, RelatedSeason, Season, SeasonEpisode, SeasonKind, SeasonLink},
     pgc_browse::FollowChange,
 };
 use gpui_kit::{
@@ -231,8 +229,9 @@ impl DetailView {
                             let reason = match error {
                                 RequestError::Retryable(_) => "请求失败",
                                 RequestError::InvalidResponse(_) => "响应格式有误",
-                                RequestError::Unavailable(_)
-                                | RequestError::PlaybackRestricted(_) => "服务不可用",
+                                RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => {
+                                    "服务不可用"
+                                }
                                 RequestError::SignIn(_) => "需要登录",
                             };
                             eprintln!("读取作品 {id} 的相关推荐失败。{reason}。");
@@ -314,8 +313,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         if let Some(season) = self.mode.season_mut()
-            && let Some(index) =
-                super::episodes::episode_index_in_direction(&season.queue, direction)
+            && let Some(index) = super::episodes::episode_index_in_direction(&season.queue, direction)
         {
             season.queue.select(index);
             season.shown_section = season.section;
@@ -353,10 +351,7 @@ impl DetailView {
         if !retry && season.follow.revision == Some(revision) {
             return;
         }
-        season.follow = Follow {
-            revision: Some(revision),
-            ..Follow::default()
-        };
+        season.follow = Follow { revision: Some(revision), ..Follow::default() };
         let identity = match VideoIdentity::selected(&self.api) {
             Ok(Some(identity)) => identity,
             Ok(None) => {
@@ -418,8 +413,7 @@ impl DetailView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    api.seasons()
-                        .set_season_follow(id, previous, next, &identity.account())
+                    api.seasons().set_season_follow(id, previous, next, &identity.account())
                 })
                 .await;
             if result.is_ok() {
@@ -495,12 +489,7 @@ impl DetailView {
                 .border_t_1()
                 .border_color(rgb(self.palette.border))
                 .pt_3()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("课程简介"),
-                )
+                .child(div().text_base().font_weight(FontWeight::MEDIUM).child("课程简介"))
                 .child(self.description(description, cx))
         })
     }
@@ -545,9 +534,7 @@ impl DetailView {
                     .child(Icon::new(IconName::ChevronDown).size(px(12.)))
                     .disabled(season.follow.busy())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                        for next in FollowStatus::FOLLOWING
-                            .into_iter()
-                            .chain([FollowStatus::Unfollowed])
+                        for next in FollowStatus::FOLLOWING.into_iter().chain([FollowStatus::Unfollowed])
                         {
                             let view = view.clone();
                             let label = if next == FollowStatus::Unfollowed {
@@ -555,15 +542,13 @@ impl DetailView {
                             } else {
                                 next.label()
                             };
-                            menu = menu.item(
-                                PopupMenuItem::new(label).checked(status == next).on_click(
+                            menu =
+                                menu.item(PopupMenuItem::new(label).checked(status == next).on_click(
                                     move |_, _, cx| {
-                                        let _ = view.update(cx, |view, cx| {
-                                            view.set_season_follow(next, cx)
-                                        });
+                                        let _ =
+                                            view.update(cx, |view, cx| view.set_season_follow(next, cx));
                                     },
-                                ),
-                            );
+                                ));
                         }
                         menu
                     })
@@ -581,17 +566,12 @@ impl DetailView {
         let season = self.mode.season().filter(|season| !season.is_course())?;
         let media = season.work.media_id?;
         let title = season.work.title.clone();
-        Some(
-            ui::chip(id, label, false, self.palette).on_click(cx.listener(
-                move |view, _, window, cx| {
-                    view.dismiss_video_panel(window, cx);
-                    cx.emit(SeasonEvent::Reviews {
-                        media,
-                        title: title.clone(),
-                    });
-                },
-            )),
-        )
+        Some(ui::chip(id, label, false, self.palette).on_click(cx.listener(
+            move |view, _, window, cx| {
+                view.dismiss_video_panel(window, cx);
+                cx.emit(SeasonEvent::Reviews { media, title: title.clone() });
+            },
+        )))
     }
 
     pub(super) fn season_share_card(&self) -> Option<ShareCard> {
@@ -610,12 +590,7 @@ impl DetailView {
     pub(super) fn season_metadata(&self, cx: &Context<Self>) -> Option<Div> {
         let season = self.mode.season()?;
         let work = &season.work;
-        let caption = |value: String| {
-            div()
-                .text_sm()
-                .text_color(rgb(self.palette.muted))
-                .child(value)
-        };
+        let caption = |value: String| div().text_sm().text_color(rgb(self.palette.muted)).child(value);
         let metadata = [
             work.rating.as_ref().map(|rating| match rating.count {
                 Some(count) => format!("评分 {:.1} · {count} 人", rating.score),
@@ -626,10 +601,7 @@ impl DetailView {
             work.stats
                 .danmakus
                 .map(|count| format!("{} 弹幕", ui::abbreviated_count(count))),
-            work.stats
-                .follow_text
-                .clone()
-                .filter(|text| !text.is_empty()),
+            work.stats.follow_text.clone().filter(|text| !text.is_empty()),
             work.published.clone(),
             work.update.clone(),
         ];
@@ -667,21 +639,13 @@ impl DetailView {
         let work = &season.work;
         let section = &work.sections[season.shown_section];
         let reverse = season.queue.order() == Order::Reverse;
-        let order = if reverse {
-            Order::Forward
-        } else {
-            Order::Reverse
-        };
+        let order = if reverse { Order::Forward } else { Order::Reverse };
         let palette = layout.palette(self.palette);
         let group = season.shown_section;
         let rows = playback_positions(section.episodes.len(), season.queue.order()).map(|index| {
             let item = &section.episodes[index];
             let selected = season.section == group && *season.queue.current() == index;
-            let focused = keyboard_row
-                == Some(&SidebarRow::Season {
-                    section: group,
-                    index,
-                });
+            let focused = keyboard_row == Some(&SidebarRow::Season { section: group, index });
             div()
                 .id(("season-episode", index))
                 .relative()
@@ -777,15 +741,15 @@ impl DetailView {
                         let id = *id;
                         let view = view.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(title.clone())
-                                .checked(current == id)
-                                .on_click(move |_, _, cx| {
+                            PopupMenuItem::new(title.clone()).checked(current == id).on_click(
+                                move |_, _, cx| {
                                     if current != id {
                                         let _ = view.update(cx, |_, cx| {
                                             cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
                                         });
                                     }
-                                }),
+                                },
+                            ),
                         );
                     }
                     menu.max_h(px(360.)).scrollable(true)
@@ -845,16 +809,14 @@ impl DetailView {
                                     })
                                     .size(px(14.)),
                             )
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    if let Some(season) = view.mode.season_mut() {
-                                        season.queue.set_order(order);
-                                        season.scroll.set_offset(Default::default());
-                                        view.sync_media_episode_neighbors();
-                                        cx.notify();
-                                    }
-                                },
-                            )),
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(season) = view.mode.season_mut() {
+                                    season.queue.set_order(order);
+                                    season.scroll.set_offset(Default::default());
+                                    view.sync_media_episode_neighbors();
+                                    cx.notify();
+                                }
+                            })),
                         ),
                 )
                 .child(
@@ -924,11 +886,7 @@ mod tests {
             (Some((0, 1)), false),
         ] {
             let work = season(selected);
-            assert_eq!(
-                SeasonPlayback::new(work).is_some(),
-                available,
-                "{selected:?}"
-            );
+            assert_eq!(SeasonPlayback::new(work).is_some(), available, "{selected:?}");
         }
     }
 

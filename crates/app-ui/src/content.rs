@@ -20,17 +20,9 @@ use crate::{
     ui::{self, Palette},
 };
 
-pub(crate) fn adjacent_category<T: Copy + Eq>(
-    categories: &[T],
-    active: T,
-    next: bool,
-) -> Option<T> {
+pub(crate) fn adjacent_category<T: Copy + Eq>(categories: &[T], active: T, next: bool) -> Option<T> {
     let index = categories.iter().position(|category| *category == active)?;
-    let target = if next {
-        index + 1
-    } else {
-        index.checked_sub(1)?
-    };
+    let target = if next { index + 1 } else { index.checked_sub(1)? };
     categories.get(target).copied()
 }
 
@@ -87,9 +79,7 @@ impl MainView {
             return self.navigate_pgc_grid(kind, command, window, cx);
         }
         match self.history.current() {
-            Route::List(Page::Home(tab), _) => {
-                self.navigate_home_feed(*tab, command, window, cx)
-            }
+            Route::List(Page::Home(tab), _) => self.navigate_home_feed(*tab, command, window, cx),
             Route::List(Page::Section(Destination::Live), _) => {
                 self.navigate_live_grid(command, window, cx)
             }
@@ -104,10 +94,9 @@ impl MainView {
     }
 
     pub(crate) fn active_page(&self, visit: &Weak<PageState>) -> Option<Rc<PageState>> {
-        visit.upgrade().filter(|page| {
-            self.current_page()
-                .is_some_and(|active| Rc::ptr_eq(active, page))
-        })
+        visit
+            .upgrade()
+            .filter(|page| self.current_page().is_some_and(|active| Rc::ptr_eq(active, page)))
     }
 
     pub(crate) fn on_list_near_bottom(
@@ -183,15 +172,13 @@ impl MainView {
             _ => CardGrid::browse(inner, &self.settings),
         };
         let body = match (pgc, page) {
-            (Some(kind), _) => self
-                .pgc_contents(kind, grid, palette, window, cx)
-                .into_any_element(),
+            (Some(kind), _) => self.pgc_contents(kind, grid, palette, window, cx).into_any_element(),
             (_, Page::Home(tab)) => self
                 .feed_contents(tab, grid, inner, palette, window, cx)
                 .into_any_element(),
-            (_, Page::Section(Destination::Live)) => self
-                .live_browse_contents(grid, palette, window, cx)
-                .into_any_element(),
+            (_, Page::Section(Destination::Live)) => {
+                self.live_browse_contents(grid, palette, window, cx).into_any_element()
+            }
             _ => unreachable!(),
         };
         let recommended = page == Page::Home(HomeTab::Recommend);
@@ -245,13 +232,14 @@ impl MainView {
                                 view.refresh_home_tab(HomeTab::Recommend, cx)
                             })),
                     ),
-                    ui::page::icon_button("feed-scroll-top", IconName::ArrowUp, "回到顶部")
-                        .on_click(cx.listener(|view, _, _, cx| {
+                    ui::page::icon_button("feed-scroll-top", IconName::ArrowUp, "回到顶部").on_click(
+                        cx.listener(|view, _, _, cx| {
                             if let Some(page) = view.current_page() {
                                 page.reset_scroll();
                             }
                             cx.notify();
-                        })),
+                        }),
+                    ),
                     cx,
                 ))
             })

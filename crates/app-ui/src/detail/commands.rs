@@ -55,9 +55,7 @@ impl VideoCommand {
             Self::Speed => !view.controls_locked(window) && view.playback_available(),
             Self::Share => !fullscreen && view.share_link(None, None).is_some(),
             Self::CopyTimeLink => view.share_position().is_some(),
-            Self::DanmakuStyle => {
-                !view.controls_locked(window) && view.danmaku_composer_available()
-            }
+            Self::DanmakuStyle => !view.controls_locked(window) && view.danmaku_composer_available(),
             Self::DanmakuRules => {
                 view.playback_kind().supports_danmaku_controls() && !view.media.audio_only
             }

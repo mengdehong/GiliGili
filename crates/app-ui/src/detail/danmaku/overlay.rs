@@ -14,8 +14,8 @@ use app_core::danmaku::{
 };
 use gpui_kit::{
     App, Bounds, ContentMask, Context, Entity, EntityId, Font, FontWeight, Hsla, IntoElement,
-    LineLayout, ParentElement, Pixels, Point, Rgba, Size, Styled, TextRun, View, WeakEntity,
-    Window, canvas, div, point, px, quad, rgb, size,
+    LineLayout, ParentElement, Pixels, Point, Rgba, Size, Styled, TextRun, View, WeakEntity, Window,
+    canvas, div, point, px, quad, rgb, size,
 };
 use media_core::danmaku::Clock;
 use smallvec::SmallVec;
@@ -87,9 +87,7 @@ impl View for VideoOverlay {
     }
 
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.overlay
-            .read(cx)
-            .element(self.cues, self.style, self.timeline)
+        self.overlay.read(cx).element(self.cues, self.style, self.timeline)
     }
 }
 
@@ -134,12 +132,8 @@ impl VisibleMask<'_> {
         }
         let x = |point| (point - self.picture.left()) / self.picture.size.width;
         let y = |point| (point - self.picture.top()) / self.picture.size.height;
-        let (left, top, right, bottom) = (
-            x(text.left()),
-            y(text.top()),
-            x(text.right()),
-            y(text.bottom()),
-        );
+        let (left, top, right, bottom) =
+            (x(text.left()), y(text.top()), x(text.right()), y(text.bottom()));
         let area = match self.rotation {
             90 => [top, 1. - right, bottom, 1. - left],
             180 => [1. - right, 1. - bottom, 1. - left, 1. - top],
@@ -192,12 +186,7 @@ impl Overlay {
         let hitbox_state = state.clone();
         let content = canvas(
             move |bounds, window, _| {
-                interactive.then(|| {
-                    hitbox_state
-                        .borrow_mut()
-                        .interaction
-                        .prepaint(bounds, window)
-                })
+                interactive.then(|| hitbox_state.borrow_mut().interaction.prepaint(bounds, window))
             },
             move |bounds, hitbox, window, cx| {
                 let mut frame = state.borrow_mut();
@@ -219,17 +208,10 @@ impl Overlay {
 
                 let frame_time = window.frame_time();
                 let (position, moving, mask, stabilize_scrolling) = match timeline {
-                    Timeline::Live(start) => (
-                        frame_time.saturating_duration_since(start).as_secs_f64(),
-                        true,
-                        None,
-                        false,
-                    ),
-                    Timeline::Video {
-                        seek_revision,
-                        ref mask,
-                        ..
-                    } => {
+                    Timeline::Live(start) => {
+                        (frame_time.saturating_duration_since(start).as_secs_f64(), true, None, false)
+                    }
+                    Timeline::Video { seek_revision, ref mask, .. } => {
                         if *current_revision != seek_revision {
                             *current_revision = seek_revision;
                             *layout = None;
@@ -244,18 +226,13 @@ impl Overlay {
                     }
                 };
 
-                let layout_style = Style {
-                    opacity: 1.,
-                    ..style
-                };
+                let layout_style = Style { opacity: 1., ..style };
                 let font = Font {
                     weight: FontWeight(f32::from(style.font_weight)),
                     ..window.text_style().font()
                 };
                 if layout.as_ref().is_none_or(|layout| {
-                    layout.size != bounds.size
-                        || layout.style != layout_style
-                        || layout.font != font
+                    layout.size != bounds.size || layout.style != layout_style || layout.font != font
                 }) {
                     *layout = Some(Layout::new(cues.clone(), layout_style, bounds.size, font));
                     interaction.clear();
@@ -275,10 +252,7 @@ impl Overlay {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     for item in layout.draw_cues(position, bounds, stabilize_scrolling) {
                         if let Some(hover) = hover.filter(|hover| item.id == Some(hover.id)) {
-                            held = Some(DrawCue {
-                                placement: hover.placement,
-                                ..item
-                            });
+                            held = Some(DrawCue { placement: hover.placement, ..item });
                         } else {
                             item.paint(
                                 bounds,
@@ -321,12 +295,7 @@ impl Overlay {
         div()
             .size_full()
             .relative()
-            .child(
-                div()
-                    .size_full()
-                    .opacity(style.opacity)
-                    .child(content.size_full()),
-            )
+            .child(div().size_full().opacity(style.opacity).child(content.size_full()))
             .children(controls)
     }
 }
@@ -361,8 +330,7 @@ impl Layout {
 
     fn history(&self) -> f64 {
         let cycles = if self.style.fixed_speed { 10. } else { 2. };
-        f64::from(self.style.scroll_duration * cycles)
-            .max(f64::from(self.style.fixed_duration) * 2.)
+        f64::from(self.style.scroll_duration * cycles).max(f64::from(self.style.fixed_duration) * 2.)
     }
 
     fn update_cues(&mut self, cues: Arc<Vec<Cue>>) {
@@ -399,29 +367,17 @@ impl Layout {
             self.active.retain(|item| item.motion.end > cue.position);
             let text = Text::regular(cue, self.style, &self.font, window);
             let mut motion = Motion::new(cue.position, mode, &text, self.size.width, self.style);
-            if choose_lane(
-                &mut motion,
-                &self.active,
-                self.size.height,
-                self.style,
-                cue.own,
-            ) {
+            if choose_lane(&mut motion, &self.active, self.size.height, self.style, cue.own) {
                 if cue.own && !self.style.massive {
                     self.active.retain(|item| !motion.overlaps(&item.motion));
                 }
-                self.active.push(Item {
-                    id: cue.ids.first().copied(),
-                    text,
-                    motion,
-                });
+                self.active.push(Item { id: cue.ids.first().copied(), text, motion });
             }
         }
         self.next = self.next.max(end);
         self.active.retain(|item| item.motion.end > position - 0.15);
 
-        let first = self
-            .advanced
-            .partition_point(|entry| entry.latest_end <= position);
+        let first = self.advanced.partition_point(|entry| entry.latest_end <= position);
         let last = self
             .advanced
             .partition_point(|entry| self.cues[entry.cue].position <= position);
@@ -436,13 +392,7 @@ impl Layout {
             if position >= cue.position + entry.motion.duration {
                 entry.text = None;
             } else if entry.text.is_none() {
-                entry.text = Some(AdvancedText::new(
-                    cue,
-                    &entry.motion,
-                    self.style,
-                    &self.font,
-                    window,
-                ));
+                entry.text = Some(AdvancedText::new(cue, &entry.motion, self.style, &self.font, window));
             }
         }
         self.advanced_visible = visible;
@@ -563,10 +513,9 @@ impl DrawCue<'_> {
             return;
         }
         let paint = |window: &mut Window| match self.text {
-            DrawText::Regular {
-                text,
-                stable_glyphs,
-            } => text.paint(origin, opacity, stable_glyphs, window),
+            DrawText::Regular { text, stable_glyphs } => {
+                text.paint(origin, opacity, stable_glyphs, window)
+            }
             DrawText::Advanced(text) => text.paint(origin, opacity, window, cx),
         };
         if let Some(interaction) = interaction {
@@ -594,11 +543,7 @@ impl Motion {
         let width = f64::from(text.width);
         let mut duration = f64::from(style.scroll_duration).max(0.01);
         let distance = viewport + width;
-        let speed = if style.fixed_speed {
-            viewport
-        } else {
-            distance
-        } / duration;
+        let speed = if style.fixed_speed { viewport } else { distance } / duration;
         let (left, velocity) = match mode {
             Mode::Scroll => (viewport, -speed),
             Mode::Reverse => (-width, speed),
@@ -637,13 +582,7 @@ impl Motion {
     }
 }
 
-fn choose_lane(
-    motion: &mut Motion,
-    active: &[Item],
-    height: Pixels,
-    style: Style,
-    own: bool,
-) -> bool {
+fn choose_lane(motion: &mut Motion, active: &[Item], height: Pixels, style: Style, own: bool) -> bool {
     let area = f32::from(height) * style.area;
     let step = (style.font_size * style.line_height).max(motion.height);
     if motion.height > area {
@@ -657,10 +596,7 @@ fn choose_lane(
         } else {
             offset
         };
-        let conflicts = active
-            .iter()
-            .filter(|other| motion.overlaps(&other.motion))
-            .count();
+        let conflicts = active.iter().filter(|other| motion.overlaps(&other.motion)).count();
         if conflicts == 0 {
             return true;
         }
@@ -753,13 +689,7 @@ impl Text {
         }
     }
 
-    fn paint_text(
-        &self,
-        origin: Point<Pixels>,
-        offset_x: Pixels,
-        opacity: f32,
-        window: &mut Window,
-    ) {
+    fn paint_text(&self, origin: Point<Pixels>, offset_x: Pixels, opacity: f32, window: &mut Window) {
         let mask = window.content_mask().bounds;
         for part in &self.parts {
             let origin = origin + part.offset + point(self.padding_x, px(0.));
@@ -799,8 +729,7 @@ impl Text {
                 } else {
                     part.color
                 };
-                let _ =
-                    window.paint_glyph(at, font, glyph.id, line.font_size, color.opacity(opacity));
+                let _ = window.paint_glyph(at, font, glyph.id, line.font_size, color.opacity(opacity));
             }
         }
     }
@@ -812,9 +741,7 @@ fn shape(text: String, size: f32, font: &Font, window: &Window) -> Arc<LineLayou
         font: font.clone(),
         ..Default::default()
     };
-    window
-        .text_system()
-        .layout_line(text, px(size), &[run], None)
+    window.text_system().layout_line(text, px(size), &[run], None)
 }
 
 fn cue_size(cue: &Cue, style: Style) -> f32 {
@@ -849,12 +776,7 @@ fn advanced_entries(cues: &[Cue]) -> Vec<AdvancedEntry> {
         .filter_map(|(index, cue)| {
             let motion = cue.advanced.clone()?;
             latest_end = latest_end.max(cue.position + motion.duration);
-            Some(AdvancedEntry {
-                cue: index,
-                latest_end,
-                motion,
-                text: None,
-            })
+            Some(AdvancedEntry { cue: index, latest_end, motion, text: None })
         })
         .collect()
 }
@@ -897,13 +819,7 @@ impl AdvancedText {
         if motion.rotation == 0. && motion.horizontal_scale == 1. {
             Self::Plain(text)
         } else {
-            Self::Rotated(RotatedText::new(
-                &text,
-                motion,
-                font_size,
-                style.font_weight,
-                color,
-            ))
+            Self::Rotated(RotatedText::new(&text, motion, font_size, style.font_weight, color))
         }
     }
 
@@ -979,12 +895,7 @@ impl RotatedText {
                 outline * 2.
             ))
         });
-        Self {
-            bounds,
-            color,
-            fill,
-            stroke,
-        }
+        Self { bounds, color, fill, stroke }
     }
 
     fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &gpui_kit::App) {
@@ -998,8 +909,7 @@ impl RotatedText {
         if let Some(stroke) = &self.stroke {
             stroke.paint(bounds, gpui_kit::black().opacity(opacity), window, cx);
         }
-        self.fill
-            .paint(bounds, self.color.opacity(opacity), window, cx);
+        self.fill.paint(bounds, self.color.opacity(opacity), window, cx);
     }
 }
 

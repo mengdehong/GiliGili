@@ -32,9 +32,7 @@ pub(crate) enum AuthGateEmptyState {
 
 impl AuthGateEmptyState {
     pub(crate) fn render(self, palette: Palette, cx: &App) -> Div {
-        let accounts = crate::application(cx)
-            .accounts()
-            .and_then(|store| store.accounts());
+        let accounts = crate::application(cx).accounts().and_then(|store| store.accounts());
         let scope = match self {
             Self::History => Purpose::History,
             _ => Purpose::Main,
@@ -65,21 +63,11 @@ impl AuthGateEmptyState {
                 "登录以管理个人内容",
                 "同步你的观看记录、稍后再看、收藏夹与订阅。",
             ),
-            Self::WatchLater => (
-                IconName::Clock,
-                "登录以查看稍后再看",
-                "同步你添加到稍后再看的视频。",
-            ),
-            Self::Favorites => (
-                IconName::Bookmark,
-                "登录以查看收藏",
-                "同步你的收藏夹和收藏的内容。",
-            ),
-            Self::Subscriptions => (
-                IconName::Bookmark,
-                "登录以查看订阅",
-                "查看你订阅的收藏夹及其更新。",
-            ),
+            Self::WatchLater => (IconName::Clock, "登录以查看稍后再看", "同步你添加到稍后再看的视频。"),
+            Self::Favorites => (IconName::Bookmark, "登录以查看收藏", "同步你的收藏夹和收藏的内容。"),
+            Self::Subscriptions => {
+                (IconName::Bookmark, "登录以查看订阅", "查看你订阅的收藏夹及其更新。")
+            }
         };
         div()
             .flex()
@@ -128,11 +116,7 @@ impl AuthGateEmptyState {
                             .text_color(rgb(palette.muted))
                             .child(subtitle),
                     )
-                    .child(AuthGateActions {
-                        page: self,
-                        scope,
-                        accounts,
-                    }),
+                    .child(AuthGateActions { page: self, scope, accounts }),
             )
             .child(div().h(relative(0.14)).flex_none())
     }
@@ -150,11 +134,12 @@ impl RenderOnce for AuthGateActions {
         let scope = self.scope;
         let switch_error =
             window.use_keyed_state(("auth-gate", self.page as usize), cx, |_, _| None::<String>);
-        let settings = ui::button("auth-gate-settings", "账号设置", false)
-            .ghost()
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx);
-            });
+        let settings =
+            ui::button("auth-gate-settings", "账号设置", false)
+                .ghost()
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx);
+                });
         let buttons = div().flex().flex_wrap().justify_center().gap_2();
         let (buttons, error) = match self.accounts {
             Ok(accounts) if accounts.is_empty() => (
@@ -165,10 +150,7 @@ impl RenderOnce for AuthGateActions {
                 None,
             ),
             Ok(accounts) => {
-                let notice = switch_error
-                    .read(cx)
-                    .clone()
-                    .map(|error| ("无法切换账号", error));
+                let notice = switch_error.read(cx).clone().map(|error| ("无法切换账号", error));
                 let switch = ui::button("auth-gate-switch", "切换已保存账号", true).dropdown_menu(
                     move |menu, _, _| {
                         accounts.iter().fold(menu, |menu, account| {
@@ -176,15 +158,14 @@ impl RenderOnce for AuthGateActions {
                             let switch_error = switch_error.clone();
                             menu.item(PopupMenuItem::new(account.name.clone()).on_click(
                                 move |_, _, cx| {
-                                    let result =
-                                        crate::application(cx).accounts().and_then(|store| {
-                                            AccountChanges::switch(
-                                                store.as_ref(),
-                                                Some(scope),
-                                                Identity::Saved(uid),
-                                                cx,
-                                            )
-                                        });
+                                    let result = crate::application(cx).accounts().and_then(|store| {
+                                        AccountChanges::switch(
+                                            store.as_ref(),
+                                            Some(scope),
+                                            Identity::Saved(uid),
+                                            cx,
+                                        )
+                                    });
                                     switch_error.update(cx, |error, cx| {
                                         *error = result.err();
                                         cx.notify();

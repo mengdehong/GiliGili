@@ -46,8 +46,7 @@ pub(super) fn shown_count(counts: &UnreadCounts, mut prefs: MessagePrefs) -> u64
     BadgeSource::ALL
         .into_iter()
         .filter_map(|source| {
-            let visible =
-                !(matches!(source, BadgeSource::Notice(NoticeKind::Like)) && prefs.hide_likes);
+            let visible = !(matches!(source, BadgeSource::Notice(NoticeKind::Like)) && prefs.hide_likes);
             (visible && *source.flag(&mut prefs)).then(|| source.count(counts))
         })
         .fold(0, u64::saturating_add)

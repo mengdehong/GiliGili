@@ -56,10 +56,7 @@ fn header_expiry(headers: &header::HeaderMap, kind: Kind, now: SystemTime) -> Op
     let mut max_age = None::<Duration>;
     for value in headers.get_all(header::CACHE_CONTROL) {
         for directive in value.to_str().ok()?.split(',') {
-            let (name, value) = directive
-                .trim()
-                .split_once('=')
-                .unwrap_or((directive.trim(), ""));
+            let (name, value) = directive.trim().split_once('=').unwrap_or((directive.trim(), ""));
             match name.trim().to_ascii_lowercase().as_str() {
                 "no-store" | "no-cache" | "private" => return None,
                 "max-age" | "s-maxage" => {
@@ -103,10 +100,7 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
     const MAX_SCOPES: usize = 16;
 
     pub(super) fn new(ttl: Duration) -> Self {
-        Self {
-            entries: Mutex::default(),
-            ttl,
-        }
+        Self { entries: Mutex::default(), ttl }
     }
 
     pub(super) fn clear(&self) {
@@ -134,12 +128,8 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
             }
             Arc::clone(entry)
         };
-        let result = entry.get_or_init(|| {
-            load().map(|value| Cached {
-                value,
-                expires: clock() + self.ttl,
-            })
-        });
+        let result =
+            entry.get_or_init(|| load().map(|value| Cached { value, expires: clock() + self.ttl }));
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|_, entry| !matches!(entry.get(), Some(Err(_))));
         if entries.len() > Self::MAX_SCOPES {
@@ -153,10 +143,7 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
                 entries.remove(&scope);
             }
         }
-        result
-            .as_ref()
-            .map(|cached| cached.value.clone())
-            .map_err(Clone::clone)
+        result.as_ref().map(|cached| cached.value.clone()).map_err(Clone::clone)
     }
 }
 

@@ -56,9 +56,7 @@ pub trait WatchRemote {
 
 impl Application {
     pub fn watch_sync_uid(&self) -> Result<Option<NonZeroU64>, RequestError> {
-        Ok(self
-            .history_account()?
-            .map(|(session, _)| session.account().mid))
+        Ok(self.history_account()?.map(|(session, _)| session.account().mid))
     }
 
     pub fn recent_watch_history(
@@ -74,9 +72,7 @@ impl Application {
             if !should_continue() {
                 return Ok(history);
             }
-            let page = self
-                .remote
-                .recent_watch_page(positions.last().copied(), &cookie)?;
+            let page = self.remote.recent_watch_page(positions.last().copied(), &cookie)?;
             history.extend(page.entries);
             let Some(next) = page.next.filter(|next| !positions.contains(next)) else {
                 break;
@@ -89,8 +85,7 @@ impl Application {
 
     pub fn watch_shadow(&self, uid: NonZeroU64) -> Result<bool, RequestError> {
         let (session, buvid) = self.watch_account(uid)?;
-        self.library()
-            .history_paused(&session.cookie_header(buvid.as_ref()))
+        self.library().history_paused(&session.cookie_header(buvid.as_ref()))
     }
 
     pub fn read_watch_point(
@@ -168,9 +163,7 @@ pub fn merge_resume(
 pub fn same_checkpoint(left: WatchPoint, right: WatchPoint) -> bool {
     left.cid == right.cid
         && match (left.progress, right.progress) {
-            (WatchProgress::At(left), WatchProgress::At(right)) => {
-                left.as_secs() == right.as_secs()
-            }
+            (WatchProgress::At(left), WatchProgress::At(right)) => left.as_secs() == right.as_secs(),
             (WatchProgress::Completed, WatchProgress::Completed) => true,
             _ => false,
         }
@@ -224,10 +217,7 @@ impl WatchSession {
 
         if status.speed.is_finite()
             && status.speed > 0.
-            && matches!(
-                status.phase,
-                Phase::Playing | Phase::Paused | Phase::Buffering | Phase::Ended
-            )
+            && matches!(status.phase, Phase::Playing | Phase::Paused | Phase::Buffering | Phase::Ended)
         {
             let sample = PlaybackSample {
                 at: now,
@@ -288,10 +278,7 @@ impl WatchSession {
         {
             return None;
         }
-        self.checkpoint = Some(Checkpoint {
-            played: self.played,
-            position,
-        });
+        self.checkpoint = Some(Checkpoint { played: self.played, position });
         Some(WatchProgress::At(position))
     }
 }
@@ -319,22 +306,13 @@ mod tests {
         let mut session = WatchSession::default();
         let start = Instant::now();
         let mut observe = |elapsed, position| {
-            session.observe(
-                start + millis(elapsed),
-                &status(Phase::Playing, position, 0, 2.),
-            )
+            session.observe(start + millis(elapsed), &status(Phase::Playing, position, 0, 2.))
         };
         assert_eq!(observe(0, 120_000), None);
         assert_eq!(observe(3_999, 127_998), None);
-        assert_eq!(
-            observe(4_000, 128_000),
-            Some(WatchProgress::At(millis(128_000)))
-        );
+        assert_eq!(observe(4_000, 128_000), Some(WatchProgress::At(millis(128_000))));
         assert_eq!(observe(33_999, 187_998), None);
-        assert_eq!(
-            observe(34_000, 188_000),
-            Some(WatchProgress::At(millis(188_000)))
-        );
+        assert_eq!(observe(34_000, 188_000), Some(WatchProgress::At(millis(188_000))));
     }
 
     #[test]
@@ -352,26 +330,17 @@ mod tests {
             (42_200, Phase::Playing, 55_000, 1),
         ] {
             assert_eq!(
-                session.observe(
-                    start + millis(elapsed),
-                    &status(phase, position, revision, 1.)
-                ),
+                session.observe(start + millis(elapsed), &status(phase, position, revision, 1.)),
                 None
             );
         }
         session.suspend();
         assert_eq!(
-            session.observe(
-                start + millis(62_200),
-                &status(Phase::Playing, 75_000, 1, 1.)
-            ),
+            session.observe(start + millis(62_200), &status(Phase::Playing, 75_000, 1, 1.)),
             None
         );
         assert_eq!(
-            session.observe(
-                start + millis(64_200),
-                &status(Phase::Playing, 77_000, 1, 1.)
-            ),
+            session.observe(start + millis(64_200), &status(Phase::Playing, 77_000, 1, 1.)),
             Some(WatchProgress::At(millis(77_000)))
         );
     }
@@ -381,10 +350,7 @@ mod tests {
         let mut session = WatchSession::default();
         let start = Instant::now();
         let mut observe = |elapsed, phase, position, revision| {
-            session.observe(
-                start + millis(elapsed),
-                &status(phase, position, revision, 1.),
-            )
+            session.observe(start + millis(elapsed), &status(phase, position, revision, 1.))
         };
         assert_eq!(observe(0, Phase::Playing, 0, 0), None);
         assert_eq!(
@@ -408,10 +374,7 @@ mod tests {
         let mut session = WatchSession::default();
         let start = Instant::now();
         let observe = |session: &mut WatchSession, elapsed, phase, position, revision| {
-            session.observe(
-                start + millis(elapsed),
-                &status(phase, position, revision, 1.),
-            )
+            session.observe(start + millis(elapsed), &status(phase, position, revision, 1.))
         };
         assert_eq!(observe(&mut session, 0, Phase::Playing, 0, 0), None);
         assert_eq!(
@@ -435,10 +398,7 @@ mod tests {
     fn seeking_to_the_end_before_the_threshold_does_not_report() {
         let mut session = WatchSession::default();
         let start = Instant::now();
-        assert_eq!(
-            session.observe(start, &status(Phase::Playing, 0, 0, 1.)),
-            None
-        );
+        assert_eq!(session.observe(start, &status(Phase::Playing, 0, 0, 1.)), None);
         assert_eq!(
             session.observe(start + millis(4_000), &status(Phase::Ended, 90_000, 1, 1.)),
             None
@@ -459,45 +419,21 @@ mod tests {
         let local = point(1, 7_850);
         let later = point(1, 24_000);
         let other_part = point(2, 7_000);
-        let completed = WatchPoint {
-            cid: base.cid,
-            progress: WatchProgress::Completed,
-        };
-        assert_eq!(
-            merge_resume(Some(local), Some(base), None),
-            ResumeMerge::KeepLocal
-        );
-        assert_eq!(
-            merge_resume(None, None, Some(later)),
-            ResumeMerge::UseRemote(later)
-        );
-        assert_eq!(
-            merge_resume(Some(local), None, Some(base)),
-            ResumeMerge::KeepLocal
-        );
-        assert_eq!(
-            merge_resume(Some(local), None, Some(later)),
-            ResumeMerge::KeepLocal
-        );
+        let completed = WatchPoint { cid: base.cid, progress: WatchProgress::Completed };
+        assert_eq!(merge_resume(Some(local), Some(base), None), ResumeMerge::KeepLocal);
+        assert_eq!(merge_resume(None, None, Some(later)), ResumeMerge::UseRemote(later));
+        assert_eq!(merge_resume(Some(local), None, Some(base)), ResumeMerge::KeepLocal);
+        assert_eq!(merge_resume(Some(local), None, Some(later)), ResumeMerge::KeepLocal);
         assert_eq!(
             merge_resume(Some(local), Some(base), Some(later)),
             ResumeMerge::UseRemote(later)
         );
-        assert_eq!(
-            merge_resume(Some(later), Some(base), Some(local)),
-            ResumeMerge::KeepLocal
-        );
-        assert_eq!(
-            merge_resume(Some(later), Some(base), Some(other_part)),
-            ResumeMerge::Conflict
-        );
+        assert_eq!(merge_resume(Some(later), Some(base), Some(local)), ResumeMerge::KeepLocal);
+        assert_eq!(merge_resume(Some(later), Some(base), Some(other_part)), ResumeMerge::Conflict);
         assert_eq!(
             merge_resume(Some(local), Some(base), Some(completed)),
             ResumeMerge::UseRemote(completed)
         );
-        assert_eq!(
-            merge_resume(Some(completed), Some(base), Some(later)),
-            ResumeMerge::Conflict
-        );
+        assert_eq!(merge_resume(Some(completed), Some(base), Some(later)), ResumeMerge::Conflict);
     }
 }

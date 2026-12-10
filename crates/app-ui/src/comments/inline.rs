@@ -3,8 +3,8 @@ use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
 use app_core::comments::{Emote, EmoteSize};
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Rems, SharedString, StyledText,
-    Subscription, Window,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Rems, SharedString, StyledText, Subscription,
+    Window,
     base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun},
     div, img, point,
     prelude::*,
@@ -50,9 +50,7 @@ impl Message {
                     .map(move |(offset, _)| (offset, emote))
             })
             .collect();
-        matches.sort_unstable_by_key(|(offset, emote)| {
-            (*offset, std::cmp::Reverse(emote.token.len()))
-        });
+        matches.sort_unstable_by_key(|(offset, emote)| (*offset, std::cmp::Reverse(emote.token.len())));
         let (mut text, mut slots, mut widths) = (String::new(), Vec::new(), Vec::new());
         let padding = PADDING.to_pixels(rem_size);
         let mut consumed = 0;
@@ -61,22 +59,14 @@ impl Message {
                 continue;
             }
             text.push_str(&message[consumed..offset]);
-            let slot = Slot {
-                offset: text.len(),
-                emote: emote.clone(),
-            };
+            let slot = Slot { offset: text.len(), emote: emote.clone() };
             widths.push((slot.offset, slot.size(rem_size) + padding * 2.));
             slots.push(slot);
             text.push(ui::INLINE_OBJECT);
             consumed = offset + emote.token.len();
         }
         text.push_str(&message[consumed..]);
-        Self {
-            text: text.into(),
-            slots,
-            widths,
-            rem_size,
-        }
+        Self { text: text.into(), slots, widths, rem_size }
     }
 
     pub(super) fn text(&self) -> &SharedString {
@@ -84,11 +74,7 @@ impl Message {
     }
 
     pub(super) fn line_height(&self) -> Pixels {
-        if self
-            .slots
-            .iter()
-            .any(|slot| slot.emote.size == EmoteSize::Large)
-        {
+        if self.slots.iter().any(|slot| slot.emote.size == EmoteSize::Large) {
             rem(30.)
         } else {
             rem(22.)
@@ -117,20 +103,11 @@ impl Message {
                 &self.widths,
             )
             .is_ok_and(|lines| {
-                lines
-                    .iter()
-                    .map(|line| line.wrap_boundaries().len() + 1)
-                    .sum::<usize>()
-                    > limit
+                lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>() > limit
             })
     }
 
-    pub(crate) fn into_text(
-        self,
-        tokens: Vec<String>,
-        hints: bool,
-        palette: Palette,
-    ) -> AnyElement {
+    pub(crate) fn into_text(self, tokens: Vec<String>, hints: bool, palette: Palette) -> AnyElement {
         let styles = highlights(&self.text, tokens, palette.accent);
         if self.slots.is_empty() {
             return gpui_kit::base::SelectableText::new("comment-message", self.text)
@@ -170,11 +147,7 @@ impl InlineText {
     fn copy_range(&self, range: Range<usize>) -> String {
         let mut text = String::new();
         let mut start = range.start;
-        for slot in self
-            .slots
-            .iter()
-            .filter(|slot| range.contains(&slot.offset))
-        {
+        for slot in self.slots.iter().filter(|slot| range.contains(&slot.offset)) {
             text.push_str(&self.text[start..slot.offset]);
             text.push_str(&slot.emote.token);
             start = slot.offset + ui::INLINE_OBJECT.len_utf8();
@@ -189,10 +162,7 @@ impl InlineText {
         let diameter = slot.size(self.rem_size);
         let padding = PADDING.to_pixels(self.rem_size);
         Some(Bounds::new(
-            point(
-                end.x - diameter - padding,
-                end.y + (layout.line_height() - diameter) / 2.,
-            ),
+            point(end.x - diameter - padding, end.y + (layout.line_height() - diameter) / 2.),
             size(diameter, diameter),
         ))
     }
@@ -217,25 +187,21 @@ impl Element for InlineText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Selection) {
-        let selection =
-            window.with_element_state(id.unwrap(), |state: Option<Selection>, window| {
-                let selection = state.unwrap_or_else(|| {
-                    let handle = TextSelectionHandle::new(self.text.clone(), cx);
-                    let text = Rc::new(RefCell::new(String::new()));
-                    let copied = text.clone();
-                    handle.copy_with(move |_| copied.borrow().clone(), cx);
-                    Selection {
-                        _refresh: Rc::new(handle.refresh_window_on_change(window, cx)),
-                        handle,
-                        text,
-                    }
-                });
-                (selection.clone(), selection)
+        let selection = window.with_element_state(id.unwrap(), |state: Option<Selection>, window| {
+            let selection = state.unwrap_or_else(|| {
+                let handle = TextSelectionHandle::new(self.text.clone(), cx);
+                let text = Rc::new(RefCell::new(String::new()));
+                let copied = text.clone();
+                handle.copy_with(move |_| copied.borrow().clone(), cx);
+                Selection {
+                    _refresh: Rc::new(handle.refresh_window_on_change(window, cx)),
+                    handle,
+                    text,
+                }
             });
-        (
-            self.styled.request_layout(id, inspector, window, cx).0,
-            selection,
-        )
+            (selection.clone(), selection)
+        });
+        (self.styled.request_layout(id, inspector, window, cx).0, selection)
     }
 
     fn prepaint(
@@ -247,8 +213,7 @@ impl Element for InlineText {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.styled
-            .prepaint(id, inspector, bounds, &mut (), window, cx);
+        self.styled.prepaint(id, inspector, bounds, &mut (), window, cx);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let registration = TextSelectionRegistration::new(hitbox, bounds)
             .with_text_bounds(vec![bounds])
@@ -271,13 +236,7 @@ impl Element for InlineText {
                     .id(("inline-emote", slot.offset))
                     .w(bounds.size.width)
                     .h(bounds.size.height)
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| Preview {
-                            emote: emote.clone(),
-                            palette,
-                        })
-                        .into()
-                    })
+                    .tooltip(move |_, cx| cx.new(|_| Preview { emote: emote.clone(), palette }).into())
                     .into_any_element();
                 hover.prepaint_as_root(
                     bounds.origin,
@@ -301,32 +260,20 @@ impl Element for InlineText {
         cx: &mut App,
     ) {
         let layout = self.styled.layout();
-        let projection = selection.handle.update_runs(
-            &[TextSelectionRun::new(
-                self.text.clone(),
-                layout.clone(),
-                bounds,
-            )],
-            cx,
-        );
+        let projection = selection
+            .handle
+            .update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)], cx);
         let range = projection.ranges().first().and_then(Clone::clone);
-        *selection.text.borrow_mut() = range
-            .clone()
-            .map_or_else(String::new, |range| self.copy_range(range));
+        *selection.text.borrow_mut() =
+            range.clone().map_or_else(String::new, |range| self.copy_range(range));
         if let Some(range) = range
-            && let (Some(start), Some(end)) = (
-                layout.position_for_index(range.start),
-                layout.position_for_index(range.end),
-            )
+            && let (Some(start), Some(end)) =
+                (layout.position_for_index(range.start), layout.position_for_index(range.end))
         {
             let mut top = start.y;
             let line_height = layout.line_height();
             while top <= end.y {
-                let left = if top == start.y {
-                    start.x
-                } else {
-                    bounds.left()
-                };
+                let left = if top == start.y { start.x } else { bounds.left() };
                 let right = if top == end.y { end.x } else { bounds.right() };
                 if right > left {
                     window.paint_quad(quad(
@@ -341,8 +288,7 @@ impl Element for InlineText {
                 top += line_height;
             }
         }
-        self.styled
-            .paint(id, inspector, bounds, &mut (), &mut (), window, cx);
+        self.styled.paint(id, inspector, bounds, &mut (), &mut (), window, cx);
         let clip = window.content_mask().bounds;
         for slot in &self.slots {
             if let Some(bounds) = self.emote_bounds(slot)
@@ -364,11 +310,7 @@ struct Preview {
 }
 
 impl Render for Preview {
-    fn render(
-        &mut self,
-        window: &mut Window,
-        cx: &mut gpui_kit::Context<Self>,
-    ) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -381,13 +323,12 @@ impl Render for Preview {
             .bg(rgb(self.palette.surface))
             .text_color(rgb(self.palette.ink))
             .shadow_md()
-            .child(div().size(rem(72.)).children(
-                ui::load_original_image(&self.emote.url, window, cx).map(|image| {
-                    img(image)
-                        .size_full()
-                        .object_fit(gpui_kit::ObjectFit::Contain)
-                }),
-            ))
+            .child(
+                div().size(rem(72.)).children(
+                    ui::load_original_image(&self.emote.url, window, cx)
+                        .map(|image| img(image).size_full().object_fit(gpui_kit::ObjectFit::Contain)),
+                ),
+            )
             .child(div().text_sm().child(self.emote.label.clone()))
     }
 }

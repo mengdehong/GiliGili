@@ -9,8 +9,8 @@ use app_core::{
     accounts::Purpose,
     live_events::{DanmakuSender, LiveDanmaku},
     live_interaction::{
-        FanMedal, LiveClient, LiveEmote, MedalDisplay, OutgoingDanmaku, RankEntry, RankPeriod,
-        ReplyTo, ReportReason, Shields,
+        FanMedal, LiveClient, LiveEmote, MedalDisplay, OutgoingDanmaku, RankEntry, RankPeriod, ReplyTo,
+        ReportReason, Shields,
     },
 };
 use gpui_kit::{
@@ -153,27 +153,22 @@ struct MedalList {
 impl Chat {
     pub(super) fn new(window: &mut Window, cx: &mut Context<LiveView>) -> Self {
         let composer = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
-        let shield_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词或用户 UID"));
+        let shield_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词或用户 UID"));
         let compose_events = cx.subscribe_in(&composer, window, |view, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 view.send_chat(None, window, cx);
             }
         });
         let shield_events =
-            cx.subscribe_in(
-                &shield_input,
-                window,
-                |view, _, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => view.add_shield(false, window, cx),
-                    InputEvent::Change => {
-                        if view.chat.session.shield_input_error.take().is_some() {
-                            cx.notify();
-                        }
+            cx.subscribe_in(&shield_input, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.add_shield(false, window, cx),
+                InputEvent::Change => {
+                    if view.chat.session.shield_input_error.take().is_some() {
+                        cx.notify();
                     }
-                    _ => {}
-                },
-            );
+                }
+                _ => {}
+            });
         Self {
             composer,
             keyboard_focus: cx.focus_handle().tab_stop(true),
@@ -191,8 +186,7 @@ impl Chat {
         self.session = RoomSession::default();
         self.scroll = ScrollHandle::new();
         if let Some(window) = window {
-            self.composer
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.shield_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -210,12 +204,7 @@ impl Chat {
 }
 
 impl LiveView {
-    pub(super) fn start_chat(
-        &mut self,
-        room: NonZeroU64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn start_chat(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.session.room == Some(room) {
             return;
         }
@@ -290,10 +279,7 @@ impl LiveView {
         complete: impl FnOnce(&mut Self, Response<T>, &mut Window, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { request() })
-                .await;
+            let result = cx.background_executor().spawn(async move { request() }).await;
             let _ = view.update_in(cx, |view, window, cx| {
                 complete(view, result, window, cx);
                 cx.notify();
@@ -325,27 +311,17 @@ impl LiveView {
     }
 
     pub(super) fn chat_composer_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        self.chat
-            .composer
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
+        self.chat.composer.read(cx).focus_handle(cx).is_focused(window)
     }
 
     pub(super) fn focus_chat_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.session.pane == Some(Pane::Rank) {
             self.toggle_chat_pane(Pane::Rank, window, cx);
         }
-        self.chat
-            .composer
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.chat.composer.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    pub(super) fn dismiss_chat_pane(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn dismiss_chat_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pane) = self.chat.session.pane.filter(|pane| *pane != Pane::Rank) else {
             return false;
         };
@@ -356,11 +332,7 @@ impl LiveView {
         true
     }
 
-    pub(super) fn dismiss_chat_message(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn dismiss_chat_message(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.chat.session.report.is_some() || self.chat.session.selected.take().is_none() {
             return false;
         }
@@ -384,12 +356,7 @@ impl LiveView {
             cx.notify();
             return;
         };
-        let reply = self
-            .chat
-            .session
-            .reply
-            .as_ref()
-            .map(|(_, reply)| reply.clone());
+        let reply = self.chat.session.reply.as_ref().map(|(_, reply)| reply.clone());
         let as_text = emote.is_none();
         let submitted = draft.clone();
         self.chat.session.feedback = None;
@@ -400,10 +367,7 @@ impl LiveView {
             move || {
                 let outgoing = match emote.as_deref() {
                     Some(unique) => OutgoingDanmaku::Emote(unique),
-                    None => OutgoingDanmaku::Text {
-                        message: submitted.trim(),
-                        reply: reply.as_ref(),
-                    },
+                    None => OutgoingDanmaku::Text { message: submitted.trim(), reply: reply.as_ref() },
                 };
                 client.send(room, outgoing)
             },
@@ -421,9 +385,7 @@ impl LiveView {
                             }
                         }
                         view.chat.session.send_confirmation = Some(cx.spawn(async |view, cx| {
-                            cx.background_executor()
-                                .timer(SEND_CONFIRMATION_DURATION)
-                                .await;
+                            cx.background_executor().timer(SEND_CONFIRMATION_DURATION).await;
                             let _ = view.update(cx, |view, cx| {
                                 view.chat.session.send_confirmation = None;
                                 cx.notify();
@@ -440,25 +402,17 @@ impl LiveView {
     fn mention(&mut self, message: &LiveDanmaku, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.session.send.is_none() {
             if let Some(sender) = message.sender.clone() {
-                let reply = ReplyTo {
-                    uid: sender.uid,
-                    id: message.id.clone(),
-                };
+                let reply = ReplyTo { uid: sender.uid, id: message.id.clone() };
                 self.chat.session.reply = Some((sender, reply));
                 self.chat.session.selected = None;
-                self.chat
-                    .composer
-                    .update(cx, |input, cx| input.focus(window, cx));
+                self.chat.composer.update(cx, |input, cx| input.focus(window, cx));
             }
         }
         cx.notify();
     }
 
     fn report_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Selection::Report {
-            message,
-            reason: Some(reason),
-        }) = &self.chat.session.selected
+        let Some(Selection::Report { message, reason: Some(reason) }) = &self.chat.session.selected
         else {
             return;
         };
@@ -502,9 +456,7 @@ impl LiveView {
         let likes = &mut self.chat.session.likes;
         likes.pending = likes.pending.saturating_add(1);
         likes.debounce = Some(cx.spawn_in(window, async |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(800))
-                .await;
+            cx.background_executor().timer(Duration::from_millis(800)).await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.chat.session.likes.debounce.take();
                 view.flush_likes(window, cx);
@@ -532,11 +484,7 @@ impl LiveView {
                 .spawn(async move { signer.prepare_like(room, anchor, count) })
                 .await;
             let result = match prepared {
-                Ok(prepared) => {
-                    cx.background_executor()
-                        .spawn(async move { prepared() })
-                        .await
-                }
+                Ok(prepared) => cx.background_executor().spawn(async move { prepared() }).await,
                 Err(error) => Err(error),
             };
             let _ = view.update_in(cx, |view, window, cx| {
@@ -547,9 +495,7 @@ impl LiveView {
                     Ok(()) => {
                         likes.confirmation_id = likes.confirmation_id.wrapping_add(1);
                         let clear = cx.spawn(async |view, cx| {
-                            cx.background_executor()
-                                .timer(LIKE_CONFIRMATION_DURATION)
-                                .await;
+                            cx.background_executor().timer(LIKE_CONFIRMATION_DURATION).await;
                             let _ = view.update(cx, |view, cx| {
                                 view.chat.session.likes.confirmed = None;
                                 cx.notify();
@@ -584,13 +530,7 @@ impl LiveView {
         let (Some(anchor), Some(area)) = (info.anchor, info.area) else {
             return;
         };
-        let Some(Ok(client)) = self
-            .chat
-            .session
-            .clients
-            .as_ref()
-            .map(|clients| &clients.history)
-        else {
+        let Some(Ok(client)) = self.chat.session.clients.as_ref().map(|clients| &clients.history) else {
             return;
         };
         if client.uid().is_none() {

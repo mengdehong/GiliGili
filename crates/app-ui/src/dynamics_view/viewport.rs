@@ -56,9 +56,7 @@ impl Viewport {
     }
 
     pub(super) fn position(&self, item_ix: usize) -> Option<usize> {
-        self.rows
-            .get(item_ix.checked_sub(1)?)
-            .map(|row| row.position)
+        self.rows.get(item_ix.checked_sub(1)?).map(|row| row.position)
     }
 
     pub(super) fn sync(&mut self, items: &FeedRows, allows: impl Fn(&FeedRow) -> bool) {
@@ -107,10 +105,8 @@ impl Viewport {
                         .filter(|&index| rows[index].identity == old.identity)
                         .or_else(|| rows.iter().position(|row| row.identity == old.identity))
                 });
-            self.state.splice(
-                1 + common..1 + self.len() - suffix,
-                rows.len() - common - suffix,
-            );
+            self.state
+                .splice(1 + common..1 + self.len() - suffix, rows.len() - common - suffix);
             if let Some(index) = anchored {
                 let offset = ListOffset {
                     item_ix: index + 1,
@@ -131,11 +127,7 @@ mod tests {
     use app_core::dynamics::FeedItem;
 
     fn append(rows: &mut FeedRows, range: std::ops::Range<usize>) {
-        rows.extend(
-            range
-                .map(|index| FeedItem::Folded(index.to_string()))
-                .collect(),
-        );
+        rows.extend(range.map(|index| FeedItem::Folded(index.to_string())).collect());
     }
 
     #[test]
@@ -145,23 +137,17 @@ mod tests {
         append(&mut rows, 0..600);
         viewport.sync(&rows, |_| true);
         viewport.state.clone().with_uniform_item_height(px(100.));
-        viewport.state.scroll_to(ListOffset {
-            item_ix: 501,
-            offset_in_item: px(37.),
-        });
+        viewport
+            .state
+            .scroll_to(ListOffset { item_ix: 501, offset_in_item: px(37.) });
         append(&mut rows, 600..620);
         viewport.sync(&rows, |row| {
-            assert!(
-                matches!(row, FeedRow::Folded(label) if label.parse::<usize>().unwrap() >= 600)
-            );
+            assert!(matches!(row, FeedRow::Folded(label) if label.parse::<usize>().unwrap() >= 600));
             true
         });
         assert_eq!(
             viewport.state.logical_scroll_top(),
-            ListOffset {
-                item_ix: 501,
-                offset_in_item: px(37.)
-            }
+            ListOffset { item_ix: 501, offset_in_item: px(37.) }
         );
         assert_eq!(viewport.position(501), Some(500));
         assert_eq!(viewport.state.max_offset_for_scrollbar().y, px(60_200.));
@@ -173,10 +159,9 @@ mod tests {
         let mut items = FeedRows::default();
         append(&mut items, 0..20);
         viewport.sync(&items, |_| true);
-        viewport.state.scroll_to(ListOffset {
-            item_ix: 11,
-            offset_in_item: px(12.),
-        });
+        viewport
+            .state
+            .scroll_to(ListOffset { item_ix: 11, offset_in_item: px(12.) });
 
         viewport.invalidate();
         viewport.sync(
@@ -186,10 +171,7 @@ mod tests {
         assert_eq!(viewport.position(1), Some(5));
         assert_eq!(
             viewport.state.logical_scroll_top(),
-            ListOffset {
-                item_ix: 6,
-                offset_in_item: px(12.)
-            }
+            ListOffset { item_ix: 6, offset_in_item: px(12.) }
         );
     }
 
@@ -215,19 +197,15 @@ mod tests {
         let mut rows = FeedRows::default();
         append(&mut rows, 0..3);
         viewport.sync(&rows, |_| true);
-        viewport.state.scroll_to(ListOffset {
-            item_ix: 4,
-            offset_in_item: px(2.),
-        });
+        viewport
+            .state
+            .scroll_to(ListOffset { item_ix: 4, offset_in_item: px(2.) });
         append(&mut rows, 3..5);
         viewport.sync(&rows, |_| true);
         assert_eq!(viewport.state.item_count(), 7);
         assert_eq!(
             viewport.state.logical_scroll_top(),
-            ListOffset {
-                item_ix: 6,
-                offset_in_item: px(2.),
-            }
+            ListOffset { item_ix: 6, offset_in_item: px(2.) }
         );
     }
 }

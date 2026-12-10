@@ -238,10 +238,7 @@ impl BrowseResize {
     }
 
     fn preview(&self, pane: BrowsePane) -> Option<(f32, bool)> {
-        let press = self
-            .press
-            .as_ref()
-            .filter(|press| press.target == pane.target)?;
+        let press = self.press.as_ref().filter(|press| press.target == pane.target)?;
         Some(pane.preview(press, press.pointer?))
     }
 }
@@ -299,18 +296,12 @@ impl MainView {
             .min_h_0()
             .child(body);
         if pane.interactive {
-            surface =
-                surface.child(self.grid_resize_overlay(pane, grid, scroll, palette, window, cx));
+            surface = surface.child(self.grid_resize_overlay(pane, grid, scroll, palette, window, cx));
         }
         surface
     }
 
-    fn prepare_resize(
-        &mut self,
-        pane: BrowsePane,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn prepare_resize(&mut self, pane: BrowsePane, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let available = pane.can_resize() && self.browse_resize_available(window, cx);
         if !available
             || self
@@ -331,11 +322,7 @@ impl MainView {
 
     fn grid_resize_overlay(
         &mut self,
-        GridPane {
-            geometry: pane,
-            width,
-            ..
-        }: GridPane,
+        GridPane { geometry: pane, width, .. }: GridPane,
         grid: CardGrid,
         scroll: &ScrollHandle,
         palette: Palette,
@@ -390,16 +377,10 @@ impl MainView {
             .child(Self::resize_events(pane, dragging, cx))
             .children(hud);
         for side in [Side::Left, Side::Right] {
-            let rail = side.position(
-                div().absolute().top_0().bottom_0().w(px(HIT_WIDTH)),
-                rail_offset,
-            );
+            let rail = side.position(div().absolute().top_0().bottom_0().w(px(HIT_WIDTH)), rail_offset);
             overlay = overlay.child(self.width_rail(
                 rail,
-                Rail {
-                    target: pane.target,
-                    side,
-                },
+                Rail { target: pane.target, side },
                 width,
                 Some(scroll),
                 palette,
@@ -430,16 +411,11 @@ impl MainView {
         let gutter = pane.gutter(width);
         overlay = overlay.child(Self::resize_events(pane, dragging, cx));
         for side in [Side::Left, Side::Right] {
-            let rail = side.position(
-                div().absolute().top_0().bottom_0().w(px(HIT_WIDTH)),
-                gutter - HIT_WIDTH / 2.,
-            );
+            let rail = side
+                .position(div().absolute().top_0().bottom_0().w(px(HIT_WIDTH)), gutter - HIT_WIDTH / 2.);
             overlay = overlay.child(self.width_rail(
                 rail,
-                Rail {
-                    target: pane.target,
-                    side,
-                },
+                Rail { target: pane.target, side },
                 width,
                 scroll,
                 palette,
@@ -450,11 +426,7 @@ impl MainView {
         (width, overlay)
     }
 
-    fn resize_events(
-        pane: BrowsePane,
-        dragging: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn resize_events(pane: BrowsePane, dragging: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         canvas(|_, _, _| {}, {
             let view = cx.weak_entity();
             move |_, (), window, _| {
@@ -528,9 +500,7 @@ impl MainView {
                         position: event.position,
                         width,
                         pointer: None,
-                        scroll_position: scroll
-                            .as_ref()
-                            .map(|scroll| (scroll.clone(), scroll.offset())),
+                        scroll_position: scroll.as_ref().map(|scroll| (scroll.clone(), scroll.offset())),
                     });
                     cx.notify();
                 }),

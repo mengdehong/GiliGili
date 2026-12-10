@@ -45,11 +45,7 @@ pub(super) enum HttpError {
 impl HttpError {
     pub(super) fn diagnostic(&self) -> String {
         match self {
-            Self::InvalidJson {
-                category,
-                line,
-                column,
-            } => {
+            Self::InvalidJson { category, line, column } => {
                 format!("JSON {category:?} at line {line}, column {column}")
             }
             _ => format!("{self:?}"),
@@ -62,9 +58,7 @@ impl fmt::Display for HttpError {
         match self {
             Self::StatusCode(code) => write!(f, "请求返回 HTTP {code}。"),
             Self::Cooldown(reason, delay) => {
-                let seconds = delay
-                    .as_secs()
-                    .saturating_add(u64::from(delay.subsec_nanos() > 0));
+                let seconds = delay.as_secs().saturating_add(u64::from(delay.subsec_nanos() > 0));
                 write!(f, "{}，请在 {seconds} 秒后重试。", reason.explanation())
             }
             Self::Timeout => f.write_str("网络请求超时。"),
@@ -172,8 +166,7 @@ struct Cooldown {
 
 impl Cooldown {
     fn remaining(&self, now: Instant) -> Duration {
-        self.delay
-            .saturating_sub(now.saturating_duration_since(self.started))
+        self.delay.saturating_sub(now.saturating_duration_since(self.started))
     }
 }
 
@@ -194,13 +187,10 @@ impl Transport {
             }
             if let Some(proxy) = &prefs.proxy {
                 builder = builder.proxy(
-                    Proxy::all(proxy.as_url().clone())
-                        .map_err(|_| "无法设置 HTTP 代理。".to_owned())?,
+                    Proxy::all(proxy.as_url().clone()).map_err(|_| "无法设置 HTTP 代理。".to_owned())?,
                 );
             }
-            builder
-                .build()
-                .map_err(|_| "无法初始化网络客户端。".to_owned())
+            builder.build().map_err(|_| "无法初始化网络客户端。".to_owned())
         };
         let direct = build(Policy::none(), prefs.http2)?;
         let grpc = if prefs.http2 {
@@ -230,10 +220,8 @@ impl Transport {
 
     pub(super) fn check_cooldown(&self, url: &Url) -> Result<(), HttpError> {
         if let Some(host) = bilibili_host(url)
-            && let Some(cooldown) = self
-                .lock_cooldowns()
-                .get(host)
-                .and_then(|paths| paths.get(url.path()))
+            && let Some(cooldown) =
+                self.lock_cooldowns().get(host).and_then(|paths| paths.get(url.path()))
         {
             let remaining = cooldown.remaining(Instant::now());
             if !remaining.is_zero() {
@@ -264,14 +252,7 @@ impl Transport {
             .get(url.path())
             .is_none_or(|cooldown| cooldown.remaining(now) <= delay)
         {
-            paths.insert(
-                url.path().to_owned(),
-                Cooldown {
-                    reason,
-                    delay,
-                    started: now,
-                },
-            );
+            paths.insert(url.path().to_owned(), Cooldown { reason, delay, started: now });
         }
     }
 
@@ -420,11 +401,7 @@ impl Request<'_> {
             Route::FollowRedirects | Route::Direct => &self.transport.direct,
             Route::Grpc => &self.transport.grpc,
         };
-        let attempts = if self.retry {
-            self.transport.retry_count
-        } else {
-            0
-        };
+        let attempts = if self.retry { self.transport.retry_count } else { 0 };
         let check_status = |response: Response| {
             if allow_not_found && response.status() == StatusCode::NOT_FOUND {
                 Ok(response)
@@ -463,10 +440,7 @@ fn response_retry_delay(request_url: &Url, response: &Response) -> Option<Durati
     if bilibili_host(request_url).is_some() || bilibili_host(response.url()).is_some() {
         return None;
     }
-    if matches!(
-        response.status().as_u16(),
-        408 | 429 | 500 | 502 | 503 | 504
-    ) {
+    if matches!(response.status().as_u16(), 408 | 429 | 500 | 502 | 503 | 504) {
         let delay = retry_after(response).unwrap_or_default();
         return (delay <= REQUEST_TIMEOUT).then_some(delay);
     }
@@ -680,18 +654,9 @@ mod tests {
             assert_eq!(response_retry_delay(&bilibili, &bilibili_response), None);
             assert_eq!(response_retry_delay(&bilibili, &other_response), None);
             assert_eq!(response_retry_delay(&other, &bilibili_response), None);
-            assert_eq!(
-                response_retry_delay(&other, &other_response),
-                Some(Duration::from_secs(1))
-            );
+            assert_eq!(response_retry_delay(&other, &other_response), Some(Duration::from_secs(1)));
         }
-        assert_eq!(
-            response_retry_delay(&other, &response(&other, 429, Some("120"))),
-            None
-        );
-        assert_eq!(
-            response_retry_delay(&other, &response(&other, 412, None)),
-            None
-        );
+        assert_eq!(response_retry_delay(&other, &response(&other, 429, Some("120"))), None);
+        assert_eq!(response_retry_delay(&other, &response(&other, 412, None)), None);
     }
 }

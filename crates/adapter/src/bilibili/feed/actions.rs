@@ -56,12 +56,7 @@ impl FeedActions for Api {
         checked(&self.read_feed_response(response)?)
     }
 
-    fn web_dislike(
-        &self,
-        access_key: &str,
-        aid: NonZeroU64,
-        undo: bool,
-    ) -> Result<(), RequestError> {
+    fn web_dislike(&self, access_key: &str, aid: NonZeroU64, undo: bool) -> Result<(), RequestError> {
         let fields = sign_app_query([
             ("aid", aid.to_string()),
             ("dislike", if undo { "1" } else { "0" }.into()),
@@ -76,12 +71,7 @@ impl FeedActions for Api {
         checked(&self.read_feed_response(response)?)
     }
 
-    fn watch_later(
-        &self,
-        cookie: &HeaderValue,
-        csrf: &str,
-        id: &VideoId,
-    ) -> Result<(), RequestError> {
+    fn watch_later(&self, cookie: &HeaderValue, csrf: &str, id: &VideoId) -> Result<(), RequestError> {
         let video = match id {
             VideoId::Bv(bvid) => ("bvid", bvid.to_string()),
             VideoId::Av(aid) => ("aid", aid.to_string()),
@@ -124,16 +114,11 @@ impl FeedActions for Api {
     }
 
     fn blocked_creators(&self, cookie: &HeaderValue) -> Result<HashSet<NonZeroU64>, RequestError> {
-        self.blocklists.get(Some(cookie), Instant::now, || {
-            self.fetch_blocked_creators(cookie)
-        })
+        self.blocklists
+            .get(Some(cookie), Instant::now, || self.fetch_blocked_creators(cookie))
     }
 
-    fn ai_summary(
-        &self,
-        cookie: Option<&HeaderValue>,
-        card: &Card,
-    ) -> Result<AiSummary, RequestError> {
+    fn ai_summary(&self, cookie: Option<&HeaderValue>, card: &Card) -> Result<AiSummary, RequestError> {
         let CardTarget::Video(id) = &card.target else {
             return Err(no_summary());
         };
@@ -152,10 +137,7 @@ impl FeedActions for Api {
 }
 
 impl Api {
-    fn fetch_blocked_creators(
-        &self,
-        cookie: &HeaderValue,
-    ) -> Result<HashSet<NonZeroU64>, RequestError> {
+    fn fetch_blocked_creators(&self, cookie: &HeaderValue) -> Result<HashSet<NonZeroU64>, RequestError> {
         const SIZE: u32 = 50;
         let mut result = HashSet::new();
         for page in 1_u32.. {

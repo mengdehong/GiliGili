@@ -32,8 +32,7 @@ impl MessagesClient {
         let sender_uid = i64::try_from(self.session.account().mid.get())
             .map_err(|_| unavailable("当前账号编号无效。"))?;
         let receiver_id = i64::try_from(uid.get()).map_err(|_| unavailable("收件人编号无效。"))?;
-        let timestamp =
-            i64::try_from(timestamp()).map_err(|_| unavailable("无法读取当前时间。"))?;
+        let timestamp = i64::try_from(timestamp()).map_err(|_| unavailable("无法读取当前时间。"))?;
         let response: SendResponse = self.im_rpc(
             IM_INTERFACE,
             "SendMsg",
@@ -52,9 +51,7 @@ impl MessagesClient {
             },
         )?;
         if response.key == 0 {
-            return Err(RequestError::InvalidResponse(
-                "哔哩哔哩未返回已发送消息的编号。".into(),
-            ));
+            return Err(RequestError::InvalidResponse("哔哩哔哩未返回已发送消息的编号。".into()));
         }
         Ok(())
     }
@@ -115,12 +112,7 @@ impl MessagesClient {
             request = request.header("grpc-encoding", "gzip");
         }
         let mut response = request.send(frame).map_err(http_error)?;
-        let get_header = |name| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-        };
+        let get_header = |name| response.headers().get(name).and_then(|value| value.to_str().ok());
         if get_header("grpc-status") != Some("0") {
             let code = get_header("bili-status-code")
                 .and_then(|code| code.parse::<i32>().ok())
@@ -144,8 +136,7 @@ impl MessagesClient {
         let (header, data) = bytes
             .split_first_chunk::<5>()
             .filter(|(header, data)| {
-                u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize
-                    == data.len()
+                u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize == data.len()
             })
             .ok_or_else(invalid_response)?;
         match header[0] {
@@ -251,14 +242,9 @@ mod tests {
         let frame = request_frame(body.clone(), true).unwrap();
         let (header, compressed) = frame.split_first_chunk::<5>().unwrap();
         assert_eq!(header[0], 1);
-        assert_eq!(
-            u32::from_be_bytes(header[1..].try_into().unwrap()) as usize,
-            compressed.len()
-        );
+        assert_eq!(u32::from_be_bytes(header[1..].try_into().unwrap()) as usize, compressed.len());
         let mut received = Vec::new();
-        GzDecoder::new(compressed)
-            .read_to_end(&mut received)
-            .unwrap();
+        GzDecoder::new(compressed).read_to_end(&mut received).unwrap();
         assert_eq!(received, body);
     }
 
@@ -280,8 +266,8 @@ mod tests {
         assert_eq!(
             request.encode_to_vec(),
             [
-                0x0a, 0x13, 0x08, 11, 0x10, 1, 0x18, 22, 0x28, 7, 0x32, 2, b'{', b'}', 0x40, 33,
-                0x60, 0, 0x80, 0x01, 1, 0x2a, 1, b'd',
+                0x0a, 0x13, 0x08, 11, 0x10, 1, 0x18, 22, 0x28, 7, 0x32, 2, b'{', b'}', 0x40, 33, 0x60,
+                0, 0x80, 0x01, 1, 0x2a, 1, b'd',
             ]
         );
     }

@@ -113,9 +113,7 @@ impl Api {
         timeout: Option<Duration>,
     ) -> Result<Envelope<T>, RequestError> {
         if csrf.is_empty() {
-            return Err(RequestError::SignIn(
-                "当前登录缺少 CSRF 凭据，请重新登录。".into(),
-            ));
+            return Err(RequestError::SignIn("当前登录缺少 CSRF 凭据，请重新登录。".into()));
         }
         let mut request = self
             .transport
@@ -150,10 +148,7 @@ impl Api {
     }
 
     fn fetch_asset(&self, url: Url, size_limit: u64, kind: Kind) -> Result<Vec<u8>, RequestError> {
-        let request = self
-            .transport
-            .get(url.clone())
-            .header(header::REFERER, SITE);
+        let request = self.transport.get(url.clone()).header(header::REFERER, SITE);
         let public = bili_image_host(&url) && url.query().is_none() && network::public_url(&url);
         if !public {
             return request
@@ -213,18 +208,13 @@ impl Api {
         }
         let mut response = request.call().map_err(http_error)?;
         if !response.status().is_success() {
-            return Err(http_error(HttpError::StatusCode(
-                response.status().as_u16(),
-            )));
+            return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
         }
         let expires = cache::expiry(&response, &url, Kind::Network);
-        let bytes = response
-            .read_bytes(network::BODY_LIMIT)
-            .map_err(http_error)?;
+        let bytes = response.read_bytes(network::BODY_LIMIT).map_err(http_error)?;
         let wire = serde_json::from_slice(&bytes).map_err(|error| http_error(error.into()))?;
         let envelope = Envelope::decode(wire)?;
-        self.transport
-            .observe_api_code(response.url(), envelope.code);
+        self.transport.observe_api_code(response.url(), envelope.code);
         if let Some(expires) = expires
             && envelope.code == 0
             && envelope.data.is_some()
@@ -346,29 +336,19 @@ impl app_core::Assets for Api {
     }
 
     fn sized_cover(&self, url: &str, size: app_core::CoverSize) -> Result<Vec<u8>, RequestError> {
-        self.fetch_cover(
-            sized_cover_url(url, size.width.get(), size.height.get()),
-            4 * 1024 * 1024,
-        )
+        self.fetch_cover(sized_cover_url(url, size.width.get(), size.height.get()), 4 * 1024 * 1024)
     }
 
     fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Vec<u8>, RequestError> {
         let url = original_image_url(url);
-        self.fetch_cover(
-            url.map(|url| resize_cover_url(url, &format!("{width}w"))),
-            4 * 1024 * 1024,
-        )
+        self.fetch_cover(url.map(|url| resize_cover_url(url, &format!("{width}w"))), 4 * 1024 * 1024)
     }
 
     fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
         self.fetch_cover(original_image_url(url), 32 * 1024 * 1024)
     }
 
-    fn write_live_photo(
-        &self,
-        url: &Url,
-        output: &mut dyn std::io::Write,
-    ) -> Result<(), RequestError> {
+    fn write_live_photo(&self, url: &Url, output: &mut dyn std::io::Write) -> Result<(), RequestError> {
         let url = https_url(url.as_str())
             .ok_or_else(|| RequestError::Unavailable("无效的 Live Photo 视频链接。".into()))?;
         let mut response = self
@@ -378,9 +358,7 @@ impl app_core::Assets for Api {
             .call()
             .map_err(http_error)?;
         if !response.status().is_success() {
-            return Err(http_error(HttpError::StatusCode(
-                response.status().as_u16(),
-            )));
+            return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
         }
         std::io::copy(&mut response, output)
             .map_err(|error| RequestError::Retryable(error.to_string()))?;
@@ -413,9 +391,7 @@ impl<T> Envelope<T> {
 impl Envelope<Box<RawValue>> {
     fn read_raw(mut response: Response) -> Result<Self, RequestError> {
         if !response.status().is_success() {
-            return Err(http_error(HttpError::StatusCode(
-                response.status().as_u16(),
-            )));
+            return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
         }
         response.read_json().map_err(http_error)
     }
@@ -426,13 +402,7 @@ impl<T: DeserializeOwned> Envelope<T> {
         Self::decode(Envelope::read_raw(response)?)
     }
 
-    fn decode(
-        Envelope {
-            code,
-            message,
-            data,
-        }: Envelope<Box<RawValue>>,
-    ) -> Result<Self, RequestError> {
+    fn decode(Envelope { code, message, data }: Envelope<Box<RawValue>>) -> Result<Self, RequestError> {
         let data = if code == 0 {
             data.map(|data| serde_json::from_str(data.get()))
                 .transpose()
@@ -440,11 +410,7 @@ impl<T: DeserializeOwned> Envelope<T> {
         } else {
             None
         };
-        Ok(Self {
-            code,
-            message,
-            data,
-        })
+        Ok(Self { code, message, data })
     }
 }
 
@@ -481,10 +447,7 @@ impl Detail {
     fn into_video(self, id: &VideoId, authenticated: bool) -> Result<VideoDetail, RequestError> {
         let bvid = canonical_bvid(&self.bvid)
             .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回有效的 BV 号。".into()))?;
-        let interactive = self
-            .rights
-            .as_ref()
-            .is_some_and(|rights| rights.is_stein_gate != 0);
+        let interactive = self.rights.as_ref().is_some_and(|rights| rights.is_stein_gate != 0);
         let redirected_episode = self.redirected_episode();
         let access = if authenticated {
             self.check_redirect()
@@ -514,22 +477,14 @@ impl Detail {
             })
             .collect();
         let preview = self.is_upower_preview == Some(true)
-            || self
-                .rights
-                .as_ref()
-                .is_some_and(|rights| rights.ugc_pay_preview != 0);
+            || self.rights.as_ref().is_some_and(|rights| rights.ugc_pay_preview != 0);
         let detail = VideoDetail {
             bvid,
             aid: self.aid.and_then(NonZeroU64::new),
             title: self.title,
             owner: self.owner.name,
             owner_id: self.owner.mid,
-            owner_avatar: self
-                .owner
-                .face
-                .as_deref()
-                .and_then(image_url)
-                .map(Into::into),
+            owner_avatar: self.owner.face.as_deref().and_then(image_url).map(Into::into),
             published_at: self.pubdate.filter(|value| *value != 0),
             stats: self.stat.map(Into::into),
             staff: self.staff.into_iter().flatten().map(Into::into).collect(),
@@ -547,19 +502,13 @@ impl Detail {
             playback: access,
         };
         if !detail.matches_id(id) {
-            return Err(RequestError::Retryable(
-                "哔哩哔哩返回了其他视频的详情。".into(),
-            ));
+            return Err(RequestError::Retryable("哔哩哔哩返回了其他视频的详情。".into()));
         }
         Ok(detail)
     }
 
     fn check_redirect(&self) -> Result<(), &'static str> {
-        if self
-            .redirect_url
-            .as_ref()
-            .is_some_and(|url| !url.is_empty())
-        {
+        if self.redirect_url.as_ref().is_some_and(|url| !url.is_empty()) {
             return Err("此视频需要跳转到哔哩哔哩的其他页面。");
         }
         Ok(())
@@ -669,14 +618,9 @@ impl SeasonEpisode {
             .filter(|page| page.page.and_then(NonZeroU32::new).is_some())
             .or_else(|| {
                 let cid = NonZeroU64::new(self.cid?)?;
-                self.pages?
-                    .into_iter()
-                    .find(|page| page.cid == Some(cid.get()))
+                self.pages?.into_iter().find(|page| page.cid == Some(cid.get()))
             });
-        let part = page
-            .as_ref()
-            .and_then(|page| page.page)
-            .and_then(NonZeroU32::new);
+        let part = page.as_ref().and_then(|page| page.page).and_then(NonZeroU32::new);
         let cid = page
             .as_ref()
             .map_or(self.cid, |page| page.cid)
@@ -696,11 +640,7 @@ impl SeasonEpisode {
             });
         Some(Episode {
             cid,
-            link: VideoLink {
-                id,
-                part,
-                start: None,
-            },
+            link: VideoLink { id, part, start: None },
             title,
             duration,
         })
@@ -758,10 +698,7 @@ fn cover_url(url: &str) -> Option<Url> {
 }
 
 fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
-    Some(resize_cover_url(
-        image_url(url)?,
-        &format!("{width}w_{height}h_1c"),
-    ))
+    Some(resize_cover_url(image_url(url)?, &format!("{width}w_{height}h_1c")))
 }
 
 fn resize_cover_url(mut url: Url, resize: &str) -> Url {
@@ -783,9 +720,7 @@ fn http_error(error: HttpError) -> RequestError {
         HttpError::StatusCode(404 | 410 | 451) => {
             RequestError::Unavailable("此内容在哔哩哔哩上不可用。".into())
         }
-        HttpError::StatusCode(code) => {
-            RequestError::Retryable(format!("哔哩哔哩返回 HTTP {code}。"))
-        }
+        HttpError::StatusCode(code) => RequestError::Retryable(format!("哔哩哔哩返回 HTTP {code}。")),
         HttpError::Timeout => RequestError::Retryable("请求哔哩哔哩超时。".into()),
         HttpError::InvalidResponse | HttpError::InvalidJson { .. } => {
             RequestError::InvalidResponse("哔哩哔哩返回的数据不完整或格式有误。".into())
@@ -836,20 +771,12 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Detail, Envelope, RequestError, canonical_bvid, links::VideoLink, original_image_url,
-    };
+    use super::{Detail, Envelope, RequestError, canonical_bvid, links::VideoLink, original_image_url};
 
     #[test]
     fn required_data_distinguishes_invalid_responses_from_platform_rejection() {
         let decode = |json| Envelope::<u64>::decode(serde_json::from_str(json).unwrap());
-        assert_eq!(
-            decode(r#"{"code":0,"data":42}"#)
-                .unwrap()
-                .into_data()
-                .unwrap(),
-            42
-        );
+        assert_eq!(decode(r#"{"code":0,"data":42}"#).unwrap().into_data().unwrap(), 42);
         assert!(
             decode(r#"{"code":0,"data":null}"#)
                 .unwrap()
@@ -857,19 +784,13 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let missing = decode(r#"{"code":0,"data":null}"#)
-            .unwrap()
-            .into_data()
-            .unwrap_err();
+        let missing = decode(r#"{"code":0,"data":null}"#).unwrap().into_data().unwrap_err();
         let malformed = decode(r#"{"code":0,"data":[]}"#).err().unwrap();
         for error in [missing, malformed] {
             assert!(matches!(error, RequestError::InvalidResponse(_)));
             assert!(error.can_retry());
         }
-        let denied = decode(r#"{"code":-401,"data":[]}"#)
-            .unwrap()
-            .into_data()
-            .unwrap_err();
+        let denied = decode(r#"{"code":-401,"data":[]}"#).unwrap().into_data().unwrap_err();
         assert!(denied.needs_sign_in());
         assert!(!denied.can_retry());
     }
@@ -986,14 +907,7 @@ mod tests {
         let data: Detail = serde_json::from_value(data).unwrap();
         let video = data.into_video(&link.id, false).unwrap();
         assert!(matches!(video.part(link.part), Err(message) if message.contains("购买")));
-        assert_eq!(
-            video
-                .parts()
-                .iter()
-                .map(|part| part.cid.get())
-                .collect::<Vec<_>>(),
-            [11, 22]
-        );
+        assert_eq!(video.parts().iter().map(|part| part.cid.get()).collect::<Vec<_>>(), [11, 22]);
     }
 
     #[test]
@@ -1053,11 +967,7 @@ mod tests {
             ]
         });
         let data: Detail = serde_json::from_value(data).unwrap();
-        let collection = data
-            .into_video(&link.id, false)
-            .unwrap()
-            .collection
-            .unwrap();
+        let collection = data.into_video(&link.id, false).unwrap().collection.unwrap();
 
         assert_eq!(collection.title, "实况合集");
         let episodes = collection.episodes;

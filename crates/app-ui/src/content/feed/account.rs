@@ -6,7 +6,6 @@ use app_core::{
 };
 use http::HeaderValue;
 
-
 #[derive(Clone)]
 pub(super) struct Reader {
     pub session: Option<Session>,
@@ -44,15 +43,15 @@ impl Reader {
             .ok_or_else(login_required)?
             .access_key()
             .ok_or_else(|| {
-                RequestError::Unavailable(
-                    "请在账号窗口用哔哩哔哩 App 扫码登录，以使用推荐反馈。".into(),
-                )
+                RequestError::Unavailable("请在账号窗口用哔哩哔哩 App 扫码登录，以使用推荐反馈。".into())
             })
     }
 
     pub fn blocked_creators(&self, api: &Application) -> Result<HashSet<NonZeroU64>, RequestError> {
         match &self.session {
-            Some(session) => api.feed_actions().blocked_creators(&session.cookie_header(self.buvid.as_ref())),
+            Some(session) => api
+                .feed_actions()
+                .blocked_creators(&session.cookie_header(self.buvid.as_ref())),
             None => Ok(HashSet::new()),
         }
     }

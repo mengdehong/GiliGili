@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Font, FontWeight, Keystroke,
-    OperatingSystem, Subscription, Window,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Font, FontWeight, Keystroke, OperatingSystem,
+    Subscription, Window,
     assets::IconName,
     base::{
         Button as KeyButton,
@@ -27,8 +27,7 @@ use crate::{
     ui::{
         Palette,
         settings::{
-            CONTROL_RADIUS, SECTION_GAP, SettingRow, hint, inset_input, section,
-            section_with_heading,
+            CONTROL_RADIUS, SECTION_GAP, SettingRow, hint, inset_input, section, section_with_heading,
         },
     },
 };
@@ -201,11 +200,7 @@ impl ShortcutEditor {
 }
 
 impl MainView {
-    pub(crate) fn focus_settings_search(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(crate) fn focus_settings_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Route::List(Page::Settings(section), page) = self.history.current() else {
             return false;
         };
@@ -240,9 +235,7 @@ impl MainView {
             );
         let filtering = editor.is_filtering(cx);
         let options = Scope::ALL.map(|(scope, label)| {
-            let tooltip = scope
-                .bulk_toggle(&editor.expanded, filtering)
-                .map(BulkToggle::tooltip);
+            let tooltip = scope.bulk_toggle(&editor.expanded, filtering).map(BulkToggle::tooltip);
             (label, tooltip)
         });
         let activate = cx.listener(|view, &(scope, click_count), _, cx| {
@@ -254,9 +247,7 @@ impl MainView {
         let filter = segmented_control_with_clicks(
             "shortcut-scope",
             options,
-            Scope::ALL
-                .iter()
-                .position(|(scope, _)| *scope == editor.scope),
+            Scope::ALL.iter().position(|(scope, _)| *scope == editor.scope),
             false,
             move |index, event, window, cx| {
                 activate(&(Scope::ALL[index].0, event.click_count()), window, cx);
@@ -272,9 +263,7 @@ impl MainView {
             .disabled(self.settings.shortcuts.is_default())
             .on_click(cx.listener(|view, _, window, cx| {
                 view.shortcut_editor.cancel_capture();
-                view.edit_settings(window, cx, |settings| {
-                    settings.shortcuts = Default::default()
-                });
+                view.edit_settings(window, cx, |settings| settings.shortcuts = Default::default());
             }));
         let search = div().flex_1().min_w_0().child(search);
         let row = div().flex().items_center().gap_2().min_w_0();
@@ -297,18 +286,12 @@ impl MainView {
         let filtering = editor.is_filtering(cx);
         let sections = editor.scope.groups().filter_map(|group| {
             let rows = match group {
-                Group::Player(index) => self.matching_shortcuts(
-                    PLAYER_GROUPS[index].1.iter().copied(),
-                    &query,
-                    palette,
-                    cx,
-                ),
-                Group::PlaybackPage => fixed_shortcut_rows(
-                    &FixedRow::PLAYBACK_PAGE,
-                    &self.settings.shortcuts,
-                    &query,
-                    cx,
-                ),
+                Group::Player(index) => {
+                    self.matching_shortcuts(PLAYER_GROUPS[index].1.iter().copied(), &query, palette, cx)
+                }
+                Group::PlaybackPage => {
+                    fixed_shortcut_rows(&FixedRow::PLAYBACK_PAGE, &self.settings.shortcuts, &query, cx)
+                }
                 Group::Application => {
                     self.matching_shortcuts(application_shortcuts(), &query, palette, cx)
                 }
@@ -330,9 +313,7 @@ impl MainView {
                     .filter(|_| editor.capture.is_none())
                     .map(|error| hint(error.clone(), cx).text_color(rgb(palette.danger.ink))),
             )
-            .when(sections.peek().is_none(), |list| {
-                list.child(hint("没有匹配的快捷键", cx))
-            })
+            .when(sections.peek().is_none(), |list| list.child(hint("没有匹配的快捷键", cx)))
             .children(sections)
     }
 
@@ -361,12 +342,7 @@ impl MainView {
             }
             cx.notify();
         }));
-        Some(section_with_heading(
-            heading,
-            aside,
-            open.then_some(rows),
-            cx,
-        ))
+        Some(section_with_heading(heading, aside, open.then_some(rows), cx))
     }
 
     fn matching_shortcuts(
@@ -395,10 +371,7 @@ impl MainView {
         let editor = &self.shortcut_editor;
         let focus = &editor.focus[&action];
         let theme = cx.theme();
-        let active = editor
-            .capture
-            .as_ref()
-            .filter(|capture| capture.action == action);
+        let active = editor.capture.as_ref().filter(|capture| capture.action == action);
         let row = if let Some(capture) = active {
             let backspace = key_name("backspace", cx.platform_info().os == OperatingSystem::Mac);
             SettingRow::new(
@@ -499,12 +472,7 @@ impl MainView {
             .into_any_element()
     }
 
-    fn start_shortcut_capture(
-        &mut self,
-        action: Shortcut,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_shortcut_capture(&mut self, action: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.shortcut_editor.focus[&action].clone();
         let handle = window.window_handle();
         let weak = cx.weak_entity();
@@ -561,17 +529,11 @@ impl MainView {
         let visible = player_shortcuts()
             .chain(application_shortcuts())
             .find(|(shortcut, _, _)| *shortcut == action)
-            .is_some_and(|spec| {
-                query
-                    .matching_caps(spec, &self.settings.shortcuts)
-                    .is_some()
-            });
+            .is_some_and(|spec| query.matching_caps(spec, &self.settings.shortcuts).is_some());
         if visible {
             window.focus(&editor.focus[&action], cx);
         } else {
-            editor
-                .search
-                .update(cx, |input, cx| input.focus(window, cx));
+            editor.search.update(cx, |input, cx| input.focus(window, cx));
         }
     }
 
@@ -586,17 +548,10 @@ impl MainView {
         }
 
         let unbind = key == "backspace";
-        if !unbind
-            && let Some(owner) = cx
-                .global::<CurrentSettings>()
-                .0
-                .shortcuts
-                .conflict(action, &key)
+        if !unbind && let Some(owner) = cx.global::<CurrentSettings>().0.shortcuts.conflict(action, &key)
         {
-            capture.error = Some(format!(
-                "{} 已用于「{owner}」",
-                display_key(&key, cx.platform_info().os)
-            ));
+            capture.error =
+                Some(format!("{} 已用于「{owner}」", display_key(&key, cx.platform_info().os)));
             cx.notify();
             return;
         }
@@ -681,14 +636,8 @@ impl FixedRow {
         matches!(
             (self, scope),
             (Self::Toolbar, FixedScope::Tabs(_))
-                | (
-                    Self::Grid,
-                    FixedScope::Grid(Grid::Up | Grid::Down | Grid::Left | Grid::Right)
-                )
-                | (
-                    Self::Open,
-                    FixedScope::Grid(Grid::Open | Grid::OpenInNewWindow)
-                )
+                | (Self::Grid, FixedScope::Grid(Grid::Up | Grid::Down | Grid::Left | Grid::Right))
+                | (Self::Open, FixedScope::Grid(Grid::Open | Grid::OpenInNewWindow))
                 | (
                     Self::Position,
                     FixedScope::Grid(Grid::PreviousCategory | Grid::NextCategory | Grid::Top)
@@ -713,9 +662,7 @@ impl FixedRow {
                 if let Some(positions) = keys.get(..4)
                     && let Some(range) = range_caps(positions, os)
                 {
-                    return std::iter::once(range)
-                        .chain(keycaps(&keys[4..], os))
-                        .collect();
+                    return std::iter::once(range).chain(keycaps(&keys[4..], os)).collect();
                 }
             }
             Self::Progress => {
@@ -747,11 +694,8 @@ impl FixedRow {
                     .filter(|arrow| keys.contains(arrow))
                     .flat_map(|arrow| sequence_caps(arrow, os))
                     .collect();
-                let other: Vec<_> = keys
-                    .iter()
-                    .copied()
-                    .filter(|key| !directions.contains(key))
-                    .collect();
+                let other: Vec<_> =
+                    keys.iter().copied().filter(|key| !directions.contains(key)).collect();
                 let mut caps = Vec::new();
                 if !arrows.is_empty() {
                     caps.push(arrows);
@@ -781,21 +725,15 @@ fn fixed_shortcut_rows(
         .copied()
         .filter_map(|(group, label)| {
             let specs = FIXED.iter().filter(|fixed| group.includes(fixed.scope));
-            let keys: Vec<_> = specs
-                .clone()
-                .flat_map(|fixed| bindings.fixed_keys(fixed))
-                .collect();
+            let keys: Vec<_> = specs.clone().flat_map(|fixed| bindings.fixed_keys(fixed)).collect();
             let caps = group.keycaps(&keys, query.os);
             (query.matches(label, keys.iter().copied(), &caps)
                 || specs
                     .clone()
                     .any(|fixed| query.matches(fixed.label, std::iter::empty(), &[])))
             .then(|| {
-                shortcut_row(
-                    SettingRow::new(label, render_caps(&caps, cx).opacity(0.78)),
-                    cx,
-                )
-                .into_any_element()
+                shortcut_row(SettingRow::new(label, render_caps(&caps, cx).opacity(0.78)), cx)
+                    .into_any_element()
             })
         })
         .collect()
@@ -866,9 +804,7 @@ fn key_name(key: &str, mac: bool) -> String {
 }
 
 fn range_caps(keys: &[&str], os: OperatingSystem) -> Option<Vec<String>> {
-    let mut strokes = keys
-        .iter()
-        .map(|key| Keystroke::parse_with_os(key, os).ok());
+    let mut strokes = keys.iter().map(|key| Keystroke::parse_with_os(key, os).ok());
     let first = strokes.next()??;
     let start = first.key.parse::<u8>().ok()?;
     let mut end = start;
@@ -892,10 +828,7 @@ fn caps_text(caps: &Keycaps) -> String {
     if caps.is_empty() {
         "未绑定".into()
     } else {
-        caps.iter()
-            .map(|keys| keys.join(" "))
-            .collect::<Vec<_>>()
-            .join(" / ")
+        caps.iter().map(|keys| keys.join(" ")).collect::<Vec<_>>().join(" / ")
     }
 }
 
@@ -965,12 +898,8 @@ impl Query {
     ) -> Option<Keycaps> {
         let keys: Vec<_> = bindings.keys(action, defaults).collect();
         let caps = keycaps(&keys, self.os);
-        self.matches(
-            label,
-            keys.iter().copied().chain(defaults.iter().copied()),
-            &caps,
-        )
-        .then_some(caps)
+        self.matches(label, keys.iter().copied().chain(defaults.iter().copied()), &caps)
+            .then_some(caps)
     }
 
     fn matches<'a>(
@@ -1035,11 +964,11 @@ fn searchable_key(text: &str, os: OperatingSystem) -> String {
     let order = ["ctrl", "alt", "platform", "shift", "fn"];
     let mut modifiers = [false; 5];
     let mut main_key = key.as_str();
-    while let Some((index, suffix)) = order.iter().enumerate().find_map(|(index, &modifier)| {
-        main_key
-            .strip_prefix(modifier)
-            .map(|suffix| (index, suffix))
-    }) {
+    while let Some((index, suffix)) = order
+        .iter()
+        .enumerate()
+        .find_map(|(index, &modifier)| main_key.strip_prefix(modifier).map(|suffix| (index, suffix)))
+    {
         modifiers[index] = true;
         main_key = suffix;
     }
@@ -1068,13 +997,7 @@ mod tests {
         assert_eq!(toggle.tooltip(), "双击收起");
         toggle.apply(Scope::Player, &mut expanded);
         assert!(expanded == BTreeSet::from([Group::Application]));
-        assert_eq!(
-            Scope::Player
-                .bulk_toggle(&expanded, false)
-                .unwrap()
-                .tooltip(),
-            "双击展开"
-        );
+        assert_eq!(Scope::Player.bulk_toggle(&expanded, false).unwrap().tooltip(), "双击展开");
     }
 
     #[test]
@@ -1100,31 +1023,14 @@ mod tests {
         let keys = ["secondary-shift-f", "g g"];
         let caps = keycaps(&keys, OperatingSystem::Mac);
         assert_eq!(caps, [["⌘", "⇧", "F"].to_vec(), ["G", "G"].to_vec()]);
-        for search in [
-            "⌘⇧F",
-            "Command + Shift + F",
-            "Shift+Cmd+F",
-            "Mod-Shift-F",
-            "GG",
-        ] {
-            assert!(Query::new(search, OperatingSystem::Mac).matches(
-                "播放",
-                keys.into_iter(),
-                &caps
-            ));
+        for search in ["⌘⇧F", "Command + Shift + F", "Shift+Cmd+F", "Mod-Shift-F", "GG"] {
+            assert!(Query::new(search, OperatingSystem::Mac).matches("播放", keys.into_iter(), &caps));
         }
     }
 
     #[test]
     fn consolidated_tab_caps_keep_each_original_key_searchable() {
-        let keys = [
-            "alt-1",
-            "alt-2",
-            "alt-3",
-            "alt-4",
-            "ctrl-tab",
-            "ctrl-shift-tab",
-        ];
+        let keys = ["alt-1", "alt-2", "alt-3", "alt-4", "ctrl-tab", "ctrl-shift-tab"];
         let caps = FixedRow::Toolbar.keycaps(&keys, OperatingSystem::Mac);
         assert_eq!(caps[0], ["⌥", "1–4"]);
         assert!(Query::new("Option+3", OperatingSystem::Mac).matches(

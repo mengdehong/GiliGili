@@ -35,10 +35,7 @@ enum Tab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
-    Area {
-        parent: NonZeroU64,
-        child: NonZeroU64,
-    },
+    Area { parent: NonZeroU64, child: NonZeroU64 },
     Hot,
     Following,
 }
@@ -46,10 +43,9 @@ enum Source {
 impl Source {
     fn new(tab: Tab, info: &LiveRoomInfo) -> Self {
         match tab {
-            Tab::Nearby => info.area.map_or(Self::Hot, |area| Self::Area {
-                parent: area.parent_id,
-                child: area.id,
-            }),
+            Tab::Nearby => info
+                .area
+                .map_or(Self::Hot, |area| Self::Area { parent: area.parent_id, child: area.id }),
             Tab::Following => Self::Following,
         }
     }
@@ -77,25 +73,19 @@ impl Source {
                     NonZeroU32::try_from(id)
                         .map_err(|_| RequestError::InvalidResponse("直播分区编号超出范围。".into()))
                 };
-                Ok(Query::Area {
-                    parent: to_id(parent)?,
-                    child: to_id(child)?,
-                })
+                Ok(Query::Area { parent: to_id(parent)?, child: to_id(child)? })
             }
             Self::Hot => Ok(Query::Hot),
-            Self::Following => Ok(Query::Following(
-                VideoIdentity::required(api)?.account().cookie.clone(),
-            )),
+            Self::Following => {
+                Ok(Query::Following(VideoIdentity::required(api)?.account().cookie.clone()))
+            }
         }
     }
 }
 
 #[derive(Clone)]
 enum Query {
-    Area {
-        parent: NonZeroU32,
-        child: NonZeroU32,
-    },
+    Area { parent: NonZeroU32, child: NonZeroU32 },
     Hot,
     Following(HeaderValue),
 }
@@ -229,28 +219,18 @@ impl LiveView {
         cx.notify();
     }
 
-    pub(super) fn related_room_row(
-        &self,
-        width: f32,
-        scale: f32,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    pub(super) fn related_room_row(&self, width: f32, scale: f32, cx: &Context<Self>) -> Option<Div> {
         let request = self.related.request.as_ref()?;
         let info = self.info.as_ref()?;
         let palette = self.palette;
         let tabs = [Tab::Nearby, Tab::Following].map(|tab| {
             let label = Source::new(tab, info).label();
-            ui::chip(
-                ("live-related-tab", tab as usize),
-                label,
-                self.related.tab == tab,
-                palette,
-            )
-            .rounded(px(6.))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.related.tab = tab;
-                view.load_related_rooms(false, cx);
-            }))
+            ui::chip(("live-related-tab", tab as usize), label, self.related.tab == tab, palette)
+                .rounded(px(6.))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.related.tab = tab;
+                    view.load_related_rooms(false, cx);
+                }))
         });
         let caption = |label| {
             div()
@@ -271,20 +251,15 @@ impl LiveView {
                 .items_center()
                 .gap_2()
                 .child(
-                    caption("直播推荐加载失败").when(!error.can_retry(), |caption| {
-                        caption.child(format!(" · {error}"))
-                    }),
+                    caption("直播推荐加载失败")
+                        .when(!error.can_retry(), |caption| caption.child(format!(" · {error}"))),
                 )
                 .children(error.can_retry().then(|| {
                     ui::chip("live-related-retry", "重试", false, palette)
                         .on_click(cx.listener(|view, _, _, cx| view.load_related_rooms(true, cx)))
                 })),
             RelatedState::Ready(cards) => {
-                let columns = if width / scale >= WIDE_ROW {
-                    MAX_COLUMNS
-                } else {
-                    3
-                };
+                let columns = if width / scale >= WIDE_ROW { MAX_COLUMNS } else { 3 };
                 let gap = 8. * scale;
                 let card_width = (width - gap * (columns - 1) as f32) / columns as f32;
                 div().flex().gap(px(gap)).children(
@@ -359,9 +334,7 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
                         .relative()
                         .w_full()
                         .aspect_ratio(player::ASPECT_RATIO)
-                        .child(ui::video_cover(
-                            card.cover.as_ref().or(card.first_frame.as_ref()),
-                        ))
+                        .child(ui::video_cover(card.cover.as_ref().or(card.first_frame.as_ref())))
                         .children(card.online.map(|count| {
                             div().absolute().right_1().bottom_1().child(ui::badge(
                                 Palette::DARK,
@@ -394,9 +367,7 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
                                 .truncate()
                                 .text_xs()
                                 .text_color(rgb(palette.muted))
-                                .child(
-                                    card.streamer.clone().unwrap_or_else(|| "主播未署名".into()),
-                                ),
+                                .child(card.streamer.clone().unwrap_or_else(|| "主播未署名".into())),
                         ),
                 ),
         )
@@ -420,19 +391,8 @@ mod tests {
         };
         let mut cards = Vec::new();
         let current = NonZeroU64::MIN;
-        append_cards(
-            &mut cards,
-            vec![room(1, true), room(2, false), room(3, true)],
-            current,
-        );
-        append_cards(
-            &mut cards,
-            (3..=7).map(|id| room(id, true)).collect(),
-            current,
-        );
-        assert_eq!(
-            cards.iter().map(|card| card.room.get()).collect::<Vec<_>>(),
-            vec![3, 4, 5, 6]
-        );
+        append_cards(&mut cards, vec![room(1, true), room(2, false), room(3, true)], current);
+        append_cards(&mut cards, (3..=7).map(|id| room(id, true)).collect(), current);
+        assert_eq!(cards.iter().map(|card| card.room.get()).collect::<Vec<_>>(), vec![3, 4, 5, 6]);
     }
 }

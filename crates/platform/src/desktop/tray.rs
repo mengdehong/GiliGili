@@ -205,11 +205,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
             };
         }
     });
-    Tray {
-        updates,
-        online: None,
-        _task: task,
-    }
+    Tray { updates, online: None, _task: task }
 }
 
 fn icon_rgba(size: u32) -> Vec<u8> {
@@ -274,11 +270,7 @@ mod linux {
             if !*watcher_lost {
                 online.store(true, Ordering::Release);
             }
-            Ok(Self {
-                handle,
-                events,
-                revision: 0,
-            })
+            Ok(Self { handle, events, revision: 0 })
         }
 
         pub(super) async fn shutdown(self) {
@@ -363,11 +355,7 @@ mod linux {
                     for pixel in data.chunks_exact_mut(4) {
                         pixel.rotate_right(1);
                     }
-                    Icon {
-                        width: size as i32,
-                        height: size as i32,
-                        data,
-                    }
+                    Icon { width: size as i32, height: size as i32, data }
                 })
                 .collect()
         }
@@ -402,18 +390,12 @@ mod linux {
                     ..Default::default()
                 }
                 .into(),
-                TrayItem::Item {
-                    label,
-                    command,
-                    checked,
-                } => {
+                TrayItem::Item { label, command, checked } => {
                     let label = label.replace('_', "__");
                     let command = command.clone();
                     let activate = Box::new(move |tray: &mut StatusNotifier<A>| {
                         if tray.revision == revision {
-                            let _ = tray
-                                .sender
-                                .try_send(Selection::Menu(revision, command.clone()));
+                            let _ = tray.sender.try_send(Selection::Menu(revision, command.clone()));
                         }
                     });
                     match checked {
@@ -424,12 +406,7 @@ mod linux {
                             ..Default::default()
                         }
                         .into(),
-                        None => StandardItem {
-                            label,
-                            activate,
-                            ..Default::default()
-                        }
-                        .into(),
+                        None => StandardItem { label, activate, ..Default::default() }.into(),
                     }
                 }
                 TrayItem::Submenu { label, items } => SubMenu {
@@ -493,12 +470,7 @@ mod muda {
             #[cfg(target_os = "macos")]
             let builder = {
                 const SIZE: u32 = 36;
-                builder.with_icon_templated(Icon::from_rgba_with_scale(
-                    icon_rgba(SIZE),
-                    SIZE,
-                    SIZE,
-                    2.,
-                )?)
+                builder.with_icon_templated(Icon::from_rgba_with_scale(icon_rgba(SIZE), SIZE, SIZE, 2.)?)
             };
             #[cfg(target_os = "windows")]
             let builder = {
@@ -523,17 +495,11 @@ mod muda {
             #[cfg(windows)]
             icon.set_tooltip(Some(tooltip.as_ref()))?;
             *CLICK_TARGET.lock().unwrap() = Some((icon.id().clone(), sender.clone()));
-            let previous_menu_handler =
-                MenuEvent::set_event_handler(Some(Arc::new(move |event| {
-                    let _ = sender.try_send(Selection::Menu(event.id));
-                })));
+            let previous_menu_handler = MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+                let _ = sender.try_send(Selection::Menu(event.id));
+            })));
             online.store(true, Ordering::Release);
-            Ok(Self {
-                icon,
-                commands,
-                events,
-                previous_menu_handler,
-            })
+            Ok(Self { icon, commands, events, previous_menu_handler })
         }
 
         pub(super) async fn shutdown(self) {
@@ -591,9 +557,8 @@ mod muda {
             let mut commands = HashMap::new();
             match make_menu(&content.items, &mut commands) {
                 Ok(menu) => {
-                    if let Err(error) = self
-                        .icon
-                        .set_tooltip(Some(tooltip_text(content.tooltip()).as_ref()))
+                    if let Err(error) =
+                        self.icon.set_tooltip(Some(tooltip_text(content.tooltip()).as_ref()))
                     {
                         eprintln!("无法更新托盘提示：{error}");
                         return false;
@@ -632,10 +597,7 @@ mod muda {
     fn tooltip_preserves_windows_utf16_limit() {
         let fits = format!("{}🎞", "片".repeat(125));
         assert_eq!(tooltip_text(&fits), fits);
-        assert_eq!(
-            tooltip_text(&format!("{fits}段")),
-            format!("{}…", "片".repeat(125))
-        );
+        assert_eq!(tooltip_text(&format!("{fits}段")), format!("{}…", "片".repeat(125)));
     }
 
     impl<A> Drop for NativeTray<A> {
@@ -654,20 +616,12 @@ mod muda {
     fn install_click_handler() {
         use tray_icon::{MouseButton, MouseButtonState};
         TrayIconEvent::set_event_handler(Some(|event| {
-            let TrayIconEvent::Click {
-                id,
-                button,
-                button_state,
-                ..
-            } = event
-            else {
+            let TrayIconEvent::Click { id, button, button_state, .. } = event else {
                 return;
             };
             let selection = match (button, button_state) {
                 #[cfg(target_os = "macos")]
-                (MouseButton::Left | MouseButton::Right, MouseButtonState::Down) => {
-                    Selection::OpenMenu
-                }
+                (MouseButton::Left | MouseButton::Right, MouseButtonState::Down) => Selection::OpenMenu,
                 #[cfg(target_os = "windows")]
                 (MouseButton::Right, MouseButtonState::Up) => Selection::OpenMenu,
                 #[cfg(target_os = "windows")]
@@ -702,11 +656,7 @@ mod muda {
                 TrayItem::Status(label) => {
                     append(&MenuItem::new(label.replace('&', "&&"), false, None))?
                 }
-                TrayItem::Item {
-                    label,
-                    command,
-                    checked,
-                } => {
+                TrayItem::Item { label, command, checked } => {
                     let label = label.replace('&', "&&");
                     let (id, check) = match checked {
                         Some(checked) => {
@@ -720,13 +670,7 @@ mod muda {
                             (item.id().clone(), None)
                         }
                     };
-                    commands.insert(
-                        id,
-                        Binding {
-                            command: command.clone(),
-                            check,
-                        },
-                    );
+                    commands.insert(id, Binding { command: command.clone(), check });
                 }
                 TrayItem::Submenu { label, items } => {
                     let submenu = Submenu::new(label.replace('&', "&&"), true);

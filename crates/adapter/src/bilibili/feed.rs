@@ -97,10 +97,7 @@ impl Api {
             ("recsys_mode", "0"),
             ("s_locale", "zh_CN"),
             ("splash_id", ""),
-            (
-                "statistics",
-                r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#,
-            ),
+            ("statistics", r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#),
             ("voice_balance", "0"),
         ]
         .map(|(key, value)| (key, value.to_owned()))
@@ -172,16 +169,10 @@ impl Api {
         self.read_feed_response(request.call())
     }
 
-    fn read_feed_response(
-        &self,
-        response: Result<Response, HttpError>,
-    ) -> Result<Value, RequestError> {
+    fn read_feed_response(&self, response: Result<Response, HttpError>) -> Result<Value, RequestError> {
         let mut response = response.map_err(http_error)?;
         let data: Value = response.read_json().map_err(http_error)?;
-        if let Some(code) = data["code"]
-            .as_i64()
-            .and_then(|code| i32::try_from(code).ok())
-        {
+        if let Some(code) = data["code"].as_i64().and_then(|code| i32::try_from(code).ok()) {
             self.transport.observe_api_code(response.url(), code);
         }
         Ok(data)
@@ -195,8 +186,7 @@ fn feed_url(endpoint: &str) -> Url {
 }
 
 fn checked(response: &Value) -> Result<(), RequestError> {
-    let status =
-        Envelope::<serde::de::IgnoredAny>::deserialize(response).map_err(|_| missing_data())?;
+    let status = Envelope::<serde::de::IgnoredAny>::deserialize(response).map_err(|_| missing_data())?;
     if status.code == 0 {
         Ok(())
     } else {
@@ -236,10 +226,7 @@ impl Feeds for Api {
             PageRequest::More(index) => (index, "4"),
         };
         let index_param = index.to_string();
-        let mut params = vec![
-            ("fresh_idx", index_param.clone()),
-            ("fresh_type", operation.into()),
-        ];
+        let mut params = vec![("fresh_idx", index_param.clone()), ("fresh_type", operation.into())];
         params.extend(match source {
             Source::App => unreachable!(),
             Source::Web => [
@@ -261,12 +248,7 @@ impl Feeds for Api {
             ]
             .to_vec(),
         });
-        let data = self.wbi_feed(
-            "/x/web-interface/wbi/index/top/feed/rcmd",
-            params,
-            SITE,
-            cookie,
-        )?;
+        let data = self.wbi_feed("/x/web-interface/wbi/index/top/feed/rcmd", params, SITE, cookie)?;
         let rows = array(&data["item"])?;
         Ok(Page {
             cards: rows.iter().filter_map(video_card).collect(),
@@ -329,10 +311,7 @@ impl Feeds for Api {
                     SITE,
                     cookie,
                 )?;
-                Ok(array(&data["list"])?
-                    .iter()
-                    .filter_map(video_card)
-                    .collect())
+                Ok(array(&data["list"])?.iter().filter_map(video_card).collect())
             }
             RankId::Season(kind) => {
                 let endpoint = if kind == 1 {
@@ -346,10 +325,7 @@ impl Feeds for Api {
                     SITE,
                     cookie,
                 )?;
-                Ok(array(&data["list"])?
-                    .iter()
-                    .filter_map(season_card)
-                    .collect())
+                Ok(array(&data["list"])?.iter().filter_map(season_card).collect())
             }
         }
     }
@@ -361,26 +337,17 @@ impl Feeds for Api {
             "https://www.bilibili.com/v/popular/weekly",
             None,
         )?;
-        Ok(array(&data["list"])?
-            .iter()
-            .filter_map(weekly_issue)
-            .collect())
+        Ok(array(&data["list"])?.iter().filter_map(weekly_issue).collect())
     }
 
     fn weekly(&self, number: u32) -> Result<Vec<Card>, RequestError> {
         let data = self.wbi_feed(
             "/x/web-interface/popular/series/one",
-            [
-                ("number", number.to_string()),
-                ("web_location", "333.934".into()),
-            ],
+            [("number", number.to_string()), ("web_location", "333.934".into())],
             &format!("https://www.bilibili.com/v/popular/weekly?num={number}"),
             None,
         )?;
-        Ok(array(&data["list"])?
-            .iter()
-            .filter_map(video_card)
-            .collect())
+        Ok(array(&data["list"])?.iter().filter_map(video_card).collect())
     }
 
     fn related_cards(&self, bvid: &Bvid) -> Result<Vec<Card>, RequestError> {

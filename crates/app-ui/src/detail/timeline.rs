@@ -140,12 +140,8 @@ impl Render for WatchedLayer {
                     canvas(
                         |_, _, _| {},
                         move |bounds, (), window, _| match &wave {
-                            Some(wave) => {
-                                wave.paint(bounds, duration, &ranges, accent, finish, window)
-                            }
-                            None => {
-                                heat::paint_flat(bounds, duration, &ranges, accent, finish, window)
-                            }
+                            Some(wave) => wave.paint(bounds, duration, &ranges, accent, finish, window),
+                            None => heat::paint_flat(bounds, duration, &ranges, accent, finish, window),
                         },
                     )
                     .size_full(),
@@ -212,9 +208,7 @@ struct Sheet {
 impl DetailView {
     fn timeline_appearance(&self, window: &Window) -> Appearance {
         if self.is_player_fullscreen(window) && !self.media.audio_only {
-            Appearance::Dock {
-                hovered: self.timeline.hover.is_some(),
-            }
+            Appearance::Dock { hovered: self.timeline.hover.is_some() }
         } else {
             Appearance::Standard
         }
@@ -258,15 +252,10 @@ impl DetailView {
             });
         }
         self.request_timeline(cx, |api, bvid, cid| {
-            api.timeline()
-                .video_chapters(bvid, cid)
-                .ok()
-                .map(Metadata::Chapters)
+            api.timeline().video_chapters(bvid, cid).ok().map(Metadata::Chapters)
         });
         self.request_timeline(cx, |api, bvid, cid| {
-            api.timeline()
-                .video_storyboard(bvid, cid)
-                .map(Metadata::Storyboard)
+            api.timeline().video_storyboard(bvid, cid).map(Metadata::Storyboard)
         });
     }
 
@@ -301,16 +290,10 @@ impl DetailView {
             let Some(data) = data else { return };
             let _ = view.update(cx, |view, cx| {
                 match data {
-                    Metadata::Heat(heat) => {
-                        view.timeline.heat = Some(Rc::new(HeatLayer::new(heat)))
-                    }
+                    Metadata::Heat(heat) => view.timeline.heat = Some(Rc::new(HeatLayer::new(heat))),
                     Metadata::Chapters(chapters) => view.timeline.chapters = chapters.into(),
                     Metadata::Storyboard(storyboard) => {
-                        view.timeline.preview = Some(Preview {
-                            storyboard,
-                            sheet: None,
-                            request: None,
-                        });
+                        view.timeline.preview = Some(Preview { storyboard, sheet: None, request: None });
                         view.load_hovered_sheet(cx);
                     }
                 }
@@ -329,17 +312,12 @@ impl DetailView {
         let Some(preview) = &mut self.timeline.preview else {
             return;
         };
-        let Some(frame) = preview
-            .storyboard
-            .frame_at(f64::from(hover.fraction) * status.duration)
+        let Some(frame) = preview.storyboard.frame_at(f64::from(hover.fraction) * status.duration)
         else {
             return;
         };
         if preview.request.is_some()
-            || preview
-                .sheet
-                .as_ref()
-                .is_some_and(|sheet| &sheet.url == frame.sheet)
+            || preview.sheet.as_ref().is_some_and(|sheet| &sheet.url == frame.sheet)
         {
             return;
         }
@@ -432,64 +410,53 @@ impl DetailView {
             .flex_col()
             .child(cursor)
             .child(progress.watched.clone())
-            .when(
-                has_duration && (!chapters.is_empty() || !segments.is_empty()),
-                move |bar| {
-                    bar.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, (), window, _| {
-                                for segment in &segments {
-                                    let [start, end] = segment.behavior.times(duration);
-                                    let x = bounds.left()
-                                        + bounds.size.width * (start / duration) as f32;
-                                    let width = (bounds.size.width
-                                        * ((end - start) / duration) as f32)
-                                        .max(px(2.));
-                                    let (y, height) = match segment.behavior {
-                                        Behavior::Skip(_) | Behavior::Mute(_) => {
-                                            (bounds.bottom() - px(3.), px(2.))
-                                        }
-                                        Behavior::Full => (bounds.top(), px(2.)),
-                                        Behavior::Poi(_) => (bounds.bottom() - px(6.), px(6.)),
-                                    };
-                                    let left = x.min(bounds.right() - px(2.)).max(bounds.left());
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            point(left, y),
-                                            size(width.min(bounds.right() - left), height),
-                                        ),
-                                        segment.color,
-                                    ));
-                                }
-                                for chapter in
-                                    chapters.iter().filter(|chapter| chapter.start < duration)
-                                {
-                                    let x = bounds.left()
-                                        + bounds.size.width * (chapter.start / duration) as f32;
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            point(x, bounds.bottom() - px(5.)),
-                                            size(px(2.), px(5.)),
-                                        ),
-                                        marker,
-                                    ));
-                                }
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .w_full()
-                        .h(px(appearance.wave_bottom())),
+            .when(has_duration && (!chapters.is_empty() || !segments.is_empty()), move |bar| {
+                bar.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            for segment in &segments {
+                                let [start, end] = segment.behavior.times(duration);
+                                let x = bounds.left() + bounds.size.width * (start / duration) as f32;
+                                let width =
+                                    (bounds.size.width * ((end - start) / duration) as f32).max(px(2.));
+                                let (y, height) = match segment.behavior {
+                                    Behavior::Skip(_) | Behavior::Mute(_) => {
+                                        (bounds.bottom() - px(3.), px(2.))
+                                    }
+                                    Behavior::Full => (bounds.top(), px(2.)),
+                                    Behavior::Poi(_) => (bounds.bottom() - px(6.), px(6.)),
+                                };
+                                let left = x.min(bounds.right() - px(2.)).max(bounds.left());
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(left, y),
+                                        size(width.min(bounds.right() - left), height),
+                                    ),
+                                    segment.color,
+                                ));
+                            }
+                            for chapter in chapters.iter().filter(|chapter| chapter.start < duration) {
+                                let x = bounds.left()
+                                    + bounds.size.width * (chapter.start / duration) as f32;
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(x, bounds.bottom() - px(5.)),
+                                        size(px(2.), px(5.)),
+                                    ),
+                                    marker,
+                                ));
+                            }
+                        },
                     )
-                },
-            )
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .h(px(appearance.wave_bottom())),
+                )
+            })
             .child(progress.track.clone())
-            .children(
-                preview_clear
-                    .then(|| self.timeline_preview(duration))
-                    .flatten(),
-            )
+            .children(preview_clear.then(|| self.timeline_preview(duration)).flatten())
     }
 
     pub(super) fn chapter_button(
@@ -505,33 +472,28 @@ impl DetailView {
         let view = cx.weak_entity();
         let video = self.timeline.video.clone();
         Some(
-            self.menu_row(
-                Button::new("video-chapters").label("视频分段"),
-                "list-video",
-                None,
-                cx,
-            )
-            .dropdown_menu(move |mut menu, _, _| {
-                for chapter in chapters.iter().filter(|chapter| chapter.start < duration) {
-                    let start = chapter.start;
-                    let view = view.clone();
-                    let video = video.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("{} · {}", timestamp(start), chapter.title))
-                            .on_click(move |_, window, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    if view.timeline.video == video {
-                                        view.close_control_panel();
-                                        view.seek_to(start);
-                                        window.focus(&view.focus, cx);
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    );
-                }
-                menu.max_h(px(300.)).scrollable(true)
-            }),
+            self.menu_row(Button::new("video-chapters").label("视频分段"), "list-video", None, cx)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for chapter in chapters.iter().filter(|chapter| chapter.start < duration) {
+                        let start = chapter.start;
+                        let view = view.clone();
+                        let video = video.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("{} · {}", timestamp(start), chapter.title))
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        if view.timeline.video == video {
+                                            view.close_control_panel();
+                                            view.seek_to(start);
+                                            window.focus(&view.focus, cx);
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                    menu.max_h(px(300.)).scrollable(true)
+                }),
         )
     }
 
@@ -549,16 +511,11 @@ impl DetailView {
             caption.push_str(" · ");
             caption.push_str(&chapter.title);
         }
-        if let Some(segment) =
-            self.segment_markers(duration)
-                .find(|segment| match segment.behavior {
-                    Behavior::Skip(interval) | Behavior::Mute(interval) => {
-                        interval.contains(position)
-                    }
-                    Behavior::Poi(point) => (position - point).abs() < duration * 0.005,
-                    Behavior::Full => false,
-                })
-        {
+        if let Some(segment) = self.segment_markers(duration).find(|segment| match segment.behavior {
+            Behavior::Skip(interval) | Behavior::Mute(interval) => interval.contains(position),
+            Behavior::Poi(point) => (position - point).abs() < duration * 0.005,
+            Behavior::Full => false,
+        }) {
             caption.push_str(" · ");
             caption.push_str(segment.label);
         }
@@ -566,15 +523,8 @@ impl DetailView {
         let left = (hover.width * hover.fraction - width * 0.5).clamp(px(0.), hover.width - width);
         let picture = self.timeline.preview.as_ref().and_then(|preview| {
             let frame = preview.storyboard.frame_at(position)?;
-            let sheet = preview
-                .sheet
-                .as_ref()
-                .filter(|sheet| &sheet.url == frame.sheet)?;
-            Some(sprite(
-                frame,
-                preview.storyboard.grid(),
-                sheet.image.clone()?,
-            ))
+            let sheet = preview.sheet.as_ref().filter(|sheet| &sheet.url == frame.sheet)?;
+            Some(sprite(frame, preview.storyboard.grid(), sheet.image.clone()?))
         });
         Some(
             div()
@@ -615,10 +565,7 @@ fn sprite(
             let width = bounds.size.width;
             let height = bounds.size.height;
             let sheet = Bounds::new(
-                point(
-                    bounds.left() - width * column as f32,
-                    bounds.top() - height * row as f32,
-                ),
+                point(bounds.left() - width * column as f32, bounds.top() - height * row as f32),
                 size(width * grid.columns as f32, height * grid.rows as f32),
             );
             let _ = window.paint_image(bounds, sheet, Corners::default(), image, 0, false);
@@ -631,9 +578,7 @@ fn sprite(
 fn decode_sheet(bytes: Vec<u8>, grid: SpriteGrid) -> Option<Arc<RenderImage>> {
     let width = grid.columns * grid.width;
     let height = grid.rows * grid.height;
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(width);
     limits.max_image_height = Some(height);
@@ -644,18 +589,12 @@ fn decode_sheet(bytes: Vec<u8>, grid: SpriteGrid) -> Option<Arc<RenderImage>> {
         return None;
     }
 
-    let scale = 1_f32
-        .min(160. / grid.width as f32)
-        .min(100. / grid.height as f32);
+    let scale = 1_f32.min(160. / grid.width as f32).min(100. / grid.height as f32);
     let width = ((grid.width as f32 * scale).round() as u32).max(1) * grid.columns;
     let height = ((grid.height as f32 * scale).round() as u32).max(1) * grid.rows;
-    let mut picture = image
-        .resize_exact(width, height, FilterType::Triangle)
-        .into_rgba8();
+    let mut picture = image.resize_exact(width, height, FilterType::Triangle).into_rgba8();
     for pixel in picture.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new(smallvec![image::Frame::new(
-        picture
-    )])))
+    Some(Arc::new(RenderImage::new(smallvec![image::Frame::new(picture)])))
 }

@@ -91,8 +91,7 @@ impl SuspendedPlayback {
     }
 
     pub(crate) fn has_entry(cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|state| state.entry.is_some())
+        cx.try_global::<Self>().is_some_and(|state| state.entry.is_some())
     }
 
     pub(crate) fn retain(key: VisitKey, route: Route, cx: &mut App) {
@@ -104,21 +103,11 @@ impl SuspendedPlayback {
                 .timer(deadline.saturating_duration_since(Instant::now()))
                 .await;
             let _ = cx.update(|cx| {
-                Self::release_if(
-                    true,
-                    |entry| entry.key == key && entry.deadline == deadline,
-                    cx,
-                )
+                Self::release_if(true, |entry| entry.key == key && entry.deadline == deadline, cx)
             });
         });
         let scope = ResumeScope::read(cx);
-        cx.default_global::<Self>().entry = Some(Entry {
-            key,
-            route,
-            deadline,
-            scope,
-            _expiry: expiry,
-        });
+        cx.default_global::<Self>().entry = Some(Entry { key, route, deadline, scope, _expiry: expiry });
     }
 
     pub(crate) fn take(key: VisitKey, cx: &mut App) -> Option<Route> {

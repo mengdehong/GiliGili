@@ -60,25 +60,16 @@ impl VolumeControl {
         cx: &mut Context<T>,
         handle: VolumeHandler<T>,
     ) -> Self {
-        let slider = cx.new(|_| {
-            SliderState::new()
-                .max(1.)
-                .step(0.)
-                .default_value(fraction(volume))
+        let slider = cx.new(|_| SliderState::new().max(1.).step(0.).default_value(fraction(volume)));
+        let events = cx.subscribe_in(&slider, window, move |view, _, event, window, cx| match event {
+            SliderEvent::Change(SliderValue::Single(value)) => {
+                handle(view, VolumeAction::Preview(*value), window, cx);
+            }
+            SliderEvent::Release(SliderValue::Single(value)) => {
+                handle(view, VolumeAction::Commit(*value), window, cx);
+            }
+            _ => {}
         });
-        let events = cx.subscribe_in(
-            &slider,
-            window,
-            move |view, _, event, window, cx| match event {
-                SliderEvent::Change(SliderValue::Single(value)) => {
-                    handle(view, VolumeAction::Preview(*value), window, cx);
-                }
-                SliderEvent::Release(SliderValue::Single(value)) => {
-                    handle(view, VolumeAction::Commit(*value), window, cx);
-                }
-                _ => {}
-            },
-        );
         Self {
             slider,
             muted: false,
@@ -179,21 +170,12 @@ impl VolumeControl {
             .gap_2()
             .font_features(ui::tabular_numbers())
             .child(label)
+            .child(Slider::new(&self.slider).horizontal().accessibility_label("音量"))
             .child(
-                Slider::new(&self.slider)
-                    .horizontal()
-                    .accessibility_label("音量"),
-            )
-            .child(
-                ui::chip(
-                    "player-mute",
-                    if muted { "取消静音" } else { "静音" },
-                    muted,
-                    menu.palette,
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    handle(view, VolumeAction::ToggleMute, window, cx);
-                })),
+                ui::chip("player-mute", if muted { "取消静音" } else { "静音" }, muted, menu.palette)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        handle(view, VolumeAction::ToggleMute, window, cx);
+                    })),
             )
             .on_scroll(scroll_listener(menu.wheel_volume, handle, cx));
         (trigger, Some(content))
@@ -216,10 +198,8 @@ fn scroll_listener<T: 'static>(
             window.prevent_default();
         }
         cx.stop_propagation();
-        if matches!(
-            event.source,
-            ScrollSource::Touch | ScrollSource::TrackpadMomentum
-        ) || event.modifiers.modified()
+        if matches!(event.source, ScrollSource::Touch | ScrollSource::TrackpadMomentum)
+            || event.modifiers.modified()
             || event.touch_phase == TouchPhase::Cancelled
         {
             return;

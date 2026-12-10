@@ -95,10 +95,7 @@ impl WatchedIntervals {
     pub fn for_each_uncovered(&self, range: TimeRange, mut visit: impl FnMut(TimeRange)) {
         let first = self.0.partition_point(|saved| saved.end <= range.start);
         let mut start = range.start;
-        for saved in self.0[first..]
-            .iter()
-            .take_while(|saved| saved.start < range.end)
-        {
+        for saved in self.0[first..].iter().take_while(|saved| saved.start < range.end) {
             if let Some(gap) = TimeRange::new(start, saved.start) {
                 visit(gap);
             }
@@ -170,10 +167,7 @@ mod tests {
         watched.observe(sample(3.2, 0));
         watched.observe(sample(0., 0));
         watched.observe(sample(0.2, 0));
-        assert_eq!(
-            watched.ranges(),
-            &[range(0., 0.2), range(3., 3.1), range(3.15, 3.2)]
-        );
+        assert_eq!(watched.ranges(), &[range(0., 0.2), range(3., 3.1), range(3.15, 3.2)]);
     }
 
     #[test]
@@ -194,14 +188,8 @@ mod tests {
     #[test]
     fn uses_playback_rate_to_detect_large_gaps() {
         let mut watched = WatchedRanges::default();
-        let fast = |position| PlaybackSample {
-            rate: 2.,
-            ..sample(position, 0)
-        };
-        let slow = |position| PlaybackSample {
-            rate: 0.25,
-            ..sample(position, 0)
-        };
+        let fast = |position| PlaybackSample { rate: 2., ..sample(position, 0) };
+        let slow = |position| PlaybackSample { rate: 0.25, ..sample(position, 0) };
 
         watched.observe(sample(1., 0));
         watched.observe(fast(1.8));

@@ -99,11 +99,6 @@ pub(super) fn repository_footer(cx: &App) -> Div {
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(
-            hint(SUPPORT_TEXT, cx)
-                .flex_1()
-                .min_w(rems(12.))
-                .max_w_full(),
-        )
+        .child(hint(SUPPORT_TEXT, cx).flex_1().min_w(rems(12.)).max_w_full())
         .child(actions.ml_auto())
 }

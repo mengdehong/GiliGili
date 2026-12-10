@@ -92,10 +92,9 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
         .env_remove("ARGV0")
         .env_remove("OWD")
         .process_group(0);
-    if let (Some(appdir), Some(library_path)) = (
-        env::var_os("APPDIR").map(PathBuf::from),
-        env::var_os("LD_LIBRARY_PATH"),
-    ) {
+    if let (Some(appdir), Some(library_path)) =
+        (env::var_os("APPDIR").map(PathBuf::from), env::var_os("LD_LIBRARY_PATH"))
+    {
         let paths = env::split_paths(&library_path).filter(|path| !path.starts_with(&appdir));
         let libraries = env::join_paths(paths).map_err(|error| error.to_string())?;
         if libraries.is_empty() {
@@ -114,9 +113,7 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 pub(crate) fn installed_path() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?;
-    (bundle
-        .extension()
-        .is_some_and(|extension| extension == "app")
+    (bundle.extension().is_some_and(|extension| extension == "app")
         && bundle.join("Contents/MacOS/giligili") == exe)
         .then(|| bundle.to_owned())
 }
@@ -129,9 +126,7 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 
     fn run(command: &mut Command) -> Result<(), String> {
         let name = command.get_program().to_string_lossy().into_owned();
-        let status = command
-            .status()
-            .map_err(|error| format!("{name} 无法运行。{error}"))?;
+        let status = command.status().map_err(|error| format!("{name} 无法运行。{error}"))?;
         if status.success() {
             Ok(())
         } else {
@@ -155,9 +150,7 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
     let copy = run(Command::new("/usr/bin/ditto")
         .arg(mount.path().join("GiliGili.app"))
         .arg(&app));
-    let detach = run(Command::new("/usr/bin/hdiutil")
-        .arg("detach")
-        .arg(mount.path()));
+    let detach = run(Command::new("/usr/bin/hdiutil").arg("detach").arg(mount.path()));
     copy?;
     detach?;
     run(Command::new("/usr/bin/codesign")

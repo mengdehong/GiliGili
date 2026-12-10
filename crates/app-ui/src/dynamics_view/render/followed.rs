@@ -132,13 +132,7 @@ impl DynamicsView {
                         }
                     }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(1.))
-                    .h_4()
-                    .bg(rgb(self.palette.border)),
-            )
+            .child(div().flex_none().w(px(1.)).h_4().bg(rgb(self.palette.border)))
             .child(
                 Button::new("dynamic-mine")
                     .ghost()
@@ -201,24 +195,12 @@ impl DynamicsView {
             .min_w_0()
             .gap_1p5()
             .child(avatar)
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(120.))
-                    .truncate()
-                    .child(person.name.clone()),
-            )
+            .child(div().min_w_0().max_w(px(120.)).truncate().child(person.name.clone()))
     }
 }
 
 fn followed_row() -> Div {
-    div()
-        .flex()
-        .w_full()
-        .min_w_0()
-        .h(px(40.))
-        .items_center()
-        .gap_2()
+    div().flex().w_full().min_w_0().h(px(40.)).items_center().gap_2()
 }
 
 fn chevron_button(id: &'static str, label: &'static str) -> Button {

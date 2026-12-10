@@ -101,9 +101,7 @@ impl DetailView {
                         .w(px(48.))
                         .accessibility_label(format!("倍速 · {label}"))
                         .px_0()
-                        .when(self.control_menu.active().is_none(), |button| {
-                            button.tooltip("播放倍速")
-                        }),
+                        .when(self.control_menu.active().is_none(), |button| button.tooltip("播放倍速")),
                     width.min(232. * scale),
                     (self.control_menu.active() == Some(ControlPanel::Speed))
                         .then(|| self.speed_options(cx)),
@@ -117,13 +115,7 @@ impl DetailView {
         if let Some(picker) = &self.keyboard_picker {
             return picker.rows(
                 self.options.rates.iter().enumerate().map(|(index, &rate)| {
-                    picker.choice(
-                        index,
-                        rate == selected,
-                        div().child(rate_label(rate)),
-                        self,
-                        cx,
-                    )
+                    picker.choice(index, rate == selected, div().child(rate_label(rate)), self, cx)
                 }),
                 self.content_height,
             );
@@ -160,13 +152,11 @@ impl DetailView {
                         palette: self.palette.player(),
                         accessibility_label: format!("播放倍速 · {label}").into(),
                         tick_caption: Some(|rate, endpoint| {
-                            (endpoint || rate == NORMAL_RATE || rate == 200)
-                                .then(|| rate_label(rate))
+                            (endpoint || rate == NORMAL_RATE || rate == 200).then(|| rate_label(rate))
                         }),
                         on_event: Box::new(move |event, _, cx| {
                             if let TickSliderEvent::Change(rate) = event {
-                                let _ =
-                                    owner.update(cx, |view, cx| view.set_shortcut_rate(rate, cx));
+                                let _ = owner.update(cx, |view, cx| view.set_shortcut_rate(rate, cx));
                             }
                         }),
                     }),
@@ -236,10 +226,7 @@ impl DetailView {
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.close_control_panel();
                         cx.notify();
-                        window.dispatch_action(
-                            Box::new(OpenSettings::Section(Section::Playback)),
-                            cx,
-                        );
+                        window.dispatch_action(Box::new(OpenSettings::Section(Section::Playback)), cx);
                     })),
             )
     }

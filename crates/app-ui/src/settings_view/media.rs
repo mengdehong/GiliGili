@@ -63,14 +63,11 @@ pub(super) enum StreamPreset {
 }
 
 impl StreamPreset {
-    const ALL: [(Self, &'static str); 2] =
-        [(Self::Regular, "常规网络"), (Self::Cellular, "蜂窝网络")];
+    const ALL: [(Self, &'static str); 2] = [(Self::Regular, "常规网络"), (Self::Cellular, "蜂窝网络")];
 }
 
 pub(super) fn matches_quality(title: &str, query: &str) -> bool {
-    StreamPreset::ALL
-        .iter()
-        .any(|(_, label)| label.contains(query))
+    StreamPreset::ALL.iter().any(|(_, label)| label.contains(query))
         || title == NETWORK_STRATEGY
             && [VIDEO_QUALITY, AUDIO_QUALITY, LIVE_QUALITY, CODEC_ORDER]
                 .into_iter()
@@ -128,9 +125,7 @@ impl MainView {
                     WindowAudio::ALL,
                     prefs.window_audio,
                     |view, value, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.window_audio = value
-                        })
+                        view.edit_settings(window, cx, |settings| settings.media.window_audio = value)
                     },
                     cx,
                 )
@@ -170,9 +165,7 @@ impl MainView {
                         NetworkProfile::CHOICES.iter().copied(),
                         prefs.network.selected_choice(),
                         |view, value, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.media.network = value
-                            })
+                            view.edit_settings(window, cx, |settings| settings.media.network = value)
                         },
                         cx,
                     )
@@ -200,11 +193,10 @@ impl MainView {
                 )
                 .into_any_element(),
         )];
-        let (profile, access): (&StreamPrefs, fn(&mut MediaPrefs) -> &mut StreamPrefs) =
-            match preset {
-                StreamPreset::Regular => (&prefs.regular, |prefs| &mut prefs.regular),
-                StreamPreset::Cellular => (&prefs.cellular, |prefs| &mut prefs.cellular),
-            };
+        let (profile, access): (&StreamPrefs, fn(&mut MediaPrefs) -> &mut StreamPrefs) = match preset {
+            StreamPreset::Regular => (&prefs.regular, |prefs| &mut prefs.regular),
+            StreamPreset::Cellular => (&prefs.cellular, |prefs| &mut prefs.cellular),
+        };
         rows.extend(profile_rows(preset, profile, access, cx));
         rows.extend([
             (
@@ -278,25 +270,15 @@ impl MainView {
                 Card::PlaybackAdvanced,
                 VOD_BUFFER.title,
                 "",
-                buffer_control(
-                    VOD_BUFFER,
-                    prefs.vod_buffer,
-                    |prefs| &mut prefs.vod_buffer,
-                    cx,
-                )
-                .into_any_element(),
+                buffer_control(VOD_BUFFER, prefs.vod_buffer, |prefs| &mut prefs.vod_buffer, cx)
+                    .into_any_element(),
             ),
             (
                 Card::PlaybackAdvanced,
                 LIVE_BUFFER.title,
                 "",
-                buffer_control(
-                    LIVE_BUFFER,
-                    prefs.live_buffer,
-                    |prefs| &mut prefs.live_buffer,
-                    cx,
-                )
-                .into_any_element(),
+                buffer_control(LIVE_BUFFER, prefs.live_buffer, |prefs| &mut prefs.live_buffer, cx)
+                    .into_any_element(),
             ),
             (
                 Card::PlaybackAdvanced,
@@ -341,9 +323,7 @@ fn buffer_control(
                 Buffer::MIB_RANGE,
                 format!("{} MiB", buffer.mib),
                 move |view, value, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        access(&mut settings.media).mib = value
-                    })
+                    view.edit_settings(window, cx, |settings| access(&mut settings.media).mib = value)
                 },
                 cx,
             ),
@@ -385,12 +365,7 @@ fn profile_rows(
                 ("video-quality", preset_id),
                 VIDEO_QUALITY,
                 std::iter::once(VideoQualityPreference::Automatic)
-                    .chain(
-                        VideoQuality::ALL
-                            .iter()
-                            .copied()
-                            .map(VideoQualityPreference::Fixed),
-                    )
+                    .chain(VideoQuality::ALL.iter().copied().map(VideoQualityPreference::Fixed))
                     .map(|value| (value, value.label())),
                 (profile.video_quality, profile.video_quality.label()),
                 move |view, value, window, cx| {
@@ -434,12 +409,7 @@ fn profile_rows(
                 ("live-quality", preset_id),
                 LIVE_QUALITY,
                 std::iter::once(LiveQualityPreference::Automatic)
-                    .chain(
-                        LiveQuality::ALL
-                            .iter()
-                            .copied()
-                            .map(LiveQualityPreference::Fixed),
-                    )
+                    .chain(LiveQuality::ALL.iter().copied().map(LiveQualityPreference::Fixed))
                     .map(|value| (value, value.label())),
                 (profile.live, profile.live.label()),
                 move |view, value, window, cx| {
@@ -470,9 +440,7 @@ fn profile_rows(
                         .gap_1()
                         .px_2()
                         .h(rems(24. / 14.))
-                        .when(index > 0, |row| {
-                            row.border_t_1().border_color(control_border(cx))
-                        })
+                        .when(index > 0, |row| row.border_t_1().border_color(control_border(cx)))
                         .child(
                             div()
                                 .w_4()
@@ -483,32 +451,29 @@ fn profile_rows(
                         )
                         .child(div().flex_1().text_sm().child(codec.label()))
                         .children(
-                            [
-                                (-1, IconName::ArrowUp, "上移"),
-                                (1, IconName::ArrowDown, "下移"),
-                            ]
-                            .map(|(step, icon, label)| {
-                                let target = index
-                                    .checked_add_signed(step)
-                                    .filter(|&target| target < size);
-                                let action = format!("{label} {}", codec.label());
-                                Button::new(label)
-                                    .ghost()
-                                    .icon(icon)
-                                    .size(rems(22. / 14.))
-                                    .disabled(target.is_none())
-                                    .tooltip(action.clone())
-                                    .accessibility_label(action)
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        if let Some(target) = target {
-                                            view.edit_settings(window, cx, |settings| {
-                                                access(&mut settings.media)
-                                                    .codecs
-                                                    .swap(index, target)
-                                            });
-                                        }
-                                    }))
-                            }),
+                            [(-1, IconName::ArrowUp, "上移"), (1, IconName::ArrowDown, "下移")].map(
+                                |(step, icon, label)| {
+                                    let target =
+                                        index.checked_add_signed(step).filter(|&target| target < size);
+                                    let action = format!("{label} {}", codec.label());
+                                    Button::new(label)
+                                        .ghost()
+                                        .icon(icon)
+                                        .size(rems(22. / 14.))
+                                        .disabled(target.is_none())
+                                        .tooltip(action.clone())
+                                        .accessibility_label(action)
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            if let Some(target) = target {
+                                                view.edit_settings(window, cx, |settings| {
+                                                    access(&mut settings.media)
+                                                        .codecs
+                                                        .swap(index, target)
+                                                });
+                                            }
+                                        }))
+                                },
+                            ),
                         )
                 }))
                 .into_any_element(),

@@ -58,9 +58,7 @@ pub fn set_present(present: bool) -> io::Result<bool> {
             .into_temp_path();
         let persist = link.cast::<IPersistFile>()?;
         unsafe { persist.Save(&HSTRING::from(staged.as_os_str()), false)? };
-        staged
-            .persist_noclobber(&path)
-            .map_err(|error| error.error)?;
+        staged.persist_noclobber(&path).map_err(|error| error.error)?;
     } else {
         remove(&path)?;
     }
@@ -93,12 +91,7 @@ fn remove(path: &Path) -> io::Result<()> {
 fn notify_shell(event: SHCNE_ID, path: &Path) {
     let path = HSTRING::from(path.as_os_str());
     unsafe {
-        SHChangeNotify(
-            event,
-            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
-            Some(path.as_ptr().cast()),
-            None,
-        );
+        SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, Some(path.as_ptr().cast()), None);
     }
 }
 
@@ -121,8 +114,7 @@ fn existing(path: &Path) -> io::Result<bool> {
     }
     let link = new_link()?;
     let persist = link.cast::<IPersistFile>()?;
-    unsafe { persist.Load(&HSTRING::from(path.as_os_str()), STGM_READ) }
-        .map_err(|_| name_conflict())?;
+    unsafe { persist.Load(&HSTRING::from(path.as_os_str()), STGM_READ) }.map_err(|_| name_conflict())?;
     let actual = ItemId(NonNull::new(unsafe { link.GetIDList() }?).ok_or_else(name_conflict)?);
     let target = Target::current()?;
     let expected = ItemId::parse(&target.parsing_name())?;

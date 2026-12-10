@@ -36,10 +36,7 @@ pub struct Refreshed {
 }
 
 pub(crate) enum RefreshRequest<'a> {
-    CachePage {
-        keys: &'a [Key],
-        kinds: &'a [UpdateKind],
-    },
+    CachePage { keys: &'a [Key], kinds: &'a [UpdateKind] },
     PlayerDanmaku(&'a Key),
 }
 
@@ -56,10 +53,7 @@ struct Refresh {
 }
 
 enum Queue {
-    Opening {
-        _task: Task<()>,
-        check_media: bool,
-    },
+    Opening { _task: Task<()>, check_media: bool },
     Ready(Box<dyn QueueStore>),
     Failed(String),
 }
@@ -98,13 +92,7 @@ impl Downloads {
         let task = cx.spawn(async move |this, cx| {
             let result = open.await;
             let _ = this.update(cx, |downloads, cx| {
-                let check_media = matches!(
-                    downloads.queue,
-                    Queue::Opening {
-                        check_media: true,
-                        ..
-                    }
-                );
+                let check_media = matches!(downloads.queue, Queue::Opening { check_media: true, .. });
                 downloads.queue = match result {
                     Ok(queue) => Queue::Ready(queue),
                     Err(error) => Queue::Failed(error),
@@ -118,10 +106,7 @@ impl Downloads {
         });
         Self {
             root,
-            queue: Queue::Opening {
-                _task: task,
-                check_media: false,
-            },
+            queue: Queue::Opening { _task: task, check_media: false },
             scheduler: Scheduler::default(),
             transfer: None,
             refresh: None,
@@ -187,9 +172,7 @@ impl Downloads {
         };
         let pending = entries
             .iter()
-            .filter(|entry| {
-                entry.state == State::Complete && !self.media.contains_key(&entry.key())
-            })
+            .filter(|entry| entry.state == State::Complete && !self.media.contains_key(&entry.key()))
             .cloned()
             .collect::<Vec<_>>();
         if pending.is_empty() {
@@ -209,11 +192,7 @@ impl Downloads {
                             if let MediaAvailability::ReadError(error) = status {
                                 local.record_error(
                                     "无法检查缓存文件",
-                                    &format!(
-                                        "{} / {}：{error}",
-                                        key.bvid.as_str(),
-                                        key.storage_id()
-                                    ),
+                                    &format!("{} / {}：{error}", key.bvid.as_str(), key.storage_id()),
                                 );
                             }
                             (key, status)
@@ -267,9 +246,7 @@ impl Downloads {
         };
         let mut removed_complete = false;
         for key in keys {
-            removed_complete |= queue
-                .get(&key)
-                .is_some_and(|entry| entry.state == State::Complete);
+            removed_complete |= queue.get(&key).is_some_and(|entry| entry.state == State::Complete);
             self.media.remove(&key);
             if let Err(error) = self.scheduler.remove(queue, &key) {
                 self.notice = Some(error);
@@ -284,8 +261,7 @@ impl Downloads {
     }
 
     pub fn retry_cached(&mut self, key: &Key, cx: &mut Context<Self>) {
-        if self.refreshing() || self.media_availability(key) != Some(MediaAvailability::Incomplete)
-        {
+        if self.refreshing() || self.media_availability(key) != Some(MediaAvailability::Incomplete) {
             return;
         }
         let Ok(queue) = self.queue.as_mut() else {
@@ -367,10 +343,7 @@ impl Downloads {
             self.notice = Some(error);
         }
         if finished {
-            if queue
-                .get(key)
-                .is_some_and(|entry| entry.state == State::Complete)
-            {
+            if queue.get(key).is_some_and(|entry| entry.state == State::Complete) {
                 self.check_pending_media(cx);
             }
             self.start_next(cx);
@@ -379,9 +352,7 @@ impl Downloads {
     }
 
     pub fn refreshing(&self) -> bool {
-        self.refresh
-            .as_ref()
-            .is_some_and(|refresh| refresh.task.is_some())
+        self.refresh.as_ref().is_some_and(|refresh| refresh.task.is_some())
     }
 
     pub(crate) fn cache_refresh_notice(&self) -> Option<&str> {
@@ -394,9 +365,7 @@ impl Downloads {
     pub(crate) fn player_refresh_notice(&self, key: &Key) -> Option<&str> {
         self.refresh
             .as_ref()
-            .filter(
-                |refresh| matches!(&refresh.source, RefreshSource::Player(source) if source == key),
-            )
+            .filter(|refresh| matches!(&refresh.source, RefreshSource::Player(source) if source == key))
             .map(|refresh| refresh.notice.as_str())
     }
 
@@ -430,8 +399,8 @@ impl Downloads {
                     let account = api.playback_account().map_err(|error| error.to_string());
                     for entry in items {
                         for kind in &kinds {
-                            let result = account.as_ref().map_err(|error| error.clone()).and_then(
-                                |account| {
+                            let result =
+                                account.as_ref().map_err(|error| error.clone()).and_then(|account| {
                                     api.refresh_offline(
                                         &entry,
                                         *kind,
@@ -440,8 +409,7 @@ impl Downloads {
                                             sponsor_server: sponsor_server.as_ref(),
                                         },
                                     )
-                                },
-                            );
+                                });
                             if sender.try_send((entry.key(), *kind, result)).is_err() {
                                 return;
                             }
@@ -457,12 +425,7 @@ impl Downloads {
                     .update(cx, |view, cx| {
                         if view.finish_refresh(&key, kind, result, cx).is_err() {
                             failed += 1;
-                            eprintln!(
-                                "更新缓存资料失败：{}，{}，{}",
-                                key.bvid,
-                                key.cid,
-                                kind.label()
-                            );
+                            eprintln!("更新缓存资料失败：{}，{}，{}", key.bvid, key.cid, kind.label());
                         }
                         if let Some(refresh) = &mut view.refresh {
                             refresh.notice = format!("正在更新缓存资料 · {done} / {total}");
@@ -503,10 +466,7 @@ impl Downloads {
     ) -> Result<(), String> {
         let queue = self.queue.as_mut().map_err(str::to_owned)?;
         Scheduler::record_refresh(queue, key, result?)?;
-        cx.emit(Refreshed {
-            key: key.clone(),
-            kind,
-        });
+        cx.emit(Refreshed { key: key.clone(), kind });
         Ok(())
     }
 }
@@ -536,10 +496,7 @@ mod tests {
             cid: NonZeroU64::MIN,
             kind: Kind::Video,
         };
-        let second = Key {
-            cid: NonZeroU64::new(2).unwrap(),
-            ..first.clone()
-        };
+        let second = Key { cid: NonZeroU64::new(2).unwrap(), ..first.clone() };
 
         downloads.refresh = Some(Refresh {
             source: RefreshSource::CachePage,

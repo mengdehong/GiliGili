@@ -8,8 +8,7 @@ use std::{
 };
 
 use app_core::live_events::{
-    DanmakuMedal, DanmakuReport, DanmakuSender, Events, LiveDanmaku, LiveEvent, LiveEvents,
-    SuperChat,
+    DanmakuMedal, DanmakuReport, DanmakuSender, Events, LiveDanmaku, LiveEvent, LiveEvents, SuperChat,
 };
 use async_channel::{Receiver, Sender};
 use flate2::read::ZlibDecoder;
@@ -113,12 +112,7 @@ impl EventStream {
             .filter_map(|chat| super_chat(&chat))
             .filter(|chat| chat.expires_at > now)
         {
-            if self
-                .sender
-                .send(Ok(LiveEvent::SuperChat(chat)))
-                .await
-                .is_err()
-            {
+            if self.sender.send(Ok(LiveEvent::SuperChat(chat))).await.is_err() {
                 break;
             }
         }
@@ -152,10 +146,7 @@ impl EventStream {
                 [("id", room.to_string()), ("web_location", "444.8".into())],
                 cookie.as_ref(),
             )?;
-            let query: Vec<_> = signed
-                .iter()
-                .map(|(key, value)| (*key, value.as_str()))
-                .collect();
+            let query: Vec<_> = signed.iter().map(|(key, value)| (*key, value.as_str())).collect();
             api.authenticated_get::<EventInfo>(
                 LIVE_API,
                 "/xlive/web-room/v1/index/getDanmuInfo",
@@ -181,9 +172,7 @@ impl EventStream {
             if !seen.insert(address.clone()) {
                 continue;
             }
-            if let Ok(Some(socket)) =
-                timeout(SOCKET_TIMEOUT, self.authenticate(&address, &auth)).await
-            {
+            if let Ok(Some(socket)) = timeout(SOCKET_TIMEOUT, self.authenticate(&address, &auth)).await {
                 return Ok(socket);
             }
         }
@@ -201,9 +190,7 @@ impl EventStream {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME_BYTES))
             .max_frame_size(Some(MAX_FRAME_BYTES));
-        let (mut socket, _) = connect_async_with_config(request, Some(config), false)
-            .await
-            .ok()?;
+        let (mut socket, _) = connect_async_with_config(request, Some(config), false).await.ok()?;
         socket.send(packet(AUTH, auth)).await.ok()?;
         while let Some(Ok(message)) = socket.next().await {
             match message {
@@ -396,9 +383,7 @@ fn danmaku(info: &[&RawValue]) -> Option<LiveDanmaku> {
     let uid = positive(&user["uid"]);
     let legacy_uid = positive(&legacy_user[0]);
     let sender = uid.or(legacy_uid).map(|uid| {
-        let legacy_name = (legacy_uid == Some(uid))
-            .then(|| nonempty(&legacy_user[1]))
-            .flatten();
+        let legacy_name = (legacy_uid == Some(uid)).then(|| nonempty(&legacy_user[1])).flatten();
         DanmakuSender {
             uid,
             name: nonempty(&user["base"]["name"])
@@ -571,10 +556,8 @@ mod tests {
 
     #[test]
     fn decodes_danmaku_and_super_chat_in_a_compressed_batch() {
-        let danmaku = packet(
-            NOTIFICATION,
-            br#"{"cmd":"DANMU_MSG:4:0:2:2:2:0","info":[[],"hello",[123]]}"#,
-        );
+        let danmaku =
+            packet(NOTIFICATION, br#"{"cmd":"DANMU_MSG:4:0:2:2:2:0","info":[[],"hello",[123]]}"#);
         let mut settings = vec![Value::Null; 16];
         settings[13] = serde_json::json!({"url":"//i0.hdslb.com/emoticon.png"});
         settings[15] = serde_json::json!({
@@ -599,9 +582,7 @@ mod tests {
         encoder.write_all(&danmaku.into_data()).unwrap();
         encoder.write_all(&rich.into_data()).unwrap();
         encoder.write_all(&chat.into_data()).unwrap();
-        let mut compressed = packet(NOTIFICATION, &encoder.finish().unwrap())
-            .into_data()
-            .to_vec();
+        let mut compressed = packet(NOTIFICATION, &encoder.finish().unwrap()).into_data().to_vec();
         compressed[7] = 2;
         compressed.extend(packet(HEARTBEAT_REPLY, &[0; 4]).into_data());
 

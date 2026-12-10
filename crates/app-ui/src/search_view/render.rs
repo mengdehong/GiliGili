@@ -59,8 +59,9 @@ impl Render for SearchView {
                         .flex_col()
                         .gap_2()
                         .children(uid.map(|uid| {
-                            div().flex().child(
-                                ui::button("open-uid", "打开 UID 主页", false).on_click(
+                            div()
+                                .flex()
+                                .child(ui::button("open-uid", "打开 UID 主页", false).on_click(
                                     cx.listener(move |view, _, _, cx| {
                                         view.open_target(
                                             LinkTarget::Page(LinkTarget::user_home(uid)),
@@ -70,23 +71,23 @@ impl Render for SearchView {
                                             cx,
                                         );
                                     }),
-                                ),
-                            )
+                                ))
                         }))
                         .children(self.notice.as_ref().map(|notice| self.note(notice.clone()))),
                 )
         });
         let suggestions = &self.suggestions.words;
         let sections = BrowseSections::new().leading((!suggestions.is_empty()).then(|| {
-            self.panel()
-                .child(title("搜索联想"))
-                .child(self.word_buttons("suggestions", suggestions, cx))
+            self.panel().child(title("搜索联想")).child(self.word_buttons(
+                "suggestions",
+                suggestions,
+                cx,
+            ))
         }));
         let (header, body) = match &self.results {
-            Some(results) => (
-                Some(self.results_header(window, cx)),
-                self.results_body(results, window, cx),
-            ),
+            Some(results) => {
+                (Some(self.results_header(window, cx)), self.results_body(results, window, cx))
+            }
             None => (None, self.home_panel(f32::from(width) / scale, cx)),
         };
         let has_results = self.results.is_some();
@@ -104,9 +105,7 @@ impl Render for SearchView {
             .flex_1()
             .min_h_0()
             .children(feedback)
-            .children(
-                header.map(|header| div().flex_none().px(inset).child(center_content(header))),
-            )
+            .children(header.map(|header| div().flex_none().px(inset).child(center_content(header))))
             .child(
                 ui::scroll_area(
                     &self.scroll,
@@ -180,10 +179,7 @@ impl SearchView {
                                     .small()
                                     .label("清空")
                                     .on_click(cx.listener(|view, _, _, cx| {
-                                        view.change_history(
-                                            |store| store.clear_search_history(),
-                                            cx,
-                                        );
+                                        view.change_history(|store| store.clear_search_history(), cx);
                                     })),
                             ),
                     )
@@ -228,8 +224,7 @@ impl SearchView {
                                 .child(
                                     Button::new(("remove-history", index))
                                         .custom(
-                                            ButtonCustomVariant::new(cx)
-                                                .hover_foreground(accent.into()),
+                                            ButtonCustomVariant::new(cx).hover_foreground(accent.into()),
                                         )
                                         .rounded_full()
                                         .h_full()
@@ -274,24 +269,18 @@ impl SearchView {
                         .when(side_by_side, |panel| panel.col_span(2))
                 }))
                 .children(discovery.map(|hint| {
-                    self.panel().min_w_0().child(title("搜索发现")).child(
-                        self.hint_body(hint, |words| self.word_buttons("搜索发现", words, cx)),
-                    )
+                    self.panel()
+                        .min_w_0()
+                        .child(title("搜索发现"))
+                        .child(self.hint_body(hint, |words| self.word_buttons("搜索发现", words, cx)))
                 })),
         )
     }
 
-    fn hint_body(
-        &self,
-        hint: &BrowseHint<Vec<String>>,
-        content: impl FnOnce(&[String]) -> Div,
-    ) -> Div {
+    fn hint_body(&self, hint: &BrowseHint<Vec<String>>, content: impl FnOnce(&[String]) -> Div) -> Div {
         match hint {
             BrowseHint::Ready(words)
-            | BrowseHint::Loading {
-                snapshot: Some(words),
-                ..
-            }
+            | BrowseHint::Loading { snapshot: Some(words), .. }
             | BrowseHint::Failed(Some(words))
                 if !words.is_empty() =>
             {
@@ -306,10 +295,11 @@ impl SearchView {
     fn hot_words(&self, words: &[String], columns: u16, cx: &Context<Self>) -> Div {
         ui::page::ranked_columns(words, columns, |index, word| {
             let word = word.clone();
-            ui::page::ranked_row(("hot-search", index), index + 1, word.clone(), self.palette)
-                .on_click(cx.listener(move |view, _, window, cx| {
+            ui::page::ranked_row(("hot-search", index), index + 1, word.clone(), self.palette).on_click(
+                cx.listener(move |view, _, window, cx| {
                     view.search_text(&word, window, cx);
-                }))
+                }),
+            )
         })
     }
 
@@ -364,12 +354,7 @@ impl SearchView {
                 let leading = sub_tab_row()
                     .flex_none()
                     .child(div().w(SearchFilters::TAB_WIDTH).child(tabs))
-                    .child(
-                        div()
-                            .h(rems(1.))
-                            .w(px(1.))
-                            .bg(rgb(self.palette.border).opacity(0.65)),
-                    );
+                    .child(div().h(rems(1.)).w(px(1.)).bg(rgb(self.palette.border).opacity(0.65)));
                 div().child(controls.leading_filter(leading))
             } else {
                 div().flex().flex_col().gap_2().child(tabs).child(controls)
@@ -391,22 +376,15 @@ impl SearchView {
             _ => {}
         }
         let interactive = results.key.account == SearchAccount::current(cx);
-        let empty = results
-            .ready
-            .visible_items(self.history.as_ref().ok())
-            .next()
-            .is_none();
+        let empty = results.ready.visible_items(self.history.as_ref().ok()).next().is_none();
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .when(!empty, |body| {
-                body.child(self.results_grid(results, interactive, window, cx))
+            .when(!empty, |body| body.child(self.results_grid(results, interactive, window, cx)))
+            .when(empty && matches!(results.state, ResultsState::End), |body| {
+                body.child(ui::notice(self.palette, "暂无搜索结果", None))
             })
-            .when(
-                empty && matches!(results.state, ResultsState::End),
-                |body| body.child(ui::notice(self.palette, "暂无搜索结果", None)),
-            )
             .child(self.results_footer(&results.state, empty, cx))
     }
 
@@ -415,9 +393,7 @@ impl SearchView {
         match state {
             ResultsState::Loading { delay, .. } if empty => footer
                 .min_h(px(EMPTY_RESULTS_HEIGHT))
-                .when(delay.is_none(), |footer| {
-                    footer.child(ui::append_loading(cx))
-                }),
+                .when(delay.is_none(), |footer| footer.child(ui::append_loading(cx))),
             ResultsState::Loading { delay: None, .. } => footer.child(ui::append_loading(cx)),
             ResultsState::Failed { error, .. } => footer
                 .child(self.note(format!("加载失败 · {error}")))
@@ -439,10 +415,8 @@ impl SearchView {
         can_retry: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let mut url =
-            Url::parse("https://search.bilibili.com/all").expect("search page URL is valid");
-        url.query_pairs_mut()
-            .append_pair("keyword", &results.key.keyword);
+        let mut url = Url::parse("https://search.bilibili.com/all").expect("search page URL is valid");
+        url.query_pairs_mut().append_pair("keyword", &results.key.keyword);
         let actions = div()
             .flex()
             .flex_wrap()
@@ -480,17 +454,14 @@ impl SearchView {
         let palette = self.palette;
         let target = item.target.clone();
         let creator = VideoCreator::known(item.uid, video.author.as_deref().unwrap_or_default());
-        let menu =
-            focus.as_ref().and_then(|_| {
-                VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator).map(
-                    |menu| {
-                        let target = target.clone();
-                        menu.on_play(cx.listener(move |view, _, _, cx| {
-                            view.open_result(index, &target, true, cx)
-                        }))
-                    },
+        let menu = focus.as_ref().and_then(|_| {
+            VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator).map(|menu| {
+                let target = target.clone();
+                menu.on_play(
+                    cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, cx)),
                 )
-            });
+            })
+        });
         let cover = tile.cover(item.cover.as_deref(), None, video.duration);
         let title = tile
             .title_container(tile.title_line * 2., palette)
@@ -528,10 +499,9 @@ impl SearchView {
                         card_action(
                             "search-video-menu-trigger",
                             tile.more_button("search-video-more")
-                                .dropdown_menu_with_anchor(
-                                    Anchor::TopRight,
-                                    move |popup, _, cx| menu.items(popup, cx),
-                                ),
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
+                                    menu.items(popup, cx)
+                                }),
                         )
                     })),
             )
@@ -564,18 +534,12 @@ impl SearchView {
             .rounded_lg()
             .bg(rgb(self.palette.surface))
             .border_1()
-            .border_color(rgb(if selected {
-                accent
-            } else {
-                self.palette.border
-            }))
+            .border_color(rgb(if selected { accent } else { self.palette.border }))
             .when(stacked, |row| row.flex_col().items_start())
             .children(item.cover.as_ref().map(|cover| {
                 div()
                     .flex_none()
-                    .when(stacked, |cover| {
-                        cover.w_full().h(px((width * 9. / 16.).min(160.)))
-                    })
+                    .when(stacked, |cover| cover.w_full().h(px((width * 9. / 16.).min(160.))))
                     .when(!stacked, |cover| cover.w(px(108.)).h(px(64.)))
                     .rounded_md()
                     .overflow_hidden()
@@ -602,14 +566,9 @@ impl SearchView {
             .when(external, |row| row.child(self.note("↗")));
         let card = element
             .id(("search-result", index))
-            .when(!subtitle.is_empty(), |row| {
-                row.aria_description(subtitle.to_owned())
-            })
-            .when(focus.is_some(), |row| {
-                row.hover(move |row| row.border_color(rgb(accent)))
-            });
-        self.open_card(card, index, item, focus, cx)
-            .into_any_element()
+            .when(!subtitle.is_empty(), |row| row.aria_description(subtitle.to_owned()))
+            .when(focus.is_some(), |row| row.hover(move |row| row.border_color(rgb(accent))));
+        self.open_card(card, index, item, focus, cx).into_any_element()
     }
 
     fn panel(&self) -> Div {
@@ -625,10 +584,7 @@ impl SearchView {
     }
 
     fn note(&self, label: impl Into<SharedString>) -> Div {
-        div()
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .child(label.into())
+        div().text_sm().text_color(rgb(self.palette.muted)).child(label.into())
     }
 }
 

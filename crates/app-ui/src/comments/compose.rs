@@ -241,13 +241,10 @@ impl Composer {
     }
 
     fn active_input(&self, window: &Window, cx: &Context<CommentsView>) -> Option<ComposerFocus> {
-        self.input
-            .focus_handle(cx)
-            .is_focused(window)
-            .then_some(ComposerFocus {
-                input: self.input.entity_id(),
-                input_blurs: self.input_blurs,
-            })
+        self.input.focus_handle(cx).is_focused(window).then_some(ComposerFocus {
+            input: self.input.entity_id(),
+            input_blurs: self.input_blurs,
+        })
     }
 
     pub fn math_on(&self, cx: &Context<CommentsView>) -> bool {
@@ -296,9 +293,7 @@ impl CommentsView {
         } else {
             self.composers[editor].picker = Some(picker);
             match picker {
-                Picker::Emotes
-                    if !matches!(self.composers[editor].emotes, Some(Load::Ready(_))) =>
-                {
+                Picker::Emotes if !matches!(self.composers[editor].emotes, Some(Load::Ready(_))) => {
                     self.fetch_emotes(editor, cx);
                 }
                 Picker::Emotes => {}
@@ -329,12 +324,7 @@ impl CommentsView {
     }
 
     pub(super) fn search_users(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        let term = self.composers[editor]
-            .user_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
+        let term = self.composers[editor].user_input.read(cx).value().trim().to_owned();
         if term.is_empty() {
             self.composers[editor].lookup.take();
             self.composers[editor].users = None;
@@ -375,13 +365,7 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert_token(
-            editor,
-            InlineToken::new("emote", emote.token.clone()),
-            false,
-            window,
-            cx,
-        );
+        self.insert_token(editor, InlineToken::new("emote", emote.token.clone()), false, window, cx);
     }
 
     pub(super) fn insert_mention(
@@ -425,12 +409,7 @@ impl CommentsView {
         cx.notify();
     }
 
-    pub(super) fn toggle_math(
-        &mut self,
-        editor: Editor,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn toggle_math(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
         let original = self.composers[editor].input.read(cx).content();
         if self.composers[editor].math_on(cx)
             && let Some((original, _)) = self.composers[editor].formula.take()
@@ -474,14 +453,12 @@ impl CommentsView {
                         let mut skipped = false;
                         for path in paths {
                             let valid =
-                                path.extension()
-                                    .and_then(|ext| ext.to_str())
-                                    .is_some_and(|ext| {
-                                        matches!(
-                                            ext.to_ascii_lowercase().as_str(),
-                                            "png" | "jpg" | "jpeg" | "webp"
-                                        )
-                                    });
+                                path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                                    matches!(
+                                        ext.to_ascii_lowercase().as_str(),
+                                        "png" | "jpg" | "jpeg" | "webp"
+                                    )
+                                });
                             if valid && view.composers[editor].paths.len() < MAX_PICTURES {
                                 if !view.composers[editor].paths.contains(&path) {
                                     view.composers[editor].paths.push(path);
@@ -561,12 +538,7 @@ impl CommentsView {
         );
     }
 
-    fn send_draft(
-        &mut self,
-        mut submission: Submission,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn send_draft(&mut self, mut submission: Submission, window: &mut Window, cx: &mut Context<Self>) {
         if self.work.is_some() || self.subject() != Some(submission.subject) {
             return;
         }
@@ -598,11 +570,7 @@ impl CommentsView {
                 .background_executor()
                 .spawn(async move {
                     let result = (|| {
-                        for path in submission
-                            .paths
-                            .iter()
-                            .skip(submission.draft.pictures.len())
-                        {
+                        for path in submission.paths.iter().skip(submission.draft.pictures.len()) {
                             submission
                                 .draft
                                 .pictures
@@ -621,11 +589,7 @@ impl CommentsView {
                 view.work.take();
                 match result {
                     Ok(row) => {
-                        view.change_comment_count(
-                            submission.subject,
-                            CommentCountChange::Added,
-                            cx,
-                        );
+                        view.change_comment_count(submission.subject, CommentCountChange::Added, cx);
                         let return_to_list = submission.return_to_list.is_some_and(|focus| {
                             view.composers[editor].active_input(window, cx) == Some(focus)
                         });
@@ -664,13 +628,11 @@ impl CommentsView {
                                 message: row.message.clone(),
                                 created_at: row.posted_at,
                             };
-                            if let Err(error) =
-                                cx.global::<LocalHistory>().store().and_then(|store| {
-                                    store
-                                        .record_sent_comment(uid, &entry)
-                                        .map_err(|error| error.to_string())
-                                })
-                            {
+                            if let Err(error) = cx.global::<LocalHistory>().store().and_then(|store| {
+                                store
+                                    .record_sent_comment(uid, &entry)
+                                    .map_err(|error| error.to_string())
+                            }) {
                                 view.notice = Some(format!("已发送评论。无法保存记录。{error}"));
                             }
                         }
@@ -695,9 +657,7 @@ impl CommentsView {
                             view.send_draft(submission, window, cx);
                         });
                     }
-                    Err(error) => {
-                        view.composers[editor].notice = Some(format!("发送失败。{error}"))
-                    }
+                    Err(error) => view.composers[editor].notice = Some(format!("发送失败。{error}")),
                 }
                 cx.notify();
             });
@@ -708,9 +668,7 @@ impl CommentsView {
     fn show_sent_comment(&mut self, row: Comment, cx: &mut Context<Self>) -> bool {
         let id = row.id;
         if let Some(root) = row.root {
-            self.edit_comment(root, |row| {
-                row.reply_count = row.reply_count.saturating_add(1)
-            });
+            self.edit_comment(root, |row| row.reply_count = row.reply_count.saturating_add(1));
             if let Panel::Thread(thread) = &mut self.panel
                 && thread.root == root
                 && let Load::Ready(replies) = &mut thread.data
@@ -731,11 +689,7 @@ impl CommentsView {
             && let Load::Ready(page) = &mut self.page
         {
             if !page.items.iter().any(|row| row.id == id) {
-                let index = page
-                    .items
-                    .iter()
-                    .take_while(|row| row.pin.is_some())
-                    .count();
+                let index = page.items.iter().take_while(|row| row.pin.is_some()).count();
                 page.items.insert(index, row);
             }
             self.select(id);
@@ -769,13 +723,7 @@ impl CommentsView {
                 format!("{}…", &line[..end]).into()
             }
         });
-        let response = confirm(
-            window,
-            cx,
-            "删除这条评论？",
-            detail,
-            ConfirmAction::Danger("删除"),
-        );
+        let response = confirm(window, cx, "删除这条评论？", detail, ConfirmAction::Danger("删除"));
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let confirmed = response.recv().await == Ok(true);
             let _ = view.update_in(cx, |view, window, cx| {
@@ -799,11 +747,7 @@ impl CommentsView {
         if self.writer(cx).is_none() {
             return;
         }
-        self.composers.report = Some(Report {
-            id,
-            author,
-            reason: None,
-        });
+        self.composers.report = Some(Report { id, author, reason: None });
         self.composers
             .report_input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -812,23 +756,12 @@ impl CommentsView {
     }
 
     pub(super) fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(&Report {
-            id,
-            reason: Some(reason),
-            ..
-        }) = self.composers.report.as_ref()
-        else {
+        let Some(&Report { id, reason: Some(reason), .. }) = self.composers.report.as_ref() else {
             self.notice = Some("请选择举报原因。".into());
             cx.notify();
             return;
         };
-        let detail = self
-            .composers
-            .report_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
+        let detail = self.composers.report_input.read(cx).value().trim().to_owned();
         if matches!(reason, 0 | 22) && detail.is_empty() {
             self.notice = Some("请填写举报说明。".into());
             cx.notify();
@@ -884,12 +817,9 @@ mod tests {
 
     #[test]
     fn inline_reply_keeps_root_and_clicked_parent() {
-        for (active, expected) in [(target(5, 5), "你好"), (target(5, 8), "回复 @小明 : 你好")]
-        {
+        for (active, expected) in [(target(5, 5), "你好"), (target(5, 8), "回复 @小明 : 你好")] {
             let input = InputContent::new(" 你好 ");
-            let comment = Destination::Reply(active.id)
-                .comment(Some(&active), &input)
-                .unwrap();
+            let comment = Destination::Reply(active.id).comment(Some(&active), &input).unwrap();
             assert_eq!(comment.reply_to, Some(active.address()));
             assert_eq!(comment.message, expected);
         }

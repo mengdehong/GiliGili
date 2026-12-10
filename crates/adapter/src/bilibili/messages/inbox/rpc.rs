@@ -24,15 +24,7 @@ impl MessagesClient {
         let offsets = match cursor.map(|cursor| &cursor.position) {
             Some(InboxPosition::App(offsets)) => offsets
                 .iter()
-                .map(|(&group, offset)| {
-                    (
-                        group,
-                        Offset {
-                            normal: offset.normal,
-                            top: offset.top,
-                        },
-                    )
-                })
+                .map(|(&group, offset)| (group, Offset { normal: offset.normal, top: offset.top }))
                 .collect(),
             None => BTreeMap::new(),
             Some(InboxPosition::Web(_)) => {
@@ -40,39 +32,19 @@ impl MessagesClient {
             }
         };
         let request = ListRequest {
-            page: Some(Page {
-                offsets,
-                has_more: false,
-            }),
-            group: if group == SessionGroup::MAIN {
-                0
-            } else {
-                group.0
-            },
+            page: Some(Page { offsets, has_more: false }),
+            group: if group == SessionGroup::MAIN { 0 } else { group.0 },
         };
         let (sessions, actions, outside, page) = if group == SessionGroup::MAIN {
             let response: Main = self.im_rpc(SESSION_RPC, "SessionMain", request)?;
-            (
-                response.sessions,
-                response.actions,
-                response.outside,
-                response.page,
-            )
+            (response.sessions, response.actions, response.outside, response.page)
         } else {
             let response: Secondary = self.im_rpc(SESSION_RPC, "SessionSecondary", request)?;
-            (
-                response.sessions,
-                response.actions,
-                response.outside,
-                response.page,
-            )
+            (response.sessions, response.actions, response.outside, response.page)
         };
 
         let mut menu = InboxMenu::default();
-        let mut entries: Vec<_> = sessions
-            .into_iter()
-            .filter_map(Session::into_entry)
-            .collect();
+        let mut entries: Vec<_> = sessions.into_iter().filter_map(Session::into_entry).collect();
         for action in actions.into_iter().chain(outside) {
             match action.kind {
                 1 => menu.read_all = true,
@@ -97,13 +69,7 @@ impl MessagesClient {
                 page.offsets
                     .into_iter()
                     .map(|(group, offset)| {
-                        (
-                            group,
-                            InboxOffset {
-                                normal: offset.normal,
-                                top: offset.top,
-                            },
-                        )
+                        (group, InboxOffset { normal: offset.normal, top: offset.top })
                     })
                     .collect()
             })
@@ -118,11 +84,7 @@ impl MessagesClient {
                 owner: self.owner(),
                 position: InboxPosition::App(offsets),
             });
-        Ok(Inbox {
-            entries,
-            next,
-            menu,
-        })
+        Ok(Inbox { entries, next, menu })
     }
 
     pub(in crate::bilibili::messages::inbox) fn app_group_action(
@@ -262,13 +224,7 @@ impl Session {
                     _ if !self.url.is_empty() => InboxLink::Url(self.url),
                     _ => return None,
                 };
-                return Some(InboxEntry::Link {
-                    title: info.name,
-                    preview,
-                    avatar,
-                    unread,
-                    target,
-                });
+                return Some(InboxEntry::Link { title: info.name, preview, avatar, unread, target });
             }
         };
         Some(InboxEntry::Conversation(Conversation {

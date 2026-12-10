@@ -55,13 +55,7 @@ impl MessagesClient {
     fn new(api: Api, session: Session, buvid: Option<Buvid>) -> Self {
         let cookie = session.cookie_header(buvid.as_ref());
         let space = SpaceClient::new(api.clone(), Some(session.clone()), buvid.clone());
-        Self {
-            api,
-            session,
-            cookie,
-            buvid,
-            space,
-        }
+        Self { api, session, cookie, buvid, space }
     }
 
     fn csrf(&self) -> Result<&str, RequestError> {
@@ -155,12 +149,7 @@ impl MessagesClient {
         Envelope::<IgnoredAny>::read(response)?.checked().map(drop)
     }
 
-    fn send_wire(
-        &self,
-        id: ConversationId,
-        kind: i32,
-        content: String,
-    ) -> Result<(), RequestError> {
+    fn send_wire(&self, id: ConversationId, kind: i32, content: String) -> Result<(), RequestError> {
         let csrf = self.csrf()?;
         let device = uuid::Uuid::new_v4().to_string();
         let sender = self.owner().to_string();
@@ -357,9 +346,7 @@ fn message_card(kind: i32, content: &Value) -> MessageBody {
         }
         let pattern = match (kind, number(&content["source"]), content["source"].as_str()) {
             (SHARE, Some(ALBUM_SHARE), _) => {
-                return id
-                    .and_then(NonZeroU64::new)
-                    .map(|id| AlbumId(id).url().into());
+                return id.and_then(NonZeroU64::new).map(|id| AlbumId(id).url().into());
             }
             (11, _, _) | (_, Some(5), _) => "https://www.bilibili.com/video/av",
             (12, _, _) | (_, Some(6), _) => "https://www.bilibili.com/read/cv",
@@ -387,11 +374,8 @@ fn message_card(kind: i32, content: &Value) -> MessageBody {
         } else {
             title
         },
-        description: value_text(
-            content,
-            &["desc", "description", "content", "source_desc", "author"],
-        )
-        .unwrap_or_default(),
+        description: value_text(content, &["desc", "description", "content", "source_desc", "author"])
+            .unwrap_or_default(),
         cover: image(content, &["thumb", "cover", "pic", "image"]).or_else(|| {
             content["image_urls"]
                 .as_array()?
@@ -425,9 +409,7 @@ fn value_text(value: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn image(value: &Value, keys: &[&str]) -> Option<String> {
-    value_text(value, keys)
-        .and_then(|url| image_url(&url))
-        .map(Into::into)
+    value_text(value, keys).and_then(|url| image_url(&url)).map(Into::into)
 }
 
 fn timestamp() -> u64 {
@@ -558,20 +540,12 @@ impl MessagesSession for MessagesClient {
             .then(|| sequences.clone().min())
             .flatten()
             .filter(|seq| before.is_none_or(|before| *seq < before.sequence))
-            .map(|sequence| HistoryCursor {
-                id,
-                owner,
-                sequence,
-            });
+            .map(|sequence| HistoryCursor { id, owner, sequence });
         let receipt = before
             .is_none()
             .then(|| sequences.max())
             .flatten()
-            .map(|sequence| ReadReceipt {
-                id,
-                owner,
-                sequence,
-            });
+            .map(|sequence| ReadReceipt { id, owner, sequence });
         messages.sort_by_key(|message| (message.timestamp, message.msg_seqno));
         let messages: Vec<_> = messages
             .into_iter()
@@ -586,10 +560,7 @@ impl MessagesSession for MessagesClient {
                 .into_iter()
                 .flatten()
                 .filter_map(|emote| {
-                    Some((
-                        value_text(&emote, &["text"])?,
-                        image(&emote, &["url", "gif_url"])?,
-                    ))
+                    Some((value_text(&emote, &["text"])?, image(&emote, &["url", "gif_url"])?))
                 })
                 .collect(),
             next,
@@ -622,14 +593,7 @@ impl MessagesSession for MessagesClient {
         if message.conversation != id || !message.can_recall(self.owner()) {
             return Err(unavailable("这条私信已无法撤回。"));
         }
-        self.send_wire(
-            id,
-            RECALL,
-            message
-                .key
-                .expect("recallable message has a key")
-                .to_string(),
-        )
+        self.send_wire(id, RECALL, message.key.expect("recallable message has a key").to_string())
     }
 
     fn unread(&self) -> Result<UnreadCounts, RequestError> {
@@ -710,11 +674,7 @@ impl MessagesSession for MessagesClient {
         Self::delete_keyword(self, keyword)
     }
 
-    fn inbox(
-        &self,
-        group: SessionGroup,
-        cursor: Option<&InboxCursor>,
-    ) -> Result<Inbox, RequestError> {
+    fn inbox(&self, group: SessionGroup, cursor: Option<&InboxCursor>) -> Result<Inbox, RequestError> {
         Self::inbox(self, group, cursor)
     }
 
@@ -778,11 +738,7 @@ impl app_core::Sessions for Api {
         session: Option<&Session>,
         buvid: Option<&app_core::accounts::Buvid>,
     ) -> app_core::live_interaction::LiveClient {
-        std::sync::Arc::new(super::live_interaction::LiveClient::new(
-            self.clone(),
-            session,
-            buvid,
-        ))
+        std::sync::Arc::new(super::live_interaction::LiveClient::new(self.clone(), session, buvid))
     }
 }
 
@@ -827,9 +783,6 @@ mod tests {
             panic!("expected a link to the album");
         };
         assert_eq!(url, "https://t.bilibili.com/43?type=2");
-        assert_eq!(
-            app_core::comments::Source::from_url(&url::Url::parse(&url).unwrap()),
-            None
-        );
+        assert_eq!(app_core::comments::Source::from_url(&url::Url::parse(&url).unwrap()), None);
     }
 }

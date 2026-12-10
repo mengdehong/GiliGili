@@ -45,17 +45,14 @@ pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: 
                 load = None;
             }
             let next = source.snapshot();
-            let next_url = next
-                .as_ref()
-                .and_then(|state| state.metadata.cover_url.clone());
+            let next_url = next.as_ref().and_then(|state| state.metadata.cover_url.clone());
             let mut artwork_changed = false;
             if next_url != artwork_url {
                 artwork = None;
                 artwork_url = next_url;
                 load = artwork_url.clone().map(|url| {
                     let source = source.clone();
-                    cx.background_executor()
-                        .spawn(async move { source.artwork(&url) })
+                    cx.background_executor().spawn(async move { source.artwork(&url) })
                 });
             } else if let Some(Some(bytes)) = result {
                 artwork = make_artwork(&bytes);
@@ -150,13 +147,10 @@ impl Session {
                 toggle: bind(center.togglePlayPauseCommand(), |_| Some(Command::Toggle)),
                 previous: bind(center.previousTrackCommand(), |_| Some(Command::Previous)),
                 next: bind(center.nextTrackCommand(), |_| Some(Command::Next)),
-                seek: bind(
-                    center.changePlaybackPositionCommand().into_super(),
-                    |event| {
-                        let event = event.downcast_ref::<MPChangePlaybackPositionCommandEvent>()?;
-                        Some(Command::SeekTo(event.positionTime()))
-                    },
-                ),
+                seek: bind(center.changePlaybackPositionCommand().into_super(), |event| {
+                    let event = event.downcast_ref::<MPChangePlaybackPositionCommandEvent>()?;
+                    Some(Command::SeekTo(event.positionTime()))
+                }),
                 track,
             }
         }
@@ -187,8 +181,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.track.store(0, Ordering::Release);
         unsafe {
-            self.info
-                .setPlaybackState(MPNowPlayingPlaybackState::Stopped);
+            self.info.setPlaybackState(MPNowPlayingPlaybackState::Stopped);
             self.info.setNowPlayingInfo(None);
         }
     }
@@ -213,15 +206,9 @@ fn now_playing_info(
         if let Some(artwork) = artwork {
             info.insert(MPMediaItemPropertyArtwork, artwork);
         }
-        info.insert(
-            MPNowPlayingInfoPropertyPlaybackRate,
-            &NSNumber::numberWithDouble(rate),
-        );
+        info.insert(MPNowPlayingInfoPropertyPlaybackRate, &NSNumber::numberWithDouble(rate));
         if snapshot.live {
-            info.insert(
-                MPNowPlayingInfoPropertyIsLiveStream,
-                &NSNumber::numberWithBool(true),
-            );
+            info.insert(MPNowPlayingInfoPropertyIsLiveStream, &NSNumber::numberWithBool(true));
         } else if let Some(duration) = snapshot.duration {
             info.insert(
                 MPMediaItemPropertyPlaybackDuration,
@@ -281,18 +268,9 @@ mod tests {
         };
         let info = now_playing_info(&snapshot, None);
         unsafe {
-            assert_eq!(
-                number(&info, MPMediaItemPropertyPlaybackDuration),
-                Some(60.)
-            );
-            assert_eq!(
-                number(&info, MPNowPlayingInfoPropertyElapsedPlaybackTime),
-                Some(13.)
-            );
-            assert_eq!(
-                number(&info, MPNowPlayingInfoPropertyPlaybackRate),
-                Some(1.5)
-            );
+            assert_eq!(number(&info, MPMediaItemPropertyPlaybackDuration), Some(60.));
+            assert_eq!(number(&info, MPNowPlayingInfoPropertyElapsedPlaybackTime), Some(13.));
+            assert_eq!(number(&info, MPNowPlayingInfoPropertyPlaybackRate), Some(1.5));
             assert!(info.objectForKey(MPMediaItemPropertyArtist).is_some());
         }
         snapshot.playback = Playback::Paused;
@@ -301,18 +279,9 @@ mod tests {
         let info = now_playing_info(&snapshot, None);
         unsafe {
             assert_eq!(number(&info, MPMediaItemPropertyPlaybackDuration), None);
-            assert_eq!(
-                number(&info, MPNowPlayingInfoPropertyElapsedPlaybackTime),
-                None
-            );
-            assert_eq!(
-                number(&info, MPNowPlayingInfoPropertyIsLiveStream),
-                Some(1.)
-            );
-            assert_eq!(
-                number(&info, MPNowPlayingInfoPropertyPlaybackRate),
-                Some(0.)
-            );
+            assert_eq!(number(&info, MPNowPlayingInfoPropertyElapsedPlaybackTime), None);
+            assert_eq!(number(&info, MPNowPlayingInfoPropertyIsLiveStream), Some(1.));
+            assert_eq!(number(&info, MPNowPlayingInfoPropertyPlaybackRate), Some(0.));
         }
     }
 }

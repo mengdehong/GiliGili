@@ -9,8 +9,7 @@ use super::{
     APP_PARAMS, CollectionId, ContentItem, ContentKind, LinkTarget, RequestError, SpaceClient,
     entries::{
         ArticleCollectionEntry, ArticleEntry, AudioEntry, CourseEntry, FavoriteEntry, Number,
-        VideoCollectionEntry, VideoEntry, article_collection, comic, favorite, image, season,
-        video,
+        VideoCollectionEntry, VideoEntry, article_collection, comic, favorite, image, season, video,
     },
 };
 
@@ -90,24 +89,9 @@ impl ProfileData {
     fn into_profile(self, uid: NonZeroU64, banner: Option<String>) -> Profile {
         let mut previews = Vec::new();
         push_preview(&mut previews, ContentKind::Videos, self.archive, video);
-        push_preview(
-            &mut previews,
-            ContentKind::Favorites,
-            self.favourite2,
-            favorite,
-        );
-        push_preview(
-            &mut previews,
-            ContentKind::RecentCoins,
-            self.coin_archive,
-            video,
-        );
-        push_preview(
-            &mut previews,
-            ContentKind::RecentLikes,
-            self.like_archive,
-            video,
-        );
+        push_preview(&mut previews, ContentKind::Favorites, self.favourite2, favorite);
+        push_preview(&mut previews, ContentKind::RecentCoins, self.coin_archive, video);
+        push_preview(&mut previews, ContentKind::RecentLikes, self.like_archive, video);
         let (articles, article_lists) = self
             .article
             .map_or((None, None), |section| (section.item, section.lists));
@@ -120,9 +104,7 @@ impl ProfileData {
                 .map(ArticleEntry::into_item)
                 .collect(),
         );
-        let has_article_collections = article_lists
-            .as_ref()
-            .is_some_and(|lists| !lists.is_empty());
+        let has_article_collections = article_lists.as_ref().is_some_and(|lists| !lists.is_empty());
         push_items(
             &mut previews,
             ContentKind::ArticleCollections,
@@ -132,19 +114,9 @@ impl ProfileData {
                 .filter_map(article_collection)
                 .collect(),
         );
-        push_preview(
-            &mut previews,
-            ContentKind::Audio,
-            self.audios,
-            AudioEntry::into_item,
-        );
+        push_preview(&mut previews, ContentKind::Audio, self.audios, AudioEntry::into_item);
         push_preview(&mut previews, ContentKind::Bangumi, self.season, season);
-        push_preview(
-            &mut previews,
-            ContentKind::Courses,
-            self.cheese,
-            CourseEntry::into_item,
-        );
+        push_preview(&mut previews, ContentKind::Courses, self.cheese, CourseEntry::into_item);
         push_preview(&mut previews, ContentKind::Comics, self.comic, comic);
         let collections = preview_items(self.ugc_season)
             .into_iter()
@@ -152,9 +124,7 @@ impl ProfileData {
             .filter_map(VideoCollectionEntry::into_item)
             .collect();
         push_items(&mut previews, ContentKind::Collections, collections);
-        let has_collections = previews
-            .iter()
-            .any(|(kind, _)| *kind == ContentKind::Collections);
+        let has_collections = previews.iter().any(|(kind, _)| *kind == ContentKind::Collections);
         let tabs = self
             .tab2
             .unwrap_or_default()
@@ -267,12 +237,7 @@ impl NativeTab {
                     .as_ref()
                     .and_then(Number::get)
                     .map(CollectionId::Season)
-                    .or_else(|| {
-                        self.series_id
-                            .as_ref()
-                            .and_then(Number::get)
-                            .map(CollectionId::Series)
-                    });
+                    .or_else(|| self.series_id.as_ref().and_then(Number::get).map(CollectionId::Series));
                 if let (Some(id), Some(title)) = (id, self.title) {
                     tab.collections.push((title, id));
                 }
@@ -307,11 +272,7 @@ fn push_preview<T>(
     list: Option<PreviewList<T>>,
     map: impl Fn(T) -> ContentItem,
 ) {
-    push_items(
-        previews,
-        kind,
-        preview_items(list).into_iter().map(map).collect(),
-    );
+    push_items(previews, kind, preview_items(list).into_iter().map(map).collect());
 }
 
 fn push_items(
@@ -370,21 +331,14 @@ impl ReservationInfo {
                         .to_string(),
                 )
             });
-        let url = self
-            .dynamic_id
-            .as_ref()
-            .and_then(Number::get)
-            .and_then(|id| {
+        let url =
+            self.dynamic_id.as_ref().and_then(Number::get).and_then(|id| {
                 match LinkTarget::parse(&format!("https://www.bilibili.com/opus/{id}")) {
                     Some(LinkTarget::Page(url)) => Some(url),
                     _ => None,
                 }
             });
-        Some(Reservation {
-            title: self.name?,
-            time,
-            url,
-        })
+        Some(Reservation { title: self.name?, time, url })
     }
 }
 

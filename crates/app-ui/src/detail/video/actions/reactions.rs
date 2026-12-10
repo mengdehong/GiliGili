@@ -28,14 +28,12 @@ use crate::ui::{
 
 use super::super::{button_row, video_icon};
 use super::{
-    ActionSite, Change, DetailView, Load, Panel, PanelOrigin, PendingReaction, Viewer,
-    adjusted_count,
+    ActionSite, Change, DetailView, Load, Panel, PanelOrigin, PendingReaction, Viewer, adjusted_count,
 };
 use hold::HoldState;
 pub(super) use motion::ReactionEffect;
 use motion::{
-    EffectFrame, NOTICE_FADE, NOTICE_HOLD, ReactionVisual, fraction, reaction_count,
-    reaction_notice,
+    EffectFrame, NOTICE_FADE, NOTICE_HOLD, ReactionVisual, fraction, reaction_count, reaction_notice,
 };
 
 const BUTTON_HEIGHT: f32 = 28.;
@@ -96,11 +94,7 @@ pub(super) struct TripleFeedback {
 
 impl TripleFeedback {
     pub(super) fn new(before: Relation, after: Relation, coin_unconfirmed: bool) -> Self {
-        Self {
-            before,
-            after,
-            coin_unconfirmed,
-        }
+        Self { before, after, coin_unconfirmed }
     }
 
     fn coins_added(self) -> u8 {
@@ -168,10 +162,7 @@ impl ReactionNotice {
     }
 
     fn opacity(&self) -> f32 {
-        1. - fraction(
-            self.started.elapsed().saturating_sub(NOTICE_HOLD),
-            NOTICE_FADE,
-        )
+        1. - fraction(self.started.elapsed().saturating_sub(NOTICE_HOLD), NOTICE_FADE)
     }
 }
 
@@ -188,30 +179,21 @@ impl ReactionState {
 impl DetailView {
     fn reaction_load_error(&self) -> Option<&RequestError> {
         match &self.tools.actions.viewer {
-            Viewer::Failed(error)
-            | Viewer::Signed {
-                state: Load::Failed(error),
-                ..
-            } => Some(error),
+            Viewer::Failed(error) | Viewer::Signed { state: Load::Failed(error), .. } => Some(error),
             _ => None,
         }
     }
 
-    pub(in crate::detail) fn reaction_load_feedback(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<gpui_kit::Div> {
+    pub(in crate::detail) fn reaction_load_feedback(&self, cx: &Context<Self>) -> Option<gpui_kit::Div> {
         let error = self.reaction_load_error()?;
         Some(
-            button_row()
-                .child(self.video_caption(&error.to_string()))
-                .child(
-                    self.video_button("retry-video-relation", "重试互动状态", false)
-                        .on_click(cx.listener(|view, event, window, cx| {
-                            focus_after_pointer(event, &view.focus, window, cx);
-                            view.refresh_video_relation(cx);
-                        })),
-                ),
+            button_row().child(self.video_caption(&error.to_string())).child(
+                self.video_button("retry-video-relation", "重试互动状态", false)
+                    .on_click(cx.listener(|view, event, window, cx| {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                        view.refresh_video_relation(cx);
+                    })),
+            ),
         )
     }
 
@@ -294,23 +276,14 @@ impl DetailView {
             .as_ref()
             .is_some_and(|change| matches!(change.reaction, Some(PendingReaction::Triple)));
         let charge = state.reactions.hold.frame(pending);
-        let effect = state
-            .reactions
-            .effect
-            .map(|(effect, at)| (effect, at.elapsed()));
-        let notice = state
-            .reactions
-            .notice
-            .as_ref()
-            .filter(|notice| notice.site == site);
+        let effect = state.reactions.effect.map(|(effect, at)| (effect, at.elapsed()));
+        let notice = state.reactions.notice.as_ref().filter(|notice| notice.site == site);
         let fullscreen = site == ActionSite::Fullscreen;
         let hint = |reaction| {
-            notice
-                .filter(|notice| notice.reaction == reaction)
-                .map(|notice| {
-                    let offset = 6. + if fullscreen { vod::TIMELINE_HEIGHT } else { 0. };
-                    reaction_notice(notice.message.clone(), notice.opacity(), px(offset))
-                })
+            notice.filter(|notice| notice.reaction == reaction).map(|notice| {
+                let offset = 6. + if fullscreen { vod::TIMELINE_HEIGHT } else { 0. };
+                reaction_notice(notice.message.clone(), notice.opacity(), px(offset))
+            })
         };
         let notice_target = notice.map(|notice| notice.reaction);
         let effect = effect.filter(|(effect, _)| {
@@ -325,9 +298,7 @@ impl DetailView {
                     EffectFrame::sample(reaction, effect, elapsed)
                 })
             };
-            let charging = (!selected && !cx.reduce_motion())
-                .then_some(charge)
-                .flatten();
+            let charging = (!selected && !cx.reduce_motion()).then_some(charge).flatten();
             ReactionVisual {
                 reaction,
                 selected: selected && !effect.before_wave,
@@ -341,38 +312,24 @@ impl DetailView {
         let buttons = self.action_buttons(site, cx);
         let accent: Hsla = rgb(self.palette.accent).into();
         let charging_fill = charge.map(|frame| {
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(RADIUS))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .w(gpui_kit::relative(frame.progress))
-                        .h_full()
-                        .bg(accent.opacity(0.22 * frame.opacity)),
-                )
+            div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().child(
+                div()
+                    .w(gpui_kit::relative(frame.progress))
+                    .h_full()
+                    .bg(accent.opacity(0.22 * frame.opacity)),
+            )
         });
         let like_button = self.hold_button(
-            self.reaction_button(
-                site,
-                &like,
-                likes,
-                compact,
-                notice_target != Some(Reaction::Like),
-                cx,
-            )
-            .toggled(displayed.vote == Vote::Like)
-            .track_focus(&buttons.like)
-            .on_click(
-                cx.listener(|view, event: &gpui_kit::ClickEvent, window, cx| {
+            self.reaction_button(site, &like, likes, compact, notice_target != Some(Reaction::Like), cx)
+                .toggled(displayed.vote == Vote::Like)
+                .track_focus(&buttons.like)
+                .on_click(cx.listener(|view, event: &gpui_kit::ClickEvent, window, cx| {
                     if !matches!(event, gpui_kit::ClickEvent::Mouse(_))
                         && !view.tools.actions.reactions.hold.has_key()
                     {
                         view.run_video_change(Change::ToggleLike, window, cx);
                     }
-                }),
-            ),
+                })),
             site,
             cx,
         );
@@ -439,11 +396,7 @@ impl DetailView {
                         .size_0(),
                     )
                 })
-                .children(
-                    (!fullscreen)
-                        .then(|| self.reaction_load_feedback(cx))
-                        .flatten(),
-                ),
+                .children((!fullscreen).then(|| self.reaction_load_feedback(cx)).flatten()),
         )
     }
 
@@ -468,16 +421,10 @@ impl DetailView {
         let ink: Hsla = rgb(ink).into();
         let accent: Hsla = rgb(accent).into();
         let hover = cx.theme().tokens.button_hover;
-        let tint = if visual.selected {
-            1.
-        } else {
-            visual.effect.fade
-        };
+        let tint = if visual.selected { 1. } else { visual.effect.fade };
         let color = ink.blend(accent.opacity(tint));
-        let accessible_label = count.map_or_else(
-            || label.to_owned(),
-            |count| format!("{label} {}", ui::grouped_count(count)),
-        );
+        let accessible_label = count
+            .map_or_else(|| label.to_owned(), |count| format!("{label} {}", ui::grouped_count(count)));
         let coin_at_limit = reaction == Reaction::Coin && self.coins_at_limit();
         let tooltip = match reaction {
             Reaction::Like => format!("{accessible_label} · 长按三连"),
@@ -499,12 +446,7 @@ impl DetailView {
                     .color(accent.opacity(0.6 * tint))
                     .foreground(color)
                     .hover(hover.blend(accent.opacity(0.12 * tint)))
-                    .active(
-                        cx.theme()
-                            .tokens
-                            .button_active
-                            .blend(accent.opacity(0.12 * tint)),
-                    ),
+                    .active(cx.theme().tokens.button_active.blend(accent.opacity(0.12 * tint))),
             )
             .when(show_tooltip, |button| button.tooltip(tooltip))
             .accessibility_label(accessible_label)
@@ -515,19 +457,11 @@ impl DetailView {
             .when(!compact, |button| button.child(label))
             .when(!compact || !fullscreen, |button| {
                 button.children(count.map(|count| {
-                    reaction_count(
-                        count,
-                        &visual.effect,
-                        rgb(self.palette.muted).into(),
-                        accent,
-                    )
+                    reaction_count(count, &visual.effect, rgb(self.palette.muted).into(), accent)
                 }))
             })
             .when(self.video_busy() && !coin_at_limit, |button| {
-                button
-                    .disabled(true)
-                    .bg(accent.opacity(0.12 * tint))
-                    .text_color(color)
+                button.disabled(true).bg(accent.opacity(0.12 * tint)).text_color(color)
             })
     }
 
@@ -551,24 +485,20 @@ impl DetailView {
                 button.rounded_tr(px(0.)).rounded_br(px(0.))
             })
             .toggled(self.relation().is_some_and(|relation| relation.favorited))
-            .when(site == ActionSite::Fullscreen, |button| {
-                button.aria_expanded(open)
-            })
+            .when(site == ActionSite::Fullscreen, |button| button.aria_expanded(open))
             .track_focus(&buttons.favorite)
-            .on_click(
-                cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
-                    if site == ActionSite::Fullscreen
-                        && matches!(view.video_panel_at(site), Some(Panel::Folders(_)))
-                    {
-                        view.dismiss_video_panel(window, cx);
-                        return;
-                    }
-                    view.favorite_video(PanelOrigin::new(site), window, cx);
-                    if !view.tools.panel_open() {
-                        focus_after_pointer(event, &view.focus, window, cx);
-                    }
-                }),
-            );
+            .on_click(cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                if site == ActionSite::Fullscreen
+                    && matches!(view.video_panel_at(site), Some(Panel::Folders(_)))
+                {
+                    view.dismiss_video_panel(window, cx);
+                    return;
+                }
+                view.favorite_video(PanelOrigin::new(site), window, cx);
+                if !view.tools.panel_open() {
+                    focus_after_pointer(event, &view.focus, window, cx);
+                }
+            }));
         if site == ActionSite::Fullscreen {
             return div()
                 .id("fullscreen-video-favorite")
@@ -585,17 +515,12 @@ impl DetailView {
             .rounded_br(px(RADIUS))
             .flex_none()
             .text_color(cx.theme().secondary_foreground)
-            .when(visual.selected, |arrow| {
-                arrow.bg(accent.opacity(0.12)).text_color(accent)
-            })
+            .when(visual.selected, |arrow| arrow.bg(accent.opacity(0.12)).text_color(accent))
             .when(open, |arrow| arrow.bg(hover))
             .hover(move |style| style.bg(hover))
             .active(move |style| style.bg(pressed))
             .focus_visible(move |style| style.bg(pressed).text_color(accent))
-            .child(video_icon(
-                if open { "chevron-up" } else { "chevron-down" },
-                14.,
-            ))
+            .child(video_icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
             .accessibility_label("选择收藏夹")
             .aria_expanded(open)
             .when(!open, |arrow| {
@@ -622,13 +547,7 @@ impl DetailView {
             .rounded(px(RADIUS))
             .when(open, |split| split.bg(hover.opacity(0.5)))
             .child(favorite)
-            .child(
-                div()
-                    .h(px(14.))
-                    .w(px(1.))
-                    .flex_none()
-                    .bg(rgb(self.palette.border)),
-            )
+            .child(div().h(px(14.)).w(px(1.)).flex_none().bg(rgb(self.palette.border)))
             .child(arrow)
             .children(self.folders_popover(site, cx))
             .children(visual.overlay(accent))

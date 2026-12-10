@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, ElementId, Entity, IntoElement, RenderOnce,
-    SharedString, Task, Window,
+    App, AppContext, ClipboardItem, Context, ElementId, Entity, IntoElement, RenderOnce, SharedString,
+    Task, Window,
     component::{button::Button, menu::PopupMenuItem},
     div,
     prelude::*,
@@ -81,13 +81,7 @@ impl RenderOnce for CopyButton {
                     .min_w_0()
                     .whitespace_nowrap()
                     .child(div().h_0().overflow_hidden().invisible().child(self.label))
-                    .child(
-                        div()
-                            .h_0()
-                            .overflow_hidden()
-                            .invisible()
-                            .child(COPIED_LABEL),
-                    )
+                    .child(div().h_0().overflow_hidden().invisible().child(COPIED_LABEL))
                     .child(div().text_center().truncate().child(label)),
             )
             .on_click(move |_, _, cx| {

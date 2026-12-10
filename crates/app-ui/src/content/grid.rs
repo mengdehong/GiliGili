@@ -7,8 +7,8 @@ use keyboard::KeyboardRows;
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollHandle, Style, Window, div,
-    point, prelude::*, px, relative, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollHandle, Style, Window, div, point,
+    prelude::*, px, relative, size,
 };
 
 use crate::{navigation::chrome::CARD_GAP, preferences::Settings};
@@ -34,11 +34,7 @@ impl CardGrid {
     }
 
     pub(crate) fn container(self) -> Div {
-        div()
-            .grid()
-            .grid_cols(self.columns)
-            .w_full()
-            .gap_x(px(self.gap))
+        div().grid().grid_cols(self.columns).w_full().gap_x(px(self.gap))
     }
 
     pub(crate) fn visible_rows(
@@ -48,8 +44,7 @@ impl CardGrid {
         scale: f32,
         window: &Window,
         build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
-    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static>
-    {
+    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
         self.visible_rows_with_heights(
             count,
             std::iter::repeat_n(row_height, count.div_ceil(usize::from(self.columns))),
@@ -66,8 +61,7 @@ impl CardGrid {
         scale: f32,
         window: &Window,
         build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
-    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static>
-    {
+    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
         let gap = window.pixel_snap(px(24. * scale));
         let mut offset = px(0.);
         VirtualGrid {
@@ -108,12 +102,9 @@ impl GridFit {
         let gap = CARD_GAP * self.scale;
         let columns = if self.wide {
             let stride = f32::from(self.minimum) * self.scale + gap;
-            let columns = ((width + gap) / stride)
-                .floor()
-                .clamp(1., f32::from(u16::MAX)) as u16;
+            let columns = ((width + gap) / stride).floor().clamp(1., f32::from(u16::MAX)) as u16;
             if previous.is_some_and(|count| count > columns)
-                && width
-                    > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
+                && width > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
             {
                 columns + 1
             } else {
@@ -140,10 +131,7 @@ impl BrowseColumns {
 
     pub(super) fn layout(&mut self, width: f32, settings: &Settings) -> CardGrid {
         let fit = GridFit::new(settings.home_card_width, settings);
-        let previous = self
-            .0
-            .filter(|(last, _)| *last == fit)
-            .map(|(_, columns)| columns);
+        let previous = self.0.filter(|(last, _)| *last == fit).map(|(_, columns)| columns);
         let grid = fit.layout(width, previous);
         self.0 = Some((fit, grid.columns));
         grid
@@ -170,11 +158,7 @@ mod tests {
             (700., 2),
             (1224., 5),
         ] {
-            assert_eq!(
-                columns.layout(width, &settings).columns,
-                expected,
-                "width {width}"
-            );
+            assert_eq!(columns.layout(width, &settings).columns, expected, "width {width}");
         }
         let grid = columns.layout(950., &settings);
         assert_eq!((grid.columns, grid.width), (4, 225.5));
@@ -269,8 +253,7 @@ impl VisibleRows<'_> {
     }
 
     pub(crate) fn cover_visible(&self, row: usize, height: Pixels) -> bool {
-        Bounds::new(self.origin(row), size(self.bounds.size.width, height))
-            .intersects(&self.viewport)
+        Bounds::new(self.origin(row), size(self.bounds.size.width, height)).intersects(&self.viewport)
     }
 
     pub(crate) fn render(&self, mut card: impl FnMut(usize) -> AnyElement) -> Vec<AnyElement> {
@@ -281,9 +264,7 @@ impl VisibleRows<'_> {
         &self,
         mut card: impl FnMut(usize, Pixels) -> AnyElement,
     ) -> Vec<AnyElement> {
-        self.render_rows(|indices, height, row| {
-            row.children(indices.map(|index| card(index, height)))
-        })
+        self.render_rows(|indices, height, row| row.children(indices.map(|index| card(index, height))))
     }
 
     pub(crate) fn render_rows(
@@ -358,10 +339,7 @@ where
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let height = self
-            .rows
-            .last()
-            .map_or(px(0.), |row| row.offset + row.height);
+        let height = self.rows.last().map_or(px(0.), |row| row.offset + row.height);
         let style = Style {
             size: size(relative(1.).into(), height.into()),
             flex_shrink: 0.,
@@ -389,9 +367,7 @@ where
         let rows = if visible.size.width > px(0.) && visible.size.height > px(0.) {
             let top = visible.top() - bounds.top();
             let bottom = visible.bottom() - bounds.top();
-            let first = self
-                .rows
-                .partition_point(|row| row.offset + row.height <= top);
+            let first = self.rows.partition_point(|row| row.offset + row.height <= top);
             let end = self.rows.partition_point(|row| row.offset < bottom);
             let first = first.saturating_sub(1);
             let end = (end + 1).min(self.rows.len());

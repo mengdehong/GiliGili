@@ -135,30 +135,18 @@ impl MainView {
                 PageState::list(
                     Page::Mine(tab),
                     ScrollHandle::new(),
-                    PageContent::Favorites {
-                        view,
-                        _events: events,
-                    },
+                    PageContent::Favorites { view, _events: events },
                 )
             }
-            InactiveRoute::Article(source, anchor) => {
-                Self::article_route(source, anchor, window, cx)
-            }
+            InactiveRoute::Article(source, anchor) => Self::article_route(source, anchor, window, cx),
             InactiveRoute::Dynamics(screen) => Self::dynamics_route(screen, window, cx),
             InactiveRoute::Space(link) => {
                 let (view, events) = Self::space_view(link, false, window, cx);
-                Route::Space {
-                    view,
-                    _events: Rc::new(events),
-                }
+                Route::Space { view, _events: Rc::new(events) }
             }
             InactiveRoute::Favorites(mine, visit) => {
                 let (view, events) = Self::restore_favorites(*visit, window, cx);
-                Route::Favorites {
-                    view,
-                    _events: Rc::new(events),
-                    mine,
-                }
+                Route::Favorites { view, _events: Rc::new(events), mine }
             }
             InactiveRoute::PgcReviews(visit) => {
                 Route::PgcReviews(cx.new(|cx| PgcReviews::restore(*visit, window, cx)))

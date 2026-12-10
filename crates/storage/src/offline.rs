@@ -60,14 +60,12 @@ impl Queue {
             .truncate(false)
             .open(directory.join(QUEUE_LOCK))
             .map_err(|error| format!("无法打开缓存锁。{error}"))?;
-        lock.try_lock()
-            .map_err(|error| format!("无法锁定离线缓存。{error}"))?;
+        lock.try_lock().map_err(|error| format!("无法锁定离线缓存。{error}"))?;
         Ok(lock)
     }
 
     fn open_locked(directory: &Path, lock: File) -> Result<Self, String> {
-        let connection =
-            Connection::open(directory.join(QUEUE_DATABASE)).map_err(database_error)?;
+        let connection = Connection::open(directory.join(QUEUE_DATABASE)).map_err(database_error)?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS offline (
@@ -92,11 +90,7 @@ impl Queue {
                 })
                 .collect::<Result<Vec<Entry>, _>>()?
         };
-        let mut queue = Self {
-            connection,
-            entries,
-            _lock: lock,
-        };
+        let mut queue = Self { connection, entries, _lock: lock };
         for mut entry in queue.entries.clone() {
             let key = entry.key();
             if entry.state == State::Removing {

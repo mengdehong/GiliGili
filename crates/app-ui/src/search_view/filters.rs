@@ -15,8 +15,7 @@ use gpui_kit::{
 
 use app_core::search::UserSort as UserSortOrder;
 use app_core::search::{
-    ArticleRegion, Category, ContentSort, Filters, PublishedRange, UserKind, VideoDuration,
-    VideoRegion,
+    ArticleRegion, Category, ContentSort, Filters, PublishedRange, UserKind, VideoDuration, VideoRegion,
 };
 
 use crate::ui::browse::{FilterBar, FilterSelection, filter_select, reset_filters, sort_select};
@@ -188,10 +187,8 @@ impl SearchFilters {
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<SearchView>) -> Self {
         let dates = cx.new(|cx| DatePickerState::range(window, cx));
-        let dates_subscription = cx.subscribe_in(
-            &dates,
-            window,
-            |view, _, DatePickerEvent::Change(date), _, cx| {
+        let dates_subscription =
+            cx.subscribe_in(&dates, window, |view, _, DatePickerEvent::Change(date), _, cx| {
                 if date.start().is_none() && date.end().is_none() {
                     for choice in &mut view.filters.selected {
                         if *choice == DateRange {
@@ -200,8 +197,7 @@ impl SearchFilters {
                     }
                 }
                 view.reload_results(cx);
-            },
-        );
+            });
         Self {
             selected: [Default; FILTERS.len()],
             dates,
@@ -262,8 +258,7 @@ impl SearchFilters {
                 VideoZone(zone) => filters.video_region = Some(zone),
                 Recent(days) => {
                     filters.published = Some(
-                        PublishedRange::recent_local_days(Local::now(), days)
-                            .ok_or("系统日期无效。")?,
+                        PublishedRange::recent_local_days(Local::now(), days).ok_or("系统日期无效。")?,
                     );
                 }
                 DateRange => {
@@ -328,20 +323,16 @@ impl SearchFilters {
                 menu = menu.scrollable(true).max_h(px(288.));
                 for &(title, choice) in choices {
                     let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(title)
-                            .checked(choice == selected)
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    if view.category == group
-                                        && view.filters.selected[index] != choice
-                                    {
-                                        view.filters.selected[index] = choice;
-                                        view.reload_results(cx);
-                                    }
-                                });
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(title).checked(choice == selected).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                if view.category == group && view.filters.selected[index] != choice {
+                                    view.filters.selected[index] = choice;
+                                    view.reload_results(cx);
+                                }
+                            });
+                        },
+                    ));
                 }
                 menu
             });

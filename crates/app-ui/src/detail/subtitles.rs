@@ -72,13 +72,8 @@ impl Subtitles {
 
     pub(super) fn restore(&self, player: &dyn Player) {
         if self.revision != 0 {
-            let file = self
-                .active
-                .and_then(|index| self.tracks[index].file.clone());
-            player.send(Command::SetSubtitle {
-                file,
-                revision: self.revision,
-            });
+            let file = self.active.and_then(|index| self.tracks[index].file.clone());
+            player.send(Command::SetSubtitle { file, revision: self.revision });
         }
     }
 
@@ -136,14 +131,11 @@ impl DetailView {
             let _ = view.update(cx, |view, cx| {
                 view.subtitles.catalog = None;
                 match tracks {
-                    Ok(tracks) => view
-                        .subtitles
-                        .tracks
-                        .extend(tracks.into_iter().map(|track| Track {
-                            label: track.label.clone(),
-                            source: TrackSource::Online(track),
-                            file: None,
-                        })),
+                    Ok(tracks) => view.subtitles.tracks.extend(tracks.into_iter().map(|track| Track {
+                        label: track.label.clone(),
+                        source: TrackSource::Online(track),
+                        file: None,
+                    })),
                     Err(error) => view.subtitles.catalog_error = Some(error.to_string()),
                 }
                 view.sync_subtitles(cx);
@@ -157,14 +149,11 @@ impl DetailView {
             Selection::Off => None,
             Selection::Track(index) => Some(index),
             Selection::Default => self.options.subtitles.policy.select(
-                self.subtitles
-                    .tracks
-                    .iter()
-                    .map(|track| match &track.source {
-                        TrackSource::Online(track) => track.automatic,
-                        TrackSource::Cached(track) => track.automatic,
-                        TrackSource::Local => false,
-                    }),
+                self.subtitles.tracks.iter().map(|track| match &track.source {
+                    TrackSource::Online(track) => track.automatic,
+                    TrackSource::Cached(track) => track.automatic,
+                    TrackSource::Local => false,
+                }),
                 self.player_volume().level == 0,
             ),
         };
@@ -325,9 +314,7 @@ impl DetailView {
                         view.subtitles.tracks.push(track);
                         view.select_subtitle(Selection::Track(index), cx);
                     }
-                    Some(Err(error)) => {
-                        view.subtitles.notice = Some(format!("字幕加载失败。{error}"))
-                    }
+                    Some(Err(error)) => view.subtitles.notice = Some(format!("字幕加载失败。{error}")),
                     None => {}
                 }
                 cx.notify();
@@ -357,8 +344,7 @@ impl DetailView {
             .label
             .chars()
             .filter(|c| {
-                !c.is_control()
-                    && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
             })
             .take(48)
             .collect();
@@ -417,10 +403,7 @@ fn local_track(path: PathBuf, api: &Application, backend: &dyn Backend) -> Resul
         .ok_or("没有字幕文件名。")?
         .to_string_lossy()
         .into_owned();
-    if !fs::metadata(&path)
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
+    if !fs::metadata(&path).map_err(|error| error.to_string())?.is_file() {
         return Err("请选择字幕文件。".into());
     }
     let file = match extension.as_deref() {
@@ -435,9 +418,7 @@ fn local_track(path: PathBuf, api: &Application, backend: &dyn Backend) -> Resul
                 return Err("字幕文件超过 4 MiB。".into());
             }
             let vtt = api.subtitles().import_bcc(&source)?;
-            backend
-                .prepare_vtt(&vtt)
-                .map_err(|error| error.to_string())?
+            backend.prepare_vtt(&vtt).map_err(|error| error.to_string())?
         }
         _ => return Err("请选择 VTT、SRT、ASS、SSA 或哔哩哔哩 JSON 字幕。".into()),
     };

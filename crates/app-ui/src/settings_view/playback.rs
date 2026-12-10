@@ -84,20 +84,13 @@ impl MainView {
             )
             .into_any_element(),
         );
-        let target = self
-            .account_view
-            .read(cx)
-            .snapshot()
-            .ok()
-            .and_then(|accounts| {
-                let identity = accounts.selected(Purpose::History);
-                matches!(identity, Identity::Saved(_)).then(|| accounts.label(identity))
-            });
+        let target = self.account_view.read(cx).snapshot().ok().and_then(|accounts| {
+            let identity = accounts.selected(Purpose::History);
+            matches!(identity, Identity::Saved(_)).then(|| accounts.label(identity))
+        });
         let watch_sync_enabled = self.settings.watch_sync_enabled();
-        let target = target.map_or_else(
-            || "未选择观看记录账号".to_owned(),
-            |name| format!("同步至 {name}"),
-        );
+        let target =
+            target.map_or_else(|| "未选择观看记录账号".to_owned(), |name| format!("同步至 {name}"));
         let watch_sync_row = (
             Card::PlaybackBehavior,
             WATCH_SYNC,
@@ -108,11 +101,12 @@ impl MainView {
                 .items_end()
                 .gap_1()
                 .child(
-                    settings_switch("watch-sync-enabled", WATCH_SYNC, watch_sync_enabled, cx)
-                        .on_change(cx.listener(|view, &enabled, _, cx| {
+                    settings_switch("watch-sync-enabled", WATCH_SYNC, watch_sync_enabled, cx).on_change(
+                        cx.listener(|view, &enabled, _, cx| {
                             view.settings_error = crate::watch_sync::set_enabled(enabled, cx).err();
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
                 .child(
                     hint(target, cx)
@@ -141,12 +135,7 @@ impl MainView {
         let options = match options {
             Ok(options) => options,
             Err(error) => {
-                let mut rows = vec![
-                    watch_sync_row,
-                    mini_player_row,
-                    scroll_mini_player_row,
-                    seek_row,
-                ];
+                let mut rows = vec![watch_sync_row, mini_player_row, scroll_mini_player_row, seek_row];
                 rows.extend([Card::PlaybackBehavior, Card::Subtitles].map(|card| {
                     (
                         card,
@@ -155,19 +144,13 @@ impl MainView {
                         ui::notice(palette, "无法读取播放器偏好", Some(&error)).into_any_element(),
                     )
                 }));
-                return PlayerRows {
-                    rows,
-                    ..PlayerRows::default()
-                };
+                return PlayerRows { rows, ..PlayerRows::default() };
             }
         };
         let flags: [Flag; 5] = [
-            (
-                Card::PlaybackBehavior,
-                "进入详情页自动播放",
-                options.autoplay,
-                |o| &mut o.autoplay,
-            ),
+            (Card::PlaybackBehavior, "进入详情页自动播放", options.autoplay, |o| {
+                &mut o.autoplay
+            }),
             (
                 Card::PlaybackBehavior,
                 "最小化时暂停，恢复窗口后继续播放",
@@ -287,9 +270,7 @@ impl MainView {
                 segmented_control(
                     "system-media-track-buttons",
                     ["切换选集", "快进快退"],
-                    choices
-                        .iter()
-                        .position(|choice| *choice == options.track_buttons),
+                    choices.iter().position(|choice| *choice == options.track_buttons),
                     !options.enabled,
                     cx.listener(move |view, &index, window, cx| {
                         view.edit_settings(window, cx, |settings| {
@@ -308,19 +289,14 @@ impl MainView {
                 } else {
                     "拔出耳机或蓝牙音频断连时自动暂停，防止声音意外外放"
                 },
-                settings_switch(
-                    "audio-disconnect-pause",
-                    DISCONNECT,
-                    options.pause_on_disconnect,
-                    cx,
-                )
-                .disabled(cfg!(target_os = "linux"))
-                .on_change(cx.listener(|view, &value, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        settings.media.system_media.pause_on_disconnect = value
-                    });
-                }))
-                .into_any_element(),
+                settings_switch("audio-disconnect-pause", DISCONNECT, options.pause_on_disconnect, cx)
+                    .disabled(cfg!(target_os = "linux"))
+                    .on_change(cx.listener(|view, &value, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.media.system_media.pause_on_disconnect = value
+                        });
+                    }))
+                    .into_any_element(),
             ),
         ]
     }
@@ -341,12 +317,7 @@ impl MainView {
         )
     }
 
-    fn control_rows(
-        &self,
-        options: &PlayerOptions,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> [Row; 3] {
+    fn control_rows(&self, options: &PlayerOptions, palette: Palette, cx: &Context<Self>) -> [Row; 3] {
         let buttons: [(_, _, _, _, PlayerFlag); 2] = [
             (
                 "fullscreen-interactions",
@@ -489,11 +460,7 @@ impl MainView {
             .into_any_element()
     }
 
-    fn custom_rates(
-        &self,
-        options: &PlayerOptions,
-        cx: &Context<Self>,
-    ) -> (AnyElement, AnyElement) {
+    fn custom_rates(&self, options: &PlayerOptions, cx: &Context<Self>) -> (AnyElement, AnyElement) {
         let add = div()
             .flex()
             .items_center()
@@ -522,9 +489,7 @@ impl MainView {
                             cx.notify();
                             return;
                         };
-                        if view
-                            .edit_player_options(cx, |o| o.rates.push((rate * 100.).round() as u16))
-                        {
+                        if view.edit_player_options(cx, |o| o.rates.push((rate * 100.).round() as u16)) {
                             view.player_rate_input
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                         }
@@ -562,9 +527,7 @@ impl MainView {
                         .label(label)
                         .child(Icon::new(IconName::X).size(rems(12. / 14.)))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_player_options(cx, |o| {
-                                o.rates.retain(|&choice| choice != rate)
-                            });
+                            view.edit_player_options(cx, |o| o.rates.retain(|&choice| choice != rate));
                         }))
                         .into_any_element()
                 }
@@ -573,12 +536,7 @@ impl MainView {
         (add, rates)
     }
 
-    fn subtitle_rows(
-        &self,
-        options: SubtitleOptions,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Vec<Row> {
+    fn subtitle_rows(&self, options: SubtitleOptions, palette: Palette, cx: &Context<Self>) -> Vec<Row> {
         let card = Card::Subtitles;
         let policy = segmented(
             "default-subtitle-policy",
@@ -600,8 +558,7 @@ impl MainView {
                 card,
                 "字幕预览",
                 "",
-                self.subtitle_preview(options, palette, cx)
-                    .into_any_element(),
+                self.subtitle_preview(options, palette, cx).into_any_element(),
             ),
         ];
         let numbers: [SubtitleNumber; 7] = [
@@ -621,22 +578,12 @@ impl MainView {
                 " px",
                 |s| &mut s.fullscreen_size,
             ),
-            (
-                "字重",
-                options.weight,
-                SubtitleOptions::WEIGHT_RANGE,
-                100,
-                "",
-                |s| &mut s.weight,
-            ),
-            (
-                "描边",
-                options.outline,
-                (0, SubtitleOptions::MAX_OUTLINE),
-                1,
-                " px",
-                |s| &mut s.outline,
-            ),
+            ("字重", options.weight, SubtitleOptions::WEIGHT_RANGE, 100, "", |s| {
+                &mut s.weight
+            }),
+            ("描边", options.outline, (0, SubtitleOptions::MAX_OUTLINE), 1, " px", |s| {
+                &mut s.outline
+            }),
             (
                 "背景不透明度",
                 options.opacity,
@@ -662,31 +609,24 @@ impl MainView {
                 |s| &mut s.bottom_margin,
             ),
         ];
-        rows.extend(
-            numbers.map(|(label, value, (min, max), step, unit, field)| {
-                let control = step_control(
-                    label,
-                    label,
-                    value,
-                    (min, max, step),
-                    format!("{value}{unit}"),
-                    move |view, next, _, cx| {
-                        view.edit_player_options(cx, |o| *field(&mut o.subtitles) = next);
-                    },
-                    cx,
-                );
-                (card, label, "", control.into_any_element())
-            }),
-        );
+        rows.extend(numbers.map(|(label, value, (min, max), step, unit, field)| {
+            let control = step_control(
+                label,
+                label,
+                value,
+                (min, max, step),
+                format!("{value}{unit}"),
+                move |view, next, _, cx| {
+                    view.edit_player_options(cx, |o| *field(&mut o.subtitles) = next);
+                },
+                cx,
+            );
+            (card, label, "", control.into_any_element())
+        }));
         rows
     }
 
-    fn subtitle_preview(
-        &self,
-        options: SubtitleOptions,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn subtitle_preview(&self, options: SubtitleOptions, palette: Palette, cx: &Context<Self>) -> Div {
         let fullscreen = self.subtitle_fullscreen_preview;
         let scale = 0.55;
         div()
@@ -741,9 +681,7 @@ impl MainView {
             return false;
         }
         let result = cx.global::<LocalHistory>().update_player_options(edit);
-        self.settings_error = result
-            .err()
-            .map(|error| format!("无法保存播放设置。{error}"));
+        self.settings_error = result.err().map(|error| format!("无法保存播放设置。{error}"));
         cx.notify();
         self.settings_error.is_none()
     }
@@ -759,9 +697,7 @@ impl MainView {
                 .set_playback_settings(PlaybackSettings { seek_seconds })
                 .map_err(|error| error.to_string())
         });
-        self.settings_error = result
-            .err()
-            .map(|error| format!("无法保存快进 / 快退设置。{error}"));
+        self.settings_error = result.err().map(|error| format!("无法保存快进 / 快退设置。{error}"));
         cx.notify();
     }
 }

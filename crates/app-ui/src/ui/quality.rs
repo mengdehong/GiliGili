@@ -42,10 +42,7 @@ mod tests {
 
     #[test]
     fn keeps_stream_labels_consistent() {
-        assert_eq!(
-            video_label(VideoQuality::P1080High.code(), "高清"),
-            "1080P+"
-        );
+        assert_eq!(video_label(VideoQuality::P1080High.code(), "高清"), "1080P+");
         assert_eq!(video_label(u32::MAX, "其他画质"), "其他画质");
 
         for (quality, label, bitrate) in [

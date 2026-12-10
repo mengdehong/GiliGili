@@ -67,10 +67,7 @@ fn image_identity(path: &Path) -> io::Result<(u64, u64)> {
     let mut header = [0; 11];
     file.read_exact(&mut header)?;
     if &header[..4] != b"\x7fELF" || &header[8..] != b"AI\x02" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "应用文件不是 AppImage",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "应用文件不是 AppImage"));
     }
     let metadata = file.metadata()?;
     Ok((metadata.dev(), metadata.ino()))

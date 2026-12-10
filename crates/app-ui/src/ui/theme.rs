@@ -315,16 +315,8 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
         .thumb(|style| thumb(style, false))
         .thumb_hover(|style| thumb(style, true))
         .thumb_active(|style| thumb(style, true));
-    let motion = base
-        .scrollbar
-        .motion()
-        .clone()
-        .with_entrance(ScrollbarEntrance::Fade);
-    base.scrollbar = base
-        .scrollbar
-        .clone()
-        .with_styles(styles)
-        .with_motion(motion);
+    let motion = base.scrollbar.motion().clone().with_entrance(ScrollbarEntrance::Fade);
+    base.scrollbar = base.scrollbar.clone().with_styles(styles).with_motion(motion);
 
     let mut edge = base.clone();
     edge.scrollbar = edge

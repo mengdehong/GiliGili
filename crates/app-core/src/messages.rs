@@ -292,9 +292,7 @@ impl crate::Application {
             .history()
             .map_err(|error| RequestError::Retryable(format!("无法打开本机聊天记录。{error}")))?
             .deleted_messages(client.owner(), id)
-            .map_err(|error| {
-                RequestError::Retryable(format!("无法读取本机私信删除记录。{error}"))
-            })?;
+            .map_err(|error| RequestError::Retryable(format!("无法读取本机私信删除记录。{error}")))?;
         history
             .messages
             .retain(|message| message.key.is_none_or(|key| !deleted.contains(&key)));
@@ -357,11 +355,7 @@ pub trait MessagesSession: Send + Sync {
     fn keywords(&self) -> Result<MessageKeywords, RequestError>;
     fn add_keyword(&self, keyword: &str) -> Result<(), RequestError>;
     fn delete_keyword(&self, keyword: &str) -> Result<(), RequestError>;
-    fn inbox(
-        &self,
-        group: SessionGroup,
-        cursor: Option<&InboxCursor>,
-    ) -> Result<Inbox, RequestError>;
+    fn inbox(&self, group: SessionGroup, cursor: Option<&InboxCursor>) -> Result<Inbox, RequestError>;
     fn mark_read(&self, id: ConversationId) -> Result<(), RequestError>;
     fn mark_history_read(&self, receipt: ReadReceipt) -> Result<(), RequestError>;
     fn conversation_unread(&self, id: ConversationId) -> Result<u64, RequestError>;

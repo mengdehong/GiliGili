@@ -38,10 +38,8 @@ use self::{
 };
 use crate::{MainView, account_view, ui, ui::Palette};
 
-const ACCESS_OPTIONS: [(Access, &str); 2] = [
-    (Access::Public, "所有人可见"),
-    (Access::Private, "仅自己可见"),
-];
+const ACCESS_OPTIONS: [(Access, &str); 2] =
+    [(Access::Public, "所有人可见"), (Access::Private, "仅自己可见")];
 const COMMENT_OPTIONS: [(CommentMode, &str); 3] = [
     (CommentMode::Open, "允许评论"),
     (CommentMode::Closed, "关闭评论"),
@@ -152,11 +150,7 @@ impl ComposerView {
                 } else {
                     CommentMode::Open
                 },
-                post.pictures
-                    .iter()
-                    .cloned()
-                    .map(PictureDraft::remote)
-                    .collect(),
+                post.pictures.iter().cloned().map(PictureDraft::remote).collect(),
                 Card::from_post(post),
             ),
             ComposeMode::New(topic) => (
@@ -298,24 +292,22 @@ impl ComposerView {
             .child(Icon::new(IconName::ChevronDown).size(px(12.)))
             .disabled(self.is_submitting())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                options
-                    .iter()
-                    .fold(menu, |menu, &(value, title, disabled)| {
-                        let view = view.clone();
-                        menu.item(
-                            PopupMenuItem::new(title)
-                                .checked(value == selected)
-                                .disabled(disabled)
-                                .on_click(move |_, _, cx| {
-                                    let _ = view.update(cx, |view, cx| {
-                                        if !view.is_submitting() {
-                                            change(view, value);
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                        )
-                    })
+                options.iter().fold(menu, |menu, &(value, title, disabled)| {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new(title)
+                            .checked(value == selected)
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    if !view.is_submitting() {
+                                        change(view, value);
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    )
+                })
             })
             .into_any_element()
     }
@@ -357,11 +349,7 @@ impl ComposerView {
                             "可见范围",
                             self.access,
                             ACCESS_OPTIONS.map(|(value, label)| {
-                                (
-                                    value,
-                                    label,
-                                    value == Access::Private && self.schedule.is_some(),
-                                )
+                                (value, label, value == Access::Private && self.schedule.is_some())
                             }),
                             |view, value| {
                                 if value != Access::Private || view.schedule.is_none() {
@@ -396,18 +384,16 @@ impl ComposerView {
                 .dropdown_menu(move |mut menu, _, _| {
                     if vote {
                         let view = view.clone();
-                        menu = menu.item(PopupMenuItem::new("添加投票").on_click(
-                            move |_, window, cx| {
+                        menu =
+                            menu.item(PopupMenuItem::new("添加投票").on_click(move |_, window, cx| {
                                 let _ = view.update(cx, |view, cx| view.add_vote(window, cx));
-                            },
-                        ));
+                            }));
                     }
                     if reservation {
                         let view = view.clone();
                         menu = menu.item(PopupMenuItem::new("添加直播预约").on_click(
                             move |_, window, cx| {
-                                let _ =
-                                    view.update(cx, |view, cx| view.add_reservation(window, cx));
+                                let _ = view.update(cx, |view, cx| view.add_reservation(window, cx));
                             },
                         ));
                     }
@@ -422,11 +408,7 @@ impl ComposerView {
         let submit = format!(
             "{}（{}）",
             self.submit_label(),
-            if mac {
-                "⌘↵ / Ctrl+Enter"
-            } else {
-                "Ctrl+Enter"
-            },
+            if mac { "⌘↵ / Ctrl+Enter" } else { "Ctrl+Enter" },
         );
         flow()
             .justify_between()
@@ -525,9 +507,7 @@ impl ComposerView {
                             row.child(caption(&summary.join(" · "), self.palette).text_xs())
                         }),
                 )
-                .when(self.options_expanded, |section| {
-                    section.child(self.settings(cx))
-                }),
+                .when(self.options_expanded, |section| section.child(self.settings(cx))),
         )
     }
 
@@ -594,11 +574,7 @@ impl ComposerView {
             .p_3()
             .child(caption("原动态", self.palette))
             .when_some(post.author.as_ref(), |card, person| {
-                card.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(person.name.clone()),
-                )
+                card.child(div().font_weight(FontWeight::SEMIBOLD).child(person.name.clone()))
             })
             .when(!post.title.is_empty(), |card| {
                 card.child(div().line_clamp(2).child(post.title.clone()))
@@ -702,19 +678,13 @@ impl ComposerView {
                                                 .child(format!("#{}", topic.name)),
                                         )
                                         .child(
-                                            icon_button(
-                                                "dynamic-remove-topic",
-                                                IconName::X,
-                                                "移除话题",
-                                            )
-                                            .xsmall()
-                                            .disabled(busy)
-                                            .on_click(
-                                                cx.listener(|view, _, _, cx| {
+                                            icon_button("dynamic-remove-topic", IconName::X, "移除话题")
+                                                .xsmall()
+                                                .disabled(busy)
+                                                .on_click(cx.listener(|view, _, _, cx| {
                                                     view.topic = None;
                                                     cx.notify();
-                                                }),
-                                            ),
+                                                })),
                                         ),
                                 )
                             })
@@ -723,9 +693,7 @@ impl ComposerView {
                                 attachments.child(self.picture_list(cx))
                             })
                             .children(
-                                self.preview
-                                    .as_ref()
-                                    .map(|preview| self.image_preview(preview, cx)),
+                                self.preview.as_ref().map(|preview| self.image_preview(preview, cx)),
                             )
                             .children(
                                 self.cards
@@ -743,10 +711,7 @@ impl ComposerView {
         let modifiers = key.modifiers;
         let composing = self.body.input().read(cx).is_composing()
             || self.title.read(cx).is_composing()
-            || self
-                .picker
-                .as_ref()
-                .is_some_and(|picker| picker.is_composing(cx));
+            || self.picker.as_ref().is_some_and(|picker| picker.is_composing(cx));
         if !composing && modifiers.number_of_modifiers() == 0 && key.key == "escape" {
             if self.dismiss_picker(window, cx) {
                 cx.stop_propagation();
@@ -785,9 +750,7 @@ impl ComposerView {
                     style.border_color(rgb(palette.accent))
                 })
                 .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
-                    if window.last_input_was_keyboard()
-                        && event.bounds.contains(&event.event.position)
-                    {
+                    if window.last_input_was_keyboard() && event.bounds.contains(&event.event.position) {
                         let motion = event.event.clone();
                         window.defer(cx, move |window, cx| {
                             if cx.has_active_drag() && window.last_input_was_keyboard() {
@@ -838,14 +801,9 @@ impl Render for ComposerView {
             .flatten()
             .and_then(|root| root.read(cx).view().clone().downcast::<MainView>().ok())
             .map(|main| main.read(cx));
-        let title_in_chrome =
-            main.is_some_and(|main| main.composer_title_span(window, cx).is_some());
+        let title_in_chrome = main.is_some_and(|main| main.composer_title_span(window, cx).is_some());
         let avatar = main
-            .and_then(|main| {
-                main.account_view
-                    .read(cx)
-                    .summary(Identity::Saved(self.owner()))
-            })
+            .and_then(|main| main.account_view.read(cx).summary(Identity::Saved(self.owner())))
             .and_then(|profile| profile.avatar.as_ref());
         div()
             .id("dynamic-editor")
@@ -910,10 +868,7 @@ fn flow() -> Div {
 }
 
 fn caption(label: &str, palette: Palette) -> Div {
-    div()
-        .text_sm()
-        .text_color(rgb(palette.muted))
-        .child(label.to_owned())
+    div().text_sm().text_color(rgb(palette.muted)).child(label.to_owned())
 }
 
 fn field(label: &str, input: impl IntoElement, palette: Palette) -> Div {
@@ -938,10 +893,7 @@ fn new_date(
 }
 
 fn date_input(input: &Entity<InputState>, label: &'static str, busy: bool) -> Input {
-    Input::new(input)
-        .w(px(175.))
-        .disabled(busy)
-        .accessibility_id(label)
+    Input::new(input).w(px(175.)).disabled(busy).accessibility_id(label)
 }
 
 fn date_value(

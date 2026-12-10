@@ -9,8 +9,8 @@ use serde_json::Value;
 use url::Url;
 
 use super::{
-    Author, Comment, Content, Emote, EmoteSize, Page, Picture, Pin, RequestError, Subject,
-    SubjectKind, Vote, subject_kind,
+    Author, Comment, Content, Emote, EmoteSize, Page, Picture, Pin, RequestError, Subject, SubjectKind,
+    Vote, subject_kind,
 };
 
 pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
@@ -36,11 +36,7 @@ pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
     let next = text(&cursor["pagination_reply"]["next_offset"])
         .filter(|offset| cursor["is_end"] != true && Some(*offset) != prior_offset)
         .map(str::to_owned);
-    Page {
-        items,
-        next,
-        total: number(&cursor["all_count"]),
-    }
+    Page { items, next, total: number(&cursor["all_count"]) }
 }
 
 pub(super) fn reply(value: &Value) -> Option<Comment> {
@@ -128,8 +124,8 @@ pub(super) fn album(value: &Value, target: Option<NonZeroU64>) -> Result<Content
         .iter()
         .chain(sections)
         .filter_map(|episode| {
-            let id = field_id(episode, "ep_id", "ep_id_str")
-                .or_else(|| field_id(episode, "id", "id_str"))?;
+            let id =
+                field_id(episode, "ep_id", "ep_id_str").or_else(|| field_id(episode, "id", "id_str"))?;
             let oid = field_id(episode, "aid", "aid_str")?;
             let title = text(&episode["show_title"])
                 .or_else(|| text(&episode["long_title"]))
@@ -148,17 +144,11 @@ pub(super) fn album(value: &Value, target: Option<NonZeroU64>) -> Result<Content
     let title = format!("{title} · {episode}");
     let oid = *oid;
     Ok(Content {
-        subject: Subject {
-            kind: SubjectKind::Video,
-            oid,
-        },
+        subject: Subject { kind: SubjectKind::Video, oid },
         title,
         owner: field_id(&value["up_info"], "mid", "mid_str"),
         description: text(&value["evaluate"]).unwrap_or_default().into(),
-        episodes: episodes
-            .into_iter()
-            .map(|(id, title, _)| (id, title))
-            .collect(),
+        episodes: episodes.into_iter().map(|(id, title, _)| (id, title)).collect(),
         emotes: BTreeMap::new(),
     })
 }
@@ -174,10 +164,7 @@ pub(super) fn dynamic(html: &str, id: NonZeroU64) -> Result<Content, RequestErro
     let subject = field_id(basic, "comment_id", "comment_id_str")
         .zip(small_number(&basic["comment_type"]).filter(|kind| *kind > 0))
         .filter(|_| field_id(detail, "id", "id_str") == Some(id))
-        .map(|(oid, kind)| Subject {
-            kind: subject_kind(kind),
-            oid,
-        })
+        .map(|(oid, kind)| Subject { kind: subject_kind(kind), oid })
         .ok_or_else(|| RequestError::Unavailable("此动态没有可用的评论区。".into()))?;
     let modules = list(&detail["modules"]);
     let title = modules
@@ -197,8 +184,7 @@ pub(super) fn dynamic(html: &str, id: NonZeroU64) -> Result<Content, RequestErro
                 let rich = &node["rich"];
                 if let Some(word) = node["word"]["words"].as_str() {
                     line.push_str(word);
-                } else if let Some(token) = text(&rich["orig_text"]).or_else(|| text(&rich["text"]))
-                {
+                } else if let Some(token) = text(&rich["orig_text"]).or_else(|| text(&rich["text"])) {
                     let emoji = &rich["emoji"];
                     if let Some(url) = asset(&emoji["webp_url"])
                         .or_else(|| asset(&emoji["gif_url"]))
@@ -233,10 +219,7 @@ pub(super) fn dynamic(html: &str, id: NonZeroU64) -> Result<Content, RequestErro
 
 pub(super) fn article(value: &Value, id: NonZeroU64) -> Content {
     Content {
-        subject: Subject {
-            kind: SubjectKind::Article,
-            oid: id,
-        },
+        subject: Subject { kind: SubjectKind::Article, oid: id },
         title: text(&value["title"]).unwrap_or("专栏").into(),
         owner: field_id(value, "mid", "mid_str"),
         description: text(&value["summary"]).unwrap_or_default().into(),
@@ -257,11 +240,7 @@ pub(super) fn emotes(value: &Value) -> Vec<Emote> {
 
 pub(super) fn picture(value: &Value, prefix: &str) -> Option<Picture> {
     let (url, width, height) = if prefix == "image" {
-        (
-            &value["image_url"],
-            &value["image_width"],
-            &value["image_height"],
-        )
+        (&value["image_url"], &value["image_width"], &value["image_height"])
     } else {
         (&value["img_src"], &value["img_width"], &value["img_height"])
     };
@@ -311,11 +290,7 @@ fn small_number(value: &Value) -> Option<u32> {
     number(value)?.try_into().ok()
 }
 
-pub(super) fn field_id(
-    value: &Value,
-    number_field: &str,
-    string_field: &str,
-) -> Option<NonZeroU64> {
+pub(super) fn field_id(value: &Value, number_field: &str, string_field: &str) -> Option<NonZeroU64> {
     number(&value[string_field])
         .and_then(NonZeroU64::new)
         .or_else(|| number(&value[number_field]).and_then(NonZeroU64::new))
@@ -396,10 +371,7 @@ mod tests {
             }
         }))
         .unwrap();
-        assert_eq!(
-            comment.mentions.get("用户").map(|uid| uid.get()),
-            Some(9007199254740993)
-        );
+        assert_eq!(comment.mentions.get("用户").map(|uid| uid.get()), Some(9007199254740993));
     }
 
     #[test]
@@ -419,10 +391,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(comment.links["占位"], app);
-        assert_eq!(
-            comment.links["网页"],
-            "https://www.bilibili.com/video/av123"
-        );
+        assert_eq!(comment.links["网页"], "https://www.bilibili.com/video/av123");
         assert_eq!(comment.links["客户端"], app);
         assert_eq!(comment.links["外部"], "https://example.org/");
         assert!(!comment.links.contains_key("忽略"));

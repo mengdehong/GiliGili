@@ -3,8 +3,7 @@ use std::ops::Range;
 use app_core::messages::{Notification, SystemNoticeSegment};
 use gpui_kit::{
     App, Context, FontWeight, HighlightStyle, InteractiveText, IntoElement, RenderOnce, StyledText,
-    UnderlineStyle, WeakEntity, Window, assets::IconName, component::Icon, div, prelude::*, px,
-    rgb,
+    UnderlineStyle, WeakEntity, Window, assets::IconName, component::Icon, div, prelude::*, px, rgb,
 };
 
 use crate::ui;
@@ -57,12 +56,7 @@ impl MessagesView {
             .text_size(px(14.))
             .line_height(px(22.4))
             .text_color(rgb(palette.ink).opacity(0.88))
-            .child(SystemBody {
-                text,
-                links,
-                color: palette.accent,
-                view,
-            });
+            .child(SystemBody { text, links, color: palette.accent, view });
 
         div()
             .id(("notification", index))
@@ -72,9 +66,7 @@ impl MessagesView {
             .gap_3()
             .px_2()
             .py_3()
-            .when(divider, |row| {
-                row.border_b_1().border_color(rgb(palette.border))
-            })
+            .when(divider, |row| row.border_b_1().border_color(rgb(palette.border)))
             .hover(move |row| row.bg(rgb(palette.hover).opacity(0.42)))
             .child(
                 div()
@@ -144,23 +136,11 @@ fn system_icon(title: &str, palette: ui::Palette) -> (&'static str, u32, u32) {
     if contains(&["举报反馈", "举报结果", "举报处理", "政策", "公告"]) {
         ("iconoir/bell.svg", palette.muted, palette.hover)
     } else if contains(&["违规", "警告", "处罚", "封禁"]) {
-        (
-            "iconoir/warning-triangle.svg",
-            palette.warning.ink,
-            palette.warning.tint,
-        )
+        ("iconoir/warning-triangle.svg", palette.warning.ink, palette.warning.tint)
     } else if contains(&["奖励", "邀请码"]) {
-        (
-            "iconoir/star.svg",
-            palette.success.ink,
-            palette.success.tint,
-        )
+        ("iconoir/star.svg", palette.success.ink, palette.success.tint)
     } else if contains(&["通过", "成功", "试炼"]) {
-        (
-            "iconoir/check-circle.svg",
-            palette.success.ink,
-            palette.success.tint,
-        )
+        ("iconoir/check-circle.svg", palette.success.ink, palette.success.tint)
     } else {
         ("iconoir/bell.svg", palette.muted, palette.hover)
     }
@@ -188,10 +168,8 @@ impl RenderOnce for SystemBody {
                 range.clone(),
                 HighlightStyle {
                     color: Some(rgb(self.color).into()),
-                    underline: (Some(index) == active).then_some(UnderlineStyle {
-                        thickness: px(1.),
-                        ..Default::default()
-                    }),
+                    underline: (Some(index) == active)
+                        .then_some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
                     ..Default::default()
                 },
             )
@@ -206,9 +184,8 @@ impl RenderOnce for SystemBody {
                         .update(cx, |_, cx| cx.emit(MessageEvent::Open(urls[index].clone())));
                 })
                 .on_hover(move |index, _, window, cx| {
-                    let link = index.and_then(|index| {
-                        hover_ranges.iter().position(|range| range.contains(&index))
-                    });
+                    let link = index
+                        .and_then(|index| hover_ranges.iter().position(|range| range.contains(&index)));
                     if link != *hovered.read(cx) {
                         hovered.update(cx, |current, _| *current = link);
                         window.refresh();

@@ -29,11 +29,7 @@ impl Installation {
         } else {
             Removal::Reveal
         };
-        Some(Self {
-            bundle,
-            identity,
-            removal,
-        })
+        Some(Self { bundle, identity, removal })
     }
 
     pub(super) fn name(&self) -> String {
@@ -61,17 +57,12 @@ impl Installation {
                     .err()
                     .map(|error| format!("\n无法在访达中定位应用。{error}"))
                     .unwrap_or_default();
-                return Err(io::Error::other(format!(
-                    "无法将应用移至废纸篓。{error}{fallback}"
-                )));
+                return Err(io::Error::other(format!("无法将应用移至废纸篓。{error}{fallback}")));
             }
             return Ok(());
         }
         reveal(&self.bundle).map_err(|error| {
-            io::Error::other(format!(
-                "无法在访达中定位应用。{}\n{error}",
-                self.bundle.display()
-            ))
+            io::Error::other(format!("无法在访达中定位应用。{}\n{error}", self.bundle.display()))
         })
     }
 }
@@ -91,9 +82,7 @@ fn identity(path: &Path) -> io::Result<(u64, u64)> {
 }
 
 fn trash(path: &Path) -> io::Result<()> {
-    let path = path
-        .to_str()
-        .ok_or_else(|| io::Error::other("无法读取应用路径"))?;
+    let path = path.to_str().ok_or_else(|| io::Error::other("无法读取应用路径"))?;
     let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, None)

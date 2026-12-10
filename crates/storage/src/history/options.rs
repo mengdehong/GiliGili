@@ -15,9 +15,7 @@ impl PlayerPreferences for HistoryStore {
     fn player_options(&self) -> HistoryResult<PlayerOptions> {
         let value: Option<String> = self
             .connection
-            .query_row("SELECT value FROM player_options WHERE id = 1", [], |row| {
-                row.get(0)
-            })
+            .query_row("SELECT value FROM player_options WHERE id = 1", [], |row| row.get(0))
             .optional()?;
         let mut options: PlayerOptions = value
             .map(|value| {

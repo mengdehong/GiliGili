@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui_kit::{
-    Bounds, DispatchPhase, Div, HitboxBehavior, HitboxId, MouseExitEvent, MouseMoveEvent, Pixels,
-    Point, ScrollEvent, ScrollHandle, ScrollSource, Stateful, TouchPhase, canvas, div, prelude::*,
+    Bounds, DispatchPhase, Div, HitboxBehavior, HitboxId, MouseExitEvent, MouseMoveEvent, Pixels, Point,
+    ScrollEvent, ScrollHandle, ScrollSource, Stateful, TouchPhase, canvas, div, prelude::*,
 };
 
 const SCROLL_IDLE: Duration = Duration::from_millis(350);
@@ -68,10 +68,7 @@ struct Latch<Id>(Option<Gesture<Id>>);
 
 impl<Id: Copy> Latch<Id> {
     fn move_pointer(&mut self, position: Point<Pixels>) {
-        if self
-            .0
-            .is_some_and(|gesture| pointer_moved(gesture.position, position))
-        {
+        if self.0.is_some_and(|gesture| pointer_moved(gesture.position, position)) {
             self.0 = None;
         }
     }
@@ -94,9 +91,7 @@ impl<Id: Copy> Latch<Id> {
         }
         let input = match event.source {
             ScrollSource::Wheel | ScrollSource::Pointer => Input::Wheel,
-            ScrollSource::Trackpad if event.touch_phase == TouchPhase::Ended => {
-                Input::AwaitingMomentum
-            }
+            ScrollSource::Trackpad if event.touch_phase == TouchPhase::Ended => Input::AwaitingMomentum,
             ScrollSource::Trackpad => Input::Contact,
             ScrollSource::TrackpadMomentum => Input::Momentum,
             ScrollSource::Touch => {
@@ -117,10 +112,7 @@ impl<Id: Copy> Latch<Id> {
         if let Target::Inner(id) = gesture.target {
             if !visible(id) {
                 gesture.target = Target::Outer;
-            } else if gesture.check_edge
-                && matches!(input, Input::Contact)
-                && delta.y != Pixels::ZERO
-            {
+            } else if gesture.check_edge && matches!(input, Input::Contact) && delta.y != Pixels::ZERO {
                 if !can_scroll(id, delta.y) {
                     gesture.target = Target::Outer;
                 }
@@ -203,10 +195,7 @@ fn nested_motion<Id: Eq>(
         Route::Latched(_) => return (previous, false),
     };
     offset.y = clamp_offset(offset.y, max);
-    (
-        offset,
-        owns_scroll && trackpad || offset.y != clamp_offset(previous.y, max),
-    )
+    (offset, owns_scroll && trackpad || offset.y != clamp_offset(previous.y, max))
 }
 
 impl<Id: Copy + Eq + 'static> ScrollFrame<Id> {
@@ -239,10 +228,7 @@ impl<Id: Copy + Eq + 'static> ScrollFrame<Id> {
                         let regions = frame.regions.borrow();
                         let hit = regions.iter().rev().find_map(|region| {
                             let visible = region.visible.get()?;
-                            visible
-                                .hitbox
-                                .should_handle_scroll(window)
-                                .then_some(region.id)
+                            visible.hitbox.should_handle_scroll(window).then_some(region.id)
                         });
                         frame.route.set(frame.latch.borrow_mut().update(
                             event,
@@ -255,9 +241,9 @@ impl<Id: Copy + Eq + 'static> ScrollFrame<Id> {
                                     .any(|region| region.id == id && region.visible.get().is_some())
                             },
                             |id, delta| {
-                                regions.iter().any(|region| {
-                                    region.id == id && can_scroll(&region.scroll, delta)
-                                })
+                                regions
+                                    .iter()
+                                    .any(|region| region.id == id && can_scroll(&region.scroll, delta))
                             },
                         ));
                     });
@@ -315,12 +301,11 @@ impl<Id: Copy + Eq + 'static> ScrollFrame<Id> {
                                     return;
                                 }
                                 let delta = event.delta.pixel_delta(line_height);
-                                offset.y +=
-                                    if !event.source.is_trackpad() && delta.y == Pixels::ZERO {
-                                        delta.x
-                                    } else {
-                                        delta.y
-                                    };
+                                offset.y += if !event.source.is_trackpad() && delta.y == Pixels::ZERO {
+                                    delta.x
+                                } else {
+                                    delta.y
+                                };
                             }
                             let (offset, stop) = nested_motion(
                                 route,

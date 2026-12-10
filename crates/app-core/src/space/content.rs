@@ -64,10 +64,7 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn next(page: u64, offset: Option<String>) -> Self {
-        Self {
-            page: page + 1,
-            offset,
-        }
+        Self { page: page + 1, offset }
     }
 }
 

@@ -7,8 +7,8 @@ use std::{
 };
 
 use app_core::danmaku::{
-    Action, ActionResult, Advanced, Danmaku, DanmakuService, Draft, Index, Mode, Segment,
-    SendColor, SendMode, SendSize, UserHash, mask::Track,
+    Action, ActionResult, Advanced, Danmaku, DanmakuService, Draft, Index, Mode, Segment, SendColor,
+    SendMode, SendSize, UserHash, mask::Track,
 };
 use prost::Message;
 use reqwest::{
@@ -43,10 +43,7 @@ const ACTION_SOURCE: [(&str, &str); 5] = [
     ("polaris_platform", "5"),
     ("spmid", "333.788.0.0"),
     ("from_spmid", "333.788.0.0"),
-    (
-        "statistics",
-        r#"{"appId":100,"platform":5,"abtest":"","version":""}"#,
-    ),
+    ("statistics", r#"{"appId":100,"platform":5,"abtest":"","version":""}"#),
 ];
 
 impl DanmakuService for Api {
@@ -60,11 +57,7 @@ impl DanmakuService for Api {
         let mut response = self.danmaku_get(
             "/x/v2/dm/web/view",
             bvid,
-            &[
-                ("type", "1"),
-                ("oid", &cid.to_string()),
-                ("pid", &aid.to_string()),
-            ],
+            &[("type", "1"), ("oid", &cid.to_string()), ("pid", &aid.to_string())],
             cookie,
         )?;
         decode_index(&danmaku_bytes(&mut response)?).map_err(|_| invalid_data())
@@ -187,15 +180,12 @@ impl DanmakuService for Api {
         if !matches!(action, Action::Recall) {
             fields.extend(ACTION_SOURCE.map(|(name, value)| (name, value.into())));
         }
-        let response: Envelope<Value> =
-            self.danmaku_post(endpoint, bvid, fields, session, buvid)?;
+        let response: Envelope<Value> = self.danmaku_post(endpoint, bvid, fields, session, buvid)?;
         match (action, response.code) {
             (Action::Like(true), 65006) | (Action::Like(false), 65004) => {
                 Ok(ActionResult::AlreadyApplied)
             }
-            (Action::Report { .. }, 0) => {
-                report_result(response.data).map(|()| ActionResult::Applied)
-            }
+            (Action::Report { .. }, 0) => report_result(response.data).map(|()| ActionResult::Applied),
             (_, 0) => Ok(ActionResult::Applied),
             (_, code) => Err(api_error(code, response.message)),
         }
@@ -217,9 +207,7 @@ impl DanmakuService for Api {
         if !vip.is_login {
             return Err(api_error(-101, None));
         }
-        vip.vip_status
-            .map(|status| status == 1)
-            .ok_or_else(invalid_data)
+        vip.vip_status.map(|status| status == 1).ok_or_else(invalid_data)
     }
 
     fn danmaku_mask(
@@ -258,9 +246,7 @@ impl DanmakuService for Api {
             .map_err(http_error)?
             .read_bytes(MASK_FILE_LIMIT)
             .map_err(http_error)?;
-        mask::parse_track(data, fps)
-            .map(Some)
-            .ok_or_else(invalid_data)
+        mask::parse_track(data, fps).map(Some).ok_or_else(invalid_data)
     }
 
     fn decode_danmaku_segment(&self, bytes: &[u8]) -> Result<Segment, RequestError> {
@@ -296,9 +282,9 @@ impl Api {
         session: &Session,
         buvid: Option<&Buvid>,
     ) -> Result<Envelope<T>, RequestError> {
-        let csrf = session.csrf().ok_or_else(|| {
-            RequestError::Unavailable("当前登录缺少 CSRF 凭据，请重新登录。".into())
-        })?;
+        let csrf = session
+            .csrf()
+            .ok_or_else(|| RequestError::Unavailable("当前登录缺少 CSRF 凭据，请重新登录。".into()))?;
         fields.push(("csrf", csrf.into()));
         let mut response = self
             .transport
@@ -327,9 +313,7 @@ struct Vip {
 
 fn danmaku_bytes(response: &mut Response) -> Result<Vec<u8>, RequestError> {
     if !response.status().is_success() {
-        return Err(http_error(HttpError::StatusCode(
-            response.status().as_u16(),
-        )));
+        return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
     }
     if response
         .headers()
@@ -364,9 +348,7 @@ fn report_result(data: Option<Value>) -> Result<(), RequestError> {
         Some(-1) => Err(RequestError::Unavailable("请先激活账号。".into())),
         Some(-2) => Err(RequestError::Unavailable("哔哩哔哩拒绝了举报请求。".into())),
         Some(-3) => Err(RequestError::Unavailable("当前账号已被禁言。".into())),
-        Some(-4) => Err(RequestError::Retryable(
-            "举报操作过于频繁，请稍后重试。".into(),
-        )),
+        Some(-4) => Err(RequestError::Retryable("举报操作过于频繁，请稍后重试。".into())),
         Some(-5) => Err(RequestError::Unavailable("已经举报过这条弹幕。".into())),
         Some(code) => Err(RequestError::Retryable(format!("举报失败（{code}）。"))),
     }
@@ -392,10 +374,7 @@ pub(super) fn decode_segment(bytes: &[u8]) -> Result<Segment, prost::DecodeError
         .collect();
     comments.sort_by_key(|comment| comment.position);
 
-    Ok(Segment {
-        closed: segment.state == 1,
-        comments,
-    })
+    Ok(Segment { closed: segment.state == 1, comments })
 }
 
 #[derive(Message)]
@@ -477,9 +456,7 @@ impl WireDanmaku {
             color,
             colorful: self.colorful == VIP_COLOR,
             likes: u64::try_from(self.likes).unwrap_or_default(),
-            user_hash: u32::from_str_radix(&self.user_hash, 16)
-                .ok()
-                .map(UserHash::new),
+            user_hash: u32::from_str_radix(&self.user_hash, 16).ok().map(UserHash::new),
             text: self.text,
             advanced,
             weight: self.weight,
@@ -551,10 +528,7 @@ fn parse_advanced(content: &str) -> Option<Advanced> {
 }
 
 fn endpoints(start: Option<f32>, end: Option<f32>) -> (f32, f32) {
-    (
-        start.or(end).unwrap_or_default(),
-        end.or(start).unwrap_or_default(),
-    )
+    (start.or(end).unwrap_or_default(), end.or(start).unwrap_or_default())
 }
 
 #[cfg(test)]

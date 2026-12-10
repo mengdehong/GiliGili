@@ -88,8 +88,8 @@ pub(super) fn menu(
     };
     let comments = entity.read(cx);
     let (sort, loaded, total) = comments.export_snapshot(row);
-    let missing = loaded
-        .is_none_or(|replies| replies.next.is_some() && replies.items.len() < ReplyExport::LIMIT);
+    let missing =
+        loaded.is_none_or(|replies| replies.next.is_some() && replies.items.len() < ReplyExport::LIMIT);
     let scope = if row.root.is_none() {
         Scope::Fetch
     } else {
@@ -100,11 +100,7 @@ pub(super) fn menu(
     }
 
     let count = loaded.map_or(0, |replies| {
-        replies
-            .items
-            .iter()
-            .filter(|reply| comments.visible(reply))
-            .count()
+        replies.items.iter().filter(|reply| comments.visible(reply)).count()
     });
     let loaded_label = if count == 0 {
         "只导出主评论".into()
@@ -123,18 +119,8 @@ pub(super) fn menu(
     let view = view.clone();
     let row = row.clone();
     menu.submenu(LABEL, window, cx, move |menu, _, _| {
-        menu.item(export_action(
-            loaded_label.clone(),
-            Scope::Loaded,
-            &view,
-            &row,
-        ))
-        .item(export_action(
-            fetch_label.clone(),
-            Scope::Fetch,
-            &view,
-            &row,
-        ))
+        menu.item(export_action(loaded_label.clone(), Scope::Loaded, &view, &row))
+            .item(export_action(fetch_label.clone(), Scope::Fetch, &view, &row))
     })
 }
 
@@ -147,9 +133,7 @@ fn export_action(
     let view = view.clone();
     let row = row.clone();
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
-        let _ = view.update(cx, |view, cx| {
-            view.start_export(row.clone(), scope, window, cx)
-        });
+        let _ = view.update(cx, |view, cx| view.start_export(row.clone(), scope, window, cx));
     })
 }
 
@@ -201,10 +185,7 @@ impl CommentsView {
             sort,
             scope,
             title: content.title.clone(),
-            footer: self
-                .interactions
-                .image_source
-                .then(|| self.link_for(&root).to_string()),
+            footer: self.interactions.image_source.then(|| self.link_for(&root).to_string()),
             prefs: self.prefs.clone(),
             blocked: self.blocked.iter().map(|author| author.uid).collect(),
             description: self.source.is_none().then(|| content.description.clone()),
@@ -244,12 +225,12 @@ impl CommentsView {
                 })
                 .action(move |_, _, cx| {
                     let cancel = cancel.clone();
-                    Button::new("cancel-comment-export")
-                        .label("取消")
-                        .on_click(cx.listener(move |notice, _, window, cx| {
+                    Button::new("cancel-comment-export").label("取消").on_click(cx.listener(
+                        move |notice, _, window, cx| {
                             let _ = cancel.update(cx, |job, _| job.task.take());
                             notice.dismiss(window, cx);
-                        }))
+                        },
+                    ))
                 }),
             cx,
         );
@@ -263,33 +244,22 @@ impl ExportRequest {
         cx: &mut AsyncWindowContext,
     ) -> Result<Exported, String> {
         if matches!(self.scope, Scope::Fetch) {
-            while let Some(page) = self
-                .replies
-                .next_page()
-                .map_err(|error| error.to_string())?
-            {
+            while let Some(page) = self.replies.next_page().map_err(|error| error.to_string())? {
                 let api = self.api.clone();
                 let subject = self.subject;
                 let root = self.root.id;
                 let cookie = self.cookie.clone();
                 let replies = cx
                     .background_executor()
-                    .spawn(
-                        async move { api.comments().replies(subject, root, page, cookie.as_ref()) },
-                    )
+                    .spawn(async move { api.comments().replies(subject, root, page, cookie.as_ref()) })
                     .await
                     .map_err(|error| error.to_string())?;
                 let total = replies.root.reply_count;
-                self.replies
-                    .receive(page, replies)
-                    .map_err(|error| error.to_string())?;
+                self.replies.receive(page, replies).map_err(|error| error.to_string())?;
                 let loaded = self.replies.loaded_count().min(ReplyExport::LIMIT);
                 let target = total.max(loaded as u64).min(ReplyExport::LIMIT as u64);
                 job.update(cx, |job, cx| {
-                    job.phase = Phase::Fetching {
-                        loaded,
-                        total: target,
-                    };
+                    job.phase = Phase::Fetching { loaded, total: target };
                     cx.notify();
                 })
                 .map_err(|error| error.to_string())?;
@@ -307,8 +277,7 @@ impl ExportRequest {
             })
         });
         let reply_count = replies.len();
-        let comments =
-            std::iter::once((self.root, 0)).chain(replies.into_iter().map(|row| (row, 1)));
+        let comments = std::iter::once((self.root, 0)).chain(replies.into_iter().map(|row| (row, 1)));
         let mut rows = Vec::with_capacity(reply_count + 1);
         let mut pixels = 0;
         for (row, depth) in comments {
@@ -318,10 +287,8 @@ impl ExportRequest {
                 let image = cx
                     .background_executor()
                     .spawn(async move {
-                        let bytes = api
-                            .catalog()
-                            .cover(&picture.url)
-                            .map_err(|error| error.to_string())?;
+                        let bytes =
+                            api.catalog().cover(&picture.url).map_err(|error| error.to_string())?;
                         thumbnail(&bytes)
                     })
                     .await?;
@@ -346,10 +313,7 @@ impl ExportRequest {
                 Ok::<_, String>(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
             })
             .await?;
-        Ok(Exported {
-            image,
-            replies: reply_count,
-        })
+        Ok(Exported { image, replies: reply_count })
     }
 }
 
@@ -407,10 +371,7 @@ fn save_as(image: Arc<Image>, name: &str, window: &mut Window, cx: &mut App) {
                     if path.extension().is_none() {
                         path.set_extension("png");
                     }
-                    if path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-                    {
+                    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
                         cx.background_executor()
                             .spawn(async move {
                                 export::save_png_bytes(&path, &image.bytes)?;

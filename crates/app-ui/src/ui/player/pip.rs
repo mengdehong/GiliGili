@@ -6,10 +6,10 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, DispatchPhase, DisplayId, Div, Entity, FocusHandle,
-    Global, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Size, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowDecorations, WindowHandle, WindowOptions,
+    AnyWindowHandle, App, Bounds, Context, DispatchPhase, DisplayId, Div, Entity, FocusHandle, Global,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Size, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions,
     base::{
         motion::{Presence, Transition},
         slider::{SliderEvent, SliderState, SliderValue},
@@ -221,9 +221,7 @@ impl<T: PipSource> PlayerWindow<T> {
     pub(crate) fn leave(&self, cx: &mut Context<T>) {
         if let Some(handle) = self.pip.as_ref().map(|pip| pip.window) {
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |view, window, cx| {
-                    view.exit(PipExit::Return, window, cx)
-                });
+                let _ = handle.update(cx, |view, window, cx| view.exit(PipExit::Return, window, cx));
             });
         }
     }
@@ -240,9 +238,7 @@ impl<T: PipSource> PlayerWindow<T> {
                     return;
                 };
                 let view = source.read(cx);
-                if view.pip_window().in_pip()
-                    || view.pip_window().opening
-                    || view.pip_fullscreen(window)
+                if view.pip_window().in_pip() || view.pip_window().opening || view.pip_fullscreen(window)
                 {
                     return;
                 }
@@ -250,9 +246,7 @@ impl<T: PipSource> PlayerWindow<T> {
                     .pip_display_size(cx)
                     .and_then(Aspect::new)
                     .ok_or_else(|| "画面尚未就绪，无法进入画中画。".into())
-                    .and_then(|aspect| {
-                        MiniPlayer::open(&source, window, aspect, PipOpen::Enter, cx)
-                    });
+                    .and_then(|aspect| MiniPlayer::open(&source, window, aspect, PipOpen::Enter, cx));
                 let opening = match opening {
                     Ok(opening) => opening,
                     Err(error) => {
@@ -294,13 +288,11 @@ impl<T: PipSource> PlayerWindow<T> {
                                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                             } else {
                                 #[cfg(target_os = "macos")]
-                                let _ =
-                                    handle.update(cx, |view, window, cx| view.appear(window, cx));
+                                let _ = handle.update(cx, |view, window, cx| view.appear(window, cx));
                             }
                         }
                         if attached.is_err() {
-                            let _ =
-                                source.update(cx, |view, _| view.pip_window_mut().opening = false);
+                            let _ = source.update(cx, |view, _| view.pip_window_mut().opening = false);
                         }
                     });
                 })
@@ -370,8 +362,7 @@ impl<T: PipSource> PlayerWindow<T> {
                 if matches!(pip.phase, PipPhase::Opening(_)) {
                     let parent = view.parent;
                     cx.defer(move |cx| {
-                        let _ =
-                            parent.update(cx, |_, window, cx| restore_window_opacity(window, cx));
+                        let _ = parent.update(cx, |_, window, cx| restore_window_opacity(window, cx));
                     });
                 }
                 view.finish_drag(cx);
@@ -395,10 +386,7 @@ struct PipWindowState {
 
 impl Default for PipWindowState {
     fn default() -> Self {
-        Self {
-            placement: None,
-            zoom: PipZoom::load(),
-        }
+        Self { placement: None, zoom: PipZoom::load() }
     }
 }
 
@@ -436,8 +424,7 @@ impl PipFade {
     fn opacity(&self, now: Instant) -> f32 {
         let progress = |started: Option<Instant>, duration: Duration| {
             started.map_or(0., |started| {
-                (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32())
-                    .min(1.)
+                (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32()).min(1.)
             })
         };
         match *self {
@@ -504,11 +491,7 @@ impl<T: PipSource> MiniPlayer<T> {
         let animate = cfg!(target_os = "macos");
         let display = saved
             .filter(|_| !wayland)
-            .and_then(|saved| {
-                cx.displays()
-                    .into_iter()
-                    .find(|display| display.id() == saved.display)
-            })
+            .and_then(|saved| cx.displays().into_iter().find(|display| display.id() == saved.display))
             .or_else(|| window.display(cx))
             .or_else(|| cx.primary_display())
             .ok_or("找不到显示器。")?;
@@ -517,10 +500,7 @@ impl<T: PipSource> MiniPlayer<T> {
             let scale = window.scale_factor();
             Bounds::new(
                 Point::default(),
-                display
-                    .bounds()
-                    .size
-                    .map(|side| side * (scale.ceil() / scale)),
+                display.bounds().size.map(|side| side * (scale.ceil() / scale)),
             )
         } else {
             display.visible_bounds()
@@ -575,10 +555,7 @@ impl<T: PipSource> MiniPlayer<T> {
                 ..options
             }
         } else if wayland {
-            WindowOptions {
-                kind: gpui_kit::WindowKind::Floating,
-                ..options
-            }
+            WindowOptions { kind: gpui_kit::WindowKind::Floating, ..options }
         } else {
             options
         };
@@ -611,9 +588,8 @@ impl<T: PipSource> MiniPlayer<T> {
                             return;
                         }
                         if window.is_window_active() {
-                            let _ = view
-                                .source
-                                .update(cx, |source, cx| source.pip_activated(window, cx));
+                            let _ =
+                                view.source.update(cx, |source, cx| source.pip_activated(window, cx));
                         } else {
                             view.player_focus_lost(cx);
                         }
@@ -625,10 +601,7 @@ impl<T: PipSource> MiniPlayer<T> {
                     display,
                     aspect,
                     zoom,
-                    overlay: overlay.then_some(Overlay {
-                        rect,
-                        input_region: None,
-                    }),
+                    overlay: overlay.then_some(Overlay { rect, input_region: None }),
                     drag: None,
                     pinned: overlay,
                     repinning: false,
@@ -688,13 +661,11 @@ impl<T: PipSource> MiniPlayer<T> {
         let placement = match phase {
             PipPhase::Opening(placement) if cfg!(target_os = "macos") => placement,
             _ => {
-                let mut rect = self.overlay.as_ref().map_or_else(
-                    || window.inner_window_bounds().get_bounds(),
-                    |overlay| overlay.rect,
-                );
-                let display = window
-                    .display(cx)
-                    .map_or(self.display, |display| display.id());
+                let mut rect = self
+                    .overlay
+                    .as_ref()
+                    .map_or_else(|| window.inner_window_bounds().get_bounds(), |overlay| overlay.rect);
+                let display = window.display(cx).map_or(self.display, |display| display.id());
                 if self.overlay.is_none()
                     && is_wayland(cx)
                     && let Some(saved) = cx.global::<PipWindowState>().placement
@@ -719,12 +690,7 @@ impl<T: PipSource> MiniPlayer<T> {
         platform::desktop::minimize_without_activation(window);
     }
 
-    fn detach(
-        parent: AnyWindowHandle,
-        handle: AnyWindowHandle,
-        source: &WeakEntity<T>,
-        cx: &mut App,
-    ) {
+    fn detach(parent: AnyWindowHandle, handle: AnyWindowHandle, source: &WeakEntity<T>, cx: &mut App) {
         let _ = parent.update(cx, |_, window, cx| {
             let _ = source.update(cx, |view, cx| {
                 if let Some(pip) = view
@@ -760,13 +726,7 @@ impl<T: PipSource> MiniPlayer<T> {
         let parent = self.parent;
         let transition = parent
             .update(cx, |_, parent, cx| {
-                transition_window(
-                    window,
-                    Some(parent),
-                    WindowTransition::In,
-                    HANDOFF_DURATION,
-                    cx,
-                )
+                transition_window(window, Some(parent), WindowTransition::In, HANDOFF_DURATION, cx)
             })
             .unwrap_or_else(|_| {
                 transition_window(window, None, WindowTransition::In, HANDOFF_DURATION, cx)
@@ -780,22 +740,14 @@ impl<T: PipSource> MiniPlayer<T> {
 
     fn accepts_input(&self) -> bool {
         #[cfg(any(target_os = "linux", windows))]
-        if matches!(
-            self.fade,
-            PipFade::WaitingForParent(_) | PipFade::Returning { .. }
-        ) {
+        if matches!(self.fade, PipFade::WaitingForParent(_) | PipFade::Returning { .. }) {
             return false;
         }
         true
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    fn handoff_opacity(
-        &mut self,
-        player: &PlayerWindow<T>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<f32> {
+    fn handoff_opacity(&mut self, player: &PlayerWindow<T>, window: &Window, cx: &App) -> Option<f32> {
         if matches!(self.fade, PipFade::Visible) {
             return Some(1.);
         }
@@ -812,9 +764,7 @@ impl<T: PipSource> MiniPlayer<T> {
                 }
                 *started = Some(now);
             }
-            PipFade::WaitingForParent(_) | PipFade::Returning { .. }
-                if !animate || player.in_pip() =>
-            {
+            PipFade::WaitingForParent(_) | PipFade::Returning { .. } if !animate || player.in_pip() => {
                 return None;
             }
             _ => {}
@@ -869,10 +819,7 @@ impl<T: PipSource> MiniPlayer<T> {
     fn start_return(weak: &WeakEntity<Self>, cx: &mut App) {
         let _ = weak.update(cx, |view, cx| {
             if let PipFade::WaitingForParent(from) = view.fade {
-                view.fade = PipFade::Returning {
-                    from,
-                    started: cx.background_executor().now(),
-                };
+                view.fade = PipFade::Returning { from, started: cx.background_executor().now() };
                 cx.notify();
             }
         });
@@ -978,13 +925,7 @@ impl<T: PipSource> MiniPlayer<T> {
             return;
         }
         let Ok(transition) = closing.update(cx, |_, window, cx| {
-            transition_window(
-                window,
-                Some(parent),
-                WindowTransition::Out,
-                HANDOFF_DURATION,
-                cx,
-            )
+            transition_window(window, Some(parent), WindowTransition::Out, HANDOFF_DURATION, cx)
         }) else {
             restore_window_opacity(parent, cx);
             return;
@@ -1074,9 +1015,8 @@ impl<T: PipSource> MiniPlayer<T> {
             _ if self.locked => return,
             _ => {
                 let Ok(Ok(result)) = self.parent.update(cx, |_, window, cx| {
-                    self.source.update(cx, |view, cx| {
-                        view.pip_key_down(shortcut, event, window, cx)
-                    })
+                    self.source
+                        .update(cx, |view, cx| view.pip_key_down(shortcut, event, window, cx))
                 }) else {
                     return;
                 };
@@ -1146,20 +1086,21 @@ impl<T: PipSource> MiniPlayer<T> {
                         };
                         let opened = pip.window;
                         cx.update(|cx| {
-                            let replaced = parent.update(cx, |_, parent, cx| {
-                                source.update(cx, |view, cx| {
-                                    let player = view.pip_window_mut();
-                                    if !player.pip.as_ref().is_some_and(|pip| {
-                                        AnyWindowHandle::from(pip.window) == previous
-                                    }) {
-                                        return false;
-                                    }
-                                    player.pip = Some(pip);
-                                    view.pip_changed(parent, cx);
-                                    cx.notify();
-                                    true
-                                })
-                            });
+                            let replaced =
+                                parent.update(cx, |_, parent, cx| {
+                                    source.update(cx, |view, cx| {
+                                        let player = view.pip_window_mut();
+                                        if !player.pip.as_ref().is_some_and(|pip| {
+                                            AnyWindowHandle::from(pip.window) == previous
+                                        }) {
+                                            return false;
+                                        }
+                                        player.pip = Some(pip);
+                                        view.pip_changed(parent, cx);
+                                        cx.notify();
+                                        true
+                                    })
+                                });
                             if matches!(replaced, Ok(Ok(true))) {
                                 let _ = previous.update(cx, |_, window, _| window.remove_window());
                             } else {
@@ -1232,12 +1173,7 @@ impl<T: PipSource> MiniPlayer<T> {
         }
     }
 
-    fn drag_position(
-        &self,
-        position: Point<Pixels>,
-        rect: Bounds<Pixels>,
-        cx: &App,
-    ) -> Point<Pixels> {
+    fn drag_position(&self, position: Point<Pixels>, rect: Bounds<Pixels>, cx: &App) -> Point<Pixels> {
         if is_wayland(cx) {
             position
         } else {
@@ -1427,13 +1363,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .flex_none()
-                        .w(picture.width)
-                        .h(picture.height)
-                        .child(content),
-                )
+                .child(div().flex_none().w(picture.width).h(picture.height).child(content))
         };
         if !interactive {
             let content = div()
@@ -1451,11 +1381,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             || self.scrubbing && !self.locked
             || window.is_window_active() && (self.keyboard_reveal || descendant_focused);
         let presence = Presence::new("pip-tools", show_tools)
-            .transition(Transition::new(if show_tools {
-                Duration::ZERO
-            } else {
-                FADE_DURATION
-            }))
+            .transition(Transition::new(if show_tools { Duration::ZERO } else { FADE_DURATION }))
             .sample(window, cx);
         if presence.should_render() && !show_tools && !window.is_window_active() {
             window.request_animation_frame_while_inactive();
@@ -1463,19 +1389,9 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         let controls = presence
             .should_render()
             .then(|| self.controls(&content, presence.progress, show_tools, cx));
-        let timeline = content
-            .timeline
-            .take()
-            .filter(|_| !self.locked)
-            .map(|timeline| {
-                self.timeline(
-                    timeline,
-                    show_tools,
-                    0.54 + 0.46 * presence.progress,
-                    window,
-                    cx,
-                )
-            });
+        let timeline = content.timeline.take().filter(|_| !self.locked).map(|timeline| {
+            self.timeline(timeline, show_tools, 0.54 + 0.46 * presence.progress, window, cx)
+        });
         let view = cx.weak_entity();
         let input = canvas(
             |_, _, _| (),

@@ -72,10 +72,9 @@ impl Session {
                             return;
                         }
                     };
-                    let result =
-                        tokio::time::timeout(CONNECT_TIME, load(&client, &media, position))
-                            .await
-                            .unwrap_or_else(|_| Err("Chromecast 未能开始播放。".into()));
+                    let result = tokio::time::timeout(CONNECT_TIME, load(&client, &media, position))
+                        .await
+                        .unwrap_or_else(|_| Err("Chromecast 未能开始播放。".into()));
                     let started = result.is_ok();
                     if ready.send(result).is_ok() && started {
                         let _ = closing.recv().await;
@@ -124,8 +123,7 @@ async fn load(client: &CastClient, media: &MediaInfo, position: f64) -> Result<(
     while let Some(event) = client.next_event().await {
         match event {
             CastEvent::MediaStatusChanged(next)
-                if next.media_session_id == status.media_session_id
-                    && playing(next.player_state) =>
+                if next.media_session_id == status.media_session_id && playing(next.player_state) =>
             {
                 return Ok(());
             }

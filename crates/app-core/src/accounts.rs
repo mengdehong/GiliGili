@@ -33,11 +33,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(account: Account, cookies: Cookies, access_key: Option<String>) -> Self {
-        Self {
-            account,
-            cookies,
-            access_key,
-        }
+        Self { account, cookies, access_key }
     }
 
     pub fn cookies(&self) -> &Cookies {
@@ -79,12 +75,7 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    pub const ALL: [Self; 4] = [
-        Self::Main,
-        Self::History,
-        Self::Recommendations,
-        Self::Playback,
-    ];
+    pub const ALL: [Self; 4] = [Self::Main, Self::History, Self::Recommendations, Self::Playback];
 
     pub fn read_error(self, details: impl fmt::Display) -> RequestError {
         RequestError::Retryable(format!("无法读取账号用途「{}」。{details}", self.label()))
@@ -148,11 +139,7 @@ impl Cookies {
 
     pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = &'a str>) -> Option<Self> {
         let mut cookies = Self(Vec::new());
-        for pair in pairs
-            .into_iter()
-            .map(str::trim)
-            .filter(|pair| !pair.is_empty())
-        {
+        for pair in pairs.into_iter().map(str::trim).filter(|pair| !pair.is_empty()) {
             let (name, value) = pair.split_once('=')?;
             let name = match name {
                 "SESSDATA" => "SESSDATA",
@@ -315,10 +302,7 @@ impl LoginRequest {
     ) -> Result<(), String> {
         let uid = match self {
             Self::Refresh(uid)
-            | Self::ForPurpose(LoginTarget {
-                identity: Identity::Saved(uid),
-                ..
-            }) => uid,
+            | Self::ForPurpose(LoginTarget { identity: Identity::Saved(uid), .. }) => uid,
             _ => return Ok(()),
         };
         if uid != session.account().mid {
@@ -443,34 +427,23 @@ impl AccountSelection {
                 (session, buvid)
             }
         };
-        Ok(Self {
-            identity,
-            session,
-            buvid,
-        })
+        Ok(Self { identity, session, buvid })
     }
 
     pub fn require_saved(self, missing: &str) -> Result<(Option<Session>, Option<Buvid>), String> {
         match self {
-            Self {
-                identity: Identity::Saved(_),
-                session: None,
-                ..
-            } => Err(missing.into()),
+            Self { identity: Identity::Saved(_), session: None, .. } => Err(missing.into()),
             Self { session, buvid, .. } => Ok((session, buvid)),
         }
     }
 }
 
 pub fn account_cookie(session: Option<&Session>, buvid: Option<&Buvid>) -> Option<HeaderValue> {
-    session
-        .map(|session| session.cookie_header(buvid))
-        .or_else(|| {
-            buvid.map(|buvid| {
-                HeaderValue::from_str(&format!("buvid3={}", buvid.as_str()))
-                    .expect("validated buvid")
-            })
+    session.map(|session| session.cookie_header(buvid)).or_else(|| {
+        buvid.map(|buvid| {
+            HeaderValue::from_str(&format!("buvid3={}", buvid.as_str())).expect("validated buvid")
         })
+    })
 }
 
 impl crate::Application {

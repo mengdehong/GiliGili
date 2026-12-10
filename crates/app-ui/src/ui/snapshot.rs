@@ -12,10 +12,7 @@ pub(crate) struct SnapshotRead<T> {
 
 impl<T> Default for SnapshotRead<T> {
     fn default() -> Self {
-        Self {
-            read: Read::Idle,
-            refresh: None,
-        }
+        Self { read: Read::Idle, refresh: None }
     }
 }
 
@@ -90,10 +87,7 @@ pub(crate) mod tests {
 
     impl Snapshots {
         pub(crate) fn stale() -> Self {
-            Self {
-                stale: true,
-                ..Self::default()
-            }
+            Self { stale: true, ..Self::default() }
         }
     }
 

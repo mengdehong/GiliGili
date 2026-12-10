@@ -8,15 +8,15 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    AlbumId, DetailTarget, DynamicId, FEATURES, FeedPage, Page, Person, Post, REFERER, Reaction,
-    Source, Topic, TopicDetail, Vote, VoteChoice,
+    AlbumId, DetailTarget, DynamicId, FEATURES, FeedPage, Page, Person, Post, REFERER, Reaction, Source,
+    Topic, TopicDetail, Vote, VoteChoice,
 };
 use crate::bilibili::network::{HttpError, ResponseRead};
 use crate::bilibili::{API, Api, Envelope, RequestError, SITE, http_error};
 
 use self::response::{
-    apply_opus, array, asset, feed_page, first_text, flag, ident, matching_item, missing_post,
-    next, number, person, post, post_from_opus, private_opus, topic,
+    apply_opus, array, asset, feed_page, first_text, flag, ident, matching_item, missing_post, next,
+    number, person, post, post_from_opus, private_opus, topic,
 };
 
 const DETAIL: &str = "/x/polymer/web-dynamic/v1/detail";
@@ -33,10 +33,9 @@ fn feed_type(source: Source) -> Option<&'static str> {
         Source::All => Some("all"),
         Source::Video => Some("video"),
         Source::Pgc => Some("pgc"),
-        Source::Followed(_)
-        | Source::User(_)
-        | Source::Topic { .. }
-        | Source::FoldedTopic { .. } => None,
+        Source::Followed(_) | Source::User(_) | Source::Topic { .. } | Source::FoldedTopic { .. } => {
+            None
+        }
     }
 }
 
@@ -79,10 +78,7 @@ impl Api {
                 ("platform", "web".into()),
                 ("web_location", "333.1387".into()),
                 ("dm_img_list", "[]".into()),
-                (
-                    "dm_img_inter",
-                    r#"{"ds":[],"wh":[0,0,0],"of":[0,0,0]}"#.into(),
-                ),
+                ("dm_img_inter", r#"{"ds":[],"wh":[0,0,0],"of":[0,0,0]}"#.into()),
                 (
                     "x-bili-device-req-json",
                     r#"{"platform":"web","device":"pc","spmid":"333.1387"}"#.into(),
@@ -95,10 +91,7 @@ impl Api {
             .get(format!("{API}/x/polymer/web-dynamic/v1/feed/space"))
             .no_redirect()
             .header(header::ORIGIN, "https://space.bilibili.com")
-            .header(
-                header::REFERER,
-                format!("https://space.bilibili.com/{id}/dynamic"),
-            )
+            .header(header::REFERER, format!("https://space.bilibili.com/{id}/dynamic"))
             .header(header::ACCEPT, "application/json")
             .query_pairs(query);
         if let Some(cookie) = cookie {
@@ -129,32 +122,22 @@ impl Api {
                 id.url()
             }
             DetailTarget::Album(id) => {
-                query.extend([
-                    ("rid", id.0.to_string()),
-                    ("type", AlbumId::QUERY_TYPE.into()),
-                ]);
+                query.extend([("rid", id.0.to_string()), ("type", AlbumId::QUERY_TYPE.into())]);
                 id.url()
             }
         };
-        if let Some(csrf) = cookie
-            .and_then(|cookie| cookie.to_str().ok())
-            .and_then(|cookie| {
-                cookie
-                    .split(';')
-                    .map(str::trim)
-                    .find_map(|pair| pair.strip_prefix("bili_jct="))
-            })
-        {
+        if let Some(csrf) = cookie.and_then(|cookie| cookie.to_str().ok()).and_then(|cookie| {
+            cookie
+                .split(';')
+                .map(str::trim)
+                .find_map(|pair| pair.strip_prefix("bili_jct="))
+        }) {
             query.push(("csrf", csrf.into()));
         }
         self.get_envelope(DETAIL, referer.as_str(), query, cookie)
     }
 
-    fn dynamic_opus(
-        &self,
-        id: DynamicId,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<Value, RequestError> {
+    fn dynamic_opus(&self, id: DynamicId, cookie: Option<&HeaderValue>) -> Result<Value, RequestError> {
         let mut data = self.opus_detail_response(id, cookie)?;
         matching_item(data["item"].take(), id)
     }
@@ -172,13 +155,8 @@ impl Api {
             ],
             cookie,
         )?;
-        self.get_envelope(
-            "/x/polymer/web-dynamic/v1/opus/detail",
-            id.url().as_str(),
-            query,
-            cookie,
-        )?
-        .into_data()
+        self.get_envelope("/x/polymer/web-dynamic/v1/opus/detail", id.url().as_str(), query, cookie)?
+            .into_data()
     }
 
     pub(in crate::bilibili) fn dynamic_opus_page(
@@ -209,16 +187,12 @@ impl Api {
             Ok(response) if response.status().is_success() => response,
             Err(HttpError::StatusCode(404 | 410)) => return Ok(None),
             Ok(response) => {
-                return Err(http_error(HttpError::StatusCode(
-                    response.status().as_u16(),
-                )));
+                return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
             }
             Err(error) => return Err(http_error(error)),
         };
         let html = response.read_text(8 * 1024 * 1024).map_err(http_error)?;
-        let (_, state) = html
-            .split_once("window.__INITIAL_STATE__=")
-            .ok_or_else(missing_post)?;
+        let (_, state) = html.split_once("window.__INITIAL_STATE__=").ok_or_else(missing_post)?;
         let mut state = Value::deserialize(&mut serde_json::Deserializer::from_str(state))
             .map_err(|_| missing_post())?;
         matching_item(state["detail"].take(), id).map(Some)
@@ -368,11 +342,7 @@ impl DynamicRead for Api {
             self.get_envelope(
                 "/x/polymer/web-dynamic/v1/uplist",
                 REFERER,
-                [
-                    ("offset", offset),
-                    ("platform", "web"),
-                    ("web_location", "333.1365"),
-                ],
+                [("offset", offset), ("platform", "web"), ("web_location", "333.1365")],
                 cookie,
             )?
             .into_data()?
@@ -407,10 +377,7 @@ impl DynamicRead for Api {
                 cookie,
             )?
             .into_data()?;
-        Ok(array(&data["topic_items"])
-            .iter()
-            .filter_map(topic)
-            .collect())
+        Ok(array(&data["topic_items"]).iter().filter_map(topic).collect())
     }
 
     fn dynamic_topic(
@@ -444,19 +411,11 @@ impl DynamicRead for Api {
         offset: Option<&str>,
         cookie: Option<&HeaderValue>,
     ) -> Result<Page<Reaction>, RequestError> {
-        let query = [
-            ("id", id.0.to_string()),
-            ("web_location", "333.1369".into()),
-        ]
-        .into_iter()
-        .chain(offset.map(|offset| ("offset", offset.into())));
+        let query = [("id", id.0.to_string()), ("web_location", "333.1369".into())]
+            .into_iter()
+            .chain(offset.map(|offset| ("offset", offset.into())));
         let data: Value = self
-            .get_envelope(
-                "/x/polymer/web-dynamic/v1/detail/reaction",
-                REFERER,
-                query,
-                cookie,
-            )?
+            .get_envelope("/x/polymer/web-dynamic/v1/detail/reaction", REFERER, query, cookie)?
             .into_data()?;
         let items = array(&data["items"])
             .iter()
@@ -469,10 +428,7 @@ impl DynamicRead for Api {
                 })
             })
             .collect();
-        Ok(Page {
-            items,
-            next: next(&data, offset),
-        })
+        Ok(Page { items, next: next(&data, offset) })
     }
 
     fn dynamic_mentions(
@@ -487,12 +443,7 @@ impl DynamicRead for Api {
                 .map(|keyword| ("keyword", keyword)),
         );
         let data: Value = self
-            .get_envelope(
-                "/x/polymer/web-dynamic/v1/mention/search",
-                REFERER,
-                query,
-                cookie,
-            )?
+            .get_envelope("/x/polymer/web-dynamic/v1/mention/search", REFERER, query, cookie)?
             .into_data()?;
         let mut ids = HashSet::new();
         Ok(array(&data["groups"])
@@ -503,29 +454,16 @@ impl DynamicRead for Api {
             .collect())
     }
 
-    fn dynamic_vote(
-        &self,
-        id: NonZeroU64,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<Vote, RequestError> {
+    fn dynamic_vote(&self, id: NonZeroU64, cookie: Option<&HeaderValue>) -> Result<Vote, RequestError> {
         let data: Value = self
-            .get_envelope(
-                "/x/vote/vote_info",
-                REFERER,
-                [("vote_id", id.to_string())],
-                cookie,
-            )?
+            .get_envelope("/x/vote/vote_info", REFERER, [("vote_id", id.to_string())], cookie)?
             .into_data()?;
         let info = &data["vote_info"];
         if ident(&info["vote_id"]) != Some(id) {
-            return Err(RequestError::Unavailable(
-                "哔哩哔哩未返回此投票的详情。".into(),
-            ));
+            return Err(RequestError::Unavailable("哔哩哔哩未返回此投票的详情。".into()));
         }
         Ok(Vote {
-            title: first_text(&[&info["title"], &info["desc"]])
-                .unwrap_or_default()
-                .into(),
+            title: first_text(&[&info["title"], &info["desc"]]).unwrap_or_default().into(),
             options: array(&info["options"])
                 .iter()
                 .filter_map(|option| {
@@ -578,16 +516,7 @@ mod tests {
                 .iter()
                 .map(|author| (author.person.id.get(), author.has_update))
                 .collect();
-            assert_eq!(
-                flags,
-                [
-                    (11, true),
-                    (12, true),
-                    (13, false),
-                    (14, false),
-                    (15, false)
-                ]
-            );
+            assert_eq!(flags, [(11, true), (12, true), (13, false), (14, false), (15, false)]);
             assert_eq!(page.items[0].person.name, "十一");
             assert!(page.items[0].person.avatar.is_some());
             assert_eq!(page.next.as_deref(), Some("next"));
@@ -624,10 +553,7 @@ mod tests {
             r#"{"code":0,"data":{"update_num":-1}}"#,
             r#"{"code":0,"data":{"update_num":"0"}}"#,
         ] {
-            assert!(matches!(
-                decode(json),
-                Err(RequestError::InvalidResponse(_))
-            ));
+            assert!(matches!(decode(json), Err(RequestError::InvalidResponse(_))));
         }
     }
 }

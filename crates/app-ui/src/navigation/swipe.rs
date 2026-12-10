@@ -90,14 +90,11 @@ impl HistorySwipe {
     fn capture(&mut self, event: &ScrollEvent) -> Capture {
         match event.source {
             ScrollSource::Trackpad => {
-                let cancelled = (self.awaiting_bubble || event.touch_phase == TouchPhase::Started)
-                    && self.cancel();
+                let cancelled =
+                    (self.awaiting_bubble || event.touch_phase == TouchPhase::Started) && self.cancel();
                 self.awaiting_bubble = true;
                 self.suppress_momentum = false;
-                Capture {
-                    cancelled,
-                    suppress: false,
-                }
+                Capture { cancelled, suppress: false }
             }
             ScrollSource::TrackpadMomentum => {
                 let capture = Capture {
@@ -111,10 +108,7 @@ impl HistorySwipe {
             }
             _ => {
                 self.suppress_momentum = false;
-                Capture {
-                    cancelled: self.cancel(),
-                    suppress: false,
-                }
+                Capture { cancelled: self.cancel(), suppress: false }
             }
         }
     }
@@ -186,10 +180,7 @@ impl HistorySwipe {
             });
         let armed = preview.filter(|preview| preview.armed);
         let armed_direction = armed.map(|preview| preview.direction);
-        self.motion = Motion::Horizontal {
-            total,
-            armed: armed_direction,
-        };
+        self.motion = Motion::Horizontal { total, armed: armed_direction };
         if armed_direction != previous_arm
             && let Some(preview) = armed
         {
@@ -212,11 +203,7 @@ impl MainView {
         self.swipe_cue.update(cx, SwipeCue::clear_unconfirmed);
     }
 
-    pub(crate) fn capture_history_swipe(
-        &mut self,
-        event: &ScrollEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(crate) fn capture_history_swipe(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let capture = self.history_swipe.capture(event);
         if capture.cancelled {
             self.swipe_cue.update(cx, SwipeCue::cancel);
@@ -284,8 +271,7 @@ impl MainView {
             }
             Update::Cancelled => self.swipe_cue.update(cx, SwipeCue::cancel),
             Update::Confirmed(preview) => {
-                self.swipe_cue
-                    .update(cx, |cue, cx| cue.confirm(preview, cx));
+                self.swipe_cue.update(cx, |cue, cx| cue.confirm(preview, cx));
                 self.travel(preview.direction.offset(), window, cx);
             }
         }

@@ -39,10 +39,7 @@ impl From<WireLiveArea> for LiveArea {
 
 impl From<WireLiveSubarea> for LiveSubarea {
     fn from(area: WireLiveSubarea) -> Self {
-        Self {
-            id: area.id,
-            name: area.name,
-        }
+        Self { id: area.id, name: area.name }
     }
 }
 
@@ -65,10 +62,7 @@ impl LiveDirectory for Api {
             ("platform", "android"),
             ("s_locale", "zh_CN"),
             ("scale", "2"),
-            (
-                "statistics",
-                r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#,
-            ),
+            ("statistics", r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#),
             ("version", "8.43.0"),
         ])?;
         let response = self
@@ -245,11 +239,7 @@ impl Room {
                 .as_deref()
                 .and_then(cover_url)
                 .map(Into::into),
-            first_frame: self
-                .system_cover
-                .as_deref()
-                .and_then(image_url)
-                .map(Into::into),
+            first_frame: self.system_cover.as_deref().and_then(image_url).map(Into::into),
         })
     }
 }

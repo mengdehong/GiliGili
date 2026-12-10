@@ -10,8 +10,8 @@ use app_core::{
     video::VideoAccount,
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit,
-    ScrollHandle, Subscription, Task, Window,
+    AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, ScrollHandle,
+    Subscription, Task, Window,
     base::text::TextView,
     component::{
         Disableable, Selectable, WindowExt,
@@ -111,14 +111,9 @@ impl ArticleView {
         self.active = false;
     }
 
-    pub(crate) fn track_comments(
-        &mut self,
-        comments: &Entity<CommentsView>,
-        cx: &mut Context<Self>,
-    ) {
-        self._comment_events = Some(cx.subscribe(
-            comments,
-            |view, _, event: &CommentCountChanged, cx| {
+    pub(crate) fn track_comments(&mut self, comments: &Entity<CommentsView>, cx: &mut Context<Self>) {
+        self._comment_events =
+            Some(cx.subscribe(comments, |view, _, event: &CommentCountChanged, cx| {
                 if let Read::Ready(reading) = &mut view.page
                     && reading.article.subject == Some(event.subject)
                     && let Some(count) = &mut reading.article.comments
@@ -126,8 +121,7 @@ impl ArticleView {
                     *count = event.change.apply(*count);
                     cx.notify();
                 }
-            },
-        ));
+            }));
     }
 
     pub(crate) fn account_changed(&mut self, cx: &mut Context<Self>) {
@@ -291,8 +285,7 @@ impl ArticleView {
                                 csrf: writer.session.csrf(),
                                 access_key: None,
                             };
-                            api.articles()
-                                .set_article_favorite(source, active, &account)
+                            api.articles().set_article_favorite(source, active, &account)
                         }
                     }
                 })
@@ -352,27 +345,21 @@ impl ArticleView {
             )
         });
         editor.update(cx, |editor, cx| editor.set_palette(self.palette, cx));
-        let events = cx.subscribe_in(
-            &editor,
-            window,
-            |view, _, event: &ComposerEvent, window, cx| {
-                view.editor.take();
-                if let ComposerEvent::Published { warning, .. } = event {
-                    view.notice = warning.clone();
-                    if warning.is_none() {
-                        window.push_notification("已转发到动态", cx);
-                    }
-                    if let Read::Ready(reading) = &mut view.page {
-                        reading.article.forwards = reading
-                            .article
-                            .forwards
-                            .map(|count| count.saturating_add(1));
-                    }
-                    DynamicsView::note_change(cx);
+        let events = cx.subscribe_in(&editor, window, |view, _, event: &ComposerEvent, window, cx| {
+            view.editor.take();
+            if let ComposerEvent::Published { warning, .. } = event {
+                view.notice = warning.clone();
+                if warning.is_none() {
+                    window.push_notification("已转发到动态", cx);
                 }
-                cx.notify();
-            },
-        );
+                if let Read::Ready(reading) = &mut view.page {
+                    reading.article.forwards =
+                        reading.article.forwards.map(|count| count.saturating_add(1));
+                }
+                DynamicsView::note_change(cx);
+            }
+            cx.notify();
+        });
         self.editor = Some((editor, events));
         cx.notify();
     }
@@ -396,19 +383,13 @@ impl ArticleView {
                     .label("网页打开")
                     .on_click(move |_, _, cx| crate::browser::open(source.url().as_str(), cx)),
             )
-            .when_some(
-                self.article().and_then(Article::share_card),
-                |bar, share| {
-                    bar.child(
-                        Button::new("article-share")
-                            .secondary()
-                            .label("分享至私信")
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(Box::new(ShareMessage(share.clone())), cx)
-                            }),
-                    )
-                },
-            )
+            .when_some(self.article().and_then(Article::share_card), |bar, share| {
+                bar.child(Button::new("article-share").secondary().label("分享至私信").on_click(
+                    move |_, window, cx| {
+                        window.dispatch_action(Box::new(ShareMessage(share.clone())), cx)
+                    },
+                ))
+            })
     }
 
     fn interactions(&self, article: &Article, cx: &Context<Self>) -> impl IntoElement {
@@ -427,11 +408,7 @@ impl ArticleView {
                 )
             })
             .when_some(article.dynamic.zip(article.likes), |bar, (id, likes)| {
-                let label = if likes.active {
-                    "取消点赞"
-                } else {
-                    "点赞"
-                };
+                let label = if likes.active { "取消点赞" } else { "点赞" };
                 bar.child(
                     Button::new("article-like")
                         .secondary()
@@ -443,26 +420,17 @@ impl ArticleView {
                         })),
                 )
             })
-            .when_some(
-                article.dynamic.zip(article.forwards),
-                |bar, (id, forwards)| {
-                    bar.child(
-                        Button::new("article-repost")
-                            .secondary()
-                            .label(count_label("转发", Some(forwards)))
-                            .on_click(
-                                cx.listener(move |view, _, window, cx| view.repost(id, window, cx)),
-                            ),
-                    )
-                },
-            )
+            .when_some(article.dynamic.zip(article.forwards), |bar, (id, forwards)| {
+                bar.child(
+                    Button::new("article-repost")
+                        .secondary()
+                        .label(count_label("转发", Some(forwards)))
+                        .on_click(cx.listener(move |view, _, window, cx| view.repost(id, window, cx))),
+                )
+            })
             .when_some(article.favorites, |bar, favorite| {
                 let source = article.source;
-                let label = if favorite.active {
-                    "取消收藏"
-                } else {
-                    "收藏"
-                };
+                let label = if favorite.active { "取消收藏" } else { "收藏" };
                 bar.child(
                     Button::new("article-favorite")
                         .secondary()
@@ -519,9 +487,7 @@ impl ArticleView {
             .child(div().w_full().h(px(1.)).bg(rgb(self.palette.border)))
             .children(article.blocks.iter().enumerate().map(|(index, block)| {
                 match block {
-                    ArticleBlock::Text { kind, spans } => {
-                        text_block(index, *kind, spans, self.palette)
-                    }
+                    ArticleBlock::Text { kind, spans } => text_block(index, *kind, spans, self.palette),
                     ArticleBlock::Image(image) => {
                         let index = photo_index;
                         photo_index += 1;
@@ -588,11 +554,7 @@ impl Render for ArticleView {
                 .flex_col()
                 .items_start()
                 .gap_3()
-                .child(
-                    div()
-                        .text_color(rgb(palette.muted))
-                        .child(error.to_string()),
-                )
+                .child(div().text_color(rgb(palette.muted)).child(error.to_string()))
                 .child(
                     Button::new("article-retry")
                         .secondary()
@@ -602,9 +564,7 @@ impl Render for ArticleView {
         };
         let dynamic = match (&self.page, self.source) {
             (Read::Failed(_), ArticleSource::Opus(id)) => Some(DynamicId(id)),
-            (Read::Ready(reading), ArticleSource::Opus(id))
-                if reading.article.column_id().is_none() =>
-            {
+            (Read::Ready(reading), ArticleSource::Opus(id)) if reading.article.column_id().is_none() => {
                 Some(DynamicId(id))
             }
             _ => None,
@@ -624,14 +584,9 @@ impl Render for ArticleView {
                     .border_b_1()
                     .border_color(rgb(palette.border))
                     .child(self.toolbar().when_some(dynamic, |bar, id| {
-                        bar.child(
-                            Button::new("article-dynamic")
-                                .secondary()
-                                .label("查看动态")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(ArticleEvent::Dynamic(id))
-                                })),
-                        )
+                        bar.child(Button::new("article-dynamic").secondary().label("查看动态").on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(ArticleEvent::Dynamic(id))),
+                        ))
                     }))
                     .when_some(self.notice.as_ref(), |bar, notice| {
                         bar.child(
@@ -678,11 +633,7 @@ fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Pale
         if let Some(url) = &span.link {
             html.push_str(&format!("<a href=\"{}\">", escape(url.as_str())));
         }
-        for (enabled, tag) in [
-            (span.bold, "<strong>"),
-            (span.italic, "<em>"),
-            (span.strike, "<del>"),
-        ] {
+        for (enabled, tag) in [(span.bold, "<strong>"), (span.italic, "<em>"), (span.strike, "<del>")] {
             if enabled {
                 html.push_str(tag);
             }
@@ -704,13 +655,13 @@ fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Pale
     html.push_str(close);
     div()
         .text_color(rgb(palette.ink))
-        .child(TextView::html(("article-text", index), html).on_link_click(
-            |link, _, window, cx| {
+        .child(
+            TextView::html(("article-text", index), html).on_link_click(|link, _, window, cx| {
                 if let Ok(url) = Url::parse(link) {
                     window.dispatch_action(Box::new(OpenContentLink(url)), cx);
                 }
-            },
-        ))
+            }),
+        )
         .into_any_element()
 }
 

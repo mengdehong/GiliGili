@@ -42,9 +42,7 @@ impl<T: PipSource> MiniPlayer<T> {
             .h(px(24.))
             .w(px(24.))
             .rounded_full()
-            .when(dimmed, |button| {
-                button.text_color(rgb(ui::theme::player::INK).opacity(0.52))
-            })
+            .when(dimmed, |button| button.text_color(rgb(ui::theme::player::INK).opacity(0.52)))
     }
 
     pub(super) fn timeline(
@@ -57,12 +55,9 @@ impl<T: PipSource> MiniPlayer<T> {
     ) -> Slider {
         let focused = self.timeline_focus.is_focused(window);
         let expanded = visible && (self.timeline_hovered || self.scrubbing || focused);
-        if !self.scrubbing
-            && self.timeline.read(cx).value() != SliderValue::Single(timeline.fraction)
-        {
-            self.timeline.update(cx, |slider, cx| {
-                slider.set_value(timeline.fraction, window, cx)
-            });
+        if !self.scrubbing && self.timeline.read(cx).value() != SliderValue::Single(timeline.fraction) {
+            self.timeline
+                .update(cx, |slider, cx| slider.set_value(timeline.fraction, window, cx));
         }
         let fraction = self.timeline.read(cx).percentage().end;
         let rail = if expanded { px(4.) } else { px(2.) };
@@ -102,11 +97,7 @@ impl<T: PipSource> MiniPlayer<T> {
                                     .rounded_full()
                                     .bg(rgba(ui::theme::player::OVERLAY))
                                     .child(
-                                        div()
-                                            .w(relative(fraction))
-                                            .h_full()
-                                            .rounded_full()
-                                            .bg(accent),
+                                        div().w(relative(fraction)).h_full().rounded_full().bg(accent),
                                     )
                                     .when(expanded, |track| {
                                         track.child(
@@ -147,26 +138,14 @@ impl<T: PipSource> MiniPlayer<T> {
                     group.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 })
         };
-        let mut right = capsule()
-            .absolute()
-            .top(CONTROL_INSET)
-            .right(CONTROL_INSET)
-            .gap_1();
+        let mut right = capsule().absolute().top(CONTROL_INSET).right(CONTROL_INSET).gap_1();
         if !self.locked {
             if let Some(enabled) = content.danmaku {
                 right = right.child(Self::action_button(
                     cx,
                     "pip-danmaku",
-                    if enabled {
-                        "chat-lines"
-                    } else {
-                        "chat-lines-off"
-                    },
-                    if enabled {
-                        "关闭弹幕"
-                    } else {
-                        "开启弹幕"
-                    },
+                    if enabled { "chat-lines" } else { "chat-lines-off" },
+                    if enabled { "关闭弹幕" } else { "开启弹幕" },
                     !enabled,
                     PipAction::ToggleDanmaku,
                 ));
@@ -175,11 +154,7 @@ impl<T: PipSource> MiniPlayer<T> {
                 right = right.child(Self::action_button(
                     cx,
                     "pip-mute",
-                    if level == 0 {
-                        "sound-off"
-                    } else {
-                        "sound-high"
-                    },
+                    if level == 0 { "sound-off" } else { "sound-high" },
                     if level == 0 { "取消静音" } else { "静音" },
                     level == 0,
                     PipAction::ToggleMute,
@@ -190,19 +165,13 @@ impl<T: PipSource> MiniPlayer<T> {
             .child(if self.locked {
                 Self::control(cx, "pip-unlock", "arrow-up", "解锁", false)
                     .icon(IconName::Lock)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)),
-                    )
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)))
             } else {
                 Self::control(
                     cx,
                     "pin-pip",
                     "arrow-up",
-                    if self.pinned {
-                        "取消置顶"
-                    } else {
-                        "置顶"
-                    },
+                    if self.pinned { "取消置顶" } else { "置顶" },
                     !self.pinned,
                 )
                 .icon(IconName::Pin)
@@ -210,75 +179,62 @@ impl<T: PipSource> MiniPlayer<T> {
             })
             .child(
                 Self::control(cx, "return-from-pip", "external-link", "返回主窗口", false)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.exit(PipExit::Return, window, cx)),
-                    ),
+                    .on_click(cx.listener(|view, _, window, cx| view.exit(PipExit::Return, window, cx))),
             );
 
-        let close = capsule()
-            .absolute()
-            .top(CONTROL_INSET)
-            .left(CONTROL_INSET)
-            .child(
-                Self::control(cx, "close-pip", "xmark", "关闭画中画", false).on_click(
-                    cx.listener(|view, _, window, cx| view.exit(PipExit::Close, window, cx)),
-                ),
-            );
-        let bottom =
-            (!self.locked && (content.playback.is_some() || content.can_refresh)).then(|| {
-                let skip = |id, icon, label, seconds| {
-                    Self::action_button(cx, id, icon, label, false, PipAction::Skip(seconds))
-                        .with_size(Size::XSmall)
-                        .label("10")
-                        .px_0()
-                        .h(px(28.))
-                        .w(px(42.))
+        let close = capsule().absolute().top(CONTROL_INSET).left(CONTROL_INSET).child(
+            Self::control(cx, "close-pip", "xmark", "关闭画中画", false)
+                .on_click(cx.listener(|view, _, window, cx| view.exit(PipExit::Close, window, cx))),
+        );
+        let bottom = (!self.locked && (content.playback.is_some() || content.can_refresh)).then(|| {
+            let skip = |id, icon, label, seconds| {
+                Self::action_button(cx, id, icon, label, false, PipAction::Skip(seconds))
+                    .with_size(Size::XSmall)
+                    .label("10")
+                    .px_0()
+                    .h(px(28.))
+                    .w(px(42.))
+            };
+            let mut controls = capsule().relative();
+            if content.timeline.is_some() {
+                controls = controls.child(skip("pip-back-10", "undo", "后退 10 秒", -SKIP_SECONDS));
+            }
+            if let Some(playback) = content.playback {
+                let (id, icon, label, action) = match playback {
+                    PipPlayback::Playing => ("pip-play", "pause", "暂停", PipAction::PlayPause),
+                    PipPlayback::Paused => ("pip-play", "play", "播放", PipAction::PlayPause),
+                    PipPlayback::Notice => {
+                        ("pip-dismiss-notice", "xmark", "关闭提示", PipAction::Dismiss)
+                    }
                 };
-                let mut controls = capsule().relative();
-                if content.timeline.is_some() {
-                    controls =
-                        controls.child(skip("pip-back-10", "undo", "后退 10 秒", -SKIP_SECONDS));
-                }
-                if let Some(playback) = content.playback {
-                    let (id, icon, label, action) = match playback {
-                        PipPlayback::Playing => ("pip-play", "pause", "暂停", PipAction::PlayPause),
-                        PipPlayback::Paused => ("pip-play", "play", "播放", PipAction::PlayPause),
-                        PipPlayback::Notice => (
-                            "pip-dismiss-notice",
-                            "xmark",
-                            "关闭提示",
-                            PipAction::Dismiss,
-                        ),
-                    };
-                    controls = controls.child(
-                        Self::action_button(cx, id, icon, label, false, action)
-                            .h(px(34.))
-                            .w(px(34.)),
-                    );
-                }
-                if content.timeline.is_some() {
-                    controls =
-                        controls.child(skip("pip-forward-10", "redo", "快进 10 秒", SKIP_SECONDS));
-                }
-                if content.can_refresh {
-                    controls = controls.child(Self::action_button(
-                        cx,
-                        "pip-refresh",
-                        "refresh",
-                        "刷新直播",
-                        false,
-                        PipAction::Refresh,
-                    ));
-                }
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(19.) + RESIZE_BORDER)
-                    .flex()
-                    .justify_center()
-                    .child(controls)
-            });
+                controls = controls.child(
+                    Self::action_button(cx, id, icon, label, false, action)
+                        .h(px(34.))
+                        .w(px(34.)),
+                );
+            }
+            if content.timeline.is_some() {
+                controls = controls.child(skip("pip-forward-10", "redo", "快进 10 秒", SKIP_SECONDS));
+            }
+            if content.can_refresh {
+                controls = controls.child(Self::action_button(
+                    cx,
+                    "pip-refresh",
+                    "refresh",
+                    "刷新直播",
+                    false,
+                    PipAction::Refresh,
+                ));
+            }
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(19.) + RESIZE_BORDER)
+                .flex()
+                .justify_center()
+                .child(controls)
+        });
         div()
             .absolute()
             .inset_0()

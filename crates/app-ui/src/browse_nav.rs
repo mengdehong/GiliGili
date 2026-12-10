@@ -144,17 +144,10 @@ mod tests {
     fn film_subpages_stay_with_the_film_destination_in_history() {
         use crate::{navigation::History, pgc_browse::BrowseKind};
 
-        let home = PageState::list(
-            Page::Home(HomeTab::Recommend),
-            ScrollHandle::new(),
-            PageContent::Plain,
-        );
+        let home =
+            PageState::list(Page::Home(HomeTab::Recommend), ScrollHandle::new(), PageContent::Plain);
         let page = Page::Section(Destination::Film);
-        let film = PageState::list(
-            page,
-            ScrollHandle::new(),
-            PageContent::Pgc(Default::default()),
-        );
+        let film = PageState::list(page, ScrollHandle::new(), PageContent::Pgc(Default::default()));
         let featured_tab = BrowseSubpage::Film(FilmTab::Featured);
         let featured = Subpage::Browse(featured_tab);
         let movies = Subpage::Browse(BrowseSubpage::Film(FilmTab::Category(FilmCategory::Movie)));
@@ -218,9 +211,7 @@ mod tests {
             let route = PageState::list(
                 Page::Home(tab),
                 ScrollHandle::new(),
-                PageContent::HomeFeed(
-                    crate::content::HomeFeed::new(app_core::feed::Source::Web).into(),
-                ),
+                PageContent::HomeFeed(crate::content::HomeFeed::new(app_core::feed::Source::Web).into()),
             );
             assert_eq!(BrowseSubpage::selected_in(&route), None);
         }

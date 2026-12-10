@@ -19,8 +19,7 @@ fn suspension_restores_the_configured_read_ahead_and_pause() {
     let values = || {
         (
             mpv.get_property::<f64>("options/cache-secs").unwrap(),
-            mpv.get_property::<f64>("options/demuxer-readahead-secs")
-                .unwrap(),
+            mpv.get_property::<f64>("options/demuxer-readahead-secs").unwrap(),
             mpv.get_property::<bool>("pause").unwrap(),
         )
     };
@@ -39,34 +38,19 @@ fn a_suspended_player_repaints_after_resuming_paused() {
     let video = video();
     let (player, mut updates) = start(&backend, video.path(), false);
     let first = next_matching(&mut updates, |update| update.frame.is_some());
-    assert!(
-        first
-            .status
-            .is_some_and(|status| status.phase == Phase::Playing)
-    );
+    assert!(first.status.is_some_and(|status| status.phase == Phase::Playing));
 
     player.send(Command::Suspend);
     player.send(Command::SetVolume(12));
     let hidden = next_matching(&mut updates, |update| {
-        update
-            .status
-            .as_ref()
-            .is_some_and(|status| status.volume == Some(12))
+        update.status.as_ref().is_some_and(|status| status.volume == Some(12))
     });
     assert!(hidden.frame.is_none());
-    assert!(
-        hidden
-            .status
-            .is_some_and(|status| status.phase == Phase::Paused)
-    );
+    assert!(hidden.status.is_some_and(|status| status.phase == Phase::Paused));
 
     player.send(Command::Resume { paused: true });
     let visible = next_matching(&mut updates, |update| update.frame.is_some());
-    assert!(
-        visible
-            .status
-            .is_none_or(|status| status.phase == Phase::Paused)
-    );
+    assert!(visible.status.is_none_or(|status| status.phase == Phase::Paused));
 
     player.send(Command::SetPaused(false));
     next_matching(&mut updates, |update| {
@@ -109,9 +93,7 @@ fn an_enqueued_capture_survives_session_replacement() {
 
 fn video() -> tempfile::NamedTempFile {
     let mut video = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
-    video
-        .write_all(b"YUV4MPEG2 W16 H16 F10:1 Ip A1:1 C420jpeg\n")
-        .unwrap();
+    video.write_all(b"YUV4MPEG2 W16 H16 F10:1 Ip A1:1 C420jpeg\n").unwrap();
     for _ in 0..80 {
         video.write_all(b"FRAME\n").unwrap();
         video.write_all(&[128; 384]).unwrap();
@@ -125,10 +107,7 @@ fn start(backend: &MpvBackend, path: &Path, paused: bool) -> (Box<dyn Player>, U
             Source::File(path.to_owned()),
             String::new(),
             Options {
-                start: Start {
-                    position: None,
-                    paused,
-                },
+                start: Start { position: None, paused },
                 mode: Mode::Video,
                 video: Default::default(),
                 output: OutputOptions {

@@ -14,8 +14,8 @@ use app_core::{
     space::{
         SpaceClient,
         relations::{
-            FollowGroup, FollowOrder, GroupId, RelationEdit, RelationList, RelationPage,
-            Relationship, RelationshipChange, ReportContent, ReportReason,
+            FollowGroup, FollowOrder, GroupId, RelationEdit, RelationList, RelationPage, Relationship,
+            RelationshipChange, ReportContent, ReportReason,
         },
     },
 };
@@ -380,9 +380,7 @@ impl RelationsView {
     }
 
     fn current_page(&self) -> NonZeroU64 {
-        self.listing
-            .as_ref()
-            .map_or(NonZeroU64::MIN, |list| list.page)
+        self.listing.as_ref().map_or(NonZeroU64::MIN, |list| list.page)
     }
 
     fn reset_scroll(&self) {
@@ -394,19 +392,13 @@ impl RelationsView {
     fn relation_list(&self) -> Option<RelationList> {
         Some(match self.panel? {
             Panel::Following => match &self.following {
-                Following::All => RelationList::Following {
-                    uid: self.uid,
-                    order: self.order,
-                },
-                Following::Group(group) => RelationList::Group {
-                    owner: self.uid,
-                    group: *group,
-                    order: self.order,
-                },
-                Following::Search(name) => RelationList::SearchFollowing {
-                    owner: self.uid,
-                    name: name.clone(),
-                },
+                Following::All => RelationList::Following { uid: self.uid, order: self.order },
+                Following::Group(group) => {
+                    RelationList::Group { owner: self.uid, group: *group, order: self.order }
+                }
+                Following::Search(name) => {
+                    RelationList::SearchFollowing { owner: self.uid, name: name.clone() }
+                }
             },
             Panel::Fans => RelationList::Fans(self.uid),
             Panel::Mutual => RelationList::Mutual(self.uid),
@@ -429,10 +421,7 @@ impl RelationsView {
                 cx.notify();
             },
         );
-        self.listing = Some(Listing {
-            page,
-            data: Read::Loading { _task: task },
-        });
+        self.listing = Some(Listing { page, data: Read::Loading { _task: task } });
         cx.notify();
     }
 
@@ -512,12 +501,7 @@ impl RelationsView {
                 if !relation.follows() {
                     return Err(RequestError::Unavailable("请先关注此用户。".into()));
                 }
-                Ok(relation
-                    .groups()
-                    .iter()
-                    .copied()
-                    .filter(|id| id.is_custom())
-                    .collect())
+                Ok(relation.groups().iter().copied().filter(|id| id.is_custom()).collect())
             },
             |view, result, cx| {
                 if let Some(Editor::Assign { choices, .. }) = &mut view.editor {
@@ -526,14 +510,7 @@ impl RelationsView {
                 cx.notify();
             },
         );
-        self.open_editor(
-            Editor::Assign {
-                uid,
-                name,
-                choices: Read::Loading { _task: task },
-            },
-            cx,
-        );
+        self.open_editor(Editor::Assign { uid, name, choices: Read::Loading { _task: task } }, cx);
     }
 
     fn open_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
@@ -556,14 +533,8 @@ impl RelationsView {
     ) {
         let edit = RelationEdit::Relationship(self.uid, change);
         match change {
-            RelationshipChange::Block | RelationshipChange::RemoveFan => self.open_editor(
-                Editor::Confirm {
-                    action,
-                    subject: self.name.clone(),
-                    change: edit,
-                },
-                cx,
-            ),
+            RelationshipChange::Block | RelationshipChange::RemoveFan => self
+                .open_editor(Editor::Confirm { action, subject: self.name.clone(), change: edit }, cx),
             _ => self.run_edit(edit, window, cx),
         }
     }
@@ -579,14 +550,12 @@ impl RelationsView {
         );
         let report = matches!(edit, RelationEdit::Report { .. });
         let refresh_counts = matches!(edit, RelationEdit::Relationship(..));
-        let blocked = matches!(
-            edit,
-            RelationEdit::Relationship(_, RelationshipChange::Block)
-        )
-        .then(|| match &self.editor {
-            Some(Editor::Confirm { subject, .. }) => subject.clone(),
-            _ => self.name.clone(),
-        });
+        let blocked = matches!(edit, RelationEdit::Relationship(_, RelationshipChange::Block)).then(
+            || match &self.editor {
+                Some(Editor::Confirm { subject, .. }) => subject.clone(),
+                _ => self.name.clone(),
+            },
+        );
         let window = window.window_handle();
         self.notice = None;
         self.pending = Some(self.request(

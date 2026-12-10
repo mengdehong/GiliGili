@@ -6,15 +6,13 @@ use std::time::Duration;
 use app_core::{
     accounts::Identity,
     history::{
-        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory,
-        PlaybackSettings, ResumePoint, WatchPoint, WatchProgress,
+        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackSettings,
+        ResumePoint, WatchPoint, WatchProgress,
     },
     links::Bvid,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{
-    Connection, Error, OptionalExtension, Result, Row, Transaction, params, types::Type,
-};
+use rusqlite::{Connection, Error, OptionalExtension, Result, Row, Transaction, params, types::Type};
 
 use super::HistoryStore;
 
@@ -62,8 +60,7 @@ pub(super) fn migrate(transaction: &Transaction<'_>) -> Result<()> {
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     if legacy {
-        transaction
-            .execute_batch("ALTER TABLE playback_resume RENAME TO playback_resume_legacy")?;
+        transaction.execute_batch("ALTER TABLE playback_resume RENAME TO playback_resume_legacy")?;
     }
     transaction.execute_batch(SCHEMA)?;
     if legacy {
@@ -95,15 +92,9 @@ impl PlaybackHistory for HistoryStore {
     fn playback_settings(&self) -> HistoryResult<PlaybackSettings> {
         Ok(self
             .connection
-            .query_row(
-                "SELECT seek_seconds FROM playback_settings WHERE id = 1",
-                [],
-                |row| {
-                    Ok(PlaybackSettings {
-                        seek_seconds: row.get(0)?,
-                    })
-                },
-            )
+            .query_row("SELECT seek_seconds FROM playback_settings WHERE id = 1", [], |row| {
+                Ok(PlaybackSettings { seek_seconds: row.get(0)? })
+            })
             .optional()
             .map(Option::unwrap_or_default)?)
     }
@@ -183,22 +174,9 @@ impl PlaybackHistory for HistoryStore {
         transaction.execute(
             "INSERT OR REPLACE INTO playback_resume (account_uid, bvid, cid, part, position_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                ANONYMOUS_ACCOUNT,
-                bvid.as_str(),
-                point.cid,
-                point.part,
-                position_ms
-            ],
+            params![ANONYMOUS_ACCOUNT, bvid.as_str(), point.cid, point.part, position_ms],
         )?;
-        save_activity(
-            &transaction,
-            ANONYMOUS_ACCOUNT,
-            bvid,
-            point.part,
-            point.cid,
-            position_ms,
-        )?;
+        save_activity(&transaction, ANONYMOUS_ACCOUNT, bvid, point.part, point.cid, position_ms)?;
         transaction.commit()?;
         Ok(())
     }
@@ -216,14 +194,7 @@ impl PlaybackHistory for HistoryStore {
     ) -> HistoryResult<()> {
         let transaction = self.connection.unchecked_transaction()?;
         clear_guest_resume(&transaction, bvid, cid)?;
-        save_activity(
-            &transaction,
-            ANONYMOUS_ACCOUNT,
-            bvid,
-            part,
-            cid,
-            COMPLETED_MS,
-        )?;
+        save_activity(&transaction, ANONYMOUS_ACCOUNT, bvid, part, cid, COMPLETED_MS)?;
         transaction.commit()?;
         Ok(())
     }
@@ -281,12 +252,7 @@ impl PlaybackHistory for HistoryStore {
             .unwrap_or_default())
     }
 
-    fn save_account_resume(
-        &self,
-        uid: NonZeroU64,
-        bvid: &Bvid,
-        watch: LocalWatch,
-    ) -> HistoryResult<()> {
+    fn save_account_resume(&self, uid: NonZeroU64, bvid: &Bvid, watch: LocalWatch) -> HistoryResult<()> {
         let account = uid.to_string();
         let position_ms = watch_ms(watch.point.progress)?;
         let transaction = self.connection.unchecked_transaction()?;
@@ -298,44 +264,21 @@ impl PlaybackHistory for HistoryStore {
                  cid = excluded.cid,
                  part = excluded.part,
                  position_ms = excluded.position_ms",
-            params![
-                account,
-                bvid.as_str(),
-                watch.point.cid,
-                watch.part,
-                position_ms
-            ],
+            params![account, bvid.as_str(), watch.point.cid, watch.part, position_ms],
         )?;
-        save_activity(
-            &transaction,
-            &account,
-            bvid,
-            watch.part,
-            watch.point.cid,
-            position_ms,
-        )?;
+        save_activity(&transaction, &account, bvid, watch.part, watch.point.cid, position_ms)?;
         transaction.commit()?;
         Ok(())
     }
 
-    fn save_synced_resume(
-        &self,
-        uid: NonZeroU64,
-        bvid: &Bvid,
-        point: WatchPoint,
-    ) -> HistoryResult<()> {
+    fn save_synced_resume(&self, uid: NonZeroU64, bvid: &Bvid, point: WatchPoint) -> HistoryResult<()> {
         self.connection.execute(
             "INSERT INTO playback_resume (account_uid, bvid, last_synced_cid, last_synced_ms)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (account_uid, bvid) DO UPDATE SET
                  last_synced_cid = excluded.last_synced_cid,
                  last_synced_ms = excluded.last_synced_ms",
-            params![
-                uid.to_string(),
-                bvid.as_str(),
-                point.cid,
-                watch_ms(point.progress)?
-            ],
+            params![uid.to_string(), bvid.as_str(), point.cid, watch_ms(point.progress)?],
         )?;
         Ok(())
     }
@@ -380,27 +323,18 @@ fn watch_ms(progress: WatchProgress) -> Result<i64> {
 
 fn read_account_resume(row: &Row<'_>) -> Result<AccountResume> {
     let local = if let Some(point) = read_point(row, 0, 2)? {
-        Some(LocalWatch {
-            point,
-            part: row.get(1)?,
-        })
+        Some(LocalWatch { point, part: row.get(1)? })
     } else {
         None
     };
-    Ok(AccountResume {
-        local,
-        last_synced: read_point(row, 3, 4)?,
-    })
+    Ok(AccountResume { local, last_synced: read_point(row, 3, 4)? })
 }
 
 fn read_point(row: &Row<'_>, cid: usize, ms: usize) -> Result<Option<WatchPoint>> {
     let Some(cid) = row.get(cid)? else {
         return Ok(None);
     };
-    Ok(Some(WatchPoint {
-        cid,
-        progress: read_progress(row, ms)?,
-    }))
+    Ok(Some(WatchPoint { cid, progress: read_progress(row, ms)? }))
 }
 
 fn read_progress(row: &Row<'_>, ms: usize) -> Result<WatchProgress> {

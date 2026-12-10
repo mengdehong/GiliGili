@@ -70,10 +70,7 @@ pub enum ResourceKind {
 
 impl ResourceId {
     pub fn video(id: NonZeroU64) -> Self {
-        Self {
-            id,
-            kind: ResourceKind::Video,
-        }
+        Self { id, kind: ResourceKind::Video }
     }
 }
 
@@ -134,10 +131,7 @@ impl FolderChange {
             Self::Delete(id) => folders.retain(|folder| folder.id != *id),
             Self::Sort(order) => {
                 folders.sort_by_cached_key(|folder| {
-                    order
-                        .iter()
-                        .position(|id| *id == folder.id)
-                        .unwrap_or(order.len())
+                    order.iter().position(|id| *id == folder.id).unwrap_or(order.len())
                 });
             }
         }
@@ -166,12 +160,7 @@ impl FavoriteResource {
         let LinkTarget::Video(link) = self.target? else {
             return None;
         };
-        Some(Episode {
-            cid: None,
-            link,
-            title: self.title,
-            duration: None,
-        })
+        Some(Episode { cid: None, link, title: self.title, duration: None })
     }
 }
 
@@ -232,15 +221,9 @@ pub enum NoteKind {
 
 #[derive(Clone, Copy)]
 pub enum FavoriteEntryTarget {
-    Pgc {
-        season: NonZeroU64,
-        status: FollowStatus,
-    },
+    Pgc { season: NonZeroU64, status: FollowStatus },
     Article(NonZeroU64),
-    Note {
-        kind: NoteKind,
-        id: NonZeroU64,
-    },
+    Note { kind: NoteKind, id: NonZeroU64 },
     Topic(NonZeroU64),
     Course(NonZeroU64),
 }

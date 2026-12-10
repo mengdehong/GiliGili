@@ -21,8 +21,8 @@ use libmpv2::{
 };
 use media_core::{
     playback::{
-        AudioGate, Backend, Command, Mode, Options, Phase, Player, Reporter, StartupStage,
-        StartupTrace, Status, SubtitleFile, Updates, VideoSync,
+        AudioGate, Backend, Command, Mode, Options, Phase, Player, Reporter, StartupStage, StartupTrace,
+        Status, SubtitleFile, Updates, VideoSync,
         stream::{PositionSample, Retry, START_TIMEOUT, StreamError, StreamEvent, StreamState},
     },
     source::{AudioCandidates, LocalTracks, MediaCandidate, Source, TrackVolume},
@@ -103,10 +103,7 @@ impl PlaybackPause {
     }
 
     fn apply(&self, mpv: &Mpv) -> libmpv2::Result<()> {
-        mpv.set_property(
-            "pause",
-            self.paused || self.waiting_for_audio || self.is_suspended(),
-        )
+        mpv.set_property("pause", self.paused || self.waiting_for_audio || self.is_suspended())
     }
 
     fn suspend(&mut self, mpv: &Mpv) -> libmpv2::Result<bool> {
@@ -174,8 +171,7 @@ impl SubtitlePlayback {
                 mpv.command("sub-add", &[path, "select"])
                     .map_err(|error| error.to_string())?;
             } else {
-                mpv.set_property("sid", "no")
-                    .map_err(|error| error.to_string())?;
+                mpv.set_property("sid", "no").map_err(|error| error.to_string())?;
             }
             Ok::<_, String>(())
         })()
@@ -203,32 +199,21 @@ impl Backend for MpvBackend {
         let background_audio = audio.clone();
         let session = self.session.clone();
         let worker = self.session.replace(reporter.clone(), || {
-            thread::Builder::new()
-                .name("giligili-player".into())
-                .spawn(move || {
-                    let Some(_native) = session.acquire(&reporter) else {
-                        return;
-                    };
-                    reporter.begin_attempt();
-                    if let Err(message) = run(
-                        media,
-                        &title,
-                        options,
-                        user_agent,
-                        receiver,
-                        &reporter,
-                        background_audio,
-                    ) {
-                        reporter.publish(
-                            Some(Status {
-                                phase: Phase::Failed(message),
-                                ..Status::default()
-                            }),
-                            None,
-                        );
-                    }
-                    reporter.close();
-                })
+            thread::Builder::new().name("giligili-player".into()).spawn(move || {
+                let Some(_native) = session.acquire(&reporter) else {
+                    return;
+                };
+                reporter.begin_attempt();
+                if let Err(message) =
+                    run(media, &title, options, user_agent, receiver, &reporter, background_audio)
+                {
+                    reporter.publish(
+                        Some(Status { phase: Phase::Failed(message), ..Status::default() }),
+                        None,
+                    );
+                }
+                reporter.close();
+            })
         })?;
         updates.wake_worker_on_close(worker.clone());
         audio.wake_worker_on_change(worker.clone());
@@ -312,16 +297,9 @@ fn run(
             let gain = media.volume.as_ref().map_or(0., TrackVolume::gain);
             let (url, audio) = match media.tracks {
                 LocalTracks::Video { parts, audio } => {
-                    let audio = audio
-                        .as_deref()
-                        .map(local_path)
-                        .transpose()?
-                        .map(|primary| {
-                            Arc::new(AudioCandidates {
-                                primary: primary.to_owned(),
-                                backups: Vec::new(),
-                            })
-                        });
+                    let audio = audio.as_deref().map(local_path).transpose()?.map(|primary| {
+                        Arc::new(AudioCandidates { primary: primary.to_owned(), backups: Vec::new() })
+                    });
                     (local_video(&parts)?, audio)
                 }
                 LocalTracks::Audio(path) => (local_path(&path)?.to_owned(), None),
@@ -394,18 +372,12 @@ fn run(
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !audio_only {
-            init.set_option(
-                "gpu-dumb-mode",
-                renderer::gpu_dumb_mode(output.super_resolution),
-            )?;
+            init.set_option("gpu-dumb-mode", renderer::gpu_dumb_mode(output.super_resolution))?;
         }
         let size = format!("{}MiB", output.buffer.mib);
         init.set_option("demuxer-max-bytes", size.as_str())?;
         let backwards = format!("{}MiB", output.buffer.mib.min(BACKWARD_CACHE_MIB));
-        init.set_option(
-            "demuxer-max-back-bytes",
-            if live { "0" } else { backwards.as_str() },
-        )?;
+        init.set_option("demuxer-max-back-bytes", if live { "0" } else { backwards.as_str() })?;
         init.set_option("demuxer-donate-buffer", "no")?;
         init.set_option("cache-secs", f64::from(output.buffer.seconds))?;
         if let Some(referer) = &referer {
@@ -432,14 +404,7 @@ fn run(
             .map_err(|error| format!("无法读取播放器状态（{error}）。"))?;
     }
     let mut renderer = (!audio_only)
-        .then(|| {
-            Renderer::new(
-                &mpv,
-                output.hardware,
-                output.super_resolution,
-                target.as_ref(),
-            )
-        })
+        .then(|| Renderer::new(&mpv, output.hardware, output.super_resolution, target.as_ref()))
         .transpose()
         .map_err(|error| format!("无法初始化视频画面（{error}）。"))?;
     let commands = queued_commands;
@@ -460,25 +425,19 @@ fn run(
         segment: false,
         applied: false,
     };
-    let mut geometry = VideoGeometry {
-        viewport: [0, 0],
-        mirrored: video.mirrored,
-    };
-    let mut pause = PlaybackPause {
-        paused: start.paused,
-        ..PlaybackPause::default()
-    };
+    let mut geometry = VideoGeometry { viewport: [0, 0], mirrored: video.mirrored };
+    let mut pause = PlaybackPause { paused: start.paused, ..PlaybackPause::default() };
     let mut exhausted_audio = Vec::new();
     let mut candidates = candidates.into_iter().peekable();
     'candidates: while let Some(candidate) = candidates.next() {
         if reporter.is_closed() {
             return Ok(());
         }
-        if candidate.audio.as_ref().is_some_and(|audio| {
-            exhausted_audio
-                .iter()
-                .any(|exhausted| Arc::ptr_eq(audio, exhausted))
-        }) {
+        if candidate
+            .audio
+            .as_ref()
+            .is_some_and(|audio| exhausted_audio.iter().any(|exhausted| Arc::ptr_eq(audio, exhausted)))
+        {
             continue;
         }
         let video = renderer.is_some();
@@ -526,16 +485,11 @@ fn run(
                         && renderer.as_ref().is_some_and(Renderer::has_gpu_output) =>
                 {
                     position = stream.reopen().or_else(|| playback_position(&mpv));
-                    mpv.command("stop", &[])
-                        .map_err(|error| error.to_string())?;
+                    mpv.command("stop", &[]).map_err(|error| error.to_string())?;
                     drop(renderer.take());
-                    renderer = Some(Renderer::software(&mpv, output.hardware).map_err(
-                        |fallback| {
-                            format!(
-                                "无法显示视频画面（{error}），软件输出初始化失败（{fallback}）。"
-                            )
-                        },
-                    )?);
+                    renderer = Some(Renderer::software(&mpv, output.hardware).map_err(|fallback| {
+                        format!("无法显示视频画面（{error}），软件输出初始化失败（{fallback}）。")
+                    })?);
                     #[cfg(target_os = "macos")]
                     if let Some(renderer) = &mut renderer {
                         renderer.set_wake(Some(wake.clone()));
@@ -560,10 +514,7 @@ fn run(
                     match stream.retry() {
                         Retry::Stop => break 'candidates,
                         Retry::NextUrl => {
-                            while candidates
-                                .next_if(|next| next.url == candidate.url)
-                                .is_some()
-                            {}
+                            while candidates.next_if(|next| next.url == candidate.url).is_some() {}
                         }
                         Retry::NextCandidate => {}
                     }
@@ -606,8 +557,7 @@ impl From<String> for PlayFailure {
 }
 
 fn local_path(path: &Path) -> Result<&str, String> {
-    path.to_str()
-        .ok_or_else(|| "播放器无法识别此本地路径。".into())
+    path.to_str().ok_or_else(|| "播放器无法识别此本地路径。".into())
 }
 
 fn local_video(parts: &[(PathBuf, u64)]) -> Result<String, String> {
@@ -653,10 +603,7 @@ fn play_url(
     startup_trace: &mut Option<StartupTrace>,
 ) -> Result<(), PlayFailure> {
     let stream_error = |error| format!("无法播放媒体流（{error}）。");
-    let split_audio = candidate
-        .audio
-        .as_ref()
-        .filter(|_| online && renderer.is_some());
+    let split_audio = candidate.audio.as_ref().filter(|_| online && renderer.is_some());
     let mut audio_backups = split_audio.into_iter().flat_map(|audio| &audio.backups);
     let mut audio_add: Option<AudioAdd<'_>> = None;
     let mut file_options = Vec::new();
@@ -672,11 +619,8 @@ fn play_url(
         pause.set_startup_hold(mpv, true).map_err(stream_error)?;
     }
     let started = Instant::now();
-    mpv.command(
-        "loadfile",
-        &[&candidate.url, "replace", "-1", &file_options],
-    )
-    .map_err(stream_error)?;
+    mpv.command("loadfile", &[&candidate.url, "replace", "-1", &file_options])
+        .map_err(stream_error)?;
     if split_audio.is_none() {
         pause.set_startup_hold(mpv, false).map_err(stream_error)?;
     }
@@ -725,9 +669,8 @@ fn play_url(
                 Instant::now() + FRAME_INTERVAL
             }
         });
-        let command = wake.wait(commands, deadline, || {
-            reporter.is_closed() || mute.desired() != mute.applied
-        });
+        let command =
+            wake.wait(commands, deadline, || reporter.is_closed() || mute.desired() != mute.applied);
         if reporter.is_closed() {
             if let Ok(Some(command)) = command {
                 capture_frame(renderer.as_ref(), command);
@@ -897,9 +840,7 @@ fn play_url(
         let status_due = active && now >= next_status;
         if stream.loaded() && (reconfigured || status_changed || status_due) {
             let size = dimensions(mpv, "dwidth", "dheight");
-            let angle = mpv
-                .get_property::<i64>("video-out-params/rotate")
-                .unwrap_or_default();
+            let angle = mpv.get_property::<i64>("video-out-params/rotate").unwrap_or_default();
             #[cfg(target_os = "macos")]
             {
                 redraw |= size != display_size || angle != rotation;
@@ -1004,10 +945,10 @@ fn play_url(
                     let _ = mpv.command("stop", &[]);
                     return Err(StreamError::Timeout.to_string().into());
                 }
-                audio_add =
-                    Some(AudioAdd::start(mpv, url).ok_or_else(|| {
-                        PlayFailure::Stream(StreamError::MissingAudio.to_string())
-                    })?);
+                audio_add = Some(
+                    AudioAdd::start(mpv, url)
+                        .ok_or_else(|| PlayFailure::Stream(StreamError::MissingAudio.to_string()))?,
+                );
                 if let Some(trace) = *startup_trace {
                     trace.mark(StartupStage::AudioFallbackStarted);
                 }
@@ -1063,10 +1004,7 @@ fn play_url(
             let observed_at = Instant::now();
             stream.update_status(
                 &mut current,
-                PositionSample {
-                    position,
-                    ..position_sample
-                },
+                PositionSample { position, ..position_sample },
                 observed_at,
             );
             if active
@@ -1143,10 +1081,7 @@ fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
 }
 
 fn external_audio_selected(mpv: &Mpv) -> bool {
-    matches!(
-        mpv.get_property::<bool>("current-tracks/audio/external"),
-        Ok(true)
-    )
+    matches!(mpv.get_property::<bool>("current-tracks/audio/external"), Ok(true))
 }
 
 fn control(

@@ -79,17 +79,12 @@ impl Feed {
         FeedRequest {
             started: Instant::now(),
             task: cx.background_executor().spawn(async move {
-                let snapshot = self
-                    .snapshot()
-                    .filter(|_| !matches!(operation, LoadKind::More(_)));
+                let snapshot = self.snapshot().filter(|_| !matches!(operation, LoadKind::More(_)));
                 if snapshot.is_some()
                     && let Self::Ranking(category) = self
                     && let Ok(cards) = api.feeds().ranking_cards(category, None)
                 {
-                    return Ok(FeedResponse {
-                        page: CardPage { cards, next: None },
-                        snapshot,
-                    });
+                    return Ok(FeedResponse { page: CardPage { cards, next: None }, snapshot });
                 }
                 self.fetch(&api, operation).map(|page| FeedResponse {
                     page,
@@ -116,10 +111,7 @@ impl Feed {
                         LoadKind::More(index) => PageRequest::More(index),
                     },
                     reader.cookie().as_ref(),
-                    reader
-                        .session
-                        .as_ref()
-                        .and_then(|session| session.access_key()),
+                    reader.session.as_ref().and_then(|session| session.access_key()),
                     reader.buvid.as_ref(),
                 )
             }
@@ -250,8 +242,7 @@ impl FeedState {
     }
 
     fn can_prefetch(&self, visible_cards: usize) -> bool {
-        self.last_prefetch_card_count
-            .is_none_or(|count| visible_cards > count)
+        self.last_prefetch_card_count.is_none_or(|count| visible_cards > count)
     }
 
     fn accept(
@@ -273,9 +264,7 @@ impl FeedState {
                 self.last_prefetch_card_count = None;
             }
         }
-        self.next = page
-            .next
-            .filter(|cursor| !self.loaded_cursors.contains(cursor));
+        self.next = page.next.filter(|cursor| !self.loaded_cursors.contains(cursor));
         self.status = Status::Ready;
         let mut seen = HashSet::new();
         if matches!(operation, LoadKind::More(_)) {
@@ -326,8 +315,7 @@ impl FeedState {
             }
             _ => {
                 let cards: Vec<_> = page.cards.into_iter().filter(unique).collect();
-                let changed =
-                    matches!(operation, LoadKind::Refresh(_)) && self.has_new_cards(&cards);
+                let changed = matches!(operation, LoadKind::Refresh(_)) && self.has_new_cards(&cards);
                 self.cards = cards;
                 self.retained = None;
                 self.refresh_buffer.clear();
@@ -344,10 +332,7 @@ impl FeedState {
         }
         let keyboard = self.keyboard.borrow();
         let (removed, visible_removed, height) = if keyboard.has_items() {
-            let remaining: HashSet<_> = self.cards[excess..]
-                .iter()
-                .map(|card| &card.target)
-                .collect();
+            let remaining: HashSet<_> = self.cards[excess..].iter().map(|card| &card.target).collect();
             let Some(prefix) = keyboard.prefix_above(|key| remaining.contains(key)) else {
                 return;
             };
@@ -392,10 +377,7 @@ impl Weekly {
 
     fn new(mut issues: Vec<WeeklyIssue>) -> Self {
         Self::normalize(&mut issues);
-        Self {
-            issues: issues.into(),
-            selected: 0,
-        }
+        Self { issues: issues.into(), selected: 0 }
     }
 
     fn refreshed(&self, issues: Vec<WeeklyIssue>) -> Self {
@@ -525,9 +507,7 @@ impl HomeFeed {
             .values()
             .flat_map(|list| list.cards.iter().map(|card| &card.target))
             .collect();
-        self.focus
-            .get_mut()
-            .retain(|target, _| targets.contains(target));
+        self.focus.get_mut().retain(|target, _| targets.contains(target));
     }
 }
 
@@ -560,11 +540,7 @@ impl HomeFeeds {
 
     pub(crate) fn recommendation_source(&self, prefs: &FeedPrefs) -> Source {
         prefs.source.unwrap_or_else(|| {
-            Source::for_account(
-                self.recommendation_account
-                    .as_ref()
-                    .map(|account| account.method),
-            )
+            Source::for_account(self.recommendation_account.as_ref().map(|account| account.method))
         })
     }
 
@@ -573,18 +549,15 @@ impl HomeFeeds {
             self.platform_blocks.contains(&uid) || self.local_blocks.contains_key(&uid)
         });
         !blocked
-            && !self
-                .actions
-                .hidden(feed, &card.target, self.feedback_uid(feed))
+            && !self.actions.hidden(feed, &card.target, self.feedback_uid(feed))
             && prefs.filters.allows(card, feed.scope())
     }
 
     fn feedback_uid(&self, feed: Feed) -> Option<NonZeroU64> {
         match feed {
-            Feed::Recommended(Source::App) => self
-                .recommendation_account
-                .as_ref()
-                .map(|account| account.mid),
+            Feed::Recommended(Source::App) => {
+                self.recommendation_account.as_ref().map(|account| account.mid)
+            }
             Feed::Recommended(_) => self.platform_owner,
             _ => None,
         }
@@ -753,17 +726,14 @@ impl MainView {
         if let Some(feed) = state.current(tab) {
             let loaded = state.lists.get(&feed);
             if tab == HomeTab::Recommend
-                && loaded.is_some_and(|list| {
-                    list.request_started.elapsed() < RECOMMENDATION_REFRESH_INTERVAL
-                })
+                && loaded
+                    .is_some_and(|list| list.request_started.elapsed() < RECOMMENDATION_REFRESH_INTERVAL)
             {
                 return;
             }
             let kind = match loaded {
                 _ if feed.snapshot().is_some() => LoadKind::Refresh(1),
-                Some(state) if !state.cards.is_empty() => {
-                    LoadKind::Refresh(state.next.unwrap_or(1))
-                }
+                Some(state) if !state.cards.is_empty() => LoadKind::Refresh(state.next.unwrap_or(1)),
                 _ => LoadKind::Initial,
             };
             drop(state);
@@ -775,11 +745,7 @@ impl MainView {
         }
     }
 
-    pub(crate) fn home_refresh_unchanged(
-        page: &PageState,
-        tab: HomeTab,
-        cx: &gpui_kit::App,
-    ) -> bool {
+    pub(crate) fn home_refresh_unchanged(page: &PageState, tab: HomeTab, cx: &gpui_kit::App) -> bool {
         let PageContent::HomeFeed(feed) = &page.content else {
             return false;
         };
@@ -810,10 +776,7 @@ impl MainView {
             page.reset_feed();
             page.feed().borrow_mut().source = source;
         }
-        if matches!(
-            self.history.current(),
-            Route::List(Page::Home(HomeTab::Recommend), _)
-        ) {
+        if matches!(self.history.current(), Route::List(Page::Home(HomeTab::Recommend), _)) {
             Self::ensure_home_feed(page, HomeTab::Recommend, cx);
         }
     }
@@ -889,10 +852,7 @@ impl MainView {
                 let changed = state.weekly.finish(result);
                 drop(state);
                 if changed {
-                    if view
-                        .current_page()
-                        .is_some_and(|page| Rc::ptr_eq(page, &target))
-                    {
+                    if view.current_page().is_some_and(|page| Rc::ptr_eq(page, &target)) {
                         Self::ensure_home_feed(&target, HomeTab::Weekly, cx);
                     }
                     cx.notify();
@@ -935,12 +895,7 @@ impl MainView {
         Self::load_home_feed(page, feed, LoadKind::More(cursor), cx);
     }
 
-    fn load_home_feed(
-        page: &Rc<PageState>,
-        feed: Feed,
-        operation: LoadKind,
-        cx: &mut Context<Self>,
-    ) {
+    fn load_home_feed(page: &Rc<PageState>, feed: Feed, operation: LoadKind, cx: &mut Context<Self>) {
         let mut state = page.feed().borrow_mut();
         if !matches!(operation, LoadKind::Refresh(_))
             && state
@@ -954,13 +909,8 @@ impl MainView {
         let snapshot_head = feed.snapshot().is_some() && !matches!(operation, LoadKind::More(_));
         let api = crate::application(cx);
         let revision = api.snapshots().revision();
-        let FeedRequest {
-            started: request_started,
-            task: request,
-        } = match state.initial.take() {
-            Some((initial, request))
-                if initial == feed && matches!(operation, LoadKind::Initial) =>
-            {
+        let FeedRequest { started: request_started, task: request } = match state.initial.take() {
+            Some((initial, request)) if initial == feed && matches!(operation, LoadKind::Initial) => {
                 request
             }
             _ => feed.start(operation, cx),
@@ -1014,21 +964,14 @@ impl MainView {
         });
         let target = Rc::downgrade(page);
         let delay = cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
-                .await;
+            cx.background_executor().timer(Duration::from_millis(150)).await;
             let Some(target) = target.upgrade() else {
                 return;
             };
             let _ = view.update(cx, |_, cx| {
                 let mut state = target.feed().borrow_mut();
                 if let Some(FeedState {
-                    status:
-                        Status::Loading {
-                            id: active,
-                            visible,
-                            ..
-                        },
+                    status: Status::Loading { id: active, visible, .. },
                     ..
                 }) = state.lists.get_mut(&feed)
                     && *active == id
@@ -1038,12 +981,7 @@ impl MainView {
                 }
             });
         });
-        let status = Status::Loading {
-            id,
-            visible: false,
-            _request: task,
-            _delay: delay,
-        };
+        let status = Status::Loading { id, visible: false, _request: task, _delay: delay };
         if let Some(state) = state.lists.get_mut(&feed) {
             if !matches!(operation, LoadKind::More(_)) {
                 state.revalidation = None;
@@ -1096,8 +1034,7 @@ impl MainView {
                         view.home_feeds.platform_notice = None;
                     }
                     Err(error) => {
-                        view.home_feeds.platform_notice =
-                            Some(format!("无法更新平台黑名单。{error}"))
+                        view.home_feeds.platform_notice = Some(format!("无法更新平台黑名单。{error}"))
                     }
                 }
                 cx.notify();
@@ -1140,16 +1077,12 @@ impl MainView {
         let Some(index) = cards.iter().position(|(_, card_id)| *card_id == id) else {
             return;
         };
-        let entries = cards
-            .iter()
-            .map(|(card, id)| video_episode(card, id))
-            .collect();
+        let entries = cards.iter().map(|(card, id)| video_episode(card, id)).collect();
         if let Some(playlist) = Playlist::new(entries, index, Order::Forward) {
             let (card, _) = cards[index];
-            let preview = card.preview().map(|video| crate::detail::DetailPreview {
-                card: video,
-                cid: card.cid,
-            });
+            let preview = card
+                .preview()
+                .map(|video| crate::detail::DetailPreview { card: video, cid: card.cid });
             drop(feed_state);
             self.open_detail(
                 playlist.current().playback_link(false),
@@ -1182,31 +1115,19 @@ impl MainView {
 fn video_episode(card: &Card, id: &VideoId) -> Episode {
     Episode {
         cid: None,
-        link: VideoLink {
-            id: id.clone(),
-            part: None,
-            start: None,
-        },
+        link: VideoLink { id: id.clone(), part: None, start: None },
         title: card.title.clone(),
-        duration: card
-            .duration
-            .filter(|&seconds| seconds > 0)
-            .map(Duration::from_secs),
+        duration: card.duration.filter(|&seconds| seconds > 0).map(Duration::from_secs),
     }
 }
 
-pub(crate) fn local_blocks(
-    cx: &gpui_kit::App,
-) -> Result<BTreeMap<NonZeroU64, String>, RequestError> {
+pub(crate) fn local_blocks(cx: &gpui_kit::App) -> Result<BTreeMap<NonZeroU64, String>, RequestError> {
     let blocked = cx
         .global::<LocalHistory>()
         .store()
         .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
         .map_err(RequestError::Retryable)?;
-    Ok(blocked
-        .into_iter()
-        .map(|entry| (entry.uid, entry.label()))
-        .collect())
+    Ok(blocked.into_iter().map(|entry| (entry.uid, entry.label())).collect())
 }
 
 pub(crate) fn related_videos(
@@ -1252,10 +1173,7 @@ mod tests {
                 .begin(LoadMode::Open, || WEEKLY_ISSUES.read(&store), Weekly::new),
             (true, false)
         );
-        assert!(matches!(
-            state.current(HomeTab::Weekly),
-            Some(Feed::Weekly(3))
-        ));
+        assert!(matches!(state.current(HomeTab::Weekly), Some(Feed::Weekly(3))));
         let Read::Ready(weekly) = &mut state.weekly.read else {
             unreachable!()
         };
@@ -1277,10 +1195,7 @@ mod tests {
             .unwrap()
             .refreshed(vec![issue(4), issue(3), issue(2)]);
         assert!(state.weekly.finish(Ok(next)));
-        assert!(matches!(
-            state.current(HomeTab::Weekly),
-            Some(Feed::Weekly(2))
-        ));
+        assert!(matches!(state.current(HomeTab::Weekly), Some(Feed::Weekly(2))));
     }
 
     use super::*;
@@ -1307,9 +1222,7 @@ mod tests {
                     ..card(1)
                 },
                 Card {
-                    target: CardTarget::Video(VideoId::Bv(
-                        Bvid::from_aid(NonZeroU64::MIN).unwrap(),
-                    )),
+                    target: CardTarget::Video(VideoId::Bv(Bvid::from_aid(NonZeroU64::MIN).unwrap())),
                     ..card(2)
                 },
                 Card {
@@ -1322,18 +1235,9 @@ mod tests {
 
         let fresh = Snapshots::default();
         ranking.write(&fresh, &page);
-        assert_eq!(
-            LoadMode::Open.plan(|| ranking.read(&fresh)),
-            (Some(page.clone()), false)
-        );
-        assert!(matches!(
-            classics.read(&fresh),
-            snapshots::SnapshotLookup::Miss
-        ));
-        assert_eq!(
-            LoadMode::Refresh.plan(|| ranking.read(&fresh)),
-            (None, true)
-        );
+        assert_eq!(LoadMode::Open.plan(|| ranking.read(&fresh)), (Some(page.clone()), false));
+        assert!(matches!(classics.read(&fresh), snapshots::SnapshotLookup::Miss));
+        assert_eq!(LoadMode::Refresh.plan(|| ranking.read(&fresh)), (None, true));
 
         let stale = Snapshots::stale();
         classics.write(&stale, &page);
@@ -1429,10 +1333,7 @@ mod tests {
         };
         assert!(weekly.select(20));
         assert!(home.unloaded_feed(HomeTab::Weekly).is_none());
-        assert_eq!(
-            home.lists[&Feed::Weekly(20)].cards[0].target,
-            card(1).target
-        );
+        assert_eq!(home.lists[&Feed::Weekly(20)].cards[0].target, card(1).target);
 
         home.weekly.read = Read::Ready(Weekly::new(vec![]));
         assert!(home.unloaded_feed(HomeTab::Weekly).is_none());
@@ -1488,10 +1389,7 @@ mod tests {
         let mut state = ready_feed();
         state.cards.extend((2..=MAX_FEED_CARDS + 4).map(card));
         state.accept(
-            CardPage {
-                cards: vec![card(1), card(2)],
-                next: Some(5),
-            },
+            CardPage { cards: vec![card(1), card(2)], next: Some(5) },
             LoadKind::Refresh(4),
             Some(2),
             |_| true,
@@ -1499,20 +1397,14 @@ mod tests {
         assert_eq!(state.cards.len(), MAX_FEED_CARDS);
         assert_eq!(state.retained, Some(2..MAX_FEED_CARDS));
         assert_eq!(state.cards[2].target, card(3).target);
-        assert_eq!(
-            state.cards.last().unwrap().target,
-            card(MAX_FEED_CARDS).target
-        );
+        assert_eq!(state.cards.last().unwrap().target, card(MAX_FEED_CARDS).target);
         assert_eq!(state.ready_cursor(), Some(5));
     }
 
     #[test]
     fn repeated_cursor_stops_pagination_until_refresh() {
         let mut state = ready_feed();
-        let page = |next| CardPage {
-            cards: Vec::new(),
-            next: Some(next),
-        };
+        let page = |next| CardPage { cards: Vec::new(), next: Some(next) };
 
         state.accept(page(1), LoadKind::Initial, None, |_| true);
         state.accept(page(2), LoadKind::More(1), None, |_| true);
@@ -1529,19 +1421,13 @@ mod tests {
         state.cards.push(card(20));
         let allows = |item: &Card| item.target != card(2).target;
         state.accept(
-            CardPage {
-                cards: (1..=10).map(card).collect(),
-                next: Some(2),
-            },
+            CardPage { cards: (1..=10).map(card).collect(), next: Some(2) },
             LoadKind::Refresh(1),
             Some(4),
             allows,
         );
         assert_eq!(state.retained, Some(9..10));
-        assert_eq!(
-            state.cards[..9].iter().filter(|item| allows(item)).count(),
-            8
-        );
+        assert_eq!(state.cards[..9].iter().filter(|item| allows(item)).count(), 8);
         assert_eq!(state.refresh_buffer[0].target, card(10).target);
 
         state.accept(
@@ -1563,10 +1449,7 @@ mod tests {
     #[test]
     fn prefetch_requires_visible_growth_after_first_request() {
         let mut state = ready_feed();
-        let page = |next| CardPage {
-            cards: Vec::new(),
-            next: Some(next),
-        };
+        let page = |next| CardPage { cards: Vec::new(), next: Some(next) };
 
         state.accept(page(1), LoadKind::Initial, None, |_| true);
         assert!(state.can_prefetch(0));

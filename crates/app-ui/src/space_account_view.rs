@@ -5,8 +5,8 @@ use app_core::{
     space::account::{OwnSpace, PrivacySetting, Profile, ProfileFields, SUBMISSION_URL, Sex},
 };
 use gpui_kit::{
-    App, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, PathPromptOptions,
-    Subscription, Task, Window,
+    App, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, PathPromptOptions, Subscription,
+    Task, Window,
     base::input::{InputState, TextareaState},
     component::{
         Disableable, WindowExt,
@@ -57,10 +57,7 @@ impl Section {
             Self::Profile => return client.profile().map(SectionData::Profile),
             Self::Privacy => {
                 let saved = client.privacy()?;
-                return Ok(SectionData::Privacy {
-                    draft: saved.clone(),
-                    saved,
-                });
+                return Ok(SectionData::Privacy { draft: saved.clone(), saved });
             }
             Self::Devices => (
                 ["设备名称", "最近登录", "来源"],
@@ -147,12 +144,7 @@ pub struct SpaceAccountView {
 impl EventEmitter<SpaceAccountEvent> for SpaceAccountView {}
 
 impl SpaceAccountView {
-    pub fn new(
-        uid: NonZeroU64,
-        section: Section,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(uid: NonZeroU64, section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let nickname = cx.new(|cx| InputState::new(window, cx).placeholder("输入昵称"));
         let signature = cx.new(|cx| TextareaState::new(window, cx).placeholder("输入个性签名"));
         let birthday = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
@@ -211,15 +203,11 @@ impl SpaceAccountView {
         window: &Window,
         cx: &mut Context<Self>,
         run: impl FnOnce(OwnSpace) -> Result<T, RequestError> + Send + 'static,
-        finish: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>)
-        + 'static,
+        finish: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let client = self.client(cx);
         let task = cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { run(client?) })
-                .await;
+            let result = cx.background_executor().spawn(async move { run(client?) }).await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.pending = None;
                 finish(this, result, window, cx);
@@ -259,23 +247,14 @@ impl SpaceAccountView {
         );
     }
 
-    fn fill_profile(
-        &mut self,
-        fields: &ProfileFields,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.nickname.update(cx, |input, cx| {
-            input.set_value(fields.uname.clone(), window, cx)
-        });
+    fn fill_profile(&mut self, fields: &ProfileFields, window: &mut Window, cx: &mut Context<Self>) {
+        self.nickname
+            .update(cx, |input, cx| input.set_value(fields.uname.clone(), window, cx));
         self.signature.update(cx, |input, cx| {
             input.set_value(fields.sign.as_deref().unwrap_or_default(), window, cx)
         });
         self.birthday.update(cx, |input, cx| {
-            let birthday = fields
-                .birthday
-                .as_deref()
-                .filter(|date| *date != "0000-00-00");
+            let birthday = fields.birthday.as_deref().filter(|date| *date != "0000-00-00");
             input.set_value(birthday.unwrap_or_default(), window, cx)
         });
         self.sex = fields.sex;
@@ -359,10 +338,8 @@ impl SpaceAccountView {
                                 },
                                 |this, result, window, cx| match result {
                                     Ok(face) => {
-                                        if let (
-                                            Some(face),
-                                            Load::Ready(SectionData::Profile(profile)),
-                                        ) = (face, &mut this.data)
+                                        if let (Some(face), Load::Ready(SectionData::Profile(profile))) =
+                                            (face, &mut this.data)
                                         {
                                             profile.face = Some(face);
                                         } else {
@@ -451,9 +428,7 @@ impl SpaceAccountView {
                             .when(locked, |button| button.opacity(0.55))
                             .when(!locked, |button| {
                                 button.on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.choose_avatar(window, cx)
-                                    }),
+                                    cx.listener(|this, _, window, cx| this.choose_avatar(window, cx)),
                                 )
                             }),
                     ),
@@ -465,41 +440,29 @@ impl SpaceAccountView {
                     .text_color(rgb(palette.muted))
                     .child("修改昵称可能消耗 6 个硬币。")
             }))
-            .child(
-                field("个性签名").child(Textarea::new(&self.signature).h(px(80.)).disabled(locked)),
-            )
-            .child(
-                field("性别").child(div().flex().gap_2().children(
-                    Sex::ALL.into_iter().enumerate().map(|(index, sex)| {
-                        ui::button(("space-profile-sex", index), sex.label(), self.sex == sex)
-                            .when(locked, |button| button.opacity(0.55))
-                            .when(!locked, |button| {
-                                button.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sex = sex;
-                                    cx.notify();
-                                }))
-                            })
-                    }),
-                )),
-            )
+            .child(field("个性签名").child(Textarea::new(&self.signature).h(px(80.)).disabled(locked)))
+            .child(field("性别").child(div().flex().gap_2().children(
+                Sex::ALL.into_iter().enumerate().map(|(index, sex)| {
+                    ui::button(("space-profile-sex", index), sex.label(), self.sex == sex)
+                        .when(locked, |button| button.opacity(0.55))
+                        .when(!locked, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.sex = sex;
+                                cx.notify();
+                            }))
+                        })
+                }),
+            )))
             .child(field("出生日期").child(Input::new(&self.birthday).w(px(200.)).disabled(locked)))
             .child(
                 div().flex().child(
-                    ui::button(
-                        "space-save-profile",
-                        if locked {
-                            "处理中…"
-                        } else {
-                            "保存资料"
-                        },
-                        true,
-                    )
-                    .when(!can_save, |button| button.opacity(0.55))
-                    .when(can_save, |button| {
-                        button.on_click(
-                            cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
-                        )
-                    }),
+                    ui::button("space-save-profile", if locked { "处理中…" } else { "保存资料" }, true)
+                        .when(!can_save, |button| button.opacity(0.55))
+                        .when(can_save, |button| {
+                            button.on_click(
+                                cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
+                            )
+                        }),
                 ),
             )
     }
@@ -533,8 +496,7 @@ impl SpaceAccountView {
                             .checked(setting.enabled)
                             .disabled(locked)
                             .on_change(cx.listener(move |this, value, _, cx| {
-                                if let Load::Ready(SectionData::Privacy { draft, .. }) =
-                                    &mut this.data
+                                if let Load::Ready(SectionData::Privacy { draft, .. }) = &mut this.data
                                     && let Some(setting) =
                                         draft.iter_mut().find(|setting| setting.key == key)
                                 {
@@ -557,9 +519,7 @@ impl SpaceAccountView {
                     )
                     .when(!can_save, |button| button.opacity(0.55))
                     .when(can_save, |button| {
-                        button.on_click(
-                            cx.listener(|this, _, window, cx| this.save_privacy(window, cx)),
-                        )
+                        button.on_click(cx.listener(|this, _, window, cx| this.save_privacy(window, cx)))
                     }),
                 ),
             )
@@ -576,10 +536,7 @@ impl SpaceAccountView {
                     .text_color(rgb(palette.muted))
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .children(
-                rows.iter()
-                    .map(|row| record_row(palette, row.iter().cloned())),
-            )
+            .children(rows.iter().map(|row| record_row(palette, row.iter().cloned())))
     }
 }
 
@@ -590,20 +547,15 @@ impl Render for SpaceAccountView {
         let section = self.section;
         let content = match &self.data {
             Load::Loading => ui::notice(palette, "正在读取账号信息…", None),
-            Load::Failed(error) => {
-                ui::notice(palette, "无法读取账号信息", Some(&error.to_string())).child(
+            Load::Failed(error) => ui::notice(palette, "无法读取账号信息", Some(&error.to_string()))
+                .child(
                     ui::button("space-account-retry", "重试", false).on_click(
                         cx.listener(move |this, _, window, cx| this.load(section, window, cx)),
                     ),
-                )
-            }
+                ),
             Load::Ready(SectionData::Profile(profile)) => self.render_profile(profile, cx),
-            Load::Ready(SectionData::Privacy { saved, draft }) => {
-                self.render_privacy(saved, draft, cx)
-            }
-            Load::Ready(SectionData::Records { headings, rows }) => {
-                self.render_records(headings, rows)
-            }
+            Load::Ready(SectionData::Privacy { saved, draft }) => self.render_privacy(saved, draft, cx),
+            Load::Ready(SectionData::Records { headings, rows }) => self.render_records(headings, rows),
         };
         div()
             .flex()
@@ -643,36 +595,29 @@ impl Render for SpaceAccountView {
                     ),
             )
             .child(
-                div().flex().flex_wrap().gap_2().children(
-                    Section::ALL
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, candidate)| {
-                            ui::button(
-                                ("space-account-section", index),
-                                candidate.label(),
-                                section == candidate,
-                            )
-                            .when(locked && section != candidate, |button| {
-                                button.opacity(0.55)
-                            })
-                            .when(
-                                !locked && section != candidate,
-                                |button| {
-                                    button.on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(SpaceAccountEvent::SelectSection(candidate));
-                                    }))
-                                },
-                            )
-                        }),
-                ),
-            )
-            .children(self.status.as_ref().map(|status| {
                 div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(status.clone())
-            }))
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(Section::ALL.into_iter().enumerate().map(|(index, candidate)| {
+                        ui::button(
+                            ("space-account-section", index),
+                            candidate.label(),
+                            section == candidate,
+                        )
+                        .when(locked && section != candidate, |button| button.opacity(0.55))
+                        .when(!locked && section != candidate, |button| {
+                            button.on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SpaceAccountEvent::SelectSection(candidate));
+                            }))
+                        })
+                    })),
+            )
+            .children(
+                self.status
+                    .as_ref()
+                    .map(|status| div().text_sm().text_color(rgb(palette.muted)).child(status.clone())),
+            )
             .child(content)
     }
 }
@@ -691,12 +636,11 @@ fn panel(palette: Palette) -> Div {
 }
 
 fn field(label: &'static str) -> Div {
-    div().flex().flex_col().gap_1().child(
-        div()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(label),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label))
 }
 
 fn record_row(palette: Palette, values: impl IntoIterator<Item = String>) -> Div {

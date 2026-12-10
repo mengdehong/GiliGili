@@ -16,9 +16,7 @@ use std::{
 
 use libmpv2::{Error as MpvError, Mpv, mpv_error};
 use libmpv2_sys as sys;
-use media_core::playback::{
-    BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution, Target,
-};
+use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution, Target};
 
 use super::software::SoftwareRenderer;
 use super::wake::Wake;
@@ -65,11 +63,8 @@ impl<'mpv> Renderer<'mpv> {
             Err(error) => return Err(error.to_string()),
         }
         #[cfg(target_os = "linux")]
-        let native = NativeRenderer::new(
-            mpv,
-            hardware_decode,
-            _target.map(|Target::DmaBuf(target)| target),
-        );
+        let native =
+            NativeRenderer::new(mpv, hardware_decode, _target.map(|Target::DmaBuf(target)| target));
         #[cfg(target_os = "macos")]
         let native = NativeRenderer::new(mpv, matches!(_target, Some(Target::CoreVideo)));
         #[cfg(target_os = "windows")]
@@ -98,9 +93,7 @@ impl<'mpv> Renderer<'mpv> {
             HardwareDecode::Auto if self.has_gpu_output() => "auto",
             HardwareDecode::Auto | HardwareDecode::AutoCopy => "auto-copy",
         };
-        self.mpv
-            .set_property("hwdec", value)
-            .map_err(|error| error.to_string())
+        self.mpv.set_property("hwdec", value).map_err(|error| error.to_string())
     }
 
     pub fn set_super_resolution(&mut self, _mode: SuperResolution) -> Result<(), String> {
@@ -367,10 +360,7 @@ pub(super) fn param(type_: sys::mpv_render_param_type, data: *mut c_void) -> sys
 }
 
 pub(super) fn end_param() -> sys::mpv_render_param {
-    param(
-        sys::mpv_render_param_type_MPV_RENDER_PARAM_INVALID,
-        ptr::null_mut(),
-    )
+    param(sys::mpv_render_param_type_MPV_RENDER_PARAM_INVALID, ptr::null_mut())
 }
 
 fn check(code: i32) -> Result<(), String> {

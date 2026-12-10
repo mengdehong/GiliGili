@@ -6,9 +6,7 @@ mod panel;
 use app_core::{
     Episode,
     accounts::Purpose,
-    dynamics::{
-        MediaKind, MediaTarget, Person, Post, Source, Topic, TopicAction, topic_report_url,
-    },
+    dynamics::{MediaKind, MediaTarget, Person, Post, Source, Topic, TopicAction, topic_report_url},
     links::LinkTarget,
     list::ListAction,
 };
@@ -32,8 +30,8 @@ use crate::{
 };
 
 use super::{
-    Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedRow, FeedTab, Listing,
-    Reader, Screen, actions::ReactionKind, allows_post, compose::ComposeMode, feed::Feed,
+    Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedRow, FeedTab, Listing, Reader,
+    Screen, actions::ReactionKind, allows_post, compose::ComposeMode, feed::Feed,
 };
 
 fn dynamic_video(post: &Post) -> Option<Episode> {
@@ -56,19 +54,13 @@ impl Render for DynamicsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         if let Some((composer, _)) = &self.composer {
-            return div()
-                .size_full()
-                .min_h_0()
-                .child(composer.clone())
-                .into_any_element();
+            return div().size_full().min_h_0().child(composer.clone()).into_any_element();
         }
 
         if matches!(self.body, Body::Feed(_)) {
             match &self.reader {
                 Ok(reader) if reader.writer.is_none() => {
-                    return ui::AuthGateEmptyState::Dynamics
-                        .render(palette, cx)
-                        .into_any_element();
+                    return ui::AuthGateEmptyState::Dynamics.render(palette, cx).into_any_element();
                 }
                 Err(error) => {
                     return ui::status(
@@ -77,12 +69,12 @@ impl Render for DynamicsView {
                         "无法读取动态账号",
                         Some(&error.to_string()),
                     )
-                    .child(Button::new("retry-dynamic-account").label("重试").on_click(
-                        cx.listener(|view, _, _, cx| {
+                    .child(Button::new("retry-dynamic-account").label("重试").on_click(cx.listener(
+                        |view, _, _, cx| {
                             view.reader = Reader::selected(&view.api);
                             view.refresh(cx);
-                        }),
-                    ))
+                        },
+                    )))
                     .into_any_element();
                 }
                 Ok(_) => {}
@@ -103,18 +95,15 @@ impl Render for DynamicsView {
             || self.header(cx),
             |panel| {
                 Some(
-                    flow()
-                        .justify_between()
-                        .child(heading(panel.title()))
-                        .child(
-                            Button::new("dynamic-panel-close")
-                                .label("返回动态")
-                                .disabled(self.work.is_some())
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.close_panel();
-                                    cx.notify();
-                                })),
-                        ),
+                    flow().justify_between().child(heading(panel.title())).child(
+                        Button::new("dynamic-panel-close")
+                            .label("返回动态")
+                            .disabled(self.work.is_some())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.close_panel();
+                                cx.notify();
+                            })),
+                    ),
                 )
             },
         );
@@ -272,8 +261,7 @@ impl DynamicsView {
         let Body::Feed(feed) = &self.body else {
             return None;
         };
-        (self.signed_in().is_some() && self.composer.is_none() && self.panel.is_none())
-            .then_some(feed)
+        (self.signed_in().is_some() && self.composer.is_none() && self.panel.is_none()).then_some(feed)
     }
 
     pub(crate) fn toolbar_actions(&self, entity: &Entity<Self>) -> Option<[ToolbarButton; 2]> {
@@ -290,18 +278,13 @@ impl DynamicsView {
                     }),
             ),
             ToolbarButton::icon(
-                MainView::icon_button(
-                    "dynamic-compose",
-                    IconName::FileText,
-                    "发布动态",
-                    TOOLBAR_BUTTON,
-                )
-                .disabled(self.work.is_some())
-                .on_click(move |_, window, cx| {
-                    let _ = compose.update(cx, |view, cx| {
-                        view.open_editor(ComposeMode::New(None), window, cx);
-                    });
-                }),
+                MainView::icon_button("dynamic-compose", IconName::FileText, "发布动态", TOOLBAR_BUTTON)
+                    .disabled(self.work.is_some())
+                    .on_click(move |_, window, cx| {
+                        let _ = compose.update(cx, |view, cx| {
+                            view.open_editor(ComposeMode::New(None), window, cx);
+                        });
+                    }),
             ),
         ])
     }
@@ -393,17 +376,16 @@ impl DynamicsView {
         Some(match &self.body {
             Body::Feed(_) | Body::Topics { .. } => return None,
             Body::User(person, listing) => {
-                let own = self
-                    .signed_in()
-                    .is_some_and(|writer| writer.uid() == person.id);
+                let own = self.signed_in().is_some_and(|writer| writer.uid() == person.id);
                 row.child(heading(if own {
                     "我的动态".into()
                 } else {
                     person.name.clone()
                 }))
-                .child(actions(listing).when(own, |actions| {
-                    actions.child(self.compose_button(None, busy, cx))
-                }))
+                .child(
+                    actions(listing)
+                        .when(own, |actions| actions.child(self.compose_button(None, busy, cx))),
+                )
             }
             Body::Topic { topic, listing, .. } => row
                 .child(heading(if topic.name.is_empty() {
@@ -450,11 +432,7 @@ impl DynamicsView {
                     .mx(ui::rem(DETAIL_GUTTER))
                     .my_3(),
                 Load::Ready(post) => div()
-                    .child(
-                        div()
-                            .px(ui::rem(DETAIL_GUTTER))
-                            .child(self.post_card(post, true, cx)),
-                    )
+                    .child(div().px(ui::rem(DETAIL_GUTTER)).child(self.post_card(post, true, cx)))
                     .child(self.discussion(post, discussion, cx)),
                 Load::Failed(error) => {
                     ui::notice(self.palette, "无法打开动态", Some(&error.to_string()))
@@ -463,9 +441,7 @@ impl DynamicsView {
                         .child(self.refresh_button(cx))
                 }
             },
-            Body::Topics {
-                results, keyword, ..
-            } => match results {
+            Body::Topics { results, keyword, .. } => match results {
                 Load::Loading => ui::notice(self.palette, "正在加载话题…", None),
                 Load::Failed(error) => {
                     ui::notice(self.palette, "无法加载话题", Some(&error.to_string()))
@@ -481,11 +457,7 @@ impl DynamicsView {
                     None,
                 ),
                 Load::Ready(items) => {
-                    let columns = if self.width >= 560. * self.scale {
-                        2
-                    } else {
-                        1
-                    };
+                    let columns = if self.width >= 560. * self.scale { 2 } else { 1 };
                     self.section()
                         .p_4()
                         .rounded_lg()
@@ -505,11 +477,9 @@ impl DynamicsView {
                                 topic.name.clone(),
                                 self.palette,
                             )
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())));
-                                },
-                            ))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())));
+                            }))
                         }))
                 }
             },
@@ -519,9 +489,7 @@ impl DynamicsView {
 
     fn listing_header(&self, cx: &Context<Self>) -> Div {
         let controls = match &self.body {
-            Body::Topic {
-                details, listing, ..
-            } => {
+            Body::Topic { details, listing, .. } => {
                 let busy = self.work.is_some();
                 let section = match details {
                     Load::Loading => self.muted("正在加载话题信息…"),
@@ -593,21 +561,21 @@ impl DynamicsView {
                     Source::Topic { sort, .. } => sort,
                     _ => None,
                 };
-                div().flex().flex_col().gap_3().child(section).when(
-                    !listing.sorts.is_empty(),
-                    |body| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section)
+                    .when(!listing.sorts.is_empty(), |body| {
                         body.child(flow().children(listing.sorts.iter().map(|sort| {
                             let id = sort.id;
                             Button::new(format!("dynamic-sort-{id}"))
                                 .ghost()
                                 .label(sort.label.clone())
                                 .selected(Some(id) == active)
-                                .on_click(
-                                    cx.listener(move |view, _, _, cx| view.choose_sort(id, cx)),
-                                )
+                                .on_click(cx.listener(move |view, _, _, cx| view.choose_sort(id, cx)))
                         })))
-                    },
-                )
+                    })
             }
             _ => div(),
         };
@@ -619,12 +587,7 @@ impl DynamicsView {
             return None;
         };
         let tabs = [
-            (
-                DiscussionTab::Comments,
-                "discussion-comments",
-                "评论",
-                post.stats.comments,
-            ),
+            (DiscussionTab::Comments, "discussion-comments", "评论", post.stats.comments),
             (
                 DiscussionTab::Reactions(ReactionKind::Reposts),
                 "discussion-reposts",
@@ -660,12 +623,7 @@ impl DynamicsView {
         )
     }
 
-    fn discussion(
-        &self,
-        post: &Post,
-        discussion: &Discussion,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn discussion(&self, post: &Post, discussion: &Discussion, cx: &Context<Self>) -> Stateful<Div> {
         let section = div()
             .id("dynamic-discussion")
             .anchor_scroll(Some(self.discussion_anchor.clone()))
@@ -703,19 +661,15 @@ impl DynamicsView {
         let rows = list(state.clone(), move |index, _, cx| {
             owner
                 .update(cx, |view, cx| {
-                    if let Some(listing) = view
-                        .body
-                        .listing_mut()
-                        .filter(|listing| listing.source == source)
+                    if let Some(listing) =
+                        view.body.listing_mut().filter(|listing| listing.source == source)
                         && let Some(position) = listing.viewport.position(index)
                     {
                         listing.posts.rows.prepare(position);
                     }
                     let element = (|| {
-                        let Some(listing) = view
-                            .body
-                            .listing()
-                            .filter(|listing| listing.source == source)
+                        let Some(listing) =
+                            view.body.listing().filter(|listing| listing.source == source)
                         else {
                             return div().into_any_element();
                         };
@@ -723,9 +677,7 @@ impl DynamicsView {
                             return view.listing_header(cx).into_any_element();
                         }
                         let Some(position) = listing.viewport.position(index) else {
-                            return view
-                                .listing_status(listing, count == 0, cx)
-                                .into_any_element();
+                            return view.listing_status(listing, count == 0, cx).into_any_element();
                         };
                         let Some(row) = listing.posts.rows.get(position) else {
                             return div().into_any_element();
@@ -740,10 +692,7 @@ impl DynamicsView {
                             FeedRow::Folded(label) => {
                                 let target = match (&view.body, listing.source) {
                                     (Body::Topic { topic, .. }, Source::Topic { sort, .. }) => {
-                                        Some(Screen::FoldedTopic {
-                                            topic: topic.clone(),
-                                            sort,
-                                        })
+                                        Some(Screen::FoldedTopic { topic: topic.clone(), sort })
                                     }
                                     _ => None,
                                 };
@@ -860,8 +809,7 @@ impl DynamicsView {
                         .on_click(cx.listener(move |view, _, _, cx| view.load_feed(append, cx)))
                         .into_any_element()
                 };
-                ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string()))
-                    .child(retry)
+                ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string())).child(retry)
             }))
     }
 
@@ -933,26 +881,15 @@ impl DynamicsView {
             .flex_none()
             .rounded_full()
             .overflow_hidden()
-            .child(ui::original_avatar(
-                person.and_then(|person| person.avatar.as_ref()),
-            ))
+            .child(ui::original_avatar(person.and_then(|person| person.avatar.as_ref())))
     }
 
     fn section(&self) -> Div {
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .py(ui::rem(12.))
+        div().w_full().min_w_0().flex().flex_col().gap_3().py(ui::rem(12.))
     }
 
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
-        div()
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .child(text.into())
+        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
     }
 }
 
@@ -961,8 +898,5 @@ fn flow() -> Div {
 }
 
 fn heading(text: impl Into<gpui_kit::SharedString>) -> Div {
-    div()
-        .text_base()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
+    div().text_base().font_weight(FontWeight::SEMIBOLD).child(text.into())
 }

@@ -15,10 +15,7 @@ pub(crate) struct VisitKey {
 
 impl VisitKey {
     pub(crate) fn new(window: &Window, id: u64) -> Self {
-        Self {
-            window: window.window_handle().window_id(),
-            id,
-        }
+        Self { window: window.window_handle().window_id(), id }
     }
 }
 
@@ -58,16 +55,8 @@ impl<K: Eq, V> Lru<K, V> {
             return None;
         }
         let revision = SnapshotRevision(self.next);
-        self.next = self
-            .next
-            .checked_add(1)
-            .expect("snapshot revision exhausted");
-        self.pages.push_back(Cached {
-            key,
-            value,
-            bytes,
-            revision,
-        });
+        self.next = self.next.checked_add(1).expect("snapshot revision exhausted");
+        self.pages.push_back(Cached { key, value, bytes, revision });
         self.trim();
         Some(revision)
     }
@@ -94,10 +83,7 @@ pub(crate) struct PageSnapshotCache(Lru<VisitKey, Rc<PageSnapshot>>);
 
 impl Default for PageSnapshotCache {
     fn default() -> Self {
-        Self(Lru {
-            pages: VecDeque::new(),
-            next: 0,
-        })
+        Self(Lru { pages: VecDeque::new(), next: 0 })
     }
 }
 
@@ -110,9 +96,7 @@ impl PageSnapshotCache {
         cx: &mut App,
     ) -> Option<SnapshotRevision> {
         let bytes = snapshot.estimated_bytes();
-        cx.default_global::<Self>()
-            .0
-            .insert(key, Rc::new(snapshot), bytes)
+        cx.default_global::<Self>().0.insert(key, Rc::new(snapshot), bytes)
     }
 
     pub(crate) fn get(key: VisitKey, cx: &mut App) -> Option<Rc<PageSnapshot>> {
@@ -143,11 +127,7 @@ impl PageSnapshotCache {
         }
     }
 
-    pub(crate) fn retain_for_window(
-        window: WindowId,
-        retain: impl FnMut(u64) -> bool,
-        cx: &mut App,
-    ) {
+    pub(crate) fn retain_for_window(window: WindowId, retain: impl FnMut(u64) -> bool, cx: &mut App) {
         let Some(cache) = Self::get_mut(cx) else {
             return;
         };
@@ -175,10 +155,7 @@ mod tests {
 
     #[test]
     fn touching_a_recent_visit_keeps_it_through_count_eviction() {
-        let mut cache = Lru {
-            pages: VecDeque::new(),
-            next: 0,
-        };
+        let mut cache = Lru { pages: VecDeque::new(), next: 0 };
         for key in 0..MAX_PAGES {
             cache.insert(key, key, 1);
         }
@@ -191,10 +168,7 @@ mod tests {
 
     #[test]
     fn the_budget_counts_payloads_and_updates_have_distinct_revisions() {
-        let mut cache = Lru {
-            pages: VecDeque::new(),
-            next: 0,
-        };
+        let mut cache = Lru { pages: VecDeque::new(), next: 0 };
         let old = cache.insert(0, "old", MAX_BYTES / 2);
         cache.insert(1, "other", MAX_BYTES / 2);
         let new = cache.insert(0, "new", MAX_BYTES / 2 + 1);

@@ -96,12 +96,7 @@ impl Rebuffering {
                     let repeated = self.recent_starts[0]
                         .is_some_and(|start| now.duration_since(start) <= REPEATED_STALL_WINDOW);
                     self.recent_starts = [self.recent_starts[1], Some(now)];
-                    let deadline = now
-                        + if repeated {
-                            REPEATED_STALL
-                        } else {
-                            SUSTAINED_STALL
-                        };
+                    let deadline = now + if repeated { REPEATED_STALL } else { SUSTAINED_STALL };
                     self.state = RebufferingState::StalledUntil(deadline);
                     Some(deadline)
                 }
@@ -124,10 +119,7 @@ mod tests {
         assert_eq!(rebuffering.observe(Playing, start), None);
         let deadline = Some(start + Duration::from_secs(3));
         assert_eq!(rebuffering.observe(Buffering, start), deadline);
-        assert_eq!(
-            rebuffering.observe(Buffering, start + Duration::from_secs(4)),
-            deadline
-        );
+        assert_eq!(rebuffering.observe(Buffering, start + Duration::from_secs(4)), deadline);
 
         assert_eq!(rebuffering.observe(Inactive, start), None);
         assert_eq!(rebuffering.observe(Buffering, start), None);
@@ -141,17 +133,11 @@ mod tests {
         for (elapsed, delay) in [(0, 3), (15, 3), (30, 1), (46, 3)] {
             let now = start + Duration::from_secs(elapsed);
             assert_eq!(rebuffering.observe(Playing, now), None);
-            assert_eq!(
-                rebuffering.observe(Buffering, now),
-                Some(now + Duration::from_secs(delay)),
-            );
+            assert_eq!(rebuffering.observe(Buffering, now), Some(now + Duration::from_secs(delay)),);
         }
         let now = start + Duration::from_secs(47);
         rebuffering.observe(Inactive, now);
         rebuffering.observe(Playing, now);
-        assert_eq!(
-            rebuffering.observe(Buffering, now),
-            Some(now + Duration::from_secs(3)),
-        );
+        assert_eq!(rebuffering.observe(Buffering, now), Some(now + Duration::from_secs(3)),);
     }
 }

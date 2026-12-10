@@ -9,9 +9,7 @@ use chrono::{DateTime, Local};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::super::{
-    DynamicId, FeedItem, FeedPage, Media, Person, Post, Segment, Stats, Topic, TopicSort,
-};
+use super::super::{DynamicId, FeedItem, FeedPage, Media, Person, Post, Segment, Stats, Topic, TopicSort};
 use crate::bilibili::{
     RequestError, SITE,
     comments::{Picture, Subject, subject_kind},
@@ -34,9 +32,7 @@ pub(super) fn feed_page(data: &Value, offset: Option<&str>, topic_feed: bool) ->
                 if let Some(description) = text(&entry["fold_card_item"]["fold_desc"]) {
                     return Some(FeedItem::Folded(description.into()));
                 }
-                return post(&entry["dynamic_card_item"])
-                    .map(Box::new)
-                    .map(FeedItem::Post);
+                return post(&entry["dynamic_card_item"]).map(Box::new).map(FeedItem::Post);
             }
             if entry["visible"] == false {
                 return None;
@@ -85,9 +81,7 @@ pub(super) fn post(item: &Value) -> Option<Post> {
         (desc, None)
     };
     let nodes = array(&description["rich_text_nodes"]);
-    let vote_node = nodes
-        .iter()
-        .find(|node| node["type"] == "RICH_TEXT_NODE_TYPE_VOTE");
+    let vote_node = nodes.iter().find(|node| node["type"] == "RICH_TEXT_NODE_TYPE_VOTE");
     let mut body: Vec<_> = nodes.iter().filter_map(segment).collect();
     if nodes.is_empty()
         && let Some(summary) = text(&description["text"])
@@ -159,9 +153,7 @@ pub(super) fn post(item: &Value) -> Option<Post> {
         comment_subject: comment_subject(basic),
         folded,
         folded_ids,
-        full_text_in_opus: array(&opus["fold_action"])
-            .iter()
-            .any(|action| action == "全文"),
+        full_text_in_opus: array(&opus["fold_action"]).iter().any(|action| action == "全文"),
         comments_closed: flag(&stat["comment"]["forbidden"]) || flag(&basic["close_comment"]),
         comments_selected: flag(&basic["up_choose_comment"]),
     })
@@ -170,27 +162,19 @@ pub(super) fn post(item: &Value) -> Option<Post> {
 fn reservation(card: &Value) -> Option<Reservation> {
     let id = ident(&card["rid"])?;
     let button = &card["button"];
-    let button_number =
-        |key: &str| number(&button[key]).and_then(|value| u32::try_from(value).ok());
+    let button_number = |key: &str| number(&button[key]).and_then(|value| u32::try_from(value).ok());
     let control = if let Some(url) =
         first_text(&[&button["jump_url"], &card["jump_url"]]).and_then(content_url)
     {
         ReservationControl::Link {
             url,
-            label: text(&button["jump_style"]["text"])
-                .unwrap_or("查看直播")
-                .into(),
+            label: text(&button["jump_style"]["text"]).unwrap_or("查看直播").into(),
         }
     } else if card["state"] == -1 || card["state"] == "-1" {
         ReservationControl::Unavailable("预约已结束".into())
     } else if flag(&button["uncheck"]["disable"]) {
-        ReservationControl::Unavailable(
-            text(&button["uncheck"]["text"])
-                .unwrap_or("暂不可预约")
-                .into(),
-        )
-    } else if let (Some(status), Some(checked_status)) =
-        (button_number("status"), button_number("type"))
+        ReservationControl::Unavailable(text(&button["uncheck"]["text"]).unwrap_or("暂不可预约").into())
+    } else if let (Some(status), Some(checked_status)) = (button_number("status"), button_number("type"))
     {
         ReservationControl::Toggle(ReservationToggle {
             status,
@@ -219,16 +203,10 @@ pub(in crate::bilibili) fn comment_subject(basic: &Value) -> Option<Subject> {
                 .and_then(|kind| u32::try_from(kind).ok())
                 .filter(|kind| *kind != 0),
         )
-        .map(|(oid, kind)| Subject {
-            kind: subject_kind(kind),
-            oid,
-        })
+        .map(|(oid, kind)| Subject { kind: subject_kind(kind), oid })
 }
 
-pub(in crate::bilibili) fn matching_item(
-    item: Value,
-    id: DynamicId,
-) -> Result<Value, RequestError> {
+pub(in crate::bilibili) fn matching_item(item: Value, id: DynamicId) -> Result<Value, RequestError> {
     if ident(&item["id_str"]).or_else(|| ident(&item["id"])) != Some(id.0) {
         return Err(missing_post());
     }
@@ -243,8 +221,7 @@ fn opus_module<'a>(item: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 pub(super) fn private_opus(item: &Value) -> bool {
-    opus_module(item, "module_author")
-        .is_some_and(|author| author["icon_badge"]["text"] == "仅自己可见")
+    opus_module(item, "module_author").is_some_and(|author| author["icon_badge"]["text"] == "仅自己可见")
         || flag(&item["basic"]["private_pub"])
 }
 
@@ -358,10 +335,7 @@ fn segment(node: &Value) -> Option<Segment> {
     let url = text(&node["jump_url"]).and_then(content_url);
     match kind {
         "RICH_TEXT_NODE_TYPE_VOTE" => None,
-        "RICH_TEXT_NODE_TYPE_LOTTERY" => Some(Segment::Lottery {
-            label: label.into(),
-            url,
-        }),
+        "RICH_TEXT_NODE_TYPE_LOTTERY" => Some(Segment::Lottery { label: label.into(), url }),
         "RICH_TEXT_NODE_TYPE_EMOJI" => {
             let emoji = &node["emoji"];
             Some(Segment::Emoji {
@@ -378,21 +352,12 @@ fn segment(node: &Value) -> Option<Segment> {
         })),
         "RICH_TEXT_NODE_TYPE_TOPIC" => {
             let id = id.or_else(|| {
-                url.as_ref()?.query_pairs().find_map(|(key, value)| {
-                    (key == "topic_id").then(|| value.parse().ok()).flatten()
-                })
+                url.as_ref()?
+                    .query_pairs()
+                    .find_map(|(key, value)| (key == "topic_id").then(|| value.parse().ok()).flatten())
             });
-            id.map(|id| {
-                Segment::Topic(Topic {
-                    id,
-                    name: label.trim().trim_matches('#').into(),
-                })
-            })
-            .or_else(|| {
-                Some(Segment::Text(
-                    text(&node["orig_text"]).unwrap_or(label).into(),
-                ))
-            })
+            id.map(|id| Segment::Topic(Topic { id, name: label.trim().trim_matches('#').into() }))
+                .or_else(|| Some(Segment::Text(text(&node["orig_text"]).unwrap_or(label).into())))
         }
         "RICH_TEXT_NODE_TYPE_BV" | "RICH_TEXT_NODE_TYPE_AV" => {
             link(label, url.or_else(|| video_url(&node["rid"], &node["rid"])))
@@ -403,10 +368,7 @@ fn segment(node: &Value) -> Option<Segment> {
 
 fn link(label: &str, url: Option<Url>) -> Option<Segment> {
     Some(match url {
-        Some(url) => Segment::Link {
-            label: label.into(),
-            url,
-        },
+        Some(url) => Segment::Link { label: label.into(), url },
         None => Segment::Text(label.into()),
     })
 }
@@ -432,9 +394,7 @@ fn media(major: &Value, extra: &Value, author: Option<&Person>) -> Option<Media>
         }
         let fallback = match kind {
             "archive" | "ugc_season" => video_url(&card["bvid"], &card["aid"]),
-            "pgc" => {
-                ident(&card["epid"]).and_then(|id| web_url(&format!("{SITE}bangumi/play/ep{id}")))
-            }
+            "pgc" => ident(&card["epid"]).and_then(|id| web_url(&format!("{SITE}bangumi/play/ep{id}"))),
             "live" => live_url(&card["id"]),
             "article" => ident(&card["id"]).and_then(|id| web_url(&format!("{SITE}read/cv{id}"))),
             "music" => ident(&card["id"]).and_then(|id| web_url(&format!("{SITE}audio/au{id}"))),
@@ -456,10 +416,7 @@ fn media(major: &Value, extra: &Value, author: Option<&Person>) -> Option<Media>
     ])
     .and_then(|content| serde_json::from_str::<Value>(content).ok())
     .and_then(|content| {
-        media_card(
-            &content["live_play_info"],
-            live_url(&content["live_play_info"]["room_id"]),
-        )
+        media_card(&content["live_play_info"], live_url(&content["live_play_info"]["room_id"]))
     }) {
         return Some(live);
     }
@@ -530,11 +487,7 @@ fn media_card(card: &Value, fallback: Option<Url>) -> Option<Media> {
         label: label.into(),
         target: url.map(MediaTarget::Content),
         cover: asset(&card["cover"]).or_else(|| array(&card["covers"]).iter().find_map(asset)),
-        kind: if game {
-            MediaKind::Game
-        } else {
-            MediaKind::Other
-        },
+        kind: if game { MediaKind::Game } else { MediaKind::Other },
     })
 }
 
@@ -556,11 +509,7 @@ fn video_kind(card: &Value) -> MediaKind {
 }
 
 fn clock_seconds(clock: &str) -> Option<u64> {
-    let parts = clock
-        .split(':')
-        .map(str::parse)
-        .collect::<Result<Vec<u64>, _>>()
-        .ok()?;
+    let parts = clock.split(':').map(str::parse).collect::<Result<Vec<u64>, _>>().ok()?;
     match parts.as_slice() {
         [minutes, seconds] if *seconds < 60 => minutes.checked_mul(60)?.checked_add(*seconds),
         [hours, minutes, seconds] if *minutes < 60 && *seconds < 60 => {
@@ -588,10 +537,7 @@ pub(super) fn topic(item: &Value) -> Option<Topic> {
     if name.is_empty() {
         return None;
     }
-    Some(Topic {
-        id: ident(&item["id"])?,
-        name: name.into(),
-    })
+    Some(Topic { id: ident(&item["id"])?, name: name.into() })
 }
 
 pub(in crate::bilibili) fn person(item: &Value) -> Option<Person> {
@@ -751,10 +697,7 @@ mod tests {
             segment(&node(app)),
             Some(Segment::Link { url, .. }) if url.as_str() == app
         ));
-        assert!(matches!(
-            segment(&node("bilibili://unsupported/123")),
-            Some(Segment::Text(_))
-        ));
+        assert!(matches!(segment(&node("bilibili://unsupported/123")), Some(Segment::Text(_))));
     }
 
     #[test]
@@ -774,15 +717,10 @@ mod tests {
             .target
         };
 
-        assert_eq!(
-            target("DYNAMIC_TYPE_DRAW", jump_url),
-            Some(MediaTarget::Dynamic(id))
-        );
+        assert_eq!(target("DYNAMIC_TYPE_DRAW", jump_url), Some(MediaTarget::Dynamic(id)));
         assert_eq!(
             target("DYNAMIC_TYPE_ARTICLE", jump_url),
-            Some(MediaTarget::Content(
-                Url::parse(&format!("https:{jump_url}")).unwrap()
-            ))
+            Some(MediaTarget::Content(Url::parse(&format!("https:{jump_url}")).unwrap()))
         );
 
         for url in [
@@ -812,10 +750,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(preview.title, "标题");
-        assert_eq!(
-            preview.body.iter().map(Segment::text).collect::<String>(),
-            "一级标题\n\n全文"
-        );
+        assert_eq!(preview.body.iter().map(Segment::text).collect::<String>(), "一级标题\n\n全文");
         assert_eq!(preview.stats.likes, 3);
         assert!(preview.stats.liked);
     }

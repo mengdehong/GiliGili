@@ -41,12 +41,7 @@ fn render_png(logo: &Tree, size: u32) -> Vec<u8> {
 
 fn render_shell_icon(logo: &Tree, size: u32) -> Vec<u8> {
     const ARTWORK_FILL: f32 = 0.92;
-    render_logo(
-        logo,
-        size,
-        logo.root().abs_layer_bounding_box(),
-        ARTWORK_FILL,
-    )
+    render_logo(logo, size, logo.root().abs_layer_bounding_box(), ARTWORK_FILL)
 }
 
 fn render_logo(logo: &Tree, size: u32, bounds: NonZeroRect, fill: f32) -> Vec<u8> {
@@ -77,18 +72,11 @@ fn write_macos_iconset(out_dir: &Path, logo: &Tree) {
 fn write_windows_resources(out_dir: &Path, logo: &Tree, version: &str) {
     const ICON_FILE: &str = "giligili.ico";
     let frames = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256].map(|size| {
-        IcoFrame::with_encoded(
-            render_shell_icon(logo, size),
-            size,
-            size,
-            ExtendedColorType::Rgba8,
-        )
-        .expect("create Windows icon frame")
+        IcoFrame::with_encoded(render_shell_icon(logo, size), size, size, ExtendedColorType::Rgba8)
+            .expect("create Windows icon frame")
     });
     let ico = File::create(out_dir.join(ICON_FILE)).expect("create Windows icon");
-    IcoEncoder::new(ico)
-        .encode_images(&frames)
-        .expect("write Windows icon");
+    IcoEncoder::new(ico).encode_images(&frames).expect("write Windows icon");
 
     fs::write(out_dir.join("installer-logo.png"), render_png(logo, 256))
         .expect("write installer logo PNG");
@@ -143,11 +131,7 @@ fn write_msix_assets(out_dir: &Path, logo: &Tree) {
 
     let assets = out_dir.join("msix-assets");
     fs::create_dir_all(&assets).expect("create MSIX assets directory");
-    for (name, size) in [
-        (APP_LIST_ICON, 44),
-        ("msix-logo-50", 50),
-        ("msix-logo-150", 150),
-    ] {
+    for (name, size) in [(APP_LIST_ICON, 44), ("msix-logo-50", 50), ("msix-logo-150", 150)] {
         for (scale, suffix) in [(1, ""), (2, ".scale-200"), (4, ".scale-400")] {
             let path = assets.join(format!("{name}{suffix}.png"));
             fs::write(path, render_png(logo, size * scale)).expect("write MSIX logo PNG");

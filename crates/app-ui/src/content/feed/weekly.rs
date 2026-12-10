@@ -183,21 +183,20 @@ impl RenderOnce for WeeklyPicker {
         } else {
             format!("切换每周必看期数 · {} · {}", issue.name, issue.subject)
         };
-        let trigger = self
-            .capsule
-            .button("weekly-issue")
-            .dropdown_caret(true)
-            .track_focus(&focus)
-            .font_features(tabular_numbers())
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .child(issue_label(issue.number))
-            .children(issue.dates.as_ref().filter(|_| !self.compact).map(|dates| {
-                div()
-                    .ml_1()
-                    .text_color(rgb(palette.muted))
-                    .child(date_range(dates))
-            }));
+        let trigger =
+            self.capsule
+                .button("weekly-issue")
+                .dropdown_caret(true)
+                .track_focus(&focus)
+                .font_features(tabular_numbers())
+                .accessibility_label(label.clone())
+                .tooltip(label)
+                .child(issue_label(issue.number))
+                .children(
+                    issue.dates.as_ref().filter(|_| !self.compact).map(|dates| {
+                        div().ml_1().text_color(rgb(palette.muted)).child(date_range(dates))
+                    }),
+                );
 
         Popover::new("weekly-issue-popover")
             .trigger_style(StyleRefinement::default().h_full())
@@ -254,15 +253,9 @@ impl RenderOnce for WeeklyPicker {
                     .flex_col()
                     .w_full()
                     .child(field)
-                    .child(year_filter(
-                        &issues,
-                        palette,
-                        window,
-                        cx,
-                        move |year, window, cx| {
-                            search.replace_items(issue_options(&filtered_issues, year), window, cx);
-                        },
-                    ))
+                    .child(year_filter(&issues, palette, window, cx, move |year, window, cx| {
+                        search.replace_items(issue_options(&filtered_issues, year), window, cx);
+                    }))
                     .child(list.max_h(rems(20.)).small())
             })
     }
@@ -354,9 +347,7 @@ fn year_filter(
         .foreground(rgb(palette.muted).into())
         .hover(*cx.theme().tokens.list_hover)
         .active(accent.opacity(0.14).into());
-    let selected_colors = colors
-        .hover(accent.opacity(0.19).into())
-        .foreground(accent.into());
+    let selected_colors = colors.hover(accent.opacity(0.19).into()).foreground(accent.into());
     div()
         .relative()
         .w_full()
@@ -387,14 +378,8 @@ fn year_filter(
                                 .text_xs()
                                 .toggled(selected == year)
                                 .selected(selected == year)
-                                .custom(if selected == year {
-                                    selected_colors
-                                } else {
-                                    colors
-                                })
-                                .label(
-                                    year.map_or_else(|| "全部".to_owned(), |year| year.to_string()),
-                                )
+                                .custom(if selected == year { selected_colors } else { colors })
+                                .label(year.map_or_else(|| "全部".to_owned(), |year| year.to_string()))
                                 .on_click(move |_, window, cx| {
                                     let changed = state.update(cx, |selected, cx| {
                                         let next = year.filter(|_| *selected != year);
@@ -447,12 +432,7 @@ fn issue_row(option: &IssueOption, current: u32, palette: Palette) -> ListItem {
                                 .child(option.headline()),
                         )
                         .when(current, |row| {
-                            row.child(
-                                Icon::new(IconName::Check)
-                                    .small()
-                                    .flex_none()
-                                    .text_color(accent),
-                            )
+                            row.child(Icon::new(IconName::Check).small().flex_none().text_color(accent))
                         }),
                 )
                 .child(
@@ -471,11 +451,7 @@ fn issue_label(number: u32) -> String {
 }
 
 fn date_range(dates: &WeeklyIssueDates) -> String {
-    format!(
-        "{}–{}",
-        dates.start.format("%m.%d"),
-        dates.end.format("%m.%d")
-    )
+    format!("{}–{}", dates.start.format("%m.%d"), dates.end.format("%m.%d"))
 }
 
 #[cfg(test)]
@@ -495,14 +471,7 @@ mod tests {
                 end: NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
             }),
         });
-        for query in [
-            "黎曼",
-            "RIEMANN",
-            "402",
-            "第 402 期",
-            "2026",
-            "11.27 - 12.03",
-        ] {
+        for query in ["黎曼", "RIEMANN", "402", "第 402 期", "2026", "11.27 - 12.03"] {
             assert!(issue.matches(query), "{query}");
         }
         assert!(!issue.matches("2025"));

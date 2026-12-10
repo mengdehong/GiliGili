@@ -113,21 +113,14 @@ impl Probe {
 }
 
 impl SegmentSettings {
-    pub(crate) fn new(
-        prefs: &Preferences,
-        window: &mut Window,
-        cx: &mut Context<MainView>,
-    ) -> Self {
+    pub(crate) fn new(prefs: &Preferences, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let server = cx.new(|cx| {
-            let mut input =
-                InputState::new(window, cx).placeholder("https://your-sponsorblock-server");
+            let mut input = InputState::new(window, cx).placeholder("https://your-sponsorblock-server");
             input.set_value(prefs.server.clone(), window, cx);
             input
         });
         let user_id = cx.new(|cx| {
-            let mut input = InputState::new(window, cx)
-                .masked(true)
-                .placeholder("至少 30 个字符");
+            let mut input = InputState::new(window, cx).masked(true).placeholder("至少 30 个字符");
             input.set_value(prefs.user_id.clone(), window, cx);
             input
         });
@@ -136,8 +129,8 @@ impl SegmentSettings {
             input.set_value(prefs.min_duration.to_string(), window, cx);
             input
         });
-        let input_events = [(&server, true), (&user_id, false), (&min_duration, false)].map(
-            |(input, is_server)| {
+        let input_events =
+            [(&server, true), (&user_id, false), (&min_duration, false)].map(|(input, is_server)| {
                 cx.subscribe(input, move |view, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
                         view.segment_settings.error = None;
@@ -147,8 +140,7 @@ impl SegmentSettings {
                         cx.notify();
                     }
                 })
-            },
-        );
+            });
         Self {
             expanded: BTreeSet::new(),
             server,
@@ -253,18 +245,10 @@ impl MainView {
                             .items_center()
                             .gap_x_2()
                             .child(div().text_size(LABEL_SIZE).child(SPONSOR_BLOCK_TITLE))
-                            .child(
-                                hint("社区服务", cx)
-                                    .px_2()
-                                    .rounded_full()
-                                    .bg(rgb(palette.hover)),
-                            ),
+                            .child(hint("社区服务", cx).px_2().rounded_full().bg(rgb(palette.hover))),
                     )
                     .children(prefs.enabled.then(|| {
-                        hint(
-                            "连接第三方社区服务器，自动标记或跳过赞助、推广与片头片尾片段。",
-                            cx,
-                        )
+                        hint("连接第三方社区服务器，自动标记或跳过赞助、推广与片头片尾片段。", cx)
                     })),
             )
             .child(self.sponsor_block_switch(cx).flex_none());
@@ -276,9 +260,7 @@ impl MainView {
         if let Some(notice) = notice {
             rows.push(self.sponsor_notice(notice, palette, cx));
         }
-        let host = prefs
-            .configured_server()
-            .map(|server| server.authority().to_owned());
+        let host = prefs.configured_server().map(|server| server.authority().to_owned());
         let server_summary = match (notice, host) {
             (Some(notice), Some(host)) => format!("{} · {host}", notice.label()),
             (Some(notice), None) => notice.label().to_owned(),
@@ -300,9 +282,7 @@ impl MainView {
                 hint(server_summary, cx)
                     .min_w_0()
                     .truncate()
-                    .when(notice.is_some(), |summary| {
-                        summary.text_color(rgb(palette.warning.ink))
-                    }),
+                    .when(notice.is_some(), |summary| summary.text_color(rgb(palette.warning.ink))),
             );
         rows.extend([
             row_inset()
@@ -313,9 +293,7 @@ impl MainView {
                 hint(format!("{} 项", Category::ALL.len() - PRIMARY.len()), cx).truncate(),
                 || {
                     self.category_grid(
-                        Category::ALL
-                            .into_iter()
-                            .filter(|category| !PRIMARY.contains(category)),
+                        Category::ALL.into_iter().filter(|category| !PRIMARY.contains(category)),
                         row_width,
                         cx,
                     )
@@ -365,11 +343,7 @@ impl MainView {
                         view.segment_settings.expanded.insert(Disclosure::Server);
                         view.recheck_sponsor_server(cx);
                         cx.defer_in(window, |view, window, cx| {
-                            view.segment_settings
-                                .server
-                                .read(cx)
-                                .focus_handle(cx)
-                                .focus(window, cx);
+                            view.segment_settings.server.read(cx).focus_handle(cx).focus(window, cx);
                         });
                         cx.notify();
                     })),
@@ -415,12 +389,7 @@ impl MainView {
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(LABEL_SIZE)
-                                    .child(title),
+                                div().flex_1().min_w_0().truncate().text_size(LABEL_SIZE).child(title),
                             )
                             .child(summary.min_w_0().max_w(rems(16.)))
                             .child(
@@ -495,9 +464,7 @@ impl MainView {
             )
             .child(
                 form_grid(row_width)
-                    .child(
-                        input_field(USER_ID, "sponsor-block-user-id", &fields.user_id, cx).w_full(),
-                    )
+                    .child(input_field(USER_ID, "sponsor-block-user-id", &fields.user_id, cx).w_full())
                     .child(field(
                         MIN_DURATION,
                         None,
@@ -521,16 +488,10 @@ impl MainView {
     }
 
     pub(super) fn pgc_segment_settings(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_x_3()
-            .gap_y_2()
-            .max_w_full()
-            .children(
-                [(PgcKind::Opening, "片头"), (PgcKind::Ending, "片尾")]
-                    .map(|(kind, label)| self.segment_policy(PolicySetting::Pgc(kind), label, cx)),
-            )
+        div().flex().flex_wrap().gap_x_3().gap_y_2().max_w_full().children(
+            [(PgcKind::Opening, "片头"), (PgcKind::Ending, "片尾")]
+                .map(|(kind, label)| self.segment_policy(PolicySetting::Pgc(kind), label, cx)),
+        )
     }
 
     fn segment_policy(
@@ -560,9 +521,7 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .children(
-                        color.map(|color| div().size(px(6.)).flex_none().rounded_full().bg(color)),
-                    )
+                    .children(color.map(|color| div().size(px(6.)).flex_none().rounded_full().bg(color)))
                     .child(div().text_sm().child(visible_label)),
             )
             .child(
@@ -615,8 +574,7 @@ impl MainView {
         if matches!(
             sponsor::notice(&self.settings.segments, cx),
             Some(sponsor::Notice::ConnectionFailed)
-        ) && self.segment_settings.server.read(cx).value().trim()
-            == self.settings.segments.server
+        ) && self.segment_settings.server.read(cx).value().trim() == self.settings.segments.server
         {
             self.test_sponsor_server(cx);
         }
@@ -639,9 +597,7 @@ impl MainView {
                 .background_executor()
                 .spawn(async move {
                     let start = Instant::now();
-                    api.segments()
-                        .probe_server(&server)
-                        .map(|()| start.elapsed())
+                    api.segments().probe_server(&server).map(|()| start.elapsed())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {

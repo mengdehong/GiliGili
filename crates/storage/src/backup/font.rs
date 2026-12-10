@@ -56,11 +56,7 @@ pub(super) fn decode_record(record: Vec<u8>) -> Result<CustomFont, String> {
         (FILENAME.to_owned(), record)
     };
     let family = inspect_font(&bytes)?;
-    Ok(CustomFont {
-        file: FontFile::new(name, &bytes),
-        bytes,
-        family,
-    })
+    Ok(CustomFont { file: FontFile::new(name, &bytes), bytes, family })
 }
 
 pub(super) fn install_font(data_dir: &Path, source: &Path) -> Result<FontFile, String> {
