@@ -2410,6 +2410,7 @@ name = "giligili"
 version = "0.1.10"
 dependencies = [
  "adapter",
+ "anyhow",
  "app-core",
  "app-ui",
  "embed-resource",

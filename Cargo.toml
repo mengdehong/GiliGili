@@ -129,6 +129,7 @@ storage.workspace = true
 platform.workspace = true
 
 [build-dependencies]
+anyhow = "1"
 embed-resource = "3.0.12"
 image = { workspace = true, features = ["ico"] }
 resvg.workspace = true
