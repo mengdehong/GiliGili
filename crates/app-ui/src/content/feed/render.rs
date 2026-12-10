@@ -1,5 +1,5 @@
 use std::{
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    InterfaceFonts, MainView,
+    InterfaceFonts, MainView, PageState,
     content::{CardGrid, PaginationTrigger, plain_browse_grid},
     gallery::{VideoCardMenu, VideoCreator, VideoTile},
     navigation::HomeTab,
@@ -35,13 +35,26 @@ use crate::{
 
 use super::{AppendTrigger, CardFocus, Feed, Status, actions::Feedback};
 
+struct FeedCard<'a> {
+    card: &'a Card,
+    feed: Feed,
+    visit: Weak<PageState>,
+    focus: CardFocus,
+    selected: bool,
+    cover: Div,
+    title_height: Pixels,
+}
+
 impl MainView {
     pub(crate) fn home_grid_available(&self, tab: HomeTab, command: GridCommand) -> bool {
+        let Some(page) = self.feed_page() else {
+            return false;
+        };
         match command {
             GridCommand::PreviousCategory | GridCommand::NextCategory => tab == HomeTab::Ranking,
             GridCommand::Top => true,
             _ => {
-                let home = self.home_feed().borrow();
+                let home = page.feed().borrow();
                 home.current(tab)
                     .and_then(|feed| home.lists.get(&feed))
                     .is_some_and(|state| state.keyboard.borrow().has_items())
@@ -56,13 +69,16 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Some(page) = self.feed_page() else {
+            return false;
+        };
         match command {
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
                 if tab != HomeTab::Ranking {
                     return false;
                 }
-                let category = self
-                    .home_feed()
+                let category = page
+                    .feed()
                     .borrow()
                     .adjacent_rank_category(command == GridCommand::NextCategory);
                 if let Some(category) = category {
@@ -71,18 +87,18 @@ impl MainView {
                 return true;
             }
             GridCommand::Top => {
-                let home = self.home_feed().borrow();
+                let home = page.feed().borrow();
                 if let Some(state) = home.current(tab).and_then(|feed| home.lists.get(&feed)) {
                     state.keyboard.borrow_mut().clear();
                 }
-                self.feed_page().reset_scroll();
+                page.reset_scroll();
                 cx.notify();
                 return true;
             }
             _ => {}
         }
         let (feed, target) = {
-            let home = self.home_feed().borrow();
+            let home = page.feed().borrow();
             let Some((feed, state)) = home
                 .current(tab)
                 .and_then(|feed| home.lists.get(&feed).map(|state| (feed, state)))
@@ -110,7 +126,7 @@ impl MainView {
         };
         match command {
             GridCommand::Open => {
-                *self.feed_page().resume_focus.borrow_mut() = Some(self.grid_focus.clone());
+                *page.resume_focus.borrow_mut() = Some(self.grid_focus.clone());
                 self.open_card(feed, &target, true, window, cx);
             }
             GridCommand::OpenInNewWindow => {
@@ -131,27 +147,35 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let Some(page) = self.feed_page() else {
+            return div();
+        };
         let body = match tab {
             HomeTab::Ranking => {
-                BrowseSections::tabbed(self.ranking_categories(palette, cx), palette).render()
+                BrowseSections::tabbed(self.ranking_categories(page, palette, cx), palette).render()
             }
             HomeTab::Weekly => {
-                BrowseSections::tabbed(self.weekly_toolbar(width, palette, cx), palette).render()
+                BrowseSections::tabbed(self.weekly_toolbar(page, width, palette, cx), palette).render()
             }
             HomeTab::Recommend | HomeTab::Popular | HomeTab::Classics => {
                 plain_browse_grid(self.settings.scale())
             }
         };
         body.children(
-            self.home_feed()
+            page.feed()
                 .borrow()
                 .current(tab)
-                .map(|feed| self.feed_items(feed, grid, palette, window, cx)),
+                .map(|feed| self.feed_items(page, feed, grid, palette, window, cx)),
         )
     }
 
-    fn ranking_categories(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let region = self.home_feed().borrow().region;
+    fn ranking_categories(
+        &self,
+        page: &Rc<PageState>,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let region = page.feed().borrow().region;
         let tabs = RankCategory::ALL.map(|category| {
             let label = category.label();
             sub_tab(label, label, None, region == category, palette)
@@ -166,7 +190,7 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        self.home_feed().borrow().current(tab)?;
+        self.feed_page()?.feed().borrow().current(tab)?;
         let actions = &self.home_feeds.actions;
         let busy = actions.pending();
         let notice = if busy {
@@ -205,6 +229,7 @@ impl MainView {
 
     fn feed_items(
         &self,
+        page: &Rc<PageState>,
         feed: Feed,
         grid: CardGrid,
         palette: Palette,
@@ -262,7 +287,7 @@ impl MainView {
                     })),
             );
         }
-        let home = self.home_feed().borrow();
+        let home = page.feed().borrow();
         let Some(state) = home.lists.get(&feed) else {
             return body;
         };
@@ -303,6 +328,7 @@ impl MainView {
                     Some((position / columns, preview.frame.entity_id()))
                 });
                 let view = cx.weak_entity();
+                let visit = Rc::downgrade(page);
                 grid.visible_rows_with_heights(
                     indices.len(),
                     heights.collect::<Vec<_>>().into_iter(),
@@ -330,8 +356,14 @@ impl MainView {
                             return Vec::new();
                         }
                         view.update(cx, |view, cx| {
-                            let home = view.home_feed().borrow();
-                            let state = &home.lists[&feed];
+                            let Some(page) = view.active_page(&visit) else {
+                                return Vec::new();
+                            };
+                            let home = page.feed().borrow();
+                            let Some(state) = home.lists.get(&feed) else {
+                                return Vec::new();
+                            };
+                            let active_target = state.keyboard.borrow().active().cloned();
                             let mut covers = state.cover_reveal.borrow_mut();
                             let mut reveal = covers.frame(Instant::now(), !cx.reduce_motion());
                             let elements = rows.render_rows(|positions, height, row| {
@@ -366,12 +398,26 @@ impl MainView {
                                     } else {
                                         ui::feed_cover(item.cover.as_deref())
                                     };
+                                    let focus = home
+                                        .focus
+                                        .borrow_mut()
+                                        .entry(item.target.clone())
+                                        .or_insert_with(|| CardFocus {
+                                            play: cx.focus_handle().tab_stop(true),
+                                            later: cx.focus_handle().tab_stop(true),
+                                        })
+                                        .clone();
                                     view.feed_card(
-                                        feed,
-                                        item,
+                                        FeedCard {
+                                            card: item,
+                                            feed,
+                                            visit: visit.clone(),
+                                            focus,
+                                            selected: active_target.as_ref() == Some(&item.target),
+                                            cover,
+                                            title_height: height - card.height_without_title(),
+                                        },
                                         card,
-                                        cover,
-                                        height - card.height_without_title(),
                                         palette,
                                         window,
                                         cx,
@@ -386,11 +432,7 @@ impl MainView {
                         .unwrap_or_default()
                     },
                 )
-                .keyboard(
-                    first,
-                    &self.feed_page().scroll,
-                    &mut state.keyboard.borrow_mut(),
-                )
+                .keyboard(first, &page.scroll, &mut state.keyboard.borrow_mut())
             };
             let marker = state
                 .retained
@@ -420,6 +462,14 @@ impl MainView {
                 None => body.child(cards(0, indices)),
             };
         }
+        let retry = |kind| {
+            let visit = Rc::downgrade(page);
+            cx.listener(move |view, _, _, cx| {
+                if let Some(page) = view.active_page(&visit) {
+                    Self::load_home_feed(&page, feed, kind, cx);
+                }
+            })
+        };
         match &state.status {
             Status::Loading { visible: true, .. } if !any => {
                 body = body.child(self.feed_skeleton(grid, palette, cx))
@@ -433,20 +483,20 @@ impl MainView {
                 body = body.child(
                     ui::browse::pagination_footer(palette)
                         .child(format!("加载失败 · {error}"))
-                        .child(ui::button("retry-feed", "点击重试", false).on_click(cx.listener(
-                            move |view, _, _, cx| Self::load_home_feed(view.feed_page(), feed, kind, cx),
-                        ))),
+                        .child(ui::button("retry-feed", "点击重试", false).on_click(retry(kind))),
                 );
             }
             Status::Failed(kind, error) => {
                 let kind = *kind;
                 body = body.child(
                     ui::status(palette, ui::Notice::Error, "列表加载失败", Some(&error.to_string()))
-                        .child(Button::new("retry-feed").primary().mt_2().label("重试").on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                Self::load_home_feed(view.feed_page(), feed, kind, cx)
-                            }),
-                        )),
+                        .child(
+                            Button::new("retry-feed")
+                                .primary()
+                                .mt_2()
+                                .label("重试")
+                                .on_click(retry(kind)),
+                        ),
                 );
             }
             Status::Ready if !any => body = body.child(ui::notice(palette, "暂无符合条件的内容", None)),
@@ -476,13 +526,21 @@ impl MainView {
                     },
                 );
             } else {
+                let visit = Rc::downgrade(page);
                 body = body.child(
                     ui::browse::pagination_footer(palette)
                         .child("这批没有可显示的新推荐")
                         .child(ui::button("more-recommendations", "点击重试", false).on_click(
                             cx.listener(move |view, _, _, cx| {
-                                let page = view.feed_page().clone();
-                                view.append_home_feed(&page, feed, cursor, AppendTrigger::Button, cx);
+                                if let Some(page) = view.active_page(&visit) {
+                                    view.append_home_feed(
+                                        &page,
+                                        feed,
+                                        cursor,
+                                        AppendTrigger::Button,
+                                        cx,
+                                    );
+                                }
                             }),
                         )),
                 );
@@ -519,28 +577,23 @@ impl MainView {
 
     fn feed_card(
         &self,
-        feed: Feed,
-        card: &Card,
+        input: FeedCard<'_>,
         layout: VideoTile,
-        cover: Div,
-        title_height: Pixels,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let FeedCard {
+            card,
+            feed,
+            visit,
+            focus,
+            selected,
+            cover,
+            title_height,
+        } = input;
         let (width, scale) = (layout.width, layout.scale);
         let target = card.target.clone();
-        let focus = self
-            .home_feed()
-            .borrow()
-            .focus
-            .borrow_mut()
-            .entry(target.clone())
-            .or_insert_with(|| CardFocus {
-                play: cx.focus_handle().tab_stop(true),
-                later: cx.focus_handle().tab_stop(true),
-            })
-            .clone();
         let (video, preview, later) = match &card.target {
             CardTarget::Video(id) => {
                 let play = id.clone();
@@ -624,8 +677,10 @@ impl MainView {
             CardTarget::Video(_) => card.badge.as_deref(),
         };
         let open = Rc::new(cx.listener(move |view, _: &gpui_kit::ClickEvent, window, cx| {
-            *view.feed_page().resume_focus.borrow_mut() = Some(play_focus.clone());
-            view.open_card(feed, &target, false, window, cx);
+            if let Some(page) = view.active_page(&visit) {
+                *page.resume_focus.borrow_mut() = Some(play_focus.clone());
+                view.open_card(feed, &target, false, window, cx);
+            }
         }));
         let open_cover = open.clone();
         let cover = layout
@@ -641,8 +696,6 @@ impl MainView {
                     .left(px(6. * scale))
                     .child(ui::badge(palette, label.to_owned(), None, false))
             }));
-        let selected =
-            self.home_feed().borrow().lists[&feed].keyboard.borrow().active() == Some(&card.target);
         let id = match &card.target {
             CardTarget::Video(VideoId::Av(id)) => gpui_kit::ElementId::from(("feed-card-av", id.get())),
             CardTarget::Video(VideoId::Bv(id)) => format!("feed-card-{id}").into(),

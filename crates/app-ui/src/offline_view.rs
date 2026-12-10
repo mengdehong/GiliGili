@@ -140,10 +140,10 @@ impl MainView {
         }
     }
 
-    pub(crate) fn offline(&self) -> &Rc<RefCell<CachePage>> {
-        match &self.current_page().expect("offline page is active").content {
-            PageContent::Offline(page) => page,
-            _ => unreachable!(),
+    fn offline(&self) -> Option<&Rc<RefCell<CachePage>>> {
+        match &self.current_page()?.content {
+            PageContent::Offline(page) => Some(page),
+            _ => None,
         }
     }
 
@@ -153,7 +153,10 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let cache = self.offline().borrow();
+        let Some(cache) = self.offline() else {
+            return div().into_any_element();
+        };
+        let cache = cache.borrow();
         let mut header = page::PageHeader::new(Library::Offline.label(), palette)
             .tool(page::search_input(&cache.query, cx));
         let content = div().id("offline-items").flex().flex_col().gap_3();
@@ -227,7 +230,10 @@ impl MainView {
         };
         header = header.tool(page::icon_button("toggle-cache-selection", icon, label).on_click(
             cx.listener(|view, _, _, cx| {
-                let mut page = view.offline().borrow_mut();
+                let Some(page) = view.offline() else {
+                    return;
+                };
+                let mut page = page.borrow_mut();
                 page.selection = page.selection.is_none().then(BTreeSet::new);
                 cx.notify();
             }),
@@ -260,10 +266,10 @@ impl MainView {
             div().flex().flex_col().children(
                 visible
                     .into_iter()
-                    .map(|entry| self.cache_row(entry, &[], queue, palette, cx)),
+                    .map(|entry| self.cache_row(&cache, entry, &[], queue, palette, cx)),
             )
         } else {
-            self.cached_groups(entries, &query, queue, cache.selection.as_ref(), palette, cx)
+            self.cached_groups(&cache, entries, &query, queue, palette, cx)
         };
         let notices = [queue.notice.as_deref(), queue.cache_refresh_notice()];
         page::PageLayout::new(
@@ -281,13 +287,14 @@ impl MainView {
 
     fn cached_groups(
         &self,
+        cache: &CachePage,
         entries: &[Entry],
         query: &str,
         queue: &downloads::Downloads,
-        selection: Option<&BTreeSet<Key>>,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
+        let selection = cache.selection.as_ref();
         let mut groups: BTreeMap<(GroupKey, Kind), Vec<&Entry>> = BTreeMap::new();
         for entry in entries.iter().filter(|entry| OfflineTab::Cached.includes(entry)) {
             groups
@@ -348,9 +355,9 @@ impl MainView {
                             )
                         })
                         .children(
-                            shown
-                                .into_iter()
-                                .map(|entry| self.cache_row(entry, &playlist, queue, palette, cx)),
+                            shown.into_iter().map(|entry| {
+                                self.cache_row(cache, entry, &playlist, queue, palette, cx)
+                            }),
                         ),
                 )
             }))
@@ -418,7 +425,10 @@ impl MainView {
         checked: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut page = self.offline().borrow_mut();
+        let Some(page) = self.offline() else {
+            return;
+        };
+        let mut page = page.borrow_mut();
         let Some(selection) = &mut page.selection else {
             return;
         };
@@ -434,6 +444,7 @@ impl MainView {
 
     fn cache_row(
         &self,
+        cache: &CachePage,
         entry: &Entry,
         playlist: &[Key],
         queue: &downloads::Downloads,
@@ -448,7 +459,6 @@ impl MainView {
             None
         };
         let busy = queue.refreshing();
-        let cache = self.offline().borrow();
         let checked = cache.selection.as_ref().map(|selection| selection.contains(&key));
         let inspect = cache.inspect.as_ref() == Some(&key);
         let title = episode_title(entry);
@@ -636,7 +646,10 @@ impl MainView {
                         })
                         .on_click(move |_, _, cx| {
                             let _ = view.update(cx, |view, cx| {
-                                let mut cache = view.offline().borrow_mut();
+                                let Some(cache) = view.offline() else {
+                                    return;
+                                };
+                                let mut cache = cache.borrow_mut();
                                 cache.inspect =
                                     (cache.inspect.as_ref() != Some(&target)).then(|| target.clone());
                                 cx.notify();

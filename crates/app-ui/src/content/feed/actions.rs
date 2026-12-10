@@ -227,8 +227,10 @@ impl MainView {
             cx,
             feedback.purpose(),
             move |api, reader| {
+                let uid = reader
+                    .uid()
+                    .ok_or_else(|| RequestError::Unavailable("请先登录并选择对应账号用途。".into()))?;
                 feedback.submit(&api, &reader, false)?;
-                let uid = reader.uid().expect("feedback requires an account");
                 Ok(Receipt { source, target, uid, feedback })
             },
             |view, receipt, window, cx| {

@@ -35,26 +35,38 @@ use crate::{
 };
 
 impl MainView {
-    pub(super) fn weekly_toolbar(&self, width: f32, palette: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn weekly_toolbar(
+        &self,
+        page: &Rc<PageState>,
+        width: f32,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         const WEEKLY_DATES_MIN_WIDTH: f32 = 400.;
 
         sub_tab_row()
             .justify_between()
             .child(self.weekly_controls(
+                page,
                 width < WEEKLY_DATES_MIN_WIDTH * self.settings.scale(),
                 palette,
                 cx,
             ))
-            .child(self.weekly_playback(palette, cx))
+            .child(self.weekly_playback(page, palette, cx))
     }
 
-    fn weekly_playback(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let home = self.home_feed().borrow();
+    fn weekly_playback(
+        &self,
+        page: &Rc<PageState>,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let home = page.feed().borrow();
         let feed = home.current(HomeTab::Weekly);
         let enabled = feed
             .and_then(|feed| home.lists.get(&feed).map(|state| (feed, state)))
             .is_some_and(|(feed, state)| self.playable_feed_cards(feed, state).next().is_some());
-        let visit = Rc::downgrade(self.feed_page());
+        let visit = Rc::downgrade(page);
         list_playback_button(
             "weekly-playback",
             enabled,
@@ -84,7 +96,13 @@ impl MainView {
         )
     }
 
-    fn weekly_controls(&self, compact: bool, palette: Palette, cx: &Context<Self>) -> AnyElement {
+    fn weekly_controls(
+        &self,
+        page: &Rc<PageState>,
+        compact: bool,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let status = |label| {
             div()
                 .flex()
@@ -96,15 +114,18 @@ impl MainView {
                 .child(div().min_w_0().truncate().child(label))
         };
         let retry = || {
+            let visit = Rc::downgrade(page);
             Button::new("retry-weekly")
                 .small()
                 .flex_none()
                 .label("重新加载")
-                .on_click(cx.listener(|view, _, _, cx| {
-                    Self::load_weekly_issues(view.feed_page(), super::LoadMode::Refresh, cx)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(page) = view.active_page(&visit) {
+                        Self::load_weekly_issues(&page, super::LoadMode::Refresh, cx);
+                    }
                 }))
         };
-        let state = self.home_feed().borrow();
+        let state = page.feed().borrow();
         match &state.weekly.read {
             Read::Ready(weekly) if weekly.selected().is_some() => {
                 let capsule = subtle_capsule(palette, cx);
@@ -139,7 +160,7 @@ impl MainView {
                         palette,
                         capsule,
                         view: cx.weak_entity(),
-                        visit: Rc::downgrade(self.feed_page()),
+                        visit: Rc::downgrade(page),
                     })
                     .child(capsule.divider())
                     .child(step(

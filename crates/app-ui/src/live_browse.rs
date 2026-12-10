@@ -182,8 +182,9 @@ impl PageState {
 }
 
 impl MainView {
-    fn live_page(&self) -> &Rc<PageState> {
-        self.current_page().expect("live browse page is active")
+    fn live_page(&self) -> Option<&Rc<PageState>> {
+        self.current_page()
+            .filter(|page| matches!(page.content, PageContent::Live(_)))
     }
 
     fn live_click(
@@ -200,7 +201,9 @@ impl MainView {
     }
 
     pub(crate) fn enter_live_browse(&mut self, tab: LiveTab, cx: &mut Context<Self>) {
-        let page = self.live_page();
+        let Some(page) = self.live_page() else {
+            return;
+        };
         if page.live().borrow_mut().select_tab(tab) {
             page.reset_scroll();
         }
@@ -368,7 +371,9 @@ impl MainView {
     }
 
     pub(crate) fn live_toolbar_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
-        let page = self.live_page();
+        let Some(page) = self.live_page() else {
+            return Vec::new();
+        };
         let active = page.live().borrow().tab;
         [
             (LiveTab::Area, "全部分区"),
@@ -388,7 +393,9 @@ impl MainView {
 
     pub(crate) fn refresh_live_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_live_preview(Some(window), cx);
-        let page = self.live_page();
+        let Some(page) = self.live_page() else {
+            return;
+        };
         if page.live().borrow().tab == LiveTab::Area {
             Self::load_live_areas(page, LoadMode::Refresh, cx);
         }
@@ -396,7 +403,10 @@ impl MainView {
     }
 
     pub(crate) fn live_grid_available(&self, command: GridCommand) -> bool {
-        let state = self.live_page().live().borrow();
+        let Some(page) = self.live_page() else {
+            return false;
+        };
+        let state = page.live().borrow();
         match command {
             GridCommand::Top => true,
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
@@ -412,7 +422,9 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let page = self.live_page().clone();
+        let Some(page) = self.live_page().cloned() else {
+            return false;
+        };
         match command {
             GridCommand::Top => {
                 self.stop_live_preview(Some(window), cx);
@@ -471,7 +483,9 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let page = self.live_page();
+        let Some(page) = self.live_page() else {
+            return div();
+        };
         let state = page.live().borrow();
         let show_rooms = state.scope().is_some();
         let area_tab = state.tab == LiveTab::Area;

@@ -542,12 +542,15 @@ impl PageState {
 }
 
 impl MainView {
-    fn pgc_page(&self) -> &Rc<PageState> {
-        self.current_page().expect("pgc browse page is active")
+    fn pgc_page(&self) -> Option<&Rc<PageState>> {
+        self.current_page()
+            .filter(|page| matches!(page.content, PageContent::Pgc(_)))
     }
 
     pub(crate) fn enter_anime(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        let page = self.pgc_page();
+        let Some(page) = self.pgc_page() else {
+            return;
+        };
         if page.pgc().borrow().mode() != mode {
             page.pgc().borrow_mut().select_mode(mode);
             page.reset_scroll();
@@ -561,7 +564,9 @@ impl MainView {
     }
 
     pub(crate) fn enter_film(&mut self, tab: FilmTab, cx: &mut Context<Self>) {
-        let page = self.pgc_page();
+        let Some(page) = self.pgc_page() else {
+            return;
+        };
         if page.pgc().borrow().film_tab() != tab {
             page.pgc().borrow_mut().select_film_tab(tab);
             page.reset_scroll();
@@ -599,7 +604,10 @@ impl MainView {
         let Some(kind) = self.history.current().pgc_kind() else {
             return;
         };
-        let mode = self.pgc_page().pgc().borrow().mode;
+        let Some(page) = self.pgc_page() else {
+            return;
+        };
+        let mode = page.pgc().borrow().mode;
         match (kind, mode) {
             (
                 BrowseKind::Anime,
@@ -894,7 +902,9 @@ impl MainView {
 
     fn pgc_shortcut_tabs(&self, kind: BrowseKind, cx: &Context<Self>) -> Vec<ToolbarTab> {
         let active = self.browse_subpage();
-        let page = self.pgc_page();
+        let Some(page) = self.pgc_page() else {
+            return Vec::new();
+        };
         let tabs = page.pgc().borrow().toolbar_tabs(kind);
         tabs.into_iter()
             .map(|(tab, label)| {
@@ -908,29 +918,33 @@ impl MainView {
         tab: BrowseSubpage,
         cx: &Context<Self>,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        let visit = Rc::downgrade(self.pgc_page());
+        let visit = self.pgc_page().map(Rc::downgrade);
         cx.listener(move |view, _, window, cx| {
-            if view.active_page(&visit).is_some() {
+            if visit.as_ref().and_then(|visit| view.active_page(visit)).is_some() {
                 view.open_subpage(Subpage::Browse(tab), window, cx);
             }
         })
     }
 
     pub(crate) fn refresh_pgc(&mut self, kind: BrowseKind, cx: &mut Context<Self>) {
-        let page = self.pgc_page();
+        let Some(page) = self.pgc_page().cloned() else {
+            return;
+        };
         let mode = page.pgc().borrow().mode;
         self.ensure_pgc_follows(true, cx);
-        let page = self.pgc_page();
         match mode {
             Mode::Cards(CardList::Follows) => {}
-            Mode::Cards(CardList::Index) => Self::load_pgc_filters(page, kind, LoadMode::Refresh, cx),
-            Mode::Cards(list) => Self::load_pgc_head(page, kind, list, LoadMode::Refresh, cx),
-            Mode::Schedule => Self::load_pgc_schedule(page, LoadMode::Refresh, cx),
+            Mode::Cards(CardList::Index) => Self::load_pgc_filters(&page, kind, LoadMode::Refresh, cx),
+            Mode::Cards(list) => Self::load_pgc_head(&page, kind, list, LoadMode::Refresh, cx),
+            Mode::Schedule => Self::load_pgc_schedule(&page, LoadMode::Refresh, cx),
         }
     }
 
     pub(crate) fn pgc_grid_available(&self, kind: BrowseKind, command: GridCommand) -> bool {
-        let state = self.pgc_page().pgc().borrow();
+        let Some(page) = self.pgc_page() else {
+            return false;
+        };
+        let state = page.pgc().borrow();
         match command {
             GridCommand::Top => true,
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
@@ -948,7 +962,9 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let page = self.pgc_page().clone();
+        let Some(page) = self.pgc_page().cloned() else {
+            return false;
+        };
         match command {
             GridCommand::Top => {
                 page.pgc().borrow().keyboard.borrow_mut().clear();
@@ -1029,7 +1045,10 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let state = self.pgc_page().pgc().borrow();
+        let Some(page) = self.pgc_page() else {
+            return div();
+        };
+        let state = page.pgc().borrow();
         let row_count = {
             let rows = self.pgc_rows(kind, &state);
             state.keyboard.borrow_mut().layout(rows.targets());
@@ -1040,6 +1059,7 @@ impl MainView {
                 let (controls, contents) = match &state.index.filters.read {
                     Read::Ready(filters) => (
                         Some(self.pgc_index_controls(
+                            page,
                             kind,
                             state.index_category(kind),
                             filters,
@@ -1048,11 +1068,11 @@ impl MainView {
                         )),
                         self.pgc_card_list(kind, CardList::Index, grid, palette, window, cx),
                     ),
-                    status => (None, self.pgc_index_notice(kind, status, palette, cx)),
+                    status => (None, self.pgc_index_notice(page, kind, status, palette, cx)),
                 };
                 let sections = match kind {
                     BrowseKind::Film => BrowseSections::tabbed(
-                        self.film_index_header(state.index.film_category, controls, palette, cx),
+                        self.film_index_header(page, state.index.film_category, controls, palette, cx),
                         palette,
                     ),
                     BrowseKind::Anime => controls.map_or_else(BrowseSections::new, |controls| {
@@ -1092,18 +1112,18 @@ impl MainView {
             Mode::Cards(list) => BrowseSections::new()
                 .render()
                 .child(self.pgc_card_list(kind, list, grid, palette, window, cx)),
-            Mode::Schedule => self.pgc_schedule(&state.schedule, grid, palette, window, cx),
+            Mode::Schedule => self.pgc_schedule(page, &state.schedule, grid, palette, window, cx),
         }
     }
 
     fn film_index_header(
         &self,
+        page: &Rc<PageState>,
         selected: FilmCategory,
         controls: Option<FilterBar>,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let page = self.pgc_page();
         let tabs = Tabs::new("film-category-tabs").flex().items_center().gap_1().children(
             FilmTab::CATEGORIES.into_iter().enumerate().map(|(index, category)| {
                 let tab = BrowseSubpage::Film(FilmTab::Category(category));
@@ -1160,7 +1180,9 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let page = self.pgc_page();
+        let Some(page) = self.pgc_page() else {
+            return div();
+        };
         let pgc = page.pgc().borrow();
         let state = pgc.cards(list);
         let empty = state.cards.is_empty();
@@ -1170,8 +1192,13 @@ impl MainView {
             }
             AppendPage::Loading { .. } => Some(ui::append_loading(cx).into_any_element()),
             AppendPage::Failed { error, .. } => {
+                let visit = Rc::downgrade(page);
                 let retry = ui::button("pgc-load-cards", "重新加载", false).on_click(cx.listener(
-                    move |view, _, _, cx| Self::load_pgc_cards(view.pgc_page(), kind, list, cx),
+                    move |view, _, _, cx| {
+                        if let Some(page) = view.active_page(&visit) {
+                            Self::load_pgc_cards(&page, kind, list, cx);
+                        }
+                    },
                 ));
                 Some(
                     ui::notice(palette, "列表加载失败", Some(&error.to_string()))
@@ -1219,6 +1246,7 @@ impl MainView {
 
     fn pgc_index_notice(
         &self,
+        page: &Rc<PageState>,
         kind: BrowseKind,
         status: &Read<IndexFilters>,
         palette: Palette,
@@ -1229,10 +1257,13 @@ impl MainView {
             BrowseKind::Film => ("正在加载筛选…", "筛选加载失败"),
         };
         if let Read::Failed(error) = status {
+            let visit = Rc::downgrade(page);
             ui::notice(palette, failed, Some(&error.to_string())).child(
                 ui::button("pgc-filter-retry", "重新加载", false).on_click(cx.listener(
                     move |view, _, _, cx| {
-                        Self::load_pgc_filters(view.pgc_page(), kind, LoadMode::Refresh, cx)
+                        if let Some(page) = view.active_page(&visit) {
+                            Self::load_pgc_filters(&page, kind, LoadMode::Refresh, cx);
+                        }
                     },
                 )),
             )
@@ -1243,6 +1274,7 @@ impl MainView {
 
     fn pgc_index_controls(
         &self,
+        page: &Rc<PageState>,
         kind: BrowseKind,
         category: IndexCategory,
         filters: &IndexFilters,
@@ -1250,7 +1282,7 @@ impl MainView {
         cx: &Context<Self>,
     ) -> FilterBar {
         let view = cx.weak_entity();
-        let visit = Rc::downgrade(self.pgc_page());
+        let visit = Rc::downgrade(page);
         let edit: EditIndex = Rc::new(move |edit, cx| {
             let _ = view.update(cx, |view, cx| {
                 if let Some(page) = view.active_page(&visit) {
@@ -1367,6 +1399,7 @@ impl MainView {
 
     fn pgc_schedule(
         &self,
+        page: &Rc<PageState>,
         state: &Schedule,
         grid: CardGrid,
         palette: Palette,
@@ -1374,8 +1407,13 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let refresh = || {
+            let visit = Rc::downgrade(page);
             ui::button("pgc-refresh-schedule", "刷新时间表", false).on_click(cx.listener(
-                |view, _, _, cx| Self::load_pgc_schedule(view.pgc_page(), LoadMode::Refresh, cx),
+                move |view, _, _, cx| {
+                    if let Some(page) = view.active_page(&visit) {
+                        Self::load_pgc_schedule(&page, LoadMode::Refresh, cx);
+                    }
+                },
             ))
         };
         let Read::Ready(days) = &state.days.read else {
@@ -1394,7 +1432,7 @@ impl MainView {
             Some(_) => ui::notice(palette, "当天暂无更新", None),
             None => ui::notice(palette, "暂无更新日期", None),
         };
-        let visit = Rc::downgrade(self.pgc_page());
+        let visit = Rc::downgrade(page);
         let dates = sub_tab_bar(
             "pgc-schedule-dates",
             days.iter().map(|day| {
@@ -1451,7 +1489,9 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let scale = self.settings.scale();
-        let page = self.pgc_page();
+        let Some(page) = self.pgc_page() else {
+            return div();
+        };
         let state = page.pgc().borrow();
         let style = PgcCardStyle::new(kind, grid, scale, window);
         let visit = Rc::downgrade(page);

@@ -928,7 +928,9 @@ impl MainView {
     }
 
     fn reset_follow_grid(&self) {
-        let page = self.pgc_page();
+        let Some(page) = self.pgc_page() else {
+            return;
+        };
         let mut state = page.pgc().borrow_mut();
         state.keyboard.get_mut().clear();
         *state.grid_reveal.get_mut() = super::PgcGridReveal::default();
@@ -1026,7 +1028,7 @@ impl MainView {
                 ),
             );
         };
-        let page = self.pgc_page();
+        let page = self.pgc_page()?;
         let rail = &self.pgc_library.rail;
         let content_width = count as f32 * width + (count - 1) as f32 * gap;
         let overflow = px(content_width - pane_width).max(px(0.));
@@ -1165,7 +1167,7 @@ impl MainView {
             |position| format!("继续观看（第{}{}）", position.episode, episode_unit(kind)),
         );
         let view = cx.weak_entity();
-        let visit = Rc::downgrade(self.pgc_page());
+        let visit = self.pgc_page().map(Rc::downgrade);
         move |menu, window, cx| {
             let view = view.clone();
             let visit = visit.clone();
@@ -1174,7 +1176,7 @@ impl MainView {
                 let visit = visit.clone();
                 PopupMenuItem::new(label).on_click(move |_, window, cx| {
                     let _ = view.update(cx, |view, cx| {
-                        if view.active_page(&visit).is_some() {
+                        if visit.as_ref().and_then(|visit| view.active_page(visit)).is_some() {
                             view.activate_follow(kind, id, action, window, cx);
                         }
                     });

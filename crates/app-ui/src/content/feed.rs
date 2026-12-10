@@ -586,12 +586,9 @@ impl PageState {
 }
 
 impl MainView {
-    fn feed_page(&self) -> &Rc<PageState> {
-        self.current_page().expect("home feed is active")
-    }
-
-    fn home_feed(&self) -> &RefCell<HomeFeed> {
-        self.feed_page().feed()
+    fn feed_page(&self) -> Option<&Rc<PageState>> {
+        self.current_page()
+            .filter(|page| matches!(page.content, PageContent::HomeFeed(_)))
     }
 
     pub fn home_accounts_changed(&mut self, cx: &mut Context<Self>) {
@@ -626,11 +623,11 @@ impl MainView {
         self.refresh_platform_blocks(cx);
         if tab == HomeTab::Recommend {
             self.sync_recommendations(false, cx);
-        } else {
+        } else if let Some(page) = self.feed_page() {
             if tab == HomeTab::Weekly {
-                Self::load_weekly_issues(self.feed_page(), LoadMode::Open, cx);
+                Self::load_weekly_issues(page, LoadMode::Open, cx);
             }
-            Self::ensure_home_feed(self.feed_page(), tab, cx);
+            Self::ensure_home_feed(page, tab, cx);
         }
     }
 
@@ -713,7 +710,9 @@ impl MainView {
     }
 
     pub fn refresh_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
-        let page = self.feed_page().clone();
+        let Some(page) = self.feed_page().cloned() else {
+            return;
+        };
         if tab == HomeTab::Weekly {
             self.refresh_platform_blocks(cx);
             Self::load_weekly_issues(&page, LoadMode::Refresh, cx);
@@ -1065,7 +1064,10 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let feed_state = self.home_feed().borrow();
+        let Some(page) = self.feed_page() else {
+            return;
+        };
+        let feed_state = page.feed().borrow();
         let Some(state) = feed_state.lists.get(&feed) else {
             return;
         };
