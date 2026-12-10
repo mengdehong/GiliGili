@@ -143,7 +143,6 @@ gpui-component = { path = "vendor/gpui-component" }
 debug = "line-tables-only"
 
 [profile.dev.package]
-app-ui = { opt-level = 2 }
 gpui = { opt-level = 2 }
 taffy = { opt-level = 2 }
 
