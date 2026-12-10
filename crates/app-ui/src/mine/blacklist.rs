@@ -267,8 +267,12 @@ impl MainView {
                 .separator()
                 .item(crate::ui::feedback::copy_menu_item(PopupMenuItem::new("复制 JSON")).on_click(
                     move |_, _, cx| {
-                        let _ = copy.update(cx, |view, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(view.blacklist_json()));
+                        let _ = copy.update(cx, |view, cx| match view.blacklist_json() {
+                            Ok(json) => cx.write_to_clipboard(ClipboardItem::new_string(json)),
+                            Err(error) => {
+                                view.blacklist.notice = Some(error);
+                                cx.notify();
+                            }
                         });
                     },
                 ))
@@ -435,17 +439,24 @@ impl MainView {
         cx.notify();
     }
 
-    fn blacklist_json(&self) -> String {
+    fn blacklist_json(&self) -> Result<String, String> {
         let uids: Vec<_> = self.home_feeds.local_blocks.keys().copied().collect();
-        serde_json::to_string(&uids).expect("UIDs are JSON numbers")
+        serde_json::to_string(&uids).map_err(|error| format!("无法导出黑名单。{error}"))
     }
 
     fn export_blacklist_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let json = match self.blacklist_json() {
+            Ok(json) => json,
+            Err(error) => {
+                self.blacklist.notice = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         let directory = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(std::env::temp_dir);
         let prompt = cx.prompt_for_new_path(&directory, Some("blackMids.json"));
-        let json = self.blacklist_json();
         self.blacklist.dialog = Some(cx.spawn_in(window, async move |view, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(path))) => Some(

@@ -1007,8 +1007,9 @@ impl SettingsView {
                             .outline()
                             .small()
                             .label("在 Windows 中管理")
-                            .on_click(|_, _, cx| {
-                                cx.open_url(platform::package::default_apps_settings_url().as_str());
+                            .on_click(|_, _, cx| match platform::package::default_apps_settings_url() {
+                                Ok(url) => cx.open_url(url.as_str()),
+                                Err(error) => eprintln!("无法生成 Windows 默认应用设置地址：{error}"),
                             })
                             .into_any_element(),
                     )

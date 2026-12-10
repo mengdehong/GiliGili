@@ -390,6 +390,10 @@ impl History {
         self.push_at(route, None);
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "exhausting visit IDs requires 2⁶⁴ navigations; reusing an ID breaks history and cache identity"
+    )]
     pub(crate) fn push_at(&mut self, route: Route, subpage: Option<Subpage>) {
         debug_assert!(subpage.as_ref().is_none_or(|tab| tab.belongs_to(&route)));
         if !self.routes.is_empty() {

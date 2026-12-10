@@ -772,15 +772,15 @@ impl FavoritesView {
                     let cookie = account.as_ref().map(|account| account.cookie);
                     let mut folders = Vec::new();
                     let mut last = last;
-                    let loaded = match (&location, account.as_ref()) {
-                        (_, None) if !location.public() => Page::Guest,
-                        (Location::Subscriptions, Some(account)) => Page::Subscriptions(
+                    let loaded = match (&location, account.as_ref(), category) {
+                        (_, None, _) if !location.public() => Page::Guest,
+                        (Location::Subscriptions, Some(account), _) => Page::Subscriptions(
                             api.favorites()
                                 .favorite_subscriptions(account.mid, page, account.cookie)?,
                         ),
-                        (Location::Favorites, Some(account)) if category.is_some() => {
+                        (Location::Favorites, Some(account), Some(category)) => {
                             Page::Entries(api.favorite_categories().favorite_entries(
-                                category.expect("selected favorite category"),
+                                category,
                                 page,
                                 account.mid,
                                 account.cookie,

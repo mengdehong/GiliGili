@@ -187,20 +187,22 @@ impl Element for InlineText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Selection) {
-        let selection = window.with_element_state(id.unwrap(), |state: Option<Selection>, window| {
-            let selection = state.unwrap_or_else(|| {
-                let handle = TextSelectionHandle::new(self.text.clone(), cx);
-                let text = Rc::new(RefCell::new(String::new()));
-                let copied = text.clone();
-                handle.copy_with(move |_| copied.borrow().clone(), cx);
-                Selection {
-                    _refresh: Rc::new(handle.refresh_window_on_change(window, cx)),
-                    handle,
-                    text,
-                }
+        let selection =
+            window.with_optional_element_state(id, |state: Option<Option<Selection>>, window| {
+                let has_id = state.is_some();
+                let selection = state.flatten().unwrap_or_else(|| {
+                    let handle = TextSelectionHandle::new(self.text.clone(), cx);
+                    let text = Rc::new(RefCell::new(String::new()));
+                    let copied = text.clone();
+                    handle.copy_with(move |_| copied.borrow().clone(), cx);
+                    Selection {
+                        _refresh: Rc::new(handle.refresh_window_on_change(window, cx)),
+                        handle,
+                        text,
+                    }
+                });
+                (selection.clone(), has_id.then_some(selection))
             });
-            (selection.clone(), selection)
-        });
         (self.styled.request_layout(id, inspector, window, cx).0, selection)
     }
 

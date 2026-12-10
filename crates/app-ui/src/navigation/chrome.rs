@@ -661,12 +661,7 @@ fn account_menu(
         .child(title("切换当前账号（全部用途）"));
     if let Ok(saved) = accounts.snapshot() {
         let main = saved.selected(Purpose::Main);
-        let mut split = saved
-            .assignments
-            .iter()
-            .copied()
-            .filter(|&(_, identity)| identity != main)
-            .peekable();
+        let mut split = saved.assignments().filter(|&(_, identity)| identity != main).peekable();
         let is_split = split.peek().is_some();
         let choices = saved.accounts.iter().map(|account| {
             (

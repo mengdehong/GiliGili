@@ -269,10 +269,16 @@ impl CommentsView {
         if self.source == Some(source) {
             return;
         }
+        let url = match Url::parse(&format!("https://www.bilibili.com/bangumi/play/ep{episode}")) {
+            Ok(url) => url,
+            Err(error) => {
+                eprintln!("无法生成剧集 {episode} 的评论地址：{error}");
+                return;
+            }
+        };
         self.source = Some(source);
         self.download_panel = None;
-        self.url = Url::parse(&format!("https://www.bilibili.com/bangumi/play/ep{episode}"))
-            .expect("episode id forms a valid URL");
+        self.url = url;
         self.content = Load::Loading;
         self.page = Load::Loading;
         self.panel = Panel::Comments;

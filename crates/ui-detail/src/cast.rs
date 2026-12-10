@@ -140,7 +140,10 @@ impl DetailView {
                 {
                     return;
                 }
-                view.cast.message = match unclaimed.take().unwrap() {
+                let Some(result) = unclaimed.take() else {
+                    return;
+                };
+                view.cast.message = match result {
                     Ok(session) => {
                         previous = view.cast.session.replace(session);
                         if let Playback::Active { player, .. } = &view.playback {

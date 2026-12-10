@@ -30,7 +30,6 @@ use ui_kit::{
     },
 };
 use chrono::Local;
-use url::Url;
 
 use super::{
     BrowseHints, Results, ResultsState, SearchAccount, SearchView, cards::card_action,
@@ -416,8 +415,10 @@ impl SearchView {
         can_retry: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let mut url = Url::parse("https://search.bilibili.com/all").expect("search page URL is valid");
-        url.query_pairs_mut().append_pair("keyword", &results.key.keyword);
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("keyword", &results.key.keyword)
+            .finish();
+        let url = format!("https://search.bilibili.com/all?{query}");
         let actions = div()
             .flex()
             .flex_wrap()

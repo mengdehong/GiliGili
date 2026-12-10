@@ -305,8 +305,7 @@ fn log_failure(room: NonZeroU64, source: Source, error: &RequestError) {
 }
 
 fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
-    let address = url::Url::parse(&format!("https://live.bilibili.com/{}", card.room))
-        .expect("valid live room URL");
+    let room = card.room;
     Button::new(format!("live-related-{}", card.room))
         .ghost()
         .w(px(width))
@@ -318,7 +317,10 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
         .border_color(rgb(palette.border))
         .accessibility_label(card.title.clone())
         .on_click(move |_, window, cx| {
-            window.dispatch_action(Box::new(OpenContentLink(address.clone())), cx);
+            match url::Url::parse(&format!("https://live.bilibili.com/{room}")) {
+                Ok(address) => window.dispatch_action(Box::new(OpenContentLink(address)), cx),
+                Err(error) => eprintln!("无法生成直播间 {room} 的地址：{error}"),
+            }
         })
         .child(
             div()

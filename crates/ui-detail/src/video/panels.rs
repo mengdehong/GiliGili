@@ -170,7 +170,7 @@ fn related_tile(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
         .hover(move |row| row.bg(rgb(palette.hover)))
 }
 
-fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette, truncate: bool) -> Div {
+fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -184,6 +184,7 @@ fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette, truncate:
                 .overflow_hidden()
                 .font_weight(FontWeight::MEDIUM)
                 .line_clamp(2)
+                .text_ellipsis()
                 .text_size(px(14.))
                 .line_height(px(22.))
                 .child(title.to_owned()),
@@ -193,7 +194,7 @@ fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette, truncate:
                 .text_sm()
                 .font_features(ui::tabular_numbers())
                 .text_color(rgb(palette.meta))
-                .when(truncate, |text| text.truncate())
+                .truncate()
                 .child(subtitle.to_owned())
         }))
 }
@@ -794,23 +795,21 @@ impl DetailView {
                     related_tile(format!("related-season-{id}"), palette)
                         .focus_visible(move |row| row.border_color(rgb(palette.accent)))
                         .child(cover)
-                        .child(
-                            related_copy(&card.title, card.subtitle.as_deref(), palette, true).children(
-                                (meta.is_some() || card.badge.is_some()).then(|| {
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .min_w_0()
-                                        .children(
-                                            card.badge.as_ref().map(|badge| {
-                                                ui::badge(palette, badge.clone(), None, false)
-                                            }),
-                                        )
-                                        .children(meta.map(|text| caption(&text).min_w_0().truncate()))
-                                }),
-                            ),
-                        )
+                        .child(related_copy(&card.title, card.subtitle.as_deref(), palette).children(
+                            (meta.is_some() || card.badge.is_some()).then(|| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .children(
+                                        card.badge
+                                            .as_ref()
+                                            .map(|badge| ui::badge(palette, badge.clone(), None, false)),
+                                    )
+                                    .children(meta.map(|text| caption(&text).min_w_0().truncate()))
+                            }),
+                        ))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
                         }))
@@ -868,7 +867,7 @@ impl DetailView {
                     row.border_color(accent).bg(accent.opacity(0.12))
                 })
                 .child(ui::related_cover(card.cover.as_ref(), window))
-                .child(related_copy(&card.title, Some(&card.owner), palette, columns > 1))
+                .child(related_copy(&card.title, Some(&card.owner), palette))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(OpenRelated {
                         card: data.clone(),

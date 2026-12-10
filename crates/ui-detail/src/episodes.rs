@@ -36,7 +36,7 @@ use ui_core::shortcuts::{SidebarCommand, SidebarSection};
 use ui_kit::ui::theme::Palette;
 use ui_kit::ui::{
     self,
-    player::{SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar},
+    player::{SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button},
     scroll_latch::ScrollFrame,
     split::vertical_split_handle,
 };
@@ -51,6 +51,27 @@ const MIN_SIDEBAR_LIST_HEIGHT: f32 = 96.;
 const EPISODE_ROW_GAP: f32 = 2.;
 const EPISODE_LIST_END_INSET: f32 = 4.;
 const SEASON_VISIBLE_ROWS: usize = 5;
+
+fn episode_toolbar(count: String, title: Option<&str>, actions: Div, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .pl_2()
+        .text_xs()
+        .text_color(rgb(palette.muted))
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .font_features(ui::tabular_numbers())
+                .child(count),
+        )
+        .children(title.map(|title| div().flex_1().min_w_0().truncate().child(title.to_owned())))
+        .child(actions.flex_none().flex().items_center().gap(px(2.)).ml_auto())
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct SidebarListHeight(Option<f32>);
@@ -1572,19 +1593,6 @@ impl DetailView {
         } else {
             format!("共 {len} 集")
         };
-        let summary =
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .children(title.map(|title| div().min_w_0().truncate().child(title.to_owned())))
-                .child(div().flex_none().font_features(ui::tabular_numbers()).child(
-                    if title.is_some() {
-                        format!("· {count}")
-                    } else {
-                        count
-                    },
-                ));
         let collection_link = collection
             .and_then(|collection| Some((collection.id?, collection.owner, collection.title.clone())));
         div()
@@ -1600,10 +1608,12 @@ impl DetailView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.ink))
                     .line_clamp(2)
+                    .text_ellipsis()
                     .child(title.to_owned())
             }))
-            .child(sidebar_toolbar(
-                summary,
+            .child(episode_toolbar(
+                count,
+                title,
                 div()
                     .children(
                         [
@@ -1822,7 +1832,7 @@ impl DetailView {
                                     .min_w_0()
                                     .when_else(
                                         in_player_sidebar,
-                                        |title| title.line_height(px(17.)).line_clamp(2),
+                                        |title| title.line_height(px(17.)).line_clamp(2).text_ellipsis(),
                                         |title| title.truncate(),
                                     )
                                     .text_color(rgb(palette.ink))

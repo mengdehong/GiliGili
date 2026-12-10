@@ -45,7 +45,7 @@ impl<K: Eq, V> Lru<K, V> {
             return None;
         }
         let revision = SnapshotRevision(self.next);
-        self.next = self.next.checked_add(1).expect("snapshot revision exhausted");
+        self.next = self.next.wrapping_add(1);
         self.pages.push_back(Cached { key, value, bytes, revision });
         self.trim();
         Some(revision)

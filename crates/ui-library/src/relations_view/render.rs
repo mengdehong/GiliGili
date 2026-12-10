@@ -588,11 +588,13 @@ impl RelationsView {
             return div();
         };
         let page = list.page.get();
+        let previous = NonZeroU64::new(page - 1);
+        let next = list.page.saturating_add(1);
         match &list.data {
             Read::Idle | Read::Loading { .. } => self.muted("正在读取列表…"),
             Read::Failed(error) => column().child(self.muted(&error.to_string())).child(
                 row()
-                    .children((page > 1).then(|| self.page_button("上一页", page - 1, cx)))
+                    .children(previous.map(|page| self.page_button("上一页", page, cx)))
                     .child(self.action("space-retry-list", "重试", false, cx, |view, _, cx| {
                         view.load_page(view.current_page(), cx);
                     })),
@@ -603,12 +605,9 @@ impl RelationsView {
                 .when(page > 1 || list.has_more, |body| {
                     body.child(
                         row()
-                            .children((page > 1).then(|| self.page_button("上一页", page - 1, cx)))
+                            .children(previous.map(|page| self.page_button("上一页", page, cx)))
                             .child(self.muted(&format!("第 {page} 页")))
-                            .children(
-                                list.has_more
-                                    .then(|| self.page_button("下一页", page.saturating_add(1), cx)),
-                            ),
+                            .children(list.has_more.then(|| self.page_button("下一页", next, cx))),
                     )
                 }),
         }
@@ -632,8 +631,7 @@ impl RelationsView {
         }
     }
 
-    fn page_button(&self, label: &'static str, page: u64, cx: &Context<Self>) -> Button {
-        let page = NonZeroU64::new(page).expect("page number is positive");
+    fn page_button(&self, label: &'static str, page: NonZeroU64, cx: &Context<Self>) -> Button {
         self.action(label, label, false, cx, move |view, _, cx| {
             view.reset_scroll();
             view.close_editor(cx);

@@ -220,6 +220,10 @@ impl BodyPlan {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the topic pattern is a fixed regular expression"
+)]
 static TOPICS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#[\p{L}\p{N}_·]+(?:\.[\p{L}\p{N}_·]+)*#?").expect("dynamic topic"));
 

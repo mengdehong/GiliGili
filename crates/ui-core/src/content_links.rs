@@ -105,11 +105,19 @@ pub fn video_card_preview(
 
 const LINK_START: &str = r"(?i:[a-z][a-z0-9+.-]*://|(?://)?(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*/)";
 
+#[expect(
+    clippy::expect_used,
+    reason = "the prose pattern is a fixed regular expression"
+)]
 static PROSE_LINKS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"{LINK_START}[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+"))
         .expect("valid prose link pattern")
 });
 
+#[expect(
+    clippy::expect_used,
+    reason = "the description pattern is a fixed regular expression"
+)]
 static DESCRIPTION_PARTS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r#"{LINK_START}[^\s<>"'，。！？；：、）】》]+|[0-9]{{1,3}}:(?:[0-5][0-9]:)?[0-5][0-9]"#

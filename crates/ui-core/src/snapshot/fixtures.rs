@@ -16,6 +16,11 @@ impl Snapshots {
     pub fn stale() -> Self {
         Self { stale: true, ..Self::default() }
     }
+
+    #[expect(clippy::expect_used, reason = "a poisoned fixture represents a failed test")]
+    fn entries(&self) -> std::sync::MutexGuard<'_, Entries> {
+        self.entries.lock().expect("snapshot fixture was poisoned")
+    }
 }
 
 impl SnapshotStore for Snapshots {
@@ -26,13 +31,7 @@ impl SnapshotStore for Snapshots {
         schema: u32,
         _: SnapshotPolicy,
     ) -> SnapshotLookup<Vec<u8>> {
-        match self
-            .entries
-            .lock()
-            .unwrap()
-            .get(&(scope, key.to_owned(), schema))
-            .cloned()
-        {
+        match self.entries().get(&(scope, key.to_owned(), schema)).cloned() {
             Some(value) if self.stale => SnapshotLookup::Stale(value),
             Some(value) => SnapshotLookup::Fresh(value),
             None => SnapshotLookup::Miss,
@@ -47,7 +46,7 @@ impl SnapshotStore for Snapshots {
         bytes: &[u8],
         _: Duration,
     ) -> SnapshotWrite {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries();
         let entry = entries.entry((scope, key.to_owned(), schema)).or_default();
         if entry == bytes {
             SnapshotWrite::Unchanged

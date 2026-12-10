@@ -154,12 +154,12 @@ impl Feed {
             .and_then(|index| self.recent.remove(index))
             .unwrap_or_else(|| FeedEntry::new(source));
         self.recent.push_front(std::mem::replace(&mut self.active, entry));
-        if self.recent.len() > RETAINED_FEEDS {
-            let oldest = self
+        if self.recent.len() > RETAINED_FEEDS
+            && let Some(oldest) = self
                 .recent
                 .iter()
                 .rposition(|entry| entry.listing.source != Source::All)
-                .expect("only one entry can hold the all-dynamics feed");
+        {
             self.recent.remove(oldest);
         }
         true

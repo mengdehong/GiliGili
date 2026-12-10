@@ -21,7 +21,7 @@ pub(crate) struct PlaybackReturn {
 impl PlaybackReturn {
     pub(crate) fn cancel(&mut self) {
         self.resume.take();
-        self.generation = self.generation.checked_add(1).expect("return generation exhausted");
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub(crate) fn pending(&self) -> bool {

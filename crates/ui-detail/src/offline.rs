@@ -249,8 +249,10 @@ impl DetailView {
         let Some(previous) = entries.iter().position(|key| key == current) else {
             return false;
         };
-        cached.playlist = Playlist::new(entries, previous, cached.playlist.order())
-            .expect("current cached episode is in the list");
+        let Some(playlist) = Playlist::new(entries, previous, cached.playlist.order()) else {
+            return false;
+        };
+        cached.playlist = playlist;
         if cached
             .playlist
             .on_finished(behavior.unwrap_or(EndBehavior::Stop))

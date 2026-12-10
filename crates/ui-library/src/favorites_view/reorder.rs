@@ -184,8 +184,12 @@ impl Element for OrderRow {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let Some(id) = id else {
+            self.child.prepaint(window, cx);
+            return;
+        };
         let y = bounds.origin.y - window.pixel_snap_point(window.element_offset()).y;
-        let offset = window.with_element_state(id.unwrap(), |position: Option<RowPosition>, window| {
+        let offset = window.with_element_state(id, |position: Option<RowPosition>, window| {
             let mut position = position.unwrap_or_else(|| RowPosition {
                 revision: self.revision,
                 y,

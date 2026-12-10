@@ -1794,10 +1794,9 @@ impl MainView {
         let mut delayed = false;
         if self.history.current().is_playback() {
             self.enter_playback_history(window, cx);
-            if self.background_playback.as_ref().is_some_and(|playback| {
+            if let Some(playback) = self.background_playback.take_if(|playback| {
                 playback.visit_id == key.id || playback.route.same_player(self.history.current())
             }) {
-                let playback = self.background_playback.take().unwrap();
                 self.history.replace_current(playback.route);
             } else {
                 self.stop_background_playback(Some(window), cx);
