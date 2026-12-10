@@ -241,10 +241,10 @@ impl MessagesClient {
             return Err(unavailable("请输入具体举报原因。"));
         }
         let accused = match message {
-            Some(message) if message.conversation == id && message.can_report(self.owner()) => {
-                message.sender.expect("reportable message has a sender")
-            }
-            Some(_) => return Err(unavailable("这条消息无法举报。")),
+            Some(message) => message
+                .report_sender(self.owner())
+                .filter(|_| message.conversation == id)
+                .ok_or_else(|| unavailable("这条消息无法举报。"))?,
             None if id.is_direct() && id.uid() == self.owner() => {
                 return Err(unavailable("无法举报自己。"));
             }

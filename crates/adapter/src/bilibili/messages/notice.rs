@@ -511,6 +511,10 @@ impl SystemNotice {
 }
 
 fn system_link(content: &str) -> Option<String> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the system notice link regex is a fixed valid pattern"
+    )]
     static LINKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?i)((?:https?://|bilibili://|www\.)[^\s<>"'{}【】（）]+)|【([^】]+)】|（([0-9]+)）"#,

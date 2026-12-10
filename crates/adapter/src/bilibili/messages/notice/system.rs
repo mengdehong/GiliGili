@@ -6,6 +6,10 @@ use regex::Regex;
 use super::notice_link;
 
 pub(super) fn segments(content: &str) -> Vec<SystemNoticeSegment> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the inline markup regex is a fixed valid pattern"
+    )]
     static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"#\{([^{}]+)\}\{\s*(?:"([^"{}]+)"|([^"{}]+))\s*\}"#)
             .expect("system notice inline links")
@@ -13,7 +17,10 @@ pub(super) fn segments(content: &str) -> Vec<SystemNoticeSegment> {
     let mut segments = Vec::new();
     let mut position = 0;
     for capture in MARKUP.captures_iter(content) {
-        let label = capture[1].trim();
+        let (Some(span), Some(label)) = (capture.get(0), capture.get(1)) else {
+            continue;
+        };
+        let label = label.as_str().trim();
         let Some(raw_url) = capture.get(2).or_else(|| capture.get(3)) else {
             continue;
         };
@@ -23,7 +30,6 @@ pub(super) fn segments(content: &str) -> Vec<SystemNoticeSegment> {
         if label.is_empty() {
             continue;
         }
-        let span = capture.get(0).expect("inline link match");
         if span.start() > position {
             segments.push(SystemNoticeSegment::Text(content[position..span.start()].to_owned()));
         }

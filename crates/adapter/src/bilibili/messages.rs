@@ -590,10 +590,11 @@ impl MessagesSession for MessagesClient {
     }
 
     fn recall(&self, id: ConversationId, message: &Message) -> Result<(), RequestError> {
-        if message.conversation != id || !message.can_recall(self.owner()) {
-            return Err(unavailable("这条私信已无法撤回。"));
-        }
-        self.send_wire(id, RECALL, message.key.expect("recallable message has a key").to_string())
+        let key = message
+            .recall_key(self.owner())
+            .filter(|_| message.conversation == id)
+            .ok_or_else(|| unavailable("这条私信已无法撤回。"))?;
+        self.send_wire(id, RECALL, key.to_string())
     }
 
     fn unread(&self) -> Result<UnreadCounts, RequestError> {

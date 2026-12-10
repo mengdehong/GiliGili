@@ -452,13 +452,10 @@ impl MessagesView {
     }
 
     fn chat_history(&self, chat: &Chat, cx: &Context<Self>) -> Div {
-        let account = self
-            .client
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .expect("chat requires an account")
-            .account();
+        let Some(client) = self.client.as_ref().ok().and_then(Option::as_ref) else {
+            return ui::notice(self.palette, "无法读取聊天记录", Some("请先登录主账号。"));
+        };
+        let account = client.account();
         let own_avatar = self
             .accounts
             .read(cx)
@@ -793,6 +790,10 @@ impl MessagesView {
     }
 
     fn message_text(&self, chat: &Chat, text: &str) -> Div {
+        #[expect(
+            clippy::expect_used,
+            reason = "the emote pattern is a fixed regular expression"
+        )]
         static TOKENS: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"\[[^\[\]\r\n]+\]").expect("emote token"));
         let mut row = div().flex().flex_wrap().items_center();

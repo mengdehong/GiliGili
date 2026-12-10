@@ -163,18 +163,29 @@ pub struct Message {
 
 impl Message {
     pub fn can_recall(&self, owner: NonZeroU64) -> bool {
-        self.owner == owner
-            && self.sender == Some(owner)
-            && self.key.is_some()
-            && !matches!(self.body, MessageBody::Recalled)
-            && timestamp().saturating_sub(self.timestamp) < 120
+        self.recall_key(owner).is_some()
+    }
+
+    pub fn recall_key(&self, owner: NonZeroU64) -> Option<NonZeroU64> {
+        self.key.filter(|_| {
+            self.owner == owner
+                && self.sender == Some(owner)
+                && !matches!(self.body, MessageBody::Recalled)
+                && timestamp().saturating_sub(self.timestamp) < 120
+        })
     }
 
     pub fn can_report(&self, owner: NonZeroU64) -> bool {
-        self.owner == owner
-            && self.sender.is_some_and(|sender| sender != owner)
-            && self.key.is_some()
-            && !matches!(self.body, MessageBody::Recalled)
+        self.report_sender(owner).is_some()
+    }
+
+    pub fn report_sender(&self, owner: NonZeroU64) -> Option<NonZeroU64> {
+        self.sender.filter(|sender| {
+            self.owner == owner
+                && *sender != owner
+                && self.key.is_some()
+                && !matches!(self.body, MessageBody::Recalled)
+        })
     }
 }
 
