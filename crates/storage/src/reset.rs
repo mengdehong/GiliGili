@@ -13,7 +13,7 @@ use crate::offline::{Queue, default_path};
 
 pub fn schedule() -> io::Result<()> {
     let marker = marker(&config_dir()?);
-    let parent = marker.parent().expect("reset marker directory");
+    let parent = marker.parent().ok_or_else(|| io::Error::other("找不到重置标记目录"))?;
     fs::create_dir_all(parent)?;
     let file = NamedTempFile::new_in(parent)?;
     file.as_file().sync_all()?;
@@ -40,8 +40,9 @@ fn marker(config: &Path) -> PathBuf {
 }
 
 fn purge(config: &Path, data: &Path, http_cache: &Path) -> Result<(), String> {
+    let cache_directory = http_cache.parent().ok_or("HTTP 缓存路径没有父目录。")?;
     let mut failures = Vec::new();
-    if let Err(error) = snapshots::remove_files(http_cache.parent().expect("HTTP cache parent")) {
+    if let Err(error) = snapshots::remove_files(cache_directory) {
         failures.push(format!("页面快照清理失败。{error}"));
     }
     if let Err(error) = cache::remove_directory(http_cache) {

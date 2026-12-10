@@ -9,6 +9,8 @@ use tempfile::NamedTempFile;
 
 use crate::paths::config_dir;
 
+const SETTINGS_FILE: &str = "settings.json";
+
 pub fn load<T: DeserializeOwned + Default>() -> io::Result<T> {
     match fs::read(settings_path()?) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),
@@ -18,9 +20,9 @@ pub fn load<T: DeserializeOwned + Default>() -> io::Result<T> {
 }
 
 pub fn save(settings: &impl Serialize) -> io::Result<()> {
-    let path = settings_path()?;
-    let directory = path.parent().expect("settings path has a parent");
-    fs::create_dir_all(directory)?;
+    let directory = config_dir()?;
+    let path = directory.join(SETTINGS_FILE);
+    fs::create_dir_all(&directory)?;
     let mut file = NamedTempFile::new_in(directory)?;
     serde_json::to_writer_pretty(&mut file, settings)?;
     file.flush()?;
@@ -30,5 +32,5 @@ pub fn save(settings: &impl Serialize) -> io::Result<()> {
 }
 
 pub(crate) fn settings_path() -> io::Result<PathBuf> {
-    Ok(config_dir()?.join("settings.json"))
+    Ok(config_dir()?.join(SETTINGS_FILE))
 }

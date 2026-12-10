@@ -17,12 +17,12 @@ use serde_json::json;
 use storage::history::{HistoryPreferences, HistoryStore};
 use tempfile::tempdir;
 
-fn resume_point(cid: u64, part: u32, position_ms: u64) -> ResumePoint {
-    ResumePoint {
-        cid: NonZeroU64::new(cid).unwrap(),
-        part: NonZeroU32::new(part).unwrap(),
+fn resume_point(cid: u64, part: u32, position_ms: u64) -> HistoryResult<ResumePoint> {
+    Ok(ResumePoint {
+        cid: cid.try_into()?,
+        part: part.try_into()?,
         position: Duration::from_millis(position_ms),
-    }
+    })
 }
 
 #[test]
@@ -64,9 +64,9 @@ fn playback_keeps_the_latest_part_per_video_and_clears_only_matching_cids() -> H
     let path = directory.path().join("history.sqlite");
     let video = Bvid::parse("BV1xx411c7mD").unwrap();
     let another_video = Bvid::parse("BV1Q541167Qg").unwrap();
-    let first = resume_point(20, 1, 1_234);
-    let second = resume_point(30, 2, 2_345);
-    let other = resume_point(40, 1, 3_456);
+    let first = resume_point(20, 1, 1_234)?;
+    let second = resume_point(30, 2, 2_345)?;
+    let other = resume_point(40, 1, 3_456)?;
     let store = HistoryStore::open(&path)?;
     assert_eq!(store.resume(&video)?, None);
     store.save_resume(&video, first)?;
@@ -87,7 +87,7 @@ fn playback_keeps_the_latest_part_per_video_and_clears_only_matching_cids() -> H
             > reopened.resume_with_recency(&another_video)?.unwrap().0
     );
     reopened.clear_resume(&video, first.cid)?;
-    reopened.save_resume(&video, resume_point(20, 1, 0))?;
+    reopened.save_resume(&video, resume_point(20, 1, 0)?)?;
     assert_eq!(reopened.resume(&video)?, Some(second));
     reopened.save_resume(&video, ResumePoint { position: Duration::from_micros(999), ..second })?;
     assert_eq!(reopened.resume(&video)?, None);
@@ -103,15 +103,15 @@ fn playback_rejects_values_outside_sqlite_integer_range() -> HistoryResult<()> {
     let path = directory.path().join("history.sqlite");
     let video = Bvid::parse("BV1xx411c7mD").unwrap();
     let max = i64::MAX.cast_unsigned();
-    let last_valid = resume_point(max, u32::MAX, max);
+    let last_valid = resume_point(max, u32::MAX, max)?;
     let store = HistoryStore::open(&path)?;
     store.save_resume(&video, last_valid)?;
     assert!(matches!(
-        store.save_resume(&video, resume_point(max + 1, 1, 1)),
+        store.save_resume(&video, resume_point(max + 1, 1, 1)?),
         Err(error) if matches!(error.downcast_ref::<Error>(), Some(Error::ToSqlConversionFailure(_)))
     ));
     assert!(matches!(
-        store.save_resume(&video, resume_point(1, 1, max + 1)),
+        store.save_resume(&video, resume_point(1, 1, max + 1)?),
         Err(error) if matches!(error.downcast_ref::<Error>(), Some(Error::ToSqlConversionFailure(_)))
     ));
     assert!(matches!(
@@ -144,8 +144,8 @@ fn playback_migrates_legacy_rows_without_changing_recency() -> HistoryResult<()>
     let first = Bvid::parse("BV1xx411c7mD").unwrap();
     let second = Bvid::parse("BV1Q541167Qg").unwrap();
     let store = HistoryStore::open(&path)?;
-    assert_eq!(store.resume_with_recency(&first)?, Some((4, resume_point(20, 1, 1_234))));
-    assert_eq!(store.resume_with_recency(&second)?, Some((12, resume_point(30, 2, 2_345))));
+    assert_eq!(store.resume_with_recency(&first)?, Some((4, resume_point(20, 1, 1_234)?)));
+    assert_eq!(store.resume_with_recency(&second)?, Some((12, resume_point(30, 2, 2_345)?)));
     let activity = store.playback_activity(Identity::Guest, &[first.clone(), second.clone()])?;
     assert_eq!(activity[&first][0].recency, 4);
     assert_eq!(activity[&first][0].cid, NonZeroU64::new(20));
@@ -158,13 +158,13 @@ fn playback_migrates_legacy_rows_without_changing_recency() -> HistoryResult<()>
         |row| row.get(0),
     )?;
     assert_eq!(anonymous_rows, 2);
-    store.save_resume(&first, resume_point(40, 3, 3_456))?;
+    store.save_resume(&first, resume_point(40, 3, 3_456)?)?;
     drop(store);
 
     let reopened = HistoryStore::open(&path)?;
     let (recency, saved) = reopened.resume_with_recency(&first)?.unwrap();
     assert!(recency > 12);
-    assert_eq!(saved, resume_point(40, 3, 3_456));
+    assert_eq!(saved, resume_point(40, 3, 3_456)?);
     assert_eq!(reopened.resume_with_recency(&second)?.unwrap().0, 12);
     Ok(())
 }
@@ -227,8 +227,8 @@ fn playback_activity_persists_parts_independently_of_scoped_resume() -> HistoryR
     let uid = NonZeroU64::MIN;
     let account = Identity::Saved(uid);
     let guest = Identity::Guest;
-    let first = resume_point(20, 1, 1_234);
-    let second = resume_point(30, 2, 2_345);
+    let first = resume_point(20, 1, 1_234)?;
+    let second = resume_point(30, 2, 2_345)?;
 
     drop(HistoryStore::open(&path)?);
     Connection::open(&path)?.execute_batch(
@@ -282,7 +282,7 @@ fn playback_activity_persists_parts_independently_of_scoped_resume() -> HistoryR
     assert!(completed.recency > in_progress.recency);
     assert!(in_progress.recency > 12);
 
-    store.save_resume(&video, resume_point(20, 1, 0))?;
+    store.save_resume(&video, resume_point(20, 1, 0)?)?;
     store.save_account_resume(
         uid,
         &video,
@@ -341,7 +341,7 @@ fn long_collection_locates_latest_watch_independently_of_the_opened_episode() ->
     let previous = Bvid::from_aid(NonZeroU64::new(28).unwrap()).unwrap();
     let last = Bvid::from_aid(NonZeroU64::new(736).unwrap()).unwrap();
     let current = 401;
-    let resume = resume_point(42, 2, 1_234);
+    let resume = resume_point(42, 2, 1_234)?;
     episodes[734].link.id = VideoId::Bv(last.clone());
     episodes[735].link.part = Some(resume.part);
 
@@ -500,7 +500,7 @@ fn playback_keeps_account_progress_and_its_sync_baseline_independent() -> Histor
     let video = Bvid::parse("BV1xx411c7mD").unwrap();
     let account = NonZeroU64::MIN;
     let other_account = NonZeroU64::MAX;
-    let anonymous = resume_point(20, 1, 5_000);
+    let anonymous = resume_point(20, 1, 5_000)?;
     let completed = WatchPoint {
         cid: anonymous.cid,
         progress: WatchProgress::Completed,
@@ -562,7 +562,7 @@ fn latest_scoped_resume_is_based_on_local_writes_not_sync_acknowledgments() -> H
     let uid = NonZeroU64::MIN;
     let first = Bvid::parse("BV1xx411c7mD").unwrap();
     let second = Bvid::parse("BV1Q541167Qg").unwrap();
-    let point = resume_point(20, 1, 5_000);
+    let point = resume_point(20, 1, 5_000)?;
     let local = LocalWatch {
         point: WatchPoint {
             cid: point.cid,

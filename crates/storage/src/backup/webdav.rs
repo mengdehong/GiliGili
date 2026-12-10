@@ -23,7 +23,8 @@ pub struct WebDav;
 impl BackupTransfer for WebDav {
     fn check(&self, prefs: &WebDavPrefs) -> Result<(), String> {
         let directory = destination(prefs, false)?;
-        let method = Method::from_bytes(b"PROPFIND").expect("PROPFIND is an HTTP method");
+        let method = Method::from_bytes(b"PROPFIND")
+            .map_err(|error| format!("无法构建 WebDAV 目录查询请求。{error}"))?;
         let response = request(
             prefs,
             method,

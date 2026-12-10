@@ -67,7 +67,8 @@ fn tail(mut file: File, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 fn append(line: &str) -> io::Result<()> {
-    let path = log_path()?;
+    let directory = crate::paths::data_dir().map_err(io::Error::other)?;
+    let path = directory.join(FILENAME);
     let mut options = OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(unix)]
@@ -77,7 +78,7 @@ fn append(line: &str) -> io::Result<()> {
         return file.write_all(line.as_bytes());
     }
     let bytes = tail(file, LOG_LIMIT / 2)?;
-    let mut temp = NamedTempFile::new_in(path.parent().expect("log directory"))?;
+    let mut temp = NamedTempFile::new_in(directory)?;
     temp.write_all(&bytes)?;
     temp.write_all(line.as_bytes())?;
     temp.persist(path).map_err(|error| error.error)?;

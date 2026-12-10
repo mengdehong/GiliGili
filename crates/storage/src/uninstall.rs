@@ -58,13 +58,23 @@ impl Target {
     }
 }
 
-fn paths(data: UninstallData, root: &Path, settings: PathBuf, cache: PathBuf) -> Vec<Target> {
-    match data {
-        UninstallData::CacheAndLogs => snapshots::files(cache.parent().expect("HTTP cache parent"))
-            .into_iter()
-            .map(Target::File)
-            .chain([Target::File(root.join(error_log::FILENAME)), Target::HttpCache(cache)])
-            .collect(),
+fn paths(
+    data: UninstallData,
+    root: &Path,
+    settings: PathBuf,
+    cache: PathBuf,
+) -> io::Result<Vec<Target>> {
+    Ok(match data {
+        UninstallData::CacheAndLogs => {
+            let directory = cache
+                .parent()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "HTTP 缓存路径没有父目录"))?;
+            snapshots::files(directory)
+                .into_iter()
+                .map(Target::File)
+                .chain([Target::File(root.join(error_log::FILENAME)), Target::HttpCache(cache)])
+                .collect()
+        }
         UninstallData::Configuration => {
             let mut paths = vec![settings, root.join(CUSTOM_FONT_FILENAME)];
             paths.extend([AccountStore::FILENAME, HistoryStore::FILENAME].into_iter().flat_map(
@@ -75,7 +85,7 @@ fn paths(data: UninstallData, root: &Path, settings: PathBuf, cache: PathBuf) ->
             ));
             paths.into_iter().map(Target::File).collect()
         }
-    }
+    })
 }
 
 fn visit(data: UninstallData, action: impl FnMut(&Target) -> io::Result<()>) -> io::Result<()> {
@@ -87,7 +97,7 @@ fn visit(data: UninstallData, action: impl FnMut(&Target) -> io::Result<()>) -> 
         &data_root().map_err(io::Error::other)?,
         settings_path()?,
         http_cache_dir().map_err(io::Error::other)?,
-    );
+    )?;
     visit_paths(&home, &canonical_home, &paths, action)
 }
 
@@ -147,8 +157,8 @@ mod tests {
         fs::write(root.join(AccountStore::FILENAME), b"account")?;
         let wal = root.join(format!("{}-wal", AccountStore::FILENAME));
         fs::write(&wal, b"wal")?;
-        let caches = paths(UninstallData::CacheAndLogs, &root, settings.clone(), http.clone());
-        let configuration = paths(UninstallData::Configuration, &root, settings.clone(), http.clone());
+        let caches = paths(UninstallData::CacheAndLogs, &root, settings.clone(), http.clone())?;
+        let configuration = paths(UninstallData::Configuration, &root, settings.clone(), http.clone())?;
         let clear = |paths: &[Target]| visit_paths(&home, &home, paths, Target::remove);
         let mut bytes = 0;
         visit_paths(&home, &home, &caches, |target| {
@@ -193,7 +203,7 @@ mod tests {
         let settings = root.join("settings.json");
         fs::write(&settings, b"keep")?;
         let files =
-            paths(UninstallData::Configuration, &root, settings.clone(), home.join("http-cache"));
+            paths(UninstallData::Configuration, &root, settings.clone(), home.join("http-cache"))?;
         assert!(visit_paths(&home, &home, &files, Target::remove).is_err());
         assert_eq!(fs::read(settings)?, b"keep");
         Ok(())

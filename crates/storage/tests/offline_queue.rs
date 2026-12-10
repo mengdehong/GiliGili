@@ -1,4 +1,8 @@
-use std::{fs, io, num::NonZeroU64, sync::atomic::Ordering};
+use std::{
+    fs, io,
+    num::{NonZeroU32, NonZeroU64},
+    sync::atomic::Ordering,
+};
 
 use app_core::{
     accounts::Identity,
@@ -10,29 +14,29 @@ use serde_json::json;
 use storage::offline::{LocalFiles, Queue};
 use tempfile::tempdir;
 
-fn episode(cid: u64) -> Episode {
-    Episode {
-        bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
+fn episode(cid: u64) -> Result<Episode, String> {
+    Ok(Episode {
+        bvid: Bvid::parse("BV1xx411c7mD").ok_or("invalid test BVID")?,
         aid: None,
-        cid: NonZeroU64::new(cid).unwrap(),
-        part: 1.try_into().unwrap(),
+        cid: cid.try_into().map_err(|_| "invalid test CID")?,
+        part: NonZeroU32::MIN,
         episode_id: None,
         video_title: "video".to_owned(),
         title: String::new(),
         cover: None,
         duration_ms: 1_000,
         group: None,
-    }
+    })
 }
 
 #[test]
-fn reloaded_download_keeps_its_account() {
+fn reloaded_download_keeps_its_account() -> Result<(), String> {
     let directory = tempdir().unwrap();
     let root = directory.path();
     let mut queue = Queue::open(root).unwrap();
     let account = Identity::Saved(NonZeroU64::new(42).unwrap());
     queue
-        .enqueue(vec![episode(1)], Options::Audio { audio_quality: 80 }, account, root)
+        .enqueue(vec![episode(1)?], Options::Audio { audio_quality: 80 }, account, root)
         .unwrap();
     drop(queue);
 
@@ -47,15 +51,18 @@ fn reloaded_download_keeps_its_account() {
     drop(queue);
     let queue = Queue::open(root).unwrap();
     assert!(serde_json::to_value(&queue.entries()[0]).unwrap()["account"].is_null());
+    Ok(())
 }
 
 #[test]
-fn missing_cached_media_can_be_restored_without_losing_position() {
+fn missing_cached_media_can_be_restored_without_losing_position() -> Result<(), String> {
     let directory = tempdir().unwrap();
     let root = directory.path();
     let mut queue = Queue::open(root).unwrap();
     let options = Options::Video { video: 16, audio: None, play_info: false };
-    queue.enqueue(vec![episode(1)], options, Identity::Guest, root).unwrap();
+    queue
+        .enqueue(vec![episode(1)?], options, Identity::Guest, root)
+        .unwrap();
     let mut entry = queue.entries()[0].clone();
     entry.state = State::Complete;
     entry.position_ms = 750;
@@ -117,13 +124,14 @@ fn missing_cached_media_can_be_restored_without_losing_position() {
     assert_eq!(scheduled.key(), key);
     assert_eq!(scheduled.directory(), folder);
     assert_eq!(scheduled.position_ms, 750);
+    Ok(())
 }
 
 #[test]
 fn paused_work_and_active_removal_survive_reopen() -> Result<(), String> {
     let directory = tempdir().map_err(|error| error.to_string())?;
     let root = directory.path();
-    let episodes = [episode(1), episode(2)];
+    let episodes = [episode(1)?, episode(2)?];
     let options = Options::Audio { audio_quality: 80 };
     let mut queue: Box<dyn QueueStore> = Box::new(Queue::open(root)?);
     assert_eq!(queue.enqueue(episodes.to_vec(), options, Identity::Guest, root)?, 2);

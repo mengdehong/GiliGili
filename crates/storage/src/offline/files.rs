@@ -52,12 +52,13 @@ pub(super) struct Files {
 }
 
 impl Files {
-    fn piece_mut(&mut self, index: usize) -> &mut Piece {
-        if index < self.video.len() {
-            &mut self.video[index]
+    fn piece_mut(&mut self, index: usize) -> io::Result<&mut Piece> {
+        let piece = if index == self.video.len() {
+            self.audio.as_mut()
         } else {
-            self.audio.as_mut().expect("this track is audio")
-        }
+            self.video.get_mut(index)
+        };
+        piece.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "缺少对应的离线媒体轨道"))
     }
 
     fn tracks<'a>(&'a self, directory: &'a Path) -> impl Iterator<Item = (PathBuf, &'a Piece)> {
@@ -319,13 +320,13 @@ impl OfflineFiles for LocalFiles {
             } else {
                 audio_path(&directory)
             };
-            let mut piece = files.piece_mut(index).clone();
+            let mut piece = files.piece_mut(index).map_err(io_error)?.clone();
             piece.size =
                 Some(transport.fetch(track, &path, &mut piece, &mut track_progress, |piece| {
-                    *files.piece_mut(index) = piece.clone();
+                    *files.piece_mut(index)? = piece.clone();
                     write_json(&journal, &files)
                 })?);
-            *files.piece_mut(index) = piece;
+            *files.piece_mut(index).map_err(io_error)? = piece;
         }
         write_json(&journal, &files).map_err(io_error)?;
         report(stats(&directory, &files));
@@ -630,16 +631,22 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
-    serde_json::to_writer(&mut file, value)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    write_atomic(path, |file| serde_json::to_writer(file, value).map_err(io::Error::from))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
-    file.write_all(bytes)?;
+    write_atomic(path, |file| file.write_all(bytes))
+}
+
+fn write_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut NamedTempFile) -> io::Result<()>,
+) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "离线文件路径没有父目录"))?;
+    let mut file = NamedTempFile::new_in(directory)?;
+    write(&mut file)?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
