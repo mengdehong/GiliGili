@@ -94,7 +94,7 @@ use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
 use navigation::{
     ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab,
-    Page, Route, Subpage,
+    Page, Route, RouteEntry, RouteTransition, Subpage,
     chrome::{Sidebar, TheaterView},
     links::{LinkPlayback, PlaybackLink},
     swipe::{HistorySwipe, SwipeCue},
@@ -951,8 +951,11 @@ impl MainView {
     }
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_pending_link(cx);
+        let visit = self.history.current_visit_id();
         self.navigate(Destination::Search, window, cx);
+        if self.history.current_visit_id() == visit {
+            self.cancel_pending_link(cx);
+        }
         if let Some(search) = self.current_search() {
             search.update(cx, |search, cx| search.focus(window, cx));
         }
@@ -1005,20 +1008,20 @@ impl MainView {
         } else {
             departure
         };
-        self.leave_current_for(departure, window, cx);
-        let route = match cached {
-            Some(state) => Route::List(page, state),
-            None => Self::list_route(
-                page,
-                &self.settings,
-                self.home_feeds.recommendation_source(&self.settings.feed),
-                &self.account_view,
-                window,
-                cx,
-            ),
-        };
-        self.history.push_at(route, subpage);
-        self.show_current(window, cx);
+        self.push_route(departure, window, cx, |view, window, cx| {
+            let route = match cached {
+                Some(state) => Route::List(page, state),
+                None => Self::list_route(
+                    page,
+                    &view.settings,
+                    view.home_feeds.recommendation_source(&view.settings.feed),
+                    &view.account_view,
+                    window,
+                    cx,
+                ),
+            };
+            (route, subpage)
+        });
     }
 
     fn list_route(
@@ -1177,9 +1180,7 @@ impl MainView {
             return;
         }
         let route = Route::List(Page::Messages(tab), state.clone());
-        self.leave_current_for(Departure::SameView, window, cx);
-        self.history.push(route);
-        self.show_current(window, cx);
+        self.push_route(Departure::SameView, window, cx, |_, _, _| (route, None));
     }
 
     fn open_article(
@@ -1189,10 +1190,9 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_current(window, cx);
-        self.history
-            .push(Self::article_route(source, anchor, window, cx));
-        self.show_current(window, cx);
+        self.push_route(Departure::Other, window, cx, |_, window, cx| {
+            (Self::article_route(source, anchor, window, cx), None)
+        });
     }
 
     fn article_route(
@@ -1208,14 +1208,14 @@ impl MainView {
             }
             match event {
                 ArticleEvent::Comments(source, content, url) => {
-                    view.leave_current(window, cx);
-                    let route = Self::comments_route(Rc::new(CommentsVisit {
-                        source: *source,
-                        url: url.clone(),
-                        article: Some(article.downgrade()),
-                    }), Some(content.clone()), window, cx);
-                    view.history.push(route);
-                    view.show_current(window, cx);
+                    view.push_route(Departure::Other, window, cx, |_, window, cx| {
+                        let route = Self::comments_route(Rc::new(CommentsVisit {
+                            source: *source,
+                            url: url.clone(),
+                            article: Some(article.downgrade()),
+                        }), Some(content.clone()), window, cx);
+                        (route, None)
+                    });
                 }
                 ArticleEvent::Dynamic(id) => {
                     view.open_dynamics(DynamicsScreen::Post(DetailTarget::Dynamic(*id)), window, cx)
@@ -1248,19 +1248,19 @@ impl MainView {
             );
             return;
         }
-        self.leave_current(window, cx);
-        let route = Self::comments_route(
-            Rc::new(CommentsVisit {
-                source,
-                url,
-                article: None,
-            }),
-            None,
-            window,
-            cx,
-        );
-        self.history.push(route);
-        self.show_current(window, cx);
+        self.push_route(Departure::Other, window, cx, |_, window, cx| {
+            let route = Self::comments_route(
+                Rc::new(CommentsVisit {
+                    source,
+                    url,
+                    article: None,
+                }),
+                None,
+                window,
+                cx,
+            );
+            (route, None)
+        });
     }
 
     fn comments_route(
@@ -1293,15 +1293,14 @@ impl MainView {
         {
             return;
         }
-        self.leave_current(window, cx);
-        let subpage = if matches!(screen, DynamicsScreen::Feed) {
-            self.history.dynamics_tab()
-        } else {
-            None
-        };
-        self.history
-            .push_at(Self::dynamics_route(screen, window, cx), subpage);
-        self.show_current(window, cx);
+        self.push_route(Departure::Other, window, cx, |view, window, cx| {
+            let subpage = if matches!(screen, DynamicsScreen::Feed) {
+                view.history.dynamics_tab()
+            } else {
+                None
+            };
+            (Self::dynamics_route(screen, window, cx), subpage)
+        });
     }
 
     fn dynamics_route(
@@ -1456,22 +1455,22 @@ impl MainView {
         } else {
             Departure::Playback
         };
-        self.leave_current_for_new_playback(departure, window, cx);
-        let detail = cx.new(|cx| {
-            let mut detail = DetailView::new(
-                link,
-                preview,
-                playlist,
-                anchor,
-                play_now,
-                self.timer.clone(),
-                window,
-                cx,
-            );
-            detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
-            detail
+        let detail = self.push_detail(departure, window, cx, |view, window, cx| {
+            cx.new(|cx| {
+                let mut detail = DetailView::new(
+                    link,
+                    preview,
+                    playlist,
+                    anchor,
+                    play_now,
+                    view.timer.clone(),
+                    window,
+                    cx,
+                );
+                detail.set_danmaku_preferences(view.settings.danmaku.clone(), None, cx);
+                detail
+            })
         });
-        self.push_detail(detail.clone(), window, cx);
         if let Some(continuation) = continuation {
             detail.update(cx, |detail, cx| {
                 detail.continue_expanded_player(continuation, window, cx)
@@ -1493,13 +1492,14 @@ impl MainView {
             cx.notify();
             return;
         };
-        self.leave_current_for_playback(window, cx);
-        let detail = cx.new(|cx| {
-            let mut detail = DetailView::season(playback, start, open, self.timer.clone(), window, cx);
-            detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
-            detail
+        self.push_detail(Departure::Playback, window, cx, |view, window, cx| {
+            cx.new(|cx| {
+                let mut detail =
+                    DetailView::season(playback, start, open, view.timer.clone(), window, cx);
+                detail.set_danmaku_preferences(view.settings.danmaku.clone(), None, cx);
+                detail
+            })
         });
-        self.push_detail(detail, window, cx);
     }
 
     fn open_pgc_url(&mut self, url: &url::Url, window: &mut Window, cx: &mut Context<Self>) {
@@ -1507,10 +1507,12 @@ impl MainView {
     }
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_current_for_playback(window, cx);
-        let route = self.live_route(room, None, window, cx);
-        self.history.push(route);
-        self.show_current(window, cx);
+        self.push_route_on_entry(
+            RouteTransition::new_live(),
+            window,
+            cx,
+            |view, window, cx| (view.live_route(room, None, window, cx), None, ()),
+        );
     }
 
     fn live_route(
@@ -1572,9 +1574,9 @@ impl MainView {
             window.push_notification(format!("无法打开本地视频：{error}"), cx);
             return;
         }
-        self.leave_current_for_playback(window, cx);
-        let detail = cx.new(|cx| DetailView::local(path, self.timer.clone(), window, cx));
-        self.push_detail(detail, window, cx);
+        self.push_detail(Departure::Playback, window, cx, |view, window, cx| {
+            cx.new(|cx| DetailView::local(path, view.timer.clone(), window, cx))
+        });
     }
 
     fn open_cached(
@@ -1599,26 +1601,32 @@ impl MainView {
         else {
             return;
         };
-        self.leave_current_for_playback(window, cx);
-        let detail = cx.new(|cx| {
-            let mut detail = DetailView::offline(playlist, self.timer.clone(), window, cx);
-            detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
-            detail
+        self.push_detail(Departure::Playback, window, cx, |view, window, cx| {
+            cx.new(|cx| {
+                let mut detail = DetailView::offline(playlist, view.timer.clone(), window, cx);
+                detail.set_danmaku_preferences(view.settings.danmaku.clone(), None, cx);
+                detail
+            })
         });
-        self.push_detail(detail, window, cx);
     }
 
     fn push_detail(
         &mut self,
-        detail: Entity<DetailView>,
+        departure: Departure,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let route = self.detail_route(detail, window, cx);
-        self.history.push(route);
-        self.prune_history_snapshots(window, cx);
-        self.enter_playback_history(window, cx);
-        cx.notify();
+        build: impl FnOnce(&Self, &mut Window, &mut Context<Self>) -> Entity<DetailView>,
+    ) -> Entity<DetailView> {
+        self.push_route_on_entry(
+            RouteTransition::new_detail(departure),
+            window,
+            cx,
+            |view, window, cx| {
+                let detail = build(view, window, cx);
+                let route = view.detail_route(detail.clone(), window, cx);
+                (route, None, detail)
+            },
+        )
     }
 
     fn detail_route(
@@ -1723,10 +1731,10 @@ impl MainView {
             match event {
                 SeasonEvent::Open(link) => view.open_playback_link(PlaybackLink::Season(*link, None), None, window, cx),
                 SeasonEvent::Reviews { media, title } => {
-                    view.leave_current(window, cx);
-                    let reviews = cx.new(|cx| PgcReviews::new(*media, title.clone(), window, cx));
-                    view.history.push(Route::PgcReviews(reviews));
-                    view.show_current(window, cx);
+                    view.push_route(Departure::Other, window, cx, |_, window, cx| {
+                        let reviews = cx.new(|cx| PgcReviews::new(*media, title.clone(), window, cx));
+                        (Route::PgcReviews(reviews), None)
+                    });
                 }
                 SeasonEvent::SignIn => {
                     view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
@@ -1775,26 +1783,84 @@ impl MainView {
         }
     }
 
+    fn push_route(
+        &mut self,
+        departure: Departure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(&Self, &mut Window, &mut Context<Self>) -> (Route, Option<Subpage>),
+    ) {
+        self.push_route_on_entry(
+            RouteTransition::open(departure),
+            window,
+            cx,
+            |view, window, cx| {
+                let (route, subpage) = build(view, window, cx);
+                (route, subpage, ())
+            },
+        );
+    }
+
+    fn push_route_on_entry<R>(
+        &mut self,
+        transition: RouteTransition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> (Route, Option<Subpage>, R),
+    ) -> R {
+        self.transition_route(transition, window, cx, |view, window, cx| {
+            let (route, subpage, value) = build(view, window, cx);
+            view.history.push_at(route, subpage);
+            value
+        })
+    }
+
+    fn transition_route<R>(
+        &mut self,
+        transition: RouteTransition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> R,
+    ) -> R {
+        transition.run(
+            &mut (self, window, cx),
+            |(view, window, cx), departure, entry| {
+                let new_playback = matches!(entry, RouteEntry::NewLive | RouteEntry::NewDetail);
+                if new_playback {
+                    SuspendedPlayback::release(cx);
+                }
+                view.prepare_route_transition(departure, window, cx);
+                if new_playback {
+                    view.stop_background_playback(Some(window), cx);
+                }
+            },
+            |(view, window, cx)| change(view, window, cx),
+            |(view, window, cx), entry| match entry {
+                RouteEntry::Open | RouteEntry::NewLive => view.show_current(window, cx),
+                RouteEntry::History => view.show_current_on_entry(true, window, cx),
+                RouteEntry::NewDetail => {
+                    view.prune_history_snapshots(window, cx);
+                    view.enter_playback_history(window, cx);
+                    cx.notify();
+                }
+            },
+        )
+    }
+
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_current_for(Departure::Other, window, cx);
     }
 
-    fn leave_current_for_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_current_for_new_playback(Departure::Playback, window, cx);
-    }
-
-    fn leave_current_for_new_playback(
+    fn leave_current_for(
         &mut self,
         departure: Departure,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        SuspendedPlayback::release(cx);
-        self.leave_current_for(departure, window, cx);
-        self.stop_background_playback(Some(window), cx);
+        self.prepare_route_transition(departure, window, cx);
     }
 
-    fn leave_current_for(
+    fn prepare_route_transition(
         &mut self,
         departure: Departure,
         window: &mut Window,
@@ -2072,29 +2138,25 @@ impl MainView {
     }
 
     fn travel(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_pending_link(cx);
         self.cancel_history_swipe(cx);
-        if self.close_gallery(Some(window), cx) {
-            return;
-        }
-        if direction < 0 && self.dismiss_route_panel(window, cx) {
-            return;
-        }
-        let Some(target) = self.history.route_at_offset(direction) else {
-            return;
-        };
-        let departure = if target.is_playback() {
-            Departure::Playback
-        } else if target.same_view(self.history.current()) {
-            Departure::SameView
-        } else if let Some(page) = target.list_page() {
-            Departure::to_page(page, self.settings.media.home_mini_player)
+        let dismissed = self.close_gallery(Some(window), cx)
+            || (direction < 0 && self.dismiss_route_panel(window, cx));
+        let transition = if dismissed {
+            None
         } else {
-            Departure::Other
+            RouteTransition::travel(
+                &self.history,
+                direction,
+                self.settings.media.home_mini_player,
+            )
         };
-        self.leave_current_for(departure, window, cx);
-        self.history.travel(direction);
-        self.show_current_on_entry(true, window, cx);
+        let Some(transition) = transition else {
+            self.cancel_pending_link(cx);
+            return;
+        };
+        self.transition_route(transition, window, cx, |view, _, _| {
+            view.history.travel(direction);
+        });
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {

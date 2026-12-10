@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     article_view::ArticleView,
+    background_playback::Departure,
     browse_nav::{BrowseSubpage, LiveTab},
     detail::{DetailView, DetailVisit},
     preferences::NavigationPrefs,
@@ -373,6 +374,63 @@ impl Route {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RouteEntry {
+    Open,
+    History,
+    NewLive,
+    NewDetail,
+}
+
+pub(crate) struct RouteTransition {
+    departure: Departure,
+    entry: RouteEntry,
+}
+
+impl RouteTransition {
+    pub(crate) fn open(departure: Departure) -> Self {
+        Self { departure, entry: RouteEntry::Open }
+    }
+
+    pub(crate) fn new_live() -> Self {
+        Self {
+            departure: Departure::Playback,
+            entry: RouteEntry::NewLive,
+        }
+    }
+
+    pub(crate) fn new_detail(departure: Departure) -> Self {
+        Self { departure, entry: RouteEntry::NewDetail }
+    }
+
+    pub(crate) fn travel(history: &History, direction: isize, home_mini_player: bool) -> Option<Self> {
+        let target = history.route_at_offset(direction)?;
+        let departure = if target.is_playback() {
+            Departure::Playback
+        } else if target.same_view(history.current()) {
+            Departure::SameView
+        } else if let Some(page) = target.list_page() {
+            Departure::to_page(page, home_mini_player)
+        } else {
+            Departure::Other
+        };
+        Some(Self { departure, entry: RouteEntry::History })
+    }
+
+    pub(crate) fn run<S, R>(
+        self,
+        state: &mut S,
+        leave: impl FnOnce(&mut S, Departure, RouteEntry),
+        change: impl FnOnce(&mut S) -> R,
+        enter: impl FnOnce(&mut S, RouteEntry),
+    ) -> R {
+        leave(state, self.departure, self.entry);
+        let result = change(state);
+        enter(state, self.entry);
+        result
+    }
+}
+
 pub struct History {
     routes: VecDeque<Visit>,
     current: usize,
@@ -600,6 +658,51 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn opening_and_travelling_leave_the_outgoing_visit_before_entering_the_target() {
+        let home = Page::Home(HomeTab::Recommend);
+        let live = Page::Section(Destination::Live);
+        let route = |page| PageState::list(page, ScrollHandle::new(), PageContent::Plain);
+        let mut state = (History::new(route(home)), Vec::new());
+        let leave = |(history, left): &mut (History, Vec<_>), departure, entry| {
+            left.push((history.current().list_page().unwrap(), departure, entry));
+        };
+        let enter = |(history, left): &mut (History, Vec<(Page, Departure, RouteEntry)>), _| {
+            assert_ne!(history.current().list_page(), Some(left.last().unwrap().0));
+        };
+
+        RouteTransition::open(Departure::Other).run(
+            &mut state,
+            leave,
+            |(history, left)| {
+                assert_eq!(left.len(), 1);
+                history.push(route(live));
+            },
+            enter,
+        );
+        for (index, (direction, expected)) in [(-1, home), (1, live)].into_iter().enumerate() {
+            RouteTransition::travel(&state.0, direction, true).unwrap().run(
+                &mut state,
+                leave,
+                |(history, left)| {
+                    assert_eq!(left.len(), index + 2);
+                    assert!(history.travel(direction));
+                },
+                enter,
+            );
+            assert_eq!(state.0.current().list_page(), Some(expected));
+        }
+        assert!(RouteTransition::travel(&state.0, 1, true).is_none());
+        assert_eq!(
+            state.1,
+            [
+                (home, Departure::Other, RouteEntry::Open),
+                (live, Departure::HomeMiniPlayer, RouteEntry::History),
+                (home, Departure::Other, RouteEntry::History),
+            ],
+        );
+    }
 
     #[test]
     fn fifth_primary_position_follows_the_visible_sidebar_order() {
