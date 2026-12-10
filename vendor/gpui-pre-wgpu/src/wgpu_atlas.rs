@@ -460,6 +460,13 @@ impl AtlasBackend for WgpuAtlasTextures {
     }
 
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+        #[cfg(target_os = "linux")]
+        if texture_id.kind == AtlasTextureKind::Video {
+            return self
+                .video
+                .as_ref()
+                .map_or(0, |video| video.texture_bytes(texture_id));
+        }
         self.storage
             .get(texture_id)
             .map_or(0, |texture| texture.byte_size)

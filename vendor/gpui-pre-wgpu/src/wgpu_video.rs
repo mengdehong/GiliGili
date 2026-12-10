@@ -91,6 +91,20 @@ impl VideoAtlas {
         })
     }
 
+    pub(crate) fn texture_bytes(&self, id: AtlasTextureId) -> usize {
+        match self.textures.get(&id.index) {
+            Some(VideoTile::Shared { frame, .. }) => (frame.buffer.stride as usize)
+                .saturating_mul(frame.buffer.height as usize),
+            Some(VideoTile::Copied(texture)) => {
+                let size = texture.texture.size();
+                (size.width as usize)
+                    .saturating_mul(size.height as usize)
+                    .saturating_mul(FORMAT.block_copy_size(None).unwrap_or_default() as usize)
+            }
+            None => 0,
+        }
+    }
+
     pub(crate) fn retain_until_complete(&self, queue: &wgpu::Queue, frames: impl Send + 'static) {
         if let Some(completions) = &self.completions {
             completions.register(queue, frames);
