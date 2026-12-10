@@ -17,7 +17,7 @@ use gpui_kit::{
 use regex::Regex;
 
 use crate::{
-    CurrentSettings, Dismiss, MainView,
+    CurrentSettings, Dismiss, SettingsView,
     preferences::{
         Settings,
         danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Rule, RuleKind},
@@ -54,9 +54,9 @@ impl RuleDraft {
     fn new(
         kind: RuleKind,
         text: String,
-        submit: fn(&mut MainView, &mut Window, &mut Context<MainView>),
+        submit: fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>),
         window: &mut Window,
-        cx: &mut Context<MainView>,
+        cx: &mut Context<SettingsView>,
     ) -> Self {
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder(rule_placeholder(kind));
@@ -113,12 +113,12 @@ pub(crate) struct RuleEditor {
 }
 
 impl RuleEditor {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
             add: RuleDraft::new(
                 RuleKind::Keyword,
                 String::new(),
-                MainView::add_danmaku_rule,
+                SettingsView::add_danmaku_rule,
                 window,
                 cx,
             ),
@@ -133,7 +133,7 @@ impl RuleEditor {
     }
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn danmaku_rows(&self, palette: Palette, cx: &Context<Self>) -> Vec<Row> {
         let prefs = &self.settings.danmaku;
         let toggle = |card, id, label, enabled, field: fn(&mut Settings) -> &mut bool| {

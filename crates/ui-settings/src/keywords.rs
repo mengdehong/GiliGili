@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use gpui_kit::{
     Context, Div, ElementId, Entity, SharedString, Subscription, Window,
     assets::IconName,
@@ -12,12 +14,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView,
+    SettingsView,
     preferences::{Settings, parse_keywords},
     ui::settings::inset_input,
 };
-
-use super::DataSettings;
 
 pub(super) struct KeywordInput {
     input: Entity<InputState>,
@@ -27,9 +27,9 @@ pub(super) struct KeywordInput {
 impl KeywordInput {
     pub(super) fn new(
         placeholder: &'static str,
-        submit: impl Fn(&mut MainView, &str, &mut Window, &mut Context<MainView>) -> bool + 'static,
+        submit: impl Fn(&mut SettingsView, &str, &mut Window, &mut Context<SettingsView>) -> bool + 'static,
         window: &mut Window,
-        cx: &mut Context<MainView>,
+        cx: &mut Context<SettingsView>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let events =
@@ -46,11 +46,11 @@ impl KeywordInput {
         Self { input, _events: events }
     }
 
-    pub(super) fn clear(&self, window: &mut Window, cx: &mut Context<MainView>) {
+    pub(super) fn clear(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
-    pub(super) fn value(&self, cx: &Context<MainView>) -> SharedString {
+    pub(super) fn value(&self, cx: &Context<SettingsView>) -> SharedString {
         self.input.read(cx).value()
     }
 
@@ -58,10 +58,10 @@ impl KeywordInput {
         &self,
         id: &'static str,
         words: &[String],
-        remove: impl Fn(&mut MainView, &str, &mut Window, &mut Context<MainView>) + Copy + 'static,
-        cx: &Context<MainView>,
+        remove: impl Fn(&mut SettingsView, &str, &mut Window, &mut Context<SettingsView>) + Copy + 'static,
+        cx: &Context<SettingsView>,
     ) -> Div {
-        let busy = DataSettings::busy(cx);
+        let busy = DataWork::busy(cx);
         div().child(
             div()
                 .id(id)
@@ -120,7 +120,7 @@ impl PreferenceKeywords {
     pub(crate) fn new(
         preference: fn(&mut Settings) -> &mut Vec<String>,
         window: &mut Window,
-        cx: &mut Context<MainView>,
+        cx: &mut Context<SettingsView>,
     ) -> Self {
         let editor = KeywordInput::new(
             "输入关键词，回车添加",
@@ -136,11 +136,11 @@ impl PreferenceKeywords {
         Self { editor, preference }
     }
 
-    pub(crate) fn clear(&self, window: &mut Window, cx: &mut Context<MainView>) {
+    pub(crate) fn clear(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
         self.editor.clear(window, cx);
     }
 
-    pub(super) fn render(&self, id: &'static str, saved: &[String], cx: &Context<MainView>) -> Div {
+    pub(super) fn render(&self, id: &'static str, saved: &[String], cx: &Context<SettingsView>) -> Div {
         let preference = self.preference;
         self.editor.render(
             id,

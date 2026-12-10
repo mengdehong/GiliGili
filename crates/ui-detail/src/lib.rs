@@ -15,7 +15,7 @@ mod mode;
 mod offline;
 mod options;
 mod overlay;
-pub use options::rate_label;
+pub use ui_kit::ui::player::rate_label;
 mod pgc;
 mod pip;
 mod player_sidebar;

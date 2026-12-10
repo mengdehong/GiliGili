@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use ui_core::{accounts::AccountChanges, services::DataWork};
 use crate::{
-    CurrentSettings, InterfaceFonts, MainView, local_data,
+    CurrentSettings, InterfaceFonts, SettingsView, local_data,
     preferences::Settings,
     ui::feedback::{COPIED_LABEL, Feedback},
 };
@@ -52,7 +52,7 @@ pub(crate) struct DataSettings {
 }
 
 impl DataSettings {
-    pub(crate) fn new(prefs: &WebDavPrefs, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(prefs: &WebDavPrefs, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let webdav = [
             settings_input(&prefs.address, "https://…", false, window, cx),
             settings_input(&prefs.username, "", false, window, cx),
@@ -75,10 +75,6 @@ impl DataSettings {
             notice: None,
             _webdav_events: events,
         }
-    }
-
-    pub(crate) fn busy(cx: &App) -> bool {
-        DataWork::busy(cx)
     }
 
     pub(super) fn notice(&self) -> Option<&str> {
@@ -104,7 +100,12 @@ impl DataSettings {
         }
     }
 
-    pub(crate) fn sync(&mut self, prefs: &WebDavPrefs, window: &mut Window, cx: &mut Context<MainView>) {
+    pub(crate) fn sync(
+        &mut self,
+        prefs: &WebDavPrefs,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) {
         self.clear_webdav_check();
         let values = [&prefs.address, &prefs.username, &prefs.password, &prefs.directory];
         for (field, value) in self.webdav.iter().zip(values) {
@@ -113,9 +114,9 @@ impl DataSettings {
     }
 }
 
-type BackupAction = fn(&mut MainView, Format, &mut Window, &mut Context<MainView>);
+type BackupAction = fn(&mut SettingsView, Format, &mut Window, &mut Context<SettingsView>);
 
-impl MainView {
+impl SettingsView {
     pub(super) fn json_backup_controls(&self, format: Format, cx: &Context<Self>) -> impl IntoElement {
         let manual = self
             .data_settings
@@ -202,12 +203,12 @@ impl MainView {
             .min_w(gpui_kit::px(76.))
             .label(label)
             .dropdown_caret(true)
-            .disabled(DataSettings::busy(cx))
+            .disabled(DataWork::busy(cx))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 actions.iter().fold(menu, |menu, &(label, action)| {
                     let view = view.clone();
                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        if !DataSettings::busy(cx) {
+                        if !DataWork::busy(cx) {
                             let _ = view.update(cx, |view, cx| action(view, format, window, cx));
                         }
                     }))
@@ -279,13 +280,13 @@ impl MainView {
                     .data_button("check-webdav", "保存并检查", cx, Self::save_webdav)
                     .secondary()
                     .outline()
-                    .disabled(!changed && unconfigured || DataSettings::busy(cx))]),
+                    .disabled(!changed && unconfigured || DataWork::busy(cx))]),
             ))
     }
 
     pub(super) fn webdav_sync_controls(&self, cx: &Context<Self>) -> (String, Div) {
         let webdav = &self.settings.webdav;
-        let disabled = DataSettings::busy(cx)
+        let disabled = DataWork::busy(cx)
             || webdav.prefs.address.is_empty()
             || self.data_settings.webdav_draft(cx) != webdav.prefs;
         let last_backup = webdav.last_backup_at.map_or_else(
@@ -351,9 +352,9 @@ impl MainView {
         Button::new(id)
             .small()
             .label(label)
-            .disabled(DataSettings::busy(cx))
+            .disabled(DataWork::busy(cx))
             .on_click(cx.listener(move |view, _, window, cx| {
-                if !DataSettings::busy(cx) {
+                if !DataWork::busy(cx) {
                     run(view, window, cx);
                 }
             }))
@@ -366,7 +367,7 @@ impl MainView {
         task: impl Future<Output = Result<Option<T>, String>> + 'static,
         finish: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if DataSettings::busy(cx) {
+        if DataWork::busy(cx) {
             return;
         }
         cx.set_global(DataWork);
@@ -440,6 +441,7 @@ impl MainView {
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         let app = cx.to_async();
+        let publish = self.persistence.publish;
         self.data_task(
             window,
             cx,
@@ -460,7 +462,7 @@ impl MainView {
                     local_data(cx)
                         .save_settings(&settings)
                         .map_err(|_| "已备份至云端，无法保存备份时间。".to_owned())?;
-                    Self::publish_settings(settings, cx);
+                    publish(settings, cx);
                     Ok(Some(()))
                 })
             },
@@ -585,7 +587,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if DataSettings::busy(cx) {
+        if DataWork::busy(cx) {
             return;
         }
         let prompt = confirmation(window, cx, title, import.confirmation(), label);
@@ -609,6 +611,7 @@ impl MainView {
         cx.refresh_windows();
         let handle = window.window_handle();
         let settings = cx.global::<CurrentSettings>().0.clone();
+        let publish = self.persistence.publish;
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -624,7 +627,7 @@ impl MainView {
                         }
                         let settings_changed = report.settings.is_some();
                         if let Some(settings) = report.settings {
-                            Self::publish_settings(settings, cx);
+                            publish(settings, cx);
                             message.push_str("\n重启后应用全部设置。");
                         }
                         if let Some(change) = report.font_change {

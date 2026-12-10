@@ -111,3 +111,11 @@ impl VideoIdentity {
             .ok_or_else(|| RequestError::SignIn("请先登录并选择互动使用的主账号。".into()))
     }
 }
+
+pub fn numeric_uid(term: &str) -> Option<NonZeroU64> {
+    if term.bytes().all(|byte| byte.is_ascii_digit()) {
+        term.parse().ok()
+    } else {
+        None
+    }
+}

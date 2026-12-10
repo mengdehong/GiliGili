@@ -2,6 +2,7 @@ use ui_core::playback::Departure;
 
 pub(crate) mod chrome;
 mod inactive;
+mod settings;
 mod privacy;
 pub(crate) mod links;
 mod returning;

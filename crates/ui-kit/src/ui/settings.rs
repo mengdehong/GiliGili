@@ -535,3 +535,7 @@ where
             .into_any_element()
     }
 }
+
+pub fn action_flow() -> Div {
+    div().flex().flex_wrap().items_center().gap_2()
+}

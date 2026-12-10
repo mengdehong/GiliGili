@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use gpui_kit::{
     Context, Div, Entity, IntoElement, SharedString, Subscription, Window,
     base::input::{InputEvent, InputState},
@@ -11,13 +13,12 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView,
+    SettingsView,
     preferences::feed::{Filters, TitlePattern},
     ui::settings::{LABEL_SIZE, action_footer, form_status, inset_input},
 };
 
 use super::{
-    DataSettings,
     controls::{field, numeric_input},
     keywords::{KeywordInput, append_keywords},
 };
@@ -125,7 +126,7 @@ impl FeedSettings {
             || "标题正则表达式".contains(query)
     }
 
-    pub fn new(filters: &Filters, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub fn new(filters: &Filters, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let keywords = Keyword::ALL.map(|keyword| KeywordDraft {
             editor: KeywordInput::new(
                 keyword.placeholder(),
@@ -161,11 +162,11 @@ impl FeedSettings {
         }
     }
 
-    fn value(&self, field: Field, cx: &Context<MainView>) -> SharedString {
+    fn value(&self, field: Field, cx: &Context<SettingsView>) -> SharedString {
         self.fields[field as usize].read(cx).value()
     }
 
-    fn integer(&self, field: Field, cx: &Context<MainView>) -> Result<u64, String> {
+    fn integer(&self, field: Field, cx: &Context<SettingsView>) -> Result<u64, String> {
         let input = self.value(field, cx);
         let input = input.trim();
         if input.is_empty() {
@@ -176,14 +177,14 @@ impl FeedSettings {
             .map_err(|_| format!("{}需要输入非负整数。", field.label()))
     }
 
-    fn words(&self, keyword: Keyword, cx: &Context<MainView>) -> Vec<String> {
+    fn words(&self, keyword: Keyword, cx: &Context<SettingsView>) -> Vec<String> {
         let draft = &self.keywords[keyword as usize];
         let mut words = draft.words.clone();
         append_keywords(&mut words, &draft.editor.value(cx));
         words
     }
 
-    fn changed(&self, saved: &Filters, cx: &Context<MainView>) -> bool {
+    fn changed(&self, saved: &Filters, cx: &Context<SettingsView>) -> bool {
         Keyword::ALL.into_iter().any(|keyword| {
             let draft = &self.keywords[keyword as usize];
             draft.words != keyword.saved(saved) || !draft.editor.value(cx).trim().is_empty()
@@ -194,7 +195,7 @@ impl FeedSettings {
             || self.integer(Field::Likes, cx) != Ok(u64::from(saved.min_like_percent))
     }
 
-    fn filters(&self, before: &Filters, cx: &Context<MainView>) -> Result<Filters, String> {
+    fn filters(&self, before: &Filters, cx: &Context<SettingsView>) -> Result<Filters, String> {
         let pattern = self.value(Field::Pattern, cx);
         let pattern = pattern.trim();
         let title_pattern = if pattern.is_empty() {
@@ -220,7 +221,7 @@ impl FeedSettings {
         })
     }
 
-    fn sync(&mut self, saved: &Filters, window: &mut Window, cx: &mut Context<MainView>) {
+    fn sync(&mut self, saved: &Filters, window: &mut Window, cx: &mut Context<SettingsView>) {
         for (draft, kind) in self.keywords.iter_mut().zip(Keyword::ALL) {
             draft.words = kind.saved(saved).to_vec();
             draft.editor.clear(window, cx);
@@ -231,11 +232,11 @@ impl FeedSettings {
     }
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn feed_filter_controls(&self, row_width: f32, cx: &Context<Self>) -> Div {
         let draft = &self.feed_settings;
         let changed = draft.changed(&self.settings.feed.filters, cx);
-        let busy = DataSettings::busy(cx);
+        let busy = DataWork::busy(cx);
         let pattern = Field::Pattern;
         div()
             .flex()

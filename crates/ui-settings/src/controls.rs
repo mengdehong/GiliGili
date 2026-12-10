@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView,
+    SettingsView,
     preferences::Settings,
     ui::settings::{CONTROL_RADIUS, LABEL_SIZE, control_border, hint, inset_input, settings_switch},
 };
@@ -41,8 +41,8 @@ pub(super) fn segmented<T: Copy + Eq + 'static, const N: usize>(
     id: &'static str,
     options: [(T, &'static str); N],
     current: T,
-    change: impl Fn(&mut MainView, T, &mut Window, &mut Context<MainView>) + 'static,
-    cx: &Context<MainView>,
+    change: impl Fn(&mut SettingsView, T, &mut Window, &mut Context<SettingsView>) + 'static,
+    cx: &Context<SettingsView>,
 ) -> Div {
     segmented_control(
         id,
@@ -59,7 +59,7 @@ pub(super) fn segmented<T: Copy + Eq + 'static, const N: usize>(
     )
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn settings_toggle(
         &self,
         id: &'static str,
@@ -104,8 +104,8 @@ pub(super) fn step_control(
     value: u16,
     range: (u16, u16, u16),
     display: String,
-    change: impl Fn(&mut MainView, u16, &mut Window, &mut Context<MainView>) + 'static,
-    cx: &Context<MainView>,
+    change: impl Fn(&mut SettingsView, u16, &mut Window, &mut Context<SettingsView>) + 'static,
+    cx: &Context<SettingsView>,
 ) -> Div {
     let change = std::rc::Rc::new(change);
     let (minimum, maximum, step) = range;

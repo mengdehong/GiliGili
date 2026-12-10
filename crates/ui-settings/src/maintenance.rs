@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use app_core::NetworkPrefs;
 use gpui_kit::{
     Context, Div, Entity, Subscription, Window,
@@ -15,8 +17,8 @@ use gpui_kit::{
 use ui_core::services::WatchedCleared;
 
 use crate::{
-    Incognito, LocalHistory, MainView, local_data, offline_view::CachePathEditor, preferences::Settings,
-    ui,
+    Incognito, LocalHistory, SettingsView, local_data, cache_path::CachePathEditor,
+    preferences::Settings, ui,
 };
 
 use crate::ui::settings::{
@@ -24,7 +26,7 @@ use crate::ui::settings::{
 };
 
 use super::{
-    DataSettings, choices,
+    choices,
     controls::{field, numeric_input},
     settings_input,
 };
@@ -58,7 +60,7 @@ impl MaintenanceSettings {
             .any(|label| label.contains(query))
     }
 
-    pub(crate) fn new(settings: &Settings, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(settings: &Settings, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let network = &settings.network;
         let proxy = settings_input(&proxy_address(network), "主机:端口", false, window, cx);
         let retries = settings_input(&network.retry_count.to_string(), "0", false, window, cx);
@@ -97,7 +99,7 @@ impl MaintenanceSettings {
     }
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn network_controls(&self, row_width: f32, cx: &Context<Self>) -> Div {
         let opts = &self.maintenance;
         let network = &self.settings.network;
@@ -160,7 +162,7 @@ impl MainView {
                 .outline()
                 .small()
                 .label("保存配置")
-                .disabled(!changed || DataSettings::busy(cx))
+                .disabled(!changed || DataWork::busy(cx))
                 .on_click(cx.listener(|view, _, window, cx| view.save_network(window, cx)))]),
         ))
     }
@@ -247,7 +249,7 @@ impl MainView {
                     .outline()
                     .small()
                     .label("应用")
-                    .disabled(!changed || DataSettings::busy(cx))
+                    .disabled(!changed || DataWork::busy(cx))
                     .on_click(cx.listener(|view, _, window, cx| view.save_cache_limit(window, cx))),
             );
         (status, apply)
@@ -259,7 +261,7 @@ impl MainView {
             .outline()
             .small()
             .label(CLEAR_WATCHED)
-            .disabled(cx.global::<Incognito>().is_enabled() || DataSettings::busy(cx))
+            .disabled(cx.global::<Incognito>().is_enabled() || DataWork::busy(cx))
             .on_click(cx.listener(|_, _, window, cx| {
                 window.open_alert_dialog(cx, |dialog, _, _| {
                     dialog
@@ -271,7 +273,7 @@ impl MainView {
                         .ok_variant(ButtonVariant::Danger)
                         .cancel_text("取消")
                         .on_ok(|_, window, cx| {
-                            if cx.global::<Incognito>().is_enabled() || DataSettings::busy(cx) {
+                            if cx.global::<Incognito>().is_enabled() || DataWork::busy(cx) {
                                 return true;
                             }
                             let result = cx.global::<LocalHistory>().store().and_then(|store| {
@@ -431,7 +433,7 @@ impl MainView {
         cx.notify();
     }
 
-    pub(crate) fn show_error_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_error_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match local_data(cx).read_error_log() {
             Ok(text) => {
                 let log = self.maintenance.log.get_or_insert_with(|| {
@@ -450,7 +452,7 @@ fn set_draft(
     input: &Entity<InputState>,
     value: String,
     window: &mut Window,
-    cx: &mut Context<MainView>,
+    cx: &mut Context<SettingsView>,
 ) {
     if input.read(cx).value().as_ref() != value.as_str() {
         input.update(cx, |input, cx| input.set_value(value, window, cx));

@@ -1,9 +1,11 @@
 mod about;
 mod appearance;
+mod cache_path;
 mod cdn;
 mod controls;
 mod danmaku;
 mod data;
+mod desktop;
 mod feed;
 mod keywords;
 mod maintenance;
@@ -21,28 +23,13 @@ mod typography;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod uninstall;
 mod updates;
-
-pub(crate) use cdn::CdnSettings;
-pub(crate) use danmaku::RuleEditor;
-pub(crate) use data::DataSettings;
-pub(crate) use feed::FeedSettings;
-pub(crate) use keywords::PreferenceKeywords;
-pub(crate) use maintenance::MaintenanceSettings;
-pub(crate) use messages::{EditMessagePrefs, MessageSettings};
-pub(crate) use search::SearchSettings;
-pub(crate) use sections::Sections;
-use ui_core::navigation::SettingsSection as Section;
-pub(crate) use segments::SegmentSettings;
-pub(crate) use shortcuts::ShortcutEditor;
-pub(crate) use updates::AppUpdate;
-#[cfg(target_os = "macos")]
-pub(crate) use updates::check as check_for_updates;
+mod view;
 
 use std::num::NonZeroU64;
 
 use app_core::{accounts::Purpose, backup::Format, favorites::Folder};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, FontWeight, Window,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -54,34 +41,45 @@ use gpui_kit::{
     prelude::*,
     px, rems, rgb,
 };
+use platform::{APP_NAME, REPOSITORY_URL};
+use ui_account as account_view;
+use ui_core::{
+    accounts::VideoIdentity,
+    actions::{Dismiss, FocusSettingsSearch},
+    incognito::{self, Incognito},
+    navigation::{MineTab, SettingsSection as Section},
+    preferences::{self, AppearanceMode, Settings},
+    services::{CurrentSettings, LocalHistory, application, local_data},
+    snapshot::Read,
+    sponsor, watch_sync,
+};
+use ui_kit::ui::{
+    self, Palette,
+    page::{PAGE_INSET as INSET, content_width},
+    secondary_sidebar::SCROLL_INSET,
+    settings::{
+        RowLayout, SECTION_GAP, SECTION_PADDING, SettingRow, hint, inset_input, row_inset, section,
+        section_with_heading,
+    },
+    split::{HandleEdge, horizontal_split_handle},
+    theme::InterfaceFonts,
+};
 
 use appearance::{DARK_LABEL, LIGHT_LABEL, MODE_LABEL};
 use controls::{choice, field, segmented};
-use maintenance::LOG_TITLE;
+use data::DataSettings;
+use feed::FeedSettings;
+use maintenance::{LOG_TITLE, MaintenanceSettings};
+use messages::MessageSettings;
 use playback::PlayerRows;
-use sections::PlaybackPanel;
+use sections::{PlaybackPanel, Sections};
 use segments::SPONSOR_BLOCK_TITLE;
+use view::ActiveVisit;
 
-use ui_core::accounts::VideoIdentity;
-
-use ui_core::snapshot::Read;
-use crate::{
-    FocusSettingsSearch, MainView, PageContent, PageState,
-    navigation::{
-        MineTab, Page,
-        chrome::{INSET, content_width},
-    },
-    preferences::{AppearanceMode, Settings},
-    ui::{
-        self, Palette,
-        secondary_sidebar::SCROLL_INSET,
-        settings::{
-            RowLayout, SECTION_GAP, SECTION_PADDING, SettingRow, hint, inset_input, row_inset, section,
-            section_with_heading,
-        },
-        split::{HandleEdge, horizontal_split_handle},
-    },
-};
+pub use updates::init as init_updates;
+#[cfg(target_os = "macos")]
+pub use updates::check as check_for_updates;
+pub use view::{SettingsEvent, SettingsPersistence, SettingsView, SettingsVisit};
 
 const RESTART: &str = "下次启动生效";
 const CACHE_PATH_LABEL: &str = "缓存路径";
@@ -94,7 +92,7 @@ const DEFAULT_APPS_TITLE: &str = "默认应用";
 const READING_WIDTH: f32 = 720.;
 const READING_PADDING: f32 = 40.;
 
-pub(super) type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
+type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Card {
@@ -237,19 +235,18 @@ fn settings_heading(label: &'static str, scale: f32) -> Div {
         .child(label)
 }
 
-impl MainView {
-    pub fn settings_page(
+impl SettingsView {
+    fn settings_page(
         &self,
-        selected: Section,
-        page: &PageState,
+        active: &ActiveVisit,
         width: f32,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let PageContent::Settings { input, sections, .. } = &page.content else {
-            unreachable!()
-        };
+        let ActiveVisit { section: selected, visit } = active;
+        let selected = *selected;
+        let SettingsVisit { input, sections, scroll, .. } = visit.as_ref();
         let settings = &self.settings;
         let scale = settings.scale();
         let available = content_width(width, scale);
@@ -326,7 +323,7 @@ impl MainView {
                 )
             })
             .child(ui::scroll_area(
-                &page.scroll,
+                scroll,
                 div().id("settings-options").min_w_0().w_full().child(if shortcut_page {
                     reading_column()
                         .pb(px(INSET * scale))
@@ -345,6 +342,7 @@ impl MainView {
             ));
         div()
             .id("settings")
+            .track_focus(&self.focus_handle(cx))
             .min_w_0()
             .min_h_0()
             .flex_1()
@@ -361,9 +359,8 @@ impl MainView {
                         window,
                         cx,
                         move |view, width, _, cx| {
-                            if let Some(page) = view.current_page()
-                                && let PageContent::Settings { sections, .. } = &page.content
-                                && sections.resize_sidebar(
+                            if let Some(active) = &view.active
+                                && active.visit.sections.resize_sidebar(
                                     width.map(|width| f32::from(width) / scale),
                                     available,
                                 )
@@ -608,7 +605,7 @@ impl MainView {
                     "settings-recommendation-source",
                     crate::preferences::feed::FeedPrefs::SOURCES,
                     settings.feed.source,
-                    |view, source, window, cx| view.choose_recommendation_source(source, window, cx),
+                    |_, source, _, cx| cx.emit(SettingsEvent::ChooseRecommendationSource(source)),
                     cx,
                 )
                 .into_any_element(),
@@ -660,9 +657,7 @@ impl MainView {
                     .label("打开名单")
                     .secondary()
                     .outline()
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.open_page(Page::Mine(MineTab::Blacklist), window, cx);
-                    }))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenBlacklist)))
                     .into_any_element(),
             ),
             panel(Card::FeedFilters, self.feed_filter_controls(row_width, cx).into_any_element()),
@@ -676,13 +671,13 @@ impl MainView {
                     settings.persistent_incognito,
                     cx,
                 )
-                .on_click(cx.listener(|view, &enabled, window, cx| {
+                .on_click(cx.listener(|_, &enabled, _, cx| {
                     let mode = if enabled {
                         crate::incognito::Incognito::Persistent
                     } else {
                         crate::incognito::Incognito::Off
                     };
-                    view.set_incognito(mode, window, cx);
+                    cx.emit(SettingsEvent::SetIncognito(mode));
                 }))
                 .into_any_element(),
             ),
@@ -1261,9 +1256,8 @@ impl MainView {
                     [SettingRow::new(
                         "应用与播放器按键",
                         ui::button("open-shortcuts", "打开", false).on_click(cx.listener(
-                            |view, _, window, cx| {
-                                view.select_settings_section(Section::Shortcuts, window, cx);
-                                view.focus_settings_search(window, cx);
+                            |_, _, _, cx| {
+                                cx.emit(SettingsEvent::OpenShortcutSearch);
                             },
                         )),
                     )
@@ -1481,7 +1475,7 @@ fn settings_input(
     placeholder: &'static str,
     masked: bool,
     window: &mut Window,
-    cx: &mut Context<MainView>,
+    cx: &mut Context<SettingsView>,
 ) -> Entity<InputState> {
     cx.new(|cx| {
         let mut input = InputState::new(window, cx).placeholder(placeholder).masked(masked);
@@ -1494,7 +1488,7 @@ fn input_field(
     label: &'static str,
     id: &'static str,
     input: &Entity<InputState>,
-    cx: &Context<MainView>,
+    cx: &Context<SettingsView>,
 ) -> Div {
     field(label, None, inset_input(input, cx).accessibility_id(id), cx)
         .w(rems(15.))

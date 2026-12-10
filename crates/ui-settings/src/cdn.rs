@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use ui_core::playback::CdnSample;
 
-use crate::{MainView, preferences::media::MediaPrefs, ui::settings::inset_input};
+use crate::{SettingsView, preferences::media::MediaPrefs, ui::settings::inset_input};
 
 type CdnResults = Vec<(String, Result<u64, RequestError>)>;
 
@@ -83,7 +83,7 @@ pub(crate) struct CdnSettings {
 }
 
 impl CdnSettings {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
             input: cx.new(|cx| InputState::new(window, cx).placeholder("视频链接或 BV 号")),
             sample: None,
@@ -104,7 +104,7 @@ impl CdnSettings {
     }
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn cdn_test_control(&self, cx: &Context<Self>) -> Div {
         let running = matches!(self.cdn_settings.test, CdnTest::Running { .. });
         let status = match &self.cdn_settings.test {

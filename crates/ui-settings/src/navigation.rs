@@ -1,3 +1,5 @@
+use ui_core::navigation::{Destination, HomeTab, SidebarSlot};
+
 use gpui_kit::{
     AnyElement, Context, Div, Stateful,
     assets::IconName,
@@ -15,8 +17,7 @@ use super::{
     controls::{choice, segmented},
 };
 use crate::{
-    MainView,
-    navigation::{Destination, HomeTab, SidebarSlot},
+    SettingsView,
     preferences::{NavigationLayout, NavigationPrefs, Placement, Settings},
     ui::settings::{CONTROL_RADIUS, SECTION_PADDING, SettingRow, settings_switch},
 };
@@ -70,7 +71,7 @@ impl PlacementGroup {
             .collect()
     }
 
-    fn strip(self, first: bool, cx: &Context<MainView>) -> Stateful<Div> {
+    fn strip(self, first: bool, cx: &Context<SettingsView>) -> Stateful<Div> {
         div()
             .id(self.heading())
             .w_full()
@@ -94,7 +95,7 @@ fn reset_label(card: Card) -> Option<&'static str> {
     }
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn navigation_rows(
         &self,
         matches: &impl Fn(Card, &str) -> bool,

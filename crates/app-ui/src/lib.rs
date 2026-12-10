@@ -11,10 +11,8 @@ mod navigation;
 mod offline_view;
 mod pgc_browse;
 mod playback;
-mod settings_view;
 
 use std::{
-    borrow::Cow,
     cell::{Cell, RefCell},
     num::NonZeroU64,
     path::PathBuf,
@@ -24,7 +22,7 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
+    AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
     ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility,
     base::input::{Escape as InputEscape, InputEvent, InputState},
@@ -88,13 +86,14 @@ use ui_core::{
     playback::{Departure, PlaybackTitlePlacement, SuspendedPlayback},
     snapshot::FollowSnapshotChanged,
     watch_sync,
-    services::{CurrentSettings, LocalHistory, Services, application, local_data, playback_backend},
+    services::{CurrentSettings, DataWork, LocalHistory, Services, application, local_data, playback_backend},
 };
 pub use ui_core::playback::ListPlayback;
 use ui_dynamics as dynamics_view;
 use ui_library::{favorites_view, library_view, pgc_reviews, relations_view, space_view};
 use ui_messages as messages_view;
 use ui_search as search_view;
+use ui_settings::{SettingsPersistence, SettingsView, SettingsVisit};
 use ui_account as account_view;
 use ui_comments::{self as comments, CommentsView};
 use ui_detail as detail;
@@ -103,7 +102,8 @@ use ui_kit::{gallery, ui};
 use ui_kit::ui::player::shutdown;
 use ui_live as live_view;
 
-use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
+use app_core::backup::LocalData;
+use ui_kit::ui::theme::InterfaceFonts;
 use media_core::playback::Backend;
 use platform::APP_NAME;
 
@@ -133,51 +133,6 @@ fn bind_application_keys(cx: &mut gpui_kit::App) {
     ui_core::shortcuts::bind_application_keys(cx);
     #[cfg(target_os = "macos")]
     crate::desktop::app_menu::refresh(cx);
-}
-
-const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
-
-struct InterfaceFonts {
-    default: String,
-    installed: Vec<String>,
-    loaded: Option<u64>,
-    stored: Option<FontFile>,
-}
-
-impl Global for InterfaceFonts {}
-
-impl InterfaceFonts {
-    fn new(default: String, stored: Option<FontFile>, cx: &gpui_kit::App) -> Self {
-        Self {
-            default,
-            installed: cx.text_system().all_font_names(),
-            loaded: stored.as_ref().map(|file| file.content_id),
-            stored,
-        }
-    }
-
-    fn apply_change(change: FontChange, cx: &mut gpui_kit::App) {
-        cx.global_mut::<Self>().stored = match change {
-            FontChange::Installed(file) => Some(file),
-            FontChange::Removed => None,
-        };
-    }
-
-    fn restart_needed(&self) -> bool {
-        self.loaded != self.stored.as_ref().map(|file| file.content_id)
-    }
-
-    fn selected<'a>(&'a self, settings: &'a Settings) -> Option<&'a str> {
-        settings.font_family.as_deref().filter(|name| {
-            self.installed
-                .binary_search_by(|family| family.as_str().cmp(name))
-                .is_ok()
-        })
-    }
-
-    fn resolve<'a>(&'a self, settings: &'a Settings) -> &'a str {
-        self.selected(settings).unwrap_or(&self.default)
-    }
 }
 
 pub(crate) struct PageState {
@@ -210,11 +165,7 @@ enum PageContent {
     },
     MineAccount(RefCell<Option<mine::AccountPage>>),
     MineBlacklist,
-    Settings {
-        input: Entity<InputState>,
-        sections: settings_view::Sections,
-        _events: Subscription,
-    },
+    Settings(Rc<SettingsVisit>),
     Plain,
 }
 
@@ -268,40 +219,22 @@ struct MainView {
     pgc_library: pgc_browse::PgcLibrary,
     browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
-    message_settings: Entity<settings_view::MessageSettings>,
-    shortcut_editor: settings_view::ShortcutEditor,
-    data_settings: settings_view::DataSettings,
-    player_rate_input: Entity<InputState>,
-    subtitle_fullscreen_preview: bool,
-    danmaku_rule_editor: settings_view::RuleEditor,
-    cdn_settings: settings_view::CdnSettings,
-    maintenance: settings_view::MaintenanceSettings,
+    settings_view: Entity<SettingsView>,
     live_input: Entity<InputState>,
     live_input_invalid: bool,
     link_request: Option<Task<()>>,
     link_status: Option<String>,
-    favorite_picker: settings_view::FavoritePicker,
     blacklist: mine::Blacklist,
-    comment_keywords: settings_view::PreferenceKeywords,
-    dynamic_keywords: settings_view::PreferenceKeywords,
-    feed_settings: settings_view::FeedSettings,
-    search_settings: settings_view::SearchSettings,
-    segment_settings: settings_view::SegmentSettings,
     timer: Entity<shutdown::Timer>,
     settings: Settings,
     sidebar: Sidebar,
-    settings_error: Option<String>,
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
     _follow_snapshot_changes: Subscription,
     _incognito: Subscription,
-    _app_update: Subscription,
-    _sponsor: Subscription,
-    #[cfg(any(target_os = "linux", windows))]
-    _video_association: Subscription,
     _message_events: Subscription,
-    _message_settings_events: Subscription,
+    _settings_events: Subscription,
     _account_view_events: Subscription,
     _account_events: Subscription,
     _live_input_events: Subscription,
@@ -343,10 +276,6 @@ impl MainView {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
-            if view.settings.webdav.prefs != settings.webdav.prefs {
-                view.data_settings.clear_webdav_check();
-            }
-            view.danmaku_rule_editor.discard_stale(&settings.danmaku.rules);
             view.settings = settings.clone();
             if view.settings.reduce_motion {
                 view.reduce_live_preview_motion(window, cx);
@@ -370,21 +299,6 @@ impl MainView {
         let shutdown_events = cx.subscribe(&timer, |view, timer, event: &shutdown::Expired, cx| {
             view.on_shutdown(timer, event, cx);
         });
-        let comment_keywords = settings_view::PreferenceKeywords::new(
-            |settings| &mut settings.comments.keywords,
-            window,
-            cx,
-        );
-        let dynamic_keywords = settings_view::PreferenceKeywords::new(
-            |settings| &mut settings.dynamics.keywords,
-            window,
-            cx,
-        );
-        let data_settings = settings_view::DataSettings::new(&settings.webdav.prefs, window, cx);
-        let maintenance = settings_view::MaintenanceSettings::new(&settings, window, cx);
-        let segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
-        let feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
-        let search_settings = settings_view::SearchSettings::new(window, cx);
         let blacklist = mine::Blacklist::new(window, cx);
         let account_view = cx.new(|cx| account_view::AccountView::new(window, cx));
         let messages =
@@ -394,14 +308,18 @@ impl MainView {
                 cx.notify();
             }
         });
-        let message_settings = cx.new(|cx| settings_view::MessageSettings::new(window, cx));
-        let message_settings_events = cx.subscribe_in(
-            &message_settings,
-            window,
-            |view, _, event: &settings_view::EditMessagePrefs, window, cx| {
-                view.edit_settings(window, cx, |settings| settings.messages = event.0);
+        let main = cx.weak_entity();
+        let persistence = SettingsPersistence::new(
+            move |next, window, cx| {
+                main.update(cx, |view, cx| view.save_settings(next, window, cx))
+                    .map_err(|_| "设置窗口已关闭。".to_owned())?
             },
+            Self::publish_settings,
         );
+        let settings_view = cx.new(|cx| {
+            SettingsView::new(settings_error, account_view.clone(), persistence, window, cx)
+        });
+        let settings_events = cx.subscribe_in(&settings_view, window, Self::handle_settings_event);
         let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
         let account_events = cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
             SuspendedPlayback::release_for_account_change(cx);
@@ -414,9 +332,6 @@ impl MainView {
             view.refresh_live_browse_account(cx);
             view.messages
                 .update(cx, |messages, cx| messages.account_changed(false, window, cx));
-            view.message_settings.update(cx, |settings, cx| {
-                settings.refresh_account(window, cx);
-            });
             for (_, state) in view.history.pages() {
                 if let PageContent::Messages { view: messages, .. } = &state.content {
                     let active = view.current_messages() == Some(messages);
@@ -483,6 +398,7 @@ impl MainView {
                 &settings,
                 startup.home_feeds.recommendation_source(&settings.feed),
                 &account_view,
+                &settings_view,
                 window,
                 cx,
             ),
@@ -507,29 +423,15 @@ impl MainView {
             pgc_library: pgc_browse::PgcLibrary::default(),
             browse_resize: content::BrowseResize::default(),
             messages,
-            message_settings,
-            shortcut_editor: settings_view::ShortcutEditor::new(window, cx),
-            data_settings,
-            player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
-            subtitle_fullscreen_preview: false,
-            danmaku_rule_editor: settings_view::RuleEditor::new(window, cx),
-            cdn_settings: settings_view::CdnSettings::new(window, cx),
-            maintenance,
+            settings_view,
             live_input,
             live_input_invalid: false,
             link_request: None,
             link_status: None,
-            favorite_picker: settings_view::FavoritePicker::default(),
             blacklist,
-            comment_keywords,
-            dynamic_keywords,
-            feed_settings,
-            search_settings,
-            segment_settings,
             timer,
             sidebar: Sidebar::default(),
             settings,
-            settings_error,
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
             _shared_settings: shared_settings,
@@ -539,12 +441,8 @@ impl MainView {
                 view.refresh_pgc_privacy(cx);
                 cx.notify();
             }),
-            _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
-            _sponsor: cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
-            #[cfg(any(target_os = "linux", windows))]
-            _video_association: cx.observe_global::<desktop::VideoAssociation>(|_, cx| cx.notify()),
             _message_events: message_events,
-            _message_settings_events: message_settings_events,
+            _settings_events: settings_events,
             _account_view_events: account_view_events,
             _account_events: account_events,
             _live_input_events: live_input_events,
@@ -590,23 +488,22 @@ impl MainView {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Settings),
     ) {
-        if let Err(error) = self.try_edit_settings(window, cx, edit) {
-            self.settings_error = Some(error);
-        }
+        let mut next = cx.global::<CurrentSettings>().0.clone();
+        edit(&mut next);
+        let error = self.save_settings(next, window, cx).err();
+        self.settings_view.update(cx, |settings, cx| settings.set_error(error, cx));
         cx.notify();
     }
 
-    fn try_edit_settings(
+    fn save_settings(
         &mut self,
+        mut next: Settings,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Settings),
-    ) -> Result<(), String> {
-        if settings_view::DataSettings::busy(cx) {
+    ) -> Result<Settings, String> {
+        if DataWork::busy(cx) {
             return Err("应用数据操作正在进行，请稍候。".into());
         }
-        let mut next = cx.global::<CurrentSettings>().0.clone();
-        edit(&mut next);
         next.normalize();
         match local_data(cx).save_settings(&next) {
             Ok(()) => {
@@ -614,12 +511,11 @@ impl MainView {
                     || self.settings.scale != next.scale
                     || self.settings.font_family != next.font_family;
                 Self::publish_settings(next.clone(), cx);
-                self.settings = next;
-                self.settings_error = None;
+                self.settings = next.clone();
                 if window_style_changed {
                     self.apply_theme(window, cx);
                 }
-                Ok(())
+                Ok(next)
             }
             Err(error) => {
                 local_data(cx).record_error("无法保存设置", &error.kind().to_string());
@@ -681,15 +577,7 @@ impl MainView {
 
     fn reload_restored_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = cx.global::<CurrentSettings>().0.clone();
-        self.settings_error = None;
-        self.danmaku_rule_editor = settings_view::RuleEditor::new(window, cx);
         let settings = &self.settings;
-        self.data_settings.sync(&settings.webdav.prefs, window, cx);
-        self.maintenance = settings_view::MaintenanceSettings::new(settings, window, cx);
-        self.segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
-        self.feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
-        self.comment_keywords.clear(window, cx);
-        self.dynamic_keywords.clear(window, cx);
         let incognito = match (Incognito::from_settings(settings), *cx.global::<Incognito>()) {
             (Incognito::Off, Incognito::Temporary) => Incognito::Temporary,
             (mode, _) => mode,
@@ -817,6 +705,7 @@ impl MainView {
                     &view.settings,
                     view.home_feeds.recommendation_source(&view.settings.feed),
                     &view.account_view,
+                    &view.settings_view,
                     window,
                     cx,
                 ),
@@ -830,6 +719,7 @@ impl MainView {
         settings: &Settings,
         recommendation_source: app_core::feed::Source,
         account_view: &Entity<account_view::AccountView>,
+        settings_view: &Entity<SettingsView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Route {
@@ -904,21 +794,9 @@ impl MainView {
                 );
                 PageContent::Messages { view: messages, _events: events }
             }
-            Page::Settings(section) => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
-                let scroll = scroll.clone();
-                let events = cx.subscribe(&input, move |_, _, event, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        scroll.set_offset(Default::default());
-                        cx.notify();
-                    }
-                });
-                PageContent::Settings {
-                    input,
-                    sections: settings_view::Sections::new(section, window, cx),
-                    _events: events,
-                }
-            }
+            Page::Settings(section) => PageContent::Settings(settings_view.update(cx, |_, cx| {
+                SettingsView::new_visit(section, scroll.clone(), window, cx)
+            })),
             Page::Mine(tab) => Self::mine_content(tab, window, cx),
             _ => PageContent::Plain,
         };
@@ -1278,7 +1156,7 @@ impl MainView {
             {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
                 if matches!(change, MediaChange::PreferredCdn(..)) {
-                    let error = view.settings_error.clone();
+                    let error = view.settings_view.read(cx).error().map(str::to_owned);
                     live.update(cx, |live, cx| match error {
                         Some(error) => live.player_hint(error, window, cx),
                         None => cx.notify(),
@@ -1383,7 +1261,7 @@ impl MainView {
             if matches!(view.playback_route(), Some(Route::Detail { view: active, .. }) if active == detail) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
                 if matches!(change, MediaChange::PreferredCdn(..) | MediaChange::PlayerSidebarWidth(_)) {
-                    let error = view.settings_error.clone();
+                    let error = view.settings_view.read(cx).error().map(str::to_owned);
                     detail.update(cx, |detail, cx| match error {
                         Some(error) => detail.player_hint(error, window, cx),
                         None => cx.notify(),
@@ -1415,19 +1293,20 @@ impl MainView {
                         false
                     };
                     view.edit_settings(window, cx, |settings| event.apply(&mut settings.danmaku));
+                    let error = view.settings_view.read(cx).error().map(str::to_owned);
                     detail.update(cx, |detail, cx| {
-                        detail.set_danmaku_preferences(view.settings.danmaku.clone(), view.settings_error.clone(), cx);
+                        detail.set_danmaku_preferences(view.settings.danmaku.clone(), error.clone(), cx);
                         if matches!(event, DanmakuPreferences::ToggleWithHint)
                             && detail.is_player_fullscreen(window)
                         {
-                            let message = view.settings_error.as_deref().unwrap_or_else(|| {
+                            let message = error.as_deref().unwrap_or_else(|| {
                                 ui::player::danmaku_hint(view.settings.danmaku.enabled)
                             });
                             detail.player_hint(message, window, cx);
                         }
                     });
                     if let DanmakuPreferences::AddKeyword(keyword) = event
-                        && view.settings_error.is_none()
+                        && error.is_none()
                         && view.settings.danmaku.has_keyword(keyword)
                     {
                         let message = if already_blocked {
@@ -1597,7 +1476,7 @@ impl MainView {
         self.set_theater_view(None, window, cx);
         self.playback_return.cancel();
         self.remember_current_subpage(cx);
-        self.shortcut_editor.cancel_capture();
+        self.settings_view.update(cx, |settings, _| settings.deactivate());
         self.settings.scale = cx.global::<CurrentSettings>().0.scale;
         self.cancel_browse_resize();
         self.cancel_mini_player_resize();
@@ -1621,7 +1500,7 @@ impl MainView {
         let background = match &route {
             Route::Detail { view, _subscriptions } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
-                    self.cdn_settings.sample(sample);
+                    self.settings_view.update(cx, |settings, _| settings.set_cdn_sample(sample));
                 }
                 self.archive_detail(visit_id, view, window, cx);
                 let can_suspend = departure.allows_suspend() && SuspendedPlayback::can_retain(cx);
@@ -1776,9 +1655,6 @@ impl MainView {
                 let restored = *cx.global::<preferences::changes::DataRestored>();
                 if restored.settings {
                     view.reload_restored_settings(window, cx);
-                }
-                if restored.accounts {
-                    view.favorite_picker = Default::default();
                 }
                 view.refresh_local_blocks(cx);
                 cx.notify();
@@ -2033,13 +1909,10 @@ impl MainView {
                     _ => {}
                 }
                 if let Page::Settings(section) = page {
-                    self.activate_settings_section(section, window, cx);
-                    if section == SettingsSection::Playback {
-                        self.recheck_sponsor_server(cx);
-                    }
-                    #[cfg(any(target_os = "linux", windows))]
-                    if desktop::can_register_associations() {
-                        desktop::VideoAssociation::ensure_loaded(cx);
+                    if let Some(PageContent::Settings(visit)) = self.current_page().map(|page| &page.content) {
+                        self.settings_view.update(cx, |settings, cx| {
+                            settings.activate(section, visit.clone(), window, cx);
+                        });
                     }
                     self.refresh_local_blocks(cx);
                 }
@@ -2172,16 +2045,6 @@ impl Render for MainView {
         let height = (f32::from(window.viewport_size().height) - chrome * scale).max(1.);
         let mini_player = self.mini_player([width, height], window, cx);
         let palette = self.palette(window);
-        if let Route::List(Page::Settings(section), state) = self.history.current()
-            && let PageContent::Settings { sections, .. } = &state.content
-        {
-            sections.update_layout(
-                *section,
-                navigation::chrome::content_width(width, scale),
-                window,
-                cx,
-            );
-        }
         window.set_rem_size(ui::BASE_REM_SIZE * scale);
         if self.appearance_observer.0 != window.window_handle() {
             self.appearance_observer = Self::observe_appearance(window, cx);
@@ -2564,23 +2427,6 @@ impl Render for MainView {
     }
 }
 
-fn register_local_font(local: &dyn LocalData<Settings>, cx: &mut gpui_kit::App) -> Result<(), String> {
-    let mut default = ui::theme::font_family(cx);
-    let mut stored = None;
-    let result = local.load_font().and_then(|font| {
-        if let Some(CustomFont { file, bytes, family }) = font {
-            stored = Some(file);
-            cx.text_system()
-                .add_fonts(vec![Cow::Owned(bytes)])
-                .map_err(|_| "无法加载自定义字体。".to_owned())?;
-            default = family;
-        }
-        Ok(())
-    });
-    cx.set_global(InterfaceFonts::new(default, stored, cx));
-    result
-}
-
 pub fn run(
     local: impl LocalData<Settings> + 'static,
     playback_backend: impl Backend + 'static,
@@ -2678,7 +2524,7 @@ pub fn run(
                 eprintln!("无法初始化网络。{error}");
                 std::process::exit(1);
             });
-        if let Err(error) = register_local_font(local.as_ref(), cx) {
+        if let Err(error) = InterfaceFonts::register(local.as_ref(), cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
         }
@@ -2712,7 +2558,7 @@ pub fn run(
                 .into()
             },
         });
-        cx.set_global(settings_view::AppUpdate::default());
+        ui_settings::init_updates(cx);
         desktop::shell::init(cx);
         #[cfg(target_os = "macos")]
         desktop::app_menu::init(cx);

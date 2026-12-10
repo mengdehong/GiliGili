@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView,
+    SettingsView,
     preferences::media::{MediaPrefs, NetworkProfile, StreamPrefs, WindowAudio},
 };
 use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, Volume};
@@ -83,7 +83,7 @@ pub(super) fn matches_advanced(title: &str, query: &str) -> bool {
     })
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn audio_rows(&self, cx: &Context<Self>) -> [MediaRow; 3] {
         const WHEEL_VOLUME: &str = "鼠标滚轮调节音量";
         let prefs = &self.settings.media;
@@ -294,7 +294,7 @@ fn buffer_control(
     labels: BufferLabels,
     buffer: Buffer,
     access: fn(&mut MediaPrefs) -> &mut Buffer,
-    cx: &Context<MainView>,
+    cx: &Context<SettingsView>,
 ) -> Stateful<Div> {
     let field = |label, control| {
         div()
@@ -350,7 +350,7 @@ fn profile_rows(
     preset: StreamPreset,
     profile: &StreamPrefs,
     access: fn(&mut MediaPrefs) -> &mut StreamPrefs,
-    cx: &Context<MainView>,
+    cx: &Context<SettingsView>,
 ) -> [MediaRow; 4] {
     let preset_id: usize = match preset {
         StreamPreset::Regular => 0,

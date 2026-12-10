@@ -4,7 +4,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView,
+    SettingsView,
     preferences::{DarkTheme, LightTheme},
     ui::Palette,
 };
@@ -88,7 +88,7 @@ impl<T: Clone + Eq + 'static> SearchableListItem for ThemeOption<T> {
     }
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn light_theme_control(&self, cx: &Context<Self>) -> impl IntoElement {
         let selected = self.settings.theme.light();
         SettingsChoice::new(
@@ -100,7 +100,7 @@ impl MainView {
                 palette: Palette::for_light(preset),
             }),
             (selected, selected.label()),
-            |view: &mut MainView, preset, window, cx| {
+            |view: &mut SettingsView, preset, window, cx| {
                 view.edit_settings(window, cx, |settings| settings.theme.set_light(preset));
             },
             cx,
@@ -119,7 +119,7 @@ impl MainView {
                 palette: Palette::for_dark(preset),
             }),
             (selected, selected.label()),
-            |view: &mut MainView, preset, window, cx| {
+            |view: &mut SettingsView, preset, window, cx| {
                 view.edit_settings(window, cx, |settings| settings.theme.set_dark(preset));
             },
             cx,

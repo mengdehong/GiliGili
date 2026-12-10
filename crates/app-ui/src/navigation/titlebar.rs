@@ -606,7 +606,7 @@ impl TitleBarSpec {
                             }
                             PlaybackTitle::Live(..) => return None,
                         };
-                        let font_family = cx.global::<crate::InterfaceFonts>().resolve(settings);
+                        let font_family = cx.global::<ui_kit::ui::theme::InterfaceFonts>().resolve(settings);
                         title_placement = PlaybackTitlePlacement::TitleBar;
                         Some(theater::title(
                             title,

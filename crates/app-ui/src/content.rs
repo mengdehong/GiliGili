@@ -141,10 +141,9 @@ impl MainView {
         if let Page::Mine(tab) = page {
             return self.mine_page(tab, state, width, palette, window, cx);
         }
-        if let Page::Settings(section) = page {
-            return self
-                .settings_page(section, state, width, palette, window, cx)
-                .into_any_element();
+        if matches!(page, Page::Settings(_)) {
+            self.settings_view.update(cx, |settings, cx| settings.set_width(width, cx));
+            return self.settings_view.clone().into_any_element();
         }
         let pgc = page.pgc_kind();
         if pgc.is_none() && !matches!(page, Page::Home(_) | Page::Section(Destination::Live)) {

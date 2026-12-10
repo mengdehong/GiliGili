@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use std::num::NonZeroU64;
 
 use app_core::history::{History, HistoryResult, SearchHint};
@@ -13,13 +15,14 @@ use gpui_kit::{
     rems,
 };
 
+use ui_core::accounts::numeric_uid;
+
 use crate::{
-    LocalHistory, MainView,
-    search_view::numeric_uid,
+    LocalHistory, SettingsView,
     ui::settings::{SettingRow, hint, inset_input, row_inset, settings_switch},
 };
 
-use super::{Card, DataSettings, keywords::keyword_chip};
+use super::{Card, keywords::keyword_chip};
 use ui_core::preferences::changes::{DataRestored, SearchSettingsChanged};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +127,7 @@ pub(crate) struct SearchSettings {
 }
 
 impl SearchSettings {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入 UID"));
         let events = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => view.add_search_block(window, cx),
@@ -140,20 +143,20 @@ impl SearchSettings {
             option_error: None,
             block_error: None,
             _input_events: events,
-            _changes: cx.observe_global::<SearchSettingsChanged>(MainView::refresh_search_settings),
-            _restored: cx.observe_global::<DataRestored>(MainView::refresh_search_settings),
+            _changes: cx.observe_global::<SearchSettingsChanged>(SettingsView::refresh_search_settings),
+            _restored: cx.observe_global::<DataRestored>(SettingsView::refresh_search_settings),
         }
     }
 }
 
-impl MainView {
+impl SettingsView {
     fn refresh_search_settings(&mut self, cx: &mut Context<Self>) {
         self.search_settings.saved = Saved::read(cx);
         cx.notify();
     }
 
     fn add_search_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if DataSettings::busy(cx) {
+        if DataWork::busy(cx) {
             return;
         }
         let value = self.search_settings.input.read(cx).value();
@@ -212,7 +215,7 @@ impl MainView {
                 .collect();
             }
         };
-        let busy = DataSettings::busy(cx);
+        let busy = DataWork::busy(cx);
         let mut rows: Vec<_> = options
             .map(|(index, option)| {
                 let control = settings_switch(option.title, option.title, saved.enabled[index], cx)

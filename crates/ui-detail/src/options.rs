@@ -226,7 +226,4 @@ pub(super) fn row(label: &str) -> Div {
         .child(div().text_sm().text_color(rgb(0x738197)).child(label.to_owned()))
 }
 
-pub fn rate_label(rate: u16) -> String {
-    let rate = format!("{:.2}", f64::from(rate) / 100.);
-    format!("{}×", rate.trim_end_matches('0').trim_end_matches('.'))
-}
+pub(super) use ui_kit::ui::player::rate_label;

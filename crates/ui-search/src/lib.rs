@@ -855,13 +855,7 @@ impl SearchView {
     }
 }
 
-pub fn numeric_uid(term: &str) -> Option<NonZeroU64> {
-    if term.bytes().all(|byte| byte.is_ascii_digit()) {
-        term.parse().ok()
-    } else {
-        None
-    }
-}
+pub use ui_core::accounts::numeric_uid;
 
 fn looks_like_url(term: &str) -> bool {
     term.contains("://") || term.starts_with("//") || term.starts_with("www.")

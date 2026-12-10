@@ -14,8 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView, PageContent, PageState,
-    navigation::{Destination, Page, Route},
+    SettingsEvent, SettingsView,
     ui::{
         Palette,
         icons::{sidebar_icon, sidebar_icon_asset},
@@ -30,7 +29,7 @@ use super::{controls::Choice, media::StreamPreset};
 const SETTINGS_SIDEBAR_WIDTH: f32 = 145.;
 const SETTINGS_SIDEBAR_MIN_WIDTH: f32 = 135.;
 
-use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+use crate::Section;
 
 fn section_picker_index(section: Section) -> Option<IndexPath> {
     Section::all().position(|item| item == section).map(IndexPath::new)
@@ -63,7 +62,7 @@ pub(super) struct PlaybackPanel {
 
 pub(crate) struct Sections {
     pub(super) playback: Entity<PlaybackPanel>,
-    picker: Entity<SelectState<Vec<Choice<Section>>>>,
+    pub(super) picker: Entity<SelectState<Vec<Choice<Section>>>>,
     _subscription: Subscription,
     focus: HashMap<Section, FocusHandle>,
     compact: Cell<bool>,
@@ -71,7 +70,7 @@ pub(crate) struct Sections {
 }
 
 impl Sections {
-    pub(crate) fn new(section: Section, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(section: Section, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let picker = cx.new(|cx| {
             SelectState::new(
                 Section::all()
@@ -82,9 +81,14 @@ impl Sections {
                 cx,
             )
         });
-        let subscription = cx.subscribe_in(&picker, window, |view, _, event, window, cx| {
-            if let SelectEvent::Confirm(Some(section)) = event {
-                view.select_settings_section(*section, window, cx);
+        let subscription = cx.subscribe_in(&picker, window, |view, picker, event, _, cx| {
+            if let SelectEvent::Confirm(Some(section)) = event
+                && view
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.visit.sections.picker == *picker)
+            {
+                cx.emit(SettingsEvent::SelectSection(*section));
             }
         });
         Self {
@@ -120,7 +124,7 @@ impl Sections {
         search: impl IntoElement,
         palette: Palette,
         scale: f32,
-        cx: &Context<MainView>,
+        cx: &Context<SettingsView>,
     ) -> Div {
         let accent = rgb(palette.accent);
         let surface = cx.theme().foreground.alpha(0.075);
@@ -181,15 +185,15 @@ impl Sections {
                                         ),
                                     )
                                     .child(div().min_w_0().truncate().child(section.label()))
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        view.select_settings_section(section, window, cx);
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(SettingsEvent::SelectSection(section));
                                     }))
                             }))
                     })),
             )
     }
 
-    pub(super) fn picker(&self, cx: &Context<MainView>) -> impl IntoElement {
+    pub(super) fn picker(&self, cx: &Context<SettingsView>) -> impl IntoElement {
         Select::new(&self.picker)
             .w_full()
             .bg(cx.theme().background)
@@ -204,7 +208,7 @@ impl Sections {
         active: Section,
         available: f32,
         window: &mut Window,
-        cx: &mut Context<MainView>,
+        cx: &mut Context<SettingsView>,
     ) {
         let compact = self.sidebar_width(available).is_none();
         if self.compact.replace(compact) == compact {
@@ -228,80 +232,11 @@ impl Sections {
         }
     }
 
-    fn navigation_focus(&self, window: &Window, cx: &Context<MainView>) -> Option<FocusHandle> {
+    pub(super) fn navigation_focus(&self, window: &Window, cx: &gpui_kit::App) -> Option<FocusHandle> {
         let picker = self.picker.read(cx).focus_handle(cx);
         if picker.contains_focused(window, cx) {
             return Some(picker);
         }
         self.focus.values().find(|focus| focus.is_focused(window)).cloned()
-    }
-}
-
-impl MainView {
-    pub(crate) fn open_settings(
-        &mut self,
-        action: OpenSettings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            OpenSettings::Page => self.navigate(Destination::Settings, window, cx),
-            OpenSettings::Section(section) => {
-                if matches!(self.history.current(), Route::List(Page::Settings(_), _)) {
-                    self.select_settings_section(section, window, cx);
-                } else {
-                    self.open_page(Page::Settings(section), window, cx);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn select_settings_section(
-        &mut self,
-        section: Section,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Route::List(Page::Settings(current), page) = self.history.current() else {
-            return;
-        };
-        let PageContent::Settings { sections, .. } = &page.content else {
-            return;
-        };
-        Self::reset_settings_search(page, window, cx);
-        if *current == section {
-            cx.notify();
-            return;
-        }
-        page.resume_focus.replace(sections.navigation_focus(window, cx));
-        self.open_page(Page::Settings(section), window, cx);
-    }
-
-    pub(crate) fn activate_settings_section(
-        &self,
-        section: Section,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        #[cfg(windows)]
-        super::system_switches::refresh_on_entry(section, cx);
-        if let Some(page) = self.current_page()
-            && let PageContent::Settings { sections, .. } = &page.content
-            && sections.picker.read(cx).selected_value() != Some(&section)
-        {
-            Self::reset_settings_search(page, window, cx);
-            sections
-                .picker
-                .update(cx, |picker, cx| picker.set_selected_value(&section, window, cx));
-        }
-    }
-
-    fn reset_settings_search(page: &PageState, window: &mut Window, cx: &mut Context<Self>) {
-        if let PageContent::Settings { input, .. } = &page.content
-            && !input.read(cx).value().is_empty()
-        {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
-        }
-        page.scroll.set_offset(Default::default());
     }
 }

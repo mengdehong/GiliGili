@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use gpui_kit::{
     Anchor, Context, Div, IntoElement,
     assets::IconName,
@@ -11,14 +13,14 @@ use gpui_kit::{
     rems, rgb,
 };
 
-use crate::{InterfaceFonts, MainView, preferences::Settings, ui::Palette};
+use crate::{InterfaceFonts, SettingsView, preferences::Settings, ui::Palette};
 
-use super::{DataSettings, controls::choice};
+use super::controls::choice;
 
-type FontAction = fn(&mut MainView, &mut gpui_kit::Window, &mut Context<MainView>);
+type FontAction = fn(&mut SettingsView, &mut gpui_kit::Window, &mut Context<SettingsView>);
 use crate::ui::settings::CONTROL_HEIGHT;
 
-impl MainView {
+impl SettingsView {
     pub(super) fn scale_controls(&self, cx: &Context<Self>) -> Div {
         div()
             .flex()
@@ -68,8 +70,7 @@ impl MainView {
             .child("· 支持导入 .ttf / .otf")
             .children(
                 fonts
-                    .stored
-                    .as_ref()
+                    .stored_font()
                     .map(|file| div().max_w_full().truncate().child(format!("· {}", file.name))),
             )
             .when(fonts.restart_needed(), |detail| {
@@ -87,7 +88,7 @@ impl MainView {
 
     pub(super) fn interface_font_controls(&self, cx: &Context<Self>) -> Div {
         let fonts = cx.global::<InterfaceFonts>();
-        let system_font = format!("默认 · {}", fonts.default);
+        let system_font = format!("默认 · {}", fonts.default_family());
         let selected_font = fonts.selected(&self.settings).map(str::to_owned);
         let shown_font = selected_font.clone().unwrap_or_else(|| system_font.clone());
         let select = choice(
@@ -95,18 +96,18 @@ impl MainView {
             "界面字体",
             std::iter::once((None, system_font)).chain(
                 fonts
-                    .installed
+                    .installed_families()
                     .iter()
                     .map(|family| (Some(family.clone()), family.clone())),
             ),
             (selected_font, shown_font),
-            |view: &mut MainView, font, window, cx| {
+            |view: &mut SettingsView, font, window, cx| {
                 view.edit_settings(window, cx, |settings| settings.font_family = font);
             },
             cx,
         )
         .searchable(rems(200. / 14.));
-        let action = if fonts.stored.is_some() {
+        let action = if fonts.stored_font().is_some() {
             let view = cx.weak_entity();
             Button::new("manage-font-file")
                 .small()
@@ -114,7 +115,7 @@ impl MainView {
                 .secondary()
                 .outline()
                 .h(CONTROL_HEIGHT)
-                .disabled(DataSettings::busy(cx))
+                .disabled(DataWork::busy(cx))
                 .dropdown_caret(true)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     let actions: [(_, FontAction, _); 2] = [
@@ -124,7 +125,7 @@ impl MainView {
                     actions.into_iter().fold(menu, |menu, (label, action, danger)| {
                         let view = view.clone();
                         let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                            if !DataSettings::busy(cx) {
+                            if !DataWork::busy(cx) {
                                 let _ = view.update(cx, |view, cx| action(view, window, cx));
                             }
                         });

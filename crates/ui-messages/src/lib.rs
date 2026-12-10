@@ -1,5 +1,5 @@
 use app_core::accounts::LoginTarget;
-pub mod badge;
+pub use ui_core::preferences::message_badge as badge;
 mod contacts;
 mod inbox;
 mod notices;

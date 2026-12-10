@@ -36,8 +36,8 @@ impl InactiveRoute {
         Some(match route {
             Route::List(page, state) => match &state.content {
                 PageContent::Search { view, .. } => Self::Search(Box::new(view.read(cx).visit(cx))),
-                PageContent::Settings { input, .. } => {
-                    Self::Settings(*page, input.read(cx).value().to_string())
+                PageContent::Settings(visit) => {
+                    Self::Settings(*page, visit.search_text(cx))
                 }
                 PageContent::Library { view, .. } => {
                     Self::Library(route.mine_tab()?, Box::new(view.read(cx).visit(cx)))
@@ -102,6 +102,7 @@ impl MainView {
                 &self.settings,
                 self.home_feeds.recommendation_source(&self.settings.feed),
                 &self.account_view,
+                &self.settings_view,
                 window,
                 cx,
             )
@@ -120,9 +121,9 @@ impl MainView {
             InactiveRoute::Settings(page, text) => {
                 let route = list_route(page, window, cx);
                 if let Route::List(_, state) = &route
-                    && let PageContent::Settings { input, .. } = &state.content
+                    && let PageContent::Settings(visit) = &state.content
                 {
-                    input.update(cx, |input, cx| input.set_value(text, window, cx));
+                    visit.restore_search(text, window, cx);
                 }
                 route
             }

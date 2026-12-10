@@ -89,13 +89,13 @@ fn run_command(command: Command, cx: &mut App) {
         }),
         Command::CheckUpdates => Desktop::present(cx, |view, window, cx| {
             view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
-            crate::settings_view::check_for_updates(cx);
+            ui_settings::check_for_updates(cx);
         }),
         Command::ErrorLog => Desktop::present(cx, |view, window, cx| {
             view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
-            view.show_error_log(window, cx);
+            view.settings_view.update(cx, |settings, cx| settings.show_error_log(window, cx));
         }),
-        Command::Repository => cx.open_url(crate::REPOSITORY_URL),
+        Command::Repository => cx.open_url(platform::REPOSITORY_URL),
     }
 }
 

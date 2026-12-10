@@ -42,7 +42,7 @@ impl BadgeSource {
     }
 }
 
-pub(super) fn shown_count(counts: &UnreadCounts, mut prefs: MessagePrefs) -> u64 {
+pub fn shown_count(counts: &UnreadCounts, mut prefs: MessagePrefs) -> u64 {
     BadgeSource::ALL
         .into_iter()
         .filter_map(|source| {

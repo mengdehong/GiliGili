@@ -1,3 +1,8 @@
+use ui_core::shortcuts::{
+    DISMISS, FIXED, FixedScope, GridCommand, PLAYER_GROUPS, Shortcut, ShortcutBindings, ShortcutSpec,
+    application_shortcuts, canonical_key, display_key, player_shortcuts,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::{
@@ -18,12 +23,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    CurrentSettings, MainView, PageContent,
-    navigation::{Page, Route},
-    shortcuts::{
-        DISMISS, FIXED, FixedScope, GridCommand, PLAYER_GROUPS, Shortcut, ShortcutBindings,
-        ShortcutSpec, application_shortcuts, canonical_key, display_key, player_shortcuts,
-    },
+    CurrentSettings, SettingsView,
     ui::{
         Palette,
         settings::{
@@ -155,7 +155,7 @@ struct Capture {
 }
 
 impl ShortcutEditor {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索操作名或快捷键…"));
         let search_events = cx.subscribe(&search, |view, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -200,15 +200,13 @@ impl ShortcutEditor {
     }
 }
 
-impl MainView {
-    pub(crate) fn focus_settings_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Route::List(Page::Settings(section), page) = self.history.current() else {
+impl SettingsView {
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(active) = &self.active else {
             return false;
         };
-        let PageContent::Settings { input, .. } = &page.content else {
-            return false;
-        };
-        let input = if *section == Section::Shortcuts && input.read(cx).value().trim().is_empty() {
+        let input = &active.visit.input;
+        let input = if active.section == Section::Shortcuts && input.read(cx).value().trim().is_empty() {
             &self.shortcut_editor.search
         } else {
             input
@@ -218,8 +216,8 @@ impl MainView {
     }
 
     fn reset_shortcut_scroll(&self) {
-        if let Some(page) = self.current_page() {
-            page.scroll.set_offset(Default::default());
+        if let Some(active) = &self.active {
+            active.visit.scroll.set_offset(Default::default());
         }
     }
 

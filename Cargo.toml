@@ -90,6 +90,7 @@ ui-library = { path = "crates/ui-library" }
 ui-live = { path = "crates/ui-live" }
 ui-messages = { path = "crates/ui-messages" }
 ui-search = { path = "crates/ui-search" }
+ui-settings = { path = "crates/ui-settings" }
 url = "2"
 video-frame = { path = "crates/video-frame" }
 uuid = { version = "1", features = ["v4"] }
@@ -196,6 +197,9 @@ opt-level = "s"
 [profile.release.package.ui-search]
 opt-level = "s"
 
+[profile.release.package.ui-settings]
+opt-level = "s"
+
 [profile.dist]
 inherits = "release"
 opt-level = "z"
@@ -239,4 +243,7 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.dist.package.ui-search]
+opt-level = "z"
+
+[profile.dist.package.ui-settings]
 opt-level = "z"

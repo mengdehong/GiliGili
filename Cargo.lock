@@ -299,7 +299,6 @@ dependencies = [
  "http",
  "media-core",
  "platform",
- "regex",
  "serde_json",
  "tempfile",
  "ui-account",
@@ -313,6 +312,7 @@ dependencies = [
  "ui-live",
  "ui-messages",
  "ui-search",
+ "ui-settings",
  "unicode-segmentation",
  "unicode-width",
  "url",
@@ -9103,6 +9103,25 @@ dependencies = [
  "ui-core",
  "ui-kit",
  "url",
+]
+
+[[package]]
+name = "ui-settings"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "chrono",
+ "dirs 5.0.1",
+ "gpui-kit",
+ "media-core",
+ "platform",
+ "regex",
+ "tempfile",
+ "ui-account",
+ "ui-core",
+ "ui-downloads",
+ "ui-kit",
 ]
 
 [[package]]

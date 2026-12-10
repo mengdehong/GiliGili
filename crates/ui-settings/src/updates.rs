@@ -18,7 +18,7 @@ use platform::updates::{Handoff, UpdateTarget};
 use tempfile::NamedTempFile;
 
 use crate::{
-    MainView, application, local_data,
+    SettingsView, application, local_data,
     ui::{
         settings::{hint, row_inset},
         tabular_numbers,
@@ -35,6 +35,10 @@ const BYTES_PER_MB: f64 = 1_000_000.;
 pub(crate) struct AppUpdate(State);
 
 impl Global for AppUpdate {}
+
+pub fn init(cx: &mut App) {
+    cx.set_global(AppUpdate::default());
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl AppUpdate {
@@ -293,7 +297,7 @@ impl Card {
     }
 }
 
-impl MainView {
+impl SettingsView {
     pub(super) fn update_card(&self, cx: &Context<Self>) -> Div {
         let state = &cx.global::<AppUpdate>().0;
         #[cfg(windows)]
@@ -320,7 +324,7 @@ fn check_button() -> Button {
         .on_click(|_, _, cx| check(cx))
 }
 
-pub(crate) fn check(cx: &mut App) {
+pub fn check(cx: &mut App) {
     #[cfg(windows)]
     if platform::package::is_packaged().unwrap_or(false) {
         cx.open_url("ms-windows-store://downloadsandupdates");

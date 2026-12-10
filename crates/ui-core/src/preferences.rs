@@ -2,6 +2,7 @@ pub mod changes;
 pub mod danmaku;
 pub mod feed;
 pub mod media;
+pub mod message_badge;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
 

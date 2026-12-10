@@ -15,10 +15,8 @@ chrono.workspace = true
 dirs.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
-http.workspace = true
 media-core.workspace = true
 platform.workspace = true
-regex.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 ui-account.workspace = true
@@ -32,11 +30,13 @@ ui-library.workspace = true
 ui-live.workspace = true
 ui-messages.workspace = true
 ui-search.workspace = true
+ui-settings.workspace = true
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 url.workspace = true
 
 [dev-dependencies]
+http.workspace = true
 ui-core = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1,3 +1,7 @@
+mod fonts;
+
+pub use fonts::InterfaceFonts;
+
 use std::time::Duration;
 
 use app_core::segments::Category;

@@ -19,7 +19,12 @@ fn main() {
     fs::write(out_dir.join("release-version"), version).expect("write release version");
 
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => write_macos_iconset(&out_dir, &load_logo()),
+        Ok("macos") => {
+            if env::var("PROFILE").as_deref() == Ok("debug") {
+                println!("cargo::rustc-link-arg-bin={BINARY_NAME}=-Wl,-no_compact_unwind");
+            }
+            write_macos_iconset(&out_dir, &load_logo());
+        }
         Ok("windows") => {
             if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
                 const STACK_RESERVE: u32 = 16 * 1024 * 1024;

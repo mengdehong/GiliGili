@@ -31,8 +31,7 @@ use ui_core::accounts::AccountChanges;
 use crate::{
     CurrentSettings,
     account_view::{login_button, offer_login},
-    messages_view::badge::BadgeSource,
-    preferences::MessagePrefs,
+    preferences::{MessagePrefs, message_badge::BadgeSource},
     ui::{
         settings::{
             CONTROL_HEIGHT, CONTROL_RADIUS, RowLayout, SECTION_GAP, SettingRow, control_border, hint,

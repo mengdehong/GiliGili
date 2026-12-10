@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -30,11 +32,11 @@ use crate::ui::{
 };
 
 use super::{
-    DataSettings, choice, choices,
+    choice, choices,
     controls::{field, numeric_input},
     input_field,
 };
-use crate::{MainView, sponsor};
+use crate::{SettingsView, sponsor};
 
 pub(super) const SPONSOR_BLOCK_TITLE: &str = "空降助手 · SponsorBlock";
 const SERVER: &str = "服务器地址";
@@ -99,7 +101,7 @@ impl Probe {
         matches!(self, Self::Pending { .. })
     }
 
-    fn feedback(&self, palette: Palette, cx: &Context<MainView>) -> Option<Div> {
+    fn feedback(&self, palette: Palette, cx: &Context<SettingsView>) -> Option<Div> {
         Some(match self {
             Self::Idle => return None,
             Self::Pending { .. } => hint("正在测试连接…", cx),
@@ -113,7 +115,7 @@ impl Probe {
 }
 
 impl SegmentSettings {
-    pub(crate) fn new(prefs: &Preferences, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(prefs: &Preferences, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let server = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("https://your-sponsorblock-server");
             input.set_value(prefs.server.clone(), window, cx);
@@ -152,7 +154,7 @@ impl SegmentSettings {
         }
     }
 
-    fn min_duration(&self, cx: &Context<MainView>) -> Option<f64> {
+    fn min_duration(&self, cx: &Context<SettingsView>) -> Option<f64> {
         self.min_duration
             .read(cx)
             .value()
@@ -203,7 +205,7 @@ impl PolicySetting {
     }
 }
 
-impl MainView {
+impl SettingsView {
     fn sponsor_block_switch(&self, cx: &Context<Self>) -> Switch {
         settings_switch(
             "sponsor-block-enabled",
@@ -479,7 +481,7 @@ impl MainView {
                     .secondary()
                     .outline()
                     .small()
-                    .disabled(!changed || DataSettings::busy(cx))
+                    .disabled(!changed || DataWork::busy(cx))
                     .label("应用设置")
                     .on_click(
                         cx.listener(|view, _, window, cx| view.save_segment_settings(window, cx)),

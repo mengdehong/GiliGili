@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use app_core::{
     accounts::{Identity, Purpose},
     history::PlaybackSettings,
@@ -21,10 +23,12 @@ use media_core::playback::{
 use media_core::playlist::EndBehavior;
 
 use crate::{
-    LocalHistory, MainView,
-    detail::{rate_label, subtitle_caption},
+    LocalHistory, SettingsView,
     preferences::media::SystemMedia,
-    ui::{self, Palette},
+    ui::{
+        self, Palette,
+        player::{rate_label, subtitles::caption as subtitle_caption},
+    },
 };
 
 use crate::ui::settings::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border, hint, settings_switch};
@@ -53,7 +57,7 @@ type SubtitleNumber = (
     fn(&mut SubtitleOptions) -> &mut u16,
 );
 
-impl MainView {
+impl SettingsView {
     pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> PlayerRows {
         const MINI_PLAYER: &str = "返回首页时在小窗继续播放";
         const WATCH_SYNC: &str = "同步观看记录到 B 站";
@@ -675,7 +679,7 @@ impl MainView {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut PlayerOptions),
     ) -> bool {
-        if super::DataSettings::busy(cx) {
+        if DataWork::busy(cx) {
             self.settings_error = Some("应用数据操作正在进行，请稍候。".into());
             cx.notify();
             return false;
@@ -687,7 +691,7 @@ impl MainView {
     }
 
     fn save_seek_seconds(&mut self, seek_seconds: i32, cx: &mut Context<Self>) {
-        if super::DataSettings::busy(cx) {
+        if DataWork::busy(cx) {
             self.settings_error = Some("应用数据操作正在进行，请稍候。".into());
             cx.notify();
             return;

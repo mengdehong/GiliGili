@@ -1,5 +1,5 @@
 mod overlay;
-pub use overlay::caption;
+pub use ui_kit::ui::player::subtitles::caption;
 mod panel;
 
 use std::{

@@ -1,3 +1,5 @@
+use ui_core::services::DataWork;
+
 use std::io;
 
 use app_core::backup::{UninstallData, UninstallScope};
@@ -14,7 +16,7 @@ use gpui_kit::{
 };
 use platform::uninstall::{Removal, Target};
 
-use super::{AppUpdate, DataSettings};
+use super::updates::AppUpdate;
 use crate::{
     local_data,
     ui::{
@@ -51,7 +53,7 @@ pub(super) fn button(target: Target, cx: &App) -> Button {
 }
 
 fn busy(cx: &App) -> bool {
-    DataSettings::busy(cx) || AppUpdate::installing(cx)
+    DataWork::busy(cx) || AppUpdate::installing(cx)
 }
 
 struct Dialog {
