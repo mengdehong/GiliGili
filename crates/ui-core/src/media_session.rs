@@ -1,6 +1,6 @@
 use std::{
     future::pending,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -216,9 +216,23 @@ struct Shared {
 }
 
 impl Shared {
+    fn lock_tracks(&self) -> MutexGuard<'_, Tracks> {
+        use std::io::Write as _;
+
+        self.tracks.lock().unwrap_or_else(|error| {
+            let tracks = error.into_inner();
+            tracks.sync_audio();
+            self.tracks.clear_poison();
+            let _ = self.changed.try_send(());
+            let _ = self.menu_changed.try_send(());
+            let _ = writeln!(std::io::stderr(), "系统媒体会话状态更新中断，已重新同步音频路由。");
+            tracks
+        })
+    }
+
     fn insert(&self, track: Active, window: &Window, cx: &mut App) {
         let foreground = {
-            let mut tracks = self.tracks.lock().unwrap();
+            let mut tracks = self.lock_tracks();
             let foreground = tracks.by_focus.is_empty() || window.is_window_active();
             let before = tracks.menu_playback();
             let index = tracks.by_focus.len() - usize::from(!foreground);
@@ -236,7 +250,7 @@ impl Shared {
     }
 
     fn remove(&self, id: u64) -> Option<Active> {
-        let mut tracks = self.tracks.lock().unwrap();
+        let mut tracks = self.lock_tracks();
         let index = tracks.by_focus.iter().position(|track| track.id == id)?;
         let before = tracks.menu_playback();
         let track = tracks.by_focus.remove(index);
@@ -257,17 +271,19 @@ impl Source for Shared {
     }
 
     fn snapshot(&self) -> Option<Snapshot> {
-        self.tracks.lock().unwrap().system_snapshot()
+        self.lock_tracks().system_snapshot()
     }
 
     fn dispatch(&self, command: Command, matches_track: impl FnOnce(u64) -> bool) {
-        let tracks = self.tracks.lock().unwrap();
-        let Some((active, snapshot)) = tracks.system_track() else {
+        let target = self.lock_tracks().system_track().map(|(active, _)| active.id);
+        let Some(target) = target.filter(|&id| matches_track(id)) else {
             return;
         };
-        if !matches_track(active.id) {
+        let tracks = self.lock_tracks();
+        let Some((active, snapshot)) = tracks.system_track().filter(|(active, _)| active.id == target)
+        else {
             return;
-        }
+        };
         let allowed = |button| {
             tracks
                 .preferences
@@ -339,26 +355,25 @@ pub fn menu_changes(cx: &App) -> Receiver<()> {
 }
 
 pub fn menu_playback(cx: &App) -> Option<MenuPlayback> {
-    let tracks = cx.global::<Session>().shared.tracks.lock().unwrap();
-    tracks.menu_playback()
+    cx.global::<Session>().shared.lock_tracks().menu_playback()
 }
 
 pub fn run_menu_action(id: u64, action: MenuAction, cx: &App) {
-    let tracks = cx.global::<Session>().shared.tracks.lock().unwrap();
+    let tracks = cx.global::<Session>().shared.lock_tracks();
     if let Some(active) = tracks.menu_track_for(id, action) {
         let _ = active.commands.try_send(TrackCommand::Menu(action));
     }
 }
 
 pub fn set_window_audio(window_audio: WindowAudio, cx: &App) {
-    let mut tracks = cx.global::<Session>().shared.tracks.lock().unwrap();
+    let mut tracks = cx.global::<Session>().shared.lock_tracks();
     tracks.window_audio = window_audio;
     tracks.sync_audio();
 }
 
 pub fn set_preferences(preferences: SystemMedia, cx: &mut App) {
     let shared = &cx.global::<Session>().shared;
-    shared.tracks.lock().unwrap().preferences = preferences;
+    shared.lock_tracks().preferences = preferences;
     let _ = shared.changed.try_send(());
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     sync_output_monitor(preferences.pause_on_disconnect, cx);
@@ -371,9 +386,7 @@ fn sync_output_monitor(enabled: bool, cx: &mut App) {
         session.output_monitor = None;
     } else if session.output_monitor.is_none() {
         let shared = session.shared.clone();
-        let task = platform::audio_output::watch(cx, move || {
-            shared.tracks.lock().unwrap().output_disconnected();
-        });
+        let task = platform::audio_output::watch(cx, move || shared.lock_tracks().output_disconnected());
         cx.global_mut::<Session>().output_monitor = Some(task);
     }
 }
@@ -441,12 +454,14 @@ pub struct Track {
 
 impl Track {
     pub fn update_menu_controls(&self, update: impl FnOnce(&mut MenuControls)) {
-        let mut tracks = self.shared.tracks.lock().unwrap();
+        let mut tracks = self.shared.lock_tracks();
         let before = tracks.menu_playback();
         if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) {
-            let was_muted = active.controls.muted;
-            update(&mut active.controls);
-            if was_muted != active.controls.muted {
+            let mut controls = active.controls;
+            update(&mut controls);
+            let mute_changed = active.controls.muted != controls.muted;
+            active.controls = controls;
+            if mute_changed {
                 let _ = self.shared.changed.try_send(());
             }
             if before != tracks.menu_playback() {
@@ -456,7 +471,7 @@ impl Track {
     }
 
     pub fn set_on_playback_page(&self, visible: bool) {
-        let mut tracks = self.shared.tracks.lock().unwrap();
+        let mut tracks = self.shared.lock_tracks();
         if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) {
             active.on_playback_page = visible;
             let _ = self.shared.changed.try_send(());
@@ -464,7 +479,7 @@ impl Track {
     }
 
     pub fn update_neighbors(&self, neighbors: Option<EpisodeNeighbors>) {
-        let mut tracks = self.shared.tracks.lock().unwrap();
+        let mut tracks = self.shared.lock_tracks();
         if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id)
             && active.neighbors != neighbors
         {
@@ -474,7 +489,7 @@ impl Track {
     }
 
     pub fn update_artist(&self, artist: Arc<str>) {
-        let mut tracks = self.shared.tracks.lock().unwrap();
+        let mut tracks = self.shared.lock_tracks();
         if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) {
             active.metadata.artist = Some(artist.clone());
             if let Some(snapshot) = &mut active.snapshot {
@@ -509,11 +524,11 @@ impl Track {
             audio: player.audio_gate(),
         };
         shared.insert(track, window, cx);
-        let tracks = shared.tracks.clone();
+        let system_session = shared.clone();
         let commands = cx.spawn_in(window, async move |view, cx| {
             while let Ok(command) = receiver.recv().await {
                 let selected = {
-                    let tracks = tracks.lock().unwrap();
+                    let tracks = system_session.lock_tracks();
                     match command {
                         TrackCommand::System(_) => {
                             tracks.system_track().is_some_and(|(track, _)| track.id == id)
@@ -594,7 +609,7 @@ impl Track {
 
     pub fn focus(&self, window: &Window, cx: &mut App) {
         {
-            let mut tracks = self.shared.tracks.lock().unwrap();
+            let mut tracks = self.shared.lock_tracks();
             let Some(index) = tracks.by_focus.iter().position(|track| track.id == self.id) else {
                 return;
             };
@@ -623,7 +638,7 @@ impl Track {
             Phase::Ended => Playback::Ended,
             Phase::Loading | Phase::Failed(_) => return,
         };
-        let mut tracks = self.shared.tracks.lock().unwrap();
+        let mut tracks = self.shared.lock_tracks();
         let focused = tracks.by_focus.last().is_some_and(|track| track.id == self.id);
         let before = tracks.menu_playback();
         let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) else {
@@ -719,6 +734,107 @@ mod tests {
             controls: MenuControls::default(),
             audio: AudioGate::default(),
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn shared(tracks: Tracks) -> (Shared, Receiver<()>, Receiver<()>) {
+        let (changed, changes) = async_channel::bounded(1);
+        let (menu_changed, menu_changes) = async_channel::bounded(1);
+        (
+            Shared {
+                tracks: Arc::new(Mutex::new(tracks)),
+                changed,
+                menu_changed,
+            },
+            changes,
+            menu_changes,
+        )
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn poisoned_audio_routing_is_repaired_without_losing_tracks() {
+        let background = track(1, Some(true));
+        let foreground = track(2, Some(true));
+        let background_audio = background.audio.clone();
+        let foreground_audio = foreground.audio.clone();
+        let (session, changes, menu_changes) = shared(Tracks {
+            by_focus: vec![background, foreground],
+            window_audio: WindowAudio::Foreground,
+            ..Tracks::default()
+        });
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _tracks = session.tracks.lock().unwrap();
+            foreground_audio.set_muted(true);
+            std::panic::resume_unwind(Box::new(()));
+        }));
+        assert!(interrupted.is_err());
+
+        assert_eq!(session.snapshot().map(|track| track.id), Some(2));
+        assert!(background_audio.muted());
+        assert!(!foreground_audio.muted());
+        assert_eq!(changes.try_recv(), Ok(()));
+        assert_eq!(menu_changes.try_recv(), Ok(()));
+        assert_eq!(session.snapshot().map(|track| track.id), Some(2));
+        assert_eq!(changes.try_recv(), Err(async_channel::TryRecvError::Empty));
+        assert_eq!(menu_changes.try_recv(), Err(async_channel::TryRecvError::Empty));
+        assert_eq!(session.remove(2).map(|track| track.id), Some(2));
+        assert!(!background_audio.muted());
+        assert!(foreground_audio.muted());
+        assert_eq!(session.snapshot().map(|track| track.id), Some(1));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn interrupted_menu_update_keeps_the_published_controls() {
+        let (session, _, _) = shared(Tracks {
+            by_focus: vec![track(1, Some(true))],
+            ..Tracks::default()
+        });
+        let track = Track {
+            id: 1,
+            mode: Mode::Video,
+            shared: session.clone(),
+            suspended: None,
+            idle_sleep_inhibition: None,
+            _commands: Task::ready(()),
+        };
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            track.update_menu_controls(|controls| {
+                controls.muted = true;
+                std::panic::resume_unwind(Box::new(()));
+            });
+        }));
+        assert!(interrupted.is_err());
+        assert_eq!(session.snapshot().map(|track| track.id), Some(1));
+
+        track.update_menu_controls(|controls| controls.muted = true);
+        assert!(session.snapshot().is_none());
+        drop(track);
+        assert!(session.remove(1).is_none());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn system_command_does_not_follow_a_track_change_during_matching() {
+        let mut first = track(1, Some(true));
+        let mut second = track(2, Some(true));
+        let (first_tx, first_rx) = async_channel::unbounded();
+        let (second_tx, second_rx) = async_channel::unbounded();
+        first.commands = first_tx;
+        second.commands = second_tx;
+        let (session, _, _) = shared(Tracks { by_focus: vec![first, second], ..Tracks::default() });
+
+        session.dispatch(Command::Pause, |id| {
+            assert!(session.tracks.try_lock().is_ok());
+            assert_eq!(session.remove(id).map(|track| track.id), Some(2));
+            true
+        });
+
+        assert!(first_rx.try_recv().is_err());
+        assert!(second_rx.try_recv().is_err());
+        session.dispatch(Command::Pause, |id| id == 1);
+        assert!(matches!(first_rx.try_recv(), Ok(TrackCommand::System(Command::Pause))));
     }
 
     #[test]

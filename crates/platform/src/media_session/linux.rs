@@ -1,149 +1,81 @@
-use std::time::Duration;
+#[path = "linux/player.rs"]
+mod player;
+
+#[cfg(test)]
+#[path = "linux/tests.rs"]
+mod tests;
 
 use async_channel::Receiver;
 use gpui_kit::{App, Task, Window};
-use mpris_server::{Metadata, PlaybackStatus, Player, Time, TrackId, zbus};
+use mpris_server::{Property, Server, Signal, zbus};
 
-use super::{Command, Playback, Snapshot, Source};
-use crate::{APP_ID, APP_NAME};
+use self::player::{Player, maximum_rate, metadata, minimum_rate, playback_status, time};
+use super::{Snapshot, Source};
+use crate::APP_ID;
 
 pub(super) fn start(shared: impl Source, changes: Receiver<()>, _: &Window, cx: &App) -> Task<()> {
-    cx.spawn(async move |cx| {
-        while changes.recv().await.is_ok() {
-            let Some(snapshot) = shared.snapshot() else {
-                continue;
-            };
-            if let Err(error) = setup(&shared, &changes, snapshot, cx).await {
-                eprintln!("无法使用系统媒体控件：{error}");
-                break;
-            }
+    cx.spawn(async move |_| {
+        if let Err(error) = run(shared, changes).await {
+            eprintln!("无法使用系统媒体控件：{error}");
         }
     })
 }
 
-async fn setup(
-    shared: &impl Source,
-    changes: &Receiver<()>,
-    mut snapshot: Snapshot,
-    cx: &gpui_kit::AsyncApp,
-) -> zbus::Result<()> {
-    let player = Player::builder(APP_ID)
-        .identity(APP_NAME)
-        .desktop_entry(APP_ID)
-        .can_control(true)
-        .can_play(false)
-        .can_pause(false)
-        .can_seek(false)
-        .can_go_next(false)
-        .can_go_previous(false)
-        .build()
-        .await?;
-    player.connect_play({
-        let shared = shared.clone();
-        move |_| shared.dispatch(Command::Play, |_| true)
-    });
-    player.connect_pause({
-        let shared = shared.clone();
-        move |_| shared.dispatch(Command::Pause, |_| true)
-    });
-    player.connect_play_pause({
-        let shared = shared.clone();
-        move |_| shared.dispatch(Command::Toggle, |_| true)
-    });
-    player.connect_next({
-        let shared = shared.clone();
-        move |_| shared.dispatch(Command::Next, |_| true)
-    });
-    player.connect_previous({
-        let shared = shared.clone();
-        move |_| shared.dispatch(Command::Previous, |_| true)
-    });
-    player.connect_seek({
-        let shared = shared.clone();
-        move |_, offset| shared.dispatch(Command::SeekBy(seconds(offset)), |_| true)
-    });
-    player.connect_set_position({
-        let shared = shared.clone();
-        move |_, track, position| {
-            if !position.is_negative() {
-                shared.dispatch(Command::SeekTo(seconds(position)), |id| track_id(id) == *track);
-            }
+async fn run(shared: impl Source, changes: Receiver<()>) -> zbus::Result<()> {
+    while changes.recv().await.is_ok() {
+        if let Some(snapshot) = shared.snapshot() {
+            setup(&shared, &changes, snapshot).await?;
         }
-    });
-    let _requests = cx.spawn({
-        let requests = player.run();
-        async move |_| requests.await
-    });
+    }
+    Ok(())
+}
 
-    let mut previous = None;
-    loop {
-        publish(&player, previous.as_ref(), &snapshot).await?;
-        previous = Some(snapshot);
-        if changes.recv().await.is_err() {
-            break;
-        }
+async fn setup<S: Source>(
+    shared: &S,
+    changes: &Receiver<()>,
+    mut previous: Snapshot,
+) -> zbus::Result<()> {
+    let server = Server::new(APP_ID, Player(shared.clone())).await?;
+    while changes.recv().await.is_ok() {
         let Some(next) = shared.snapshot() else {
             break;
         };
-        snapshot = next;
+        publish(&server, &previous, &next).await?;
+        previous = next;
+    }
+    server.release_bus_name().await?;
+    Ok(())
+}
+
+async fn publish(
+    server: &Server<Player<impl Source>>,
+    previous: &Snapshot,
+    next: &Snapshot,
+) -> zbus::Result<()> {
+    let metadata = (previous.id != next.id
+        || previous.duration != next.duration
+        || previous.metadata != next.metadata)
+        .then(|| metadata(next).map(Property::Metadata))
+        .transpose()?;
+    let changes = [
+        metadata,
+        changed(playback_status(previous), playback_status(next), Property::PlaybackStatus),
+        changed(previous.speed, next.speed, Property::Rate),
+        changed(minimum_rate(previous), minimum_rate(next), Property::MinimumRate),
+        changed(maximum_rate(previous), maximum_rate(next), Property::MaximumRate),
+        changed(previous.controllable, next.controllable, Property::CanPlay),
+        changed(previous.can_pause(), next.can_pause(), Property::CanPause),
+        changed(previous.can_seek(), next.can_seek(), Property::CanSeek),
+        changed(previous.can_next, next.can_next, Property::CanGoNext),
+        changed(previous.can_previous, next.can_previous, Property::CanGoPrevious),
+    ];
+    server.properties_changed(changes.into_iter().flatten()).await?;
+    if previous.id == next.id && previous.seek_revision != next.seek_revision {
+        server.emit(Signal::Seeked { position: time(next.position) }).await?;
     }
     Ok(())
 }
 
-async fn publish(player: &Player, previous: Option<&Snapshot>, next: &Snapshot) -> zbus::Result<()> {
-    let position = time(next.position);
-    player.set_position(position);
-    player.set_minimum_rate(next.speed.min(1.)).await?;
-    player.set_maximum_rate(next.speed.max(1.)).await?;
-    player.set_rate(next.speed).await?;
-    if previous.is_none_or(|previous| {
-        previous.id != next.id
-            || previous.duration != next.duration
-            || previous.metadata != next.metadata
-    }) {
-        let mut metadata = Metadata::builder()
-            .trackid(track_id(next.id))
-            .title(next.metadata.title.as_ref());
-        if let Some(artist) = &next.metadata.artist {
-            metadata = metadata.artist([artist.as_ref()]);
-        }
-        if let Some(cover_url) = &next.metadata.cover_url {
-            metadata = metadata.art_url(cover_url.as_ref());
-        }
-        if let Some(duration) = next.duration {
-            metadata = metadata.length(time(duration));
-        }
-        player.set_metadata(metadata.build()).await?;
-    }
-    player.set_can_play(next.controllable).await?;
-    player.set_can_pause(next.can_pause()).await?;
-    player.set_can_seek(next.can_seek()).await?;
-    player.set_can_go_next(next.can_next).await?;
-    player.set_can_go_previous(next.can_previous).await?;
-    player
-        .set_playback_status(match next.playback {
-            Playback::Playing => PlaybackStatus::Playing,
-            Playback::Paused => PlaybackStatus::Paused,
-            Playback::Ended => PlaybackStatus::Stopped,
-        })
-        .await?;
-    if let Some(previous) = previous
-        && previous.id == next.id
-        && previous.seek_revision != next.seek_revision
-    {
-        player.seeked(position).await?;
-    }
-    Ok(())
-}
-
-fn track_id(id: u64) -> TrackId {
-    TrackId::try_from(format!("/org/mpris/MediaPlayer2/Track/{id}")).unwrap()
-}
-
-fn seconds(time: Time) -> f64 {
-    time.as_micros() as f64 / 1_000_000.
-}
-
-fn time(duration: Duration) -> Time {
-    Time::from_micros(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
+fn changed<T: PartialEq>(before: T, after: T, property: impl FnOnce(T) -> Property) -> Option<Property> {
+    (before != after).then(|| property(after))
 }
