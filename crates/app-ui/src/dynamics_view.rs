@@ -20,6 +20,7 @@ use app_core::{
         TopicDetail, TopicSort,
     },
     messages::ShareCard,
+    snapshots,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, Global, ScrollAnchor, ScrollHandle,
@@ -35,7 +36,7 @@ use crate::{
     comments::CommentsView,
     content::{ReadingPage, local_blocks},
     preferences::{CommentPrefs, DynamicsPrefs, InteractionPrefs, Settings, contains_keyword},
-    ui::{Load, Palette},
+    ui::{Load, Palette, snapshot::LoadMode},
 };
 
 const PREPARED_POST_LIMIT: usize = 600;
@@ -788,6 +789,11 @@ impl DynamicsView {
         }
         if let Body::Feed(feed) = &mut self.body {
             feed.set_owner(current);
+            if active {
+                self.resume_feed(cx);
+            }
+            cx.notify();
+            return;
         }
         if active {
             self.refresh(cx);
@@ -1090,42 +1096,91 @@ impl DynamicsView {
         }
     }
 
-    fn ensure_followed(&mut self, cx: &mut Context<Self>) {
-        if let Body::Feed(feed) = &self.body
-            && !feed.followed.loaded
-        {
-            self.load_followed(false, cx);
+    fn load_followed(&mut self, append: bool, cx: &mut Context<Self>) {
+        if append {
+            self.request_followed(true, false, cx);
+        } else {
+            self.open_followed(LoadMode::Refresh, cx);
         }
     }
 
-    fn load_followed(&mut self, append: bool, cx: &mut Context<Self>) {
+    fn open_followed(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
+        let Body::Feed(feed) = &mut self.body else {
+            return;
+        };
+        let (hydrated, fetch) = feed.begin_followed(mode, self.api.snapshots());
+        if hydrated {
+            cx.notify();
+        }
+        if fetch {
+            let silent = mode == LoadMode::Open && feed.followed.loaded;
+            self.request_followed(false, silent, cx);
+        }
+    }
+
+    fn request_followed(&mut self, append: bool, silent: bool, cx: &mut Context<Self>) {
         let Some(writer) = self.signed_in() else {
             return;
         };
+        let uid = writer.uid();
         let cookie = writer.cookie.clone();
         let api = self.api.clone();
+        let revision = api.snapshots().revision();
         if let Body::Feed(feed) = &mut self.body
             && feed.shows_followed()
-            && feed.followed.request.is_none()
-            && let Some(offset) = feed.followed.offset(append)
+            && let Some(offset) = if silent {
+                Some(None)
+            } else {
+                feed.followed.offset(append)
+            }
         {
+            if !append && !silent {
+                feed.followed_refresh = None;
+            }
             let cursor = offset.clone();
-            feed.followed.request = Some(cx.spawn(async move |view, cx| {
+            let task = cx.spawn(async move |view, cx| {
+                let request = api.clone();
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        api.dynamic_feed()
+                        request
+                            .dynamic_feed()
                             .dynamic_followed(cursor.as_deref(), Some(&cookie))
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {
-                    if let Body::Feed(feed) = &mut view.body {
-                        feed.receive_followed(result, offset.as_deref());
+                    if view.account_revision != AccountChanges::revision(cx, Purpose::Main) {
+                        view.account_changed(false, cx);
                     }
-                    cx.notify();
+                    if view.signed_in().map(Writer::uid) != Some(uid) {
+                        return;
+                    }
+                    let Body::Feed(feed) = &mut view.body else {
+                        return;
+                    };
+                    if offset.is_none()
+                        && let Ok(page) = &result
+                        && Reader::selected(&api).is_ok_and(|reader| reader.uid() == Some(uid))
+                    {
+                        snapshots::followed_authors(uid).write_at(api.snapshots(), revision, page);
+                    }
+                    if silent {
+                        feed.followed_refresh = None;
+                        if result.is_ok_and(|page| feed.replace_followed_head(page)) {
+                            cx.notify();
+                        }
+                    } else {
+                        feed.receive_followed(result, offset.as_deref());
+                        cx.notify();
+                    }
                 });
-            }));
-            cx.notify();
+            });
+            if silent {
+                feed.followed_refresh = Some(task);
+            } else {
+                feed.followed.request = Some(task);
+                cx.notify();
+            }
         }
     }
 

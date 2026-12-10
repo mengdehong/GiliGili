@@ -2,6 +2,7 @@ use std::{num::NonZeroU64, ops::RangeInclusive, path::Path, time::Duration};
 
 use chrono::Utc;
 use http::HeaderValue;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
@@ -56,14 +57,14 @@ pub enum DetailTarget {
     Album(AlbumId),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Person {
     pub id: NonZeroU64,
     pub name: String,
     pub avatar: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FollowedAuthor {
     pub person: Person,
     pub has_update: bool,
@@ -225,7 +226,7 @@ pub enum FeedItem {
     Folded(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<String>,

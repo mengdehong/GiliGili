@@ -1,6 +1,7 @@
 use std::{num::NonZeroU64, path::Path};
 
 use http::HeaderValue;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
@@ -76,7 +77,7 @@ impl ResourceId {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Folder {
     pub id: NonZeroU64,
     pub owner: Option<NonZeroU64>,
@@ -109,6 +110,37 @@ impl Folder {
 
     pub fn link(&self) -> Url {
         FavoriteFolderLink(self.id).to_url()
+    }
+}
+
+pub enum FolderChange {
+    Save(Folder),
+    Delete(NonZeroU64),
+    Sort(Vec<NonZeroU64>),
+}
+
+impl FolderChange {
+    pub fn apply(&self, folders: &mut Vec<Folder>) {
+        match self {
+            Self::Save(saved) => match folders.iter_mut().find(|folder| folder.id == saved.id) {
+                Some(folder) => {
+                    folder.title.clone_from(&saved.title);
+                    folder.intro.clone_from(&saved.intro);
+                    folder.cover.clone_from(&saved.cover);
+                    folder.public = saved.public;
+                }
+                None => folders.push(saved.clone()),
+            },
+            Self::Delete(id) => folders.retain(|folder| folder.id != *id),
+            Self::Sort(order) => {
+                folders.sort_by_cached_key(|folder| {
+                    order
+                        .iter()
+                        .position(|id| *id == folder.id)
+                        .unwrap_or(order.len())
+                });
+            }
+        }
     }
 }
 

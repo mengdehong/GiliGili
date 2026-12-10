@@ -9,6 +9,7 @@ use std::{
 use app_core::{
     Application, RequestError,
     accounts::{Account, Accounts, Buvid, Identity, LoginMethod, LoginTarget, Purpose},
+    snapshots,
     space::account::{Membership, MembershipTier, ProfileSummary},
 };
 use gpui_kit::{
@@ -34,6 +35,7 @@ use crate::{
     ui::{
         self, DialogSize, Palette,
         settings::{SECTION_GAP, SettingRow, hint, row_inset, section},
+        snapshot::{LoadMode, SnapshotRead},
     },
 };
 use login::LoginIntent;
@@ -389,8 +391,7 @@ pub(crate) fn login_for_purpose(target: LoginTarget, window: &mut Window, cx: &m
 
 #[derive(Default)]
 struct AccountProfile {
-    summary: Option<ProfileSummary>,
-    request: Option<Task<()>>,
+    summary: SnapshotRead<ProfileSummary>,
     requested_at: Option<Instant>,
 }
 
@@ -439,7 +440,7 @@ impl AccountView {
     pub(crate) fn summary(&self, identity: Identity) -> Option<&ProfileSummary> {
         match identity {
             Identity::Guest => None,
-            Identity::Saved(uid) => self.profiles.get(&uid)?.summary.as_ref(),
+            Identity::Saved(uid) => self.profiles.get(&uid)?.summary.ready(),
         }
     }
 
@@ -513,6 +514,7 @@ impl AccountView {
 
     fn refresh_profiles(&mut self, replace: bool, cx: &mut Context<Self>) {
         let Ok(saved) = &self.saved else {
+            self.profiles.clear();
             return;
         };
         self.profiles
@@ -524,40 +526,58 @@ impl AccountView {
             self.device = None;
         }
         let now = Instant::now();
+        let api = crate::application(cx);
+        let revision = api.snapshots().revision();
         for uid in saved.accounts.iter().map(|account| account.mid) {
             let profile = self.profiles.entry(uid).or_default();
             if !replace
-                && (profile.request.is_some()
-                    || profile
-                        .requested_at
-                        .is_some_and(|at| now.duration_since(at) < PROFILE_REFRESH_INTERVAL))
+                && profile
+                    .requested_at
+                    .is_some_and(|at| now.duration_since(at) < PROFILE_REFRESH_INTERVAL)
             {
                 continue;
             }
-            if replace {
-                profile.summary = None;
+            let mode = if replace {
+                LoadMode::Refresh
+            } else {
+                LoadMode::Open
+            };
+            let snapshot = snapshots::account_profile(uid);
+            let (hydrated, fetch) =
+                profile
+                    .summary
+                    .begin(mode, || snapshot.read(api.snapshots()), |summary| summary);
+            if hydrated {
+                cx.notify();
+            }
+            if !fetch {
+                continue;
             }
             profile.requested_at = Some(now);
             let api = crate::application(cx);
-            profile.request = Some(cx.spawn(async move |view, cx| {
+            let task = cx.spawn(async move |view, cx| {
+                let request = api.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.account_summary(uid) })
+                    .spawn(async move { request.account_summary(uid) })
                     .await;
                 let _ = view.update(cx, |view, cx| {
                     let Some(profile) = view.profiles.get_mut(&uid) else {
                         return;
                     };
-                    profile.request = None;
-                    match result {
+                    let fetched = result.is_ok();
+                    match &result {
                         Ok(summary) => {
-                            profile.summary = Some(summary);
-                            cx.notify();
+                            snapshot.write_at(api.snapshots(), revision, summary);
                         }
-                        Err(error) => log_summary_error(uid, &error),
+                        Err(error) => log_summary_error(uid, error),
+                    }
+                    if profile.summary.finish(result) && fetched {
+                        cx.notify();
                     }
                 });
-            }));
+            });
+            profile.summary.track(task);
         }
     }
 
@@ -1079,4 +1099,64 @@ fn button(id: impl Into<ElementId>, text: &str, selected: bool, disabled: bool) 
         .label(text.to_owned())
         .when(selected, Button::primary)
         .disabled(disabled)
+}
+
+#[cfg(test)]
+mod tests {
+    use app_core::space::account::CoinBalance;
+
+    use crate::ui::snapshot::tests::Snapshots;
+
+    use super::*;
+
+    fn summary() -> ProfileSummary {
+        ProfileSummary {
+            membership: Membership::Active {
+                tier: MembershipTier::Annual,
+                expires_at: chrono::DateTime::from_timestamp(1_900_000_000, 0),
+            },
+            avatar: Some("https://i0.hdslb.com/avatar.jpg".into()),
+            level: Some(5),
+            coin_balance: CoinBalance::new(4.5),
+        }
+    }
+
+    #[test]
+    fn cached_summary_hydrates_before_request_and_silent_refresh_preserves_it() {
+        let uid = NonZeroU64::MIN;
+        let snapshot = snapshots::account_profile(uid);
+        for (store, fetch) in [(Snapshots::default(), false), (Snapshots::stale(), true)] {
+            snapshot.write(&store, &summary());
+            let mut profile = AccountProfile::default();
+            assert_eq!(
+                profile
+                    .summary
+                    .begin(LoadMode::Open, || snapshot.read(&store), |summary| summary),
+                (true, fetch)
+            );
+            assert_eq!(profile.summary.ready(), Some(&summary()));
+            assert_eq!(
+                profile.summary.begin(
+                    LoadMode::Refresh,
+                    || snapshot.read(&store),
+                    |summary| summary
+                ),
+                (false, true)
+            );
+            assert!(!profile.summary.track(Task::ready(())));
+            assert!(!profile.summary.finish(Ok(summary())));
+            assert!(
+                !profile
+                    .summary
+                    .finish(Err(RequestError::Retryable("offline".into())))
+            );
+            assert_eq!(profile.summary.ready(), Some(&summary()));
+            assert!(
+                snapshots::account_profile(NonZeroU64::new(2).unwrap())
+                    .read(&store)
+                    .into_value()
+                    .is_none()
+            );
+        }
+    }
 }

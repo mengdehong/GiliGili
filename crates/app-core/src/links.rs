@@ -71,7 +71,7 @@ impl fmt::Display for Bvid {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VideoId {
     Bv(Bvid),
     Av(NonZeroU64),
