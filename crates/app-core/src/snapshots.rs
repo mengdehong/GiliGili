@@ -4,12 +4,15 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    feed::WeeklyIssue,
+    dynamics::{FollowedAuthor, Page as DynamicsPage},
+    favorites::Folder,
+    feed::{Page as FeedPage, RankCategory, WeeklyIssue},
     live_browse::LiveArea,
     pgc_browse::{
         AirDay, BrowseKind, CardPage, FilmCategory, FollowLibrary, IndexCategory, IndexFilters,
         IndexPageSnapshot,
     },
+    space::account::ProfileSummary,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -339,4 +342,114 @@ pub const fn follows(kind: BrowseKind, uid: NonZeroU64) -> Snapshot<FollowLibrar
         1,
         FOLLOW_POLICY,
     )
+}
+
+pub const fn ranking(category: RankCategory) -> Snapshot<FeedPage> {
+    Snapshot::public(
+        match category {
+            RankCategory::All => "ranking-all",
+            RankCategory::Anime => "ranking-anime",
+            RankCategory::Guochuang => "ranking-guochuang",
+            RankCategory::Douga => "ranking-douga",
+            RankCategory::Music => "ranking-music",
+            RankCategory::Dance => "ranking-dance",
+            RankCategory::Game => "ranking-game",
+            RankCategory::Knowledge => "ranking-knowledge",
+            RankCategory::Tech => "ranking-tech",
+            RankCategory::Sports => "ranking-sports",
+            RankCategory::Car => "ranking-car",
+            RankCategory::Food => "ranking-food",
+            RankCategory::Animal => "ranking-animal",
+            RankCategory::Kichiku => "ranking-kichiku",
+            RankCategory::Fashion => "ranking-fashion",
+            RankCategory::Ent => "ranking-ent",
+            RankCategory::Cinephile => "ranking-cinephile",
+            RankCategory::Documentary => "ranking-documentary",
+            RankCategory::Movie => "ranking-movie",
+            RankCategory::Tv => "ranking-tv",
+            RankCategory::Variety => "ranking-variety",
+        },
+        1,
+        SnapshotPolicy::new(Duration::from_mins(15), DAY),
+    )
+}
+
+pub const fn classics() -> Snapshot<FeedPage> {
+    Snapshot::public(
+        "classics",
+        1,
+        SnapshotPolicy::new(Duration::from_mins(30), DAY),
+    )
+}
+
+pub const fn followed_authors(uid: NonZeroU64) -> Snapshot<DynamicsPage<FollowedAuthor>> {
+    Snapshot::new(
+        SnapshotScope::Account(uid),
+        "followed-authors",
+        1,
+        SnapshotPolicy::new(Duration::from_mins(5), WEEK),
+    )
+}
+
+pub const fn favorite_folders(uid: NonZeroU64) -> Snapshot<Vec<Folder>> {
+    Snapshot::new(
+        SnapshotScope::Account(uid),
+        "favorite-folders",
+        1,
+        SnapshotPolicy::new(Duration::from_mins(10), WEEK),
+    )
+}
+
+pub const fn account_profile(uid: NonZeroU64) -> Snapshot<ProfileSummary> {
+    Snapshot::new(
+        SnapshotScope::Account(uid),
+        "account-profile",
+        1,
+        SnapshotPolicy::new(Duration::from_mins(30), WEEK),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    fn assert_policy<T>(snapshot: Snapshot<T>, scope: SnapshotScope, mins: u64, max: Duration) {
+        let fresh = Duration::from_mins(mins);
+        let tick = Duration::from_secs(1);
+        assert_eq!(snapshot.scope, scope);
+        assert_eq!(
+            snapshot.policy.classify(fresh - tick, ()),
+            SnapshotLookup::Fresh(())
+        );
+        assert_eq!(
+            snapshot.policy.classify(fresh, ()),
+            SnapshotLookup::Stale(())
+        );
+        assert_eq!(
+            snapshot.policy.classify(max - tick, ()),
+            SnapshotLookup::Stale(())
+        );
+        assert_eq!(snapshot.policy.classify(max, ()), SnapshotLookup::Miss);
+    }
+
+    #[test]
+    fn phase_three_policies_isolate_accounts_and_ranking_categories() {
+        let mut keys = HashSet::new();
+        for category in RankCategory::ALL {
+            let snapshot = ranking(category);
+            assert_policy(snapshot, SnapshotScope::Public, 15, DAY);
+            assert!(keys.insert(snapshot.key));
+        }
+        assert!(keys.insert(classics().key));
+        assert_policy(classics(), SnapshotScope::Public, 30, DAY);
+
+        for uid in [NonZeroU64::MIN, NonZeroU64::new(2).unwrap()] {
+            let scope = SnapshotScope::Account(uid);
+            assert_policy(followed_authors(uid), scope, 5, WEEK);
+            assert_policy(favorite_folders(uid), scope, 10, WEEK);
+            assert_policy(account_profile(uid), scope, 30, WEEK);
+        }
+    }
 }

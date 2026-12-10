@@ -7,10 +7,11 @@ use std::{
 use app_core::{
     RequestError,
     dynamics::{DynamicId, FeedItem, FeedPage, FollowedAuthor, Page, Source},
+    snapshots::{self, SnapshotStore},
 };
 use gpui_kit::{Context, Entity, ScrollHandle, Task};
 
-use crate::ui::feedback::Feedback;
+use crate::ui::{feedback::Feedback, snapshot::LoadMode};
 
 use super::{Body, DynamicsView, FeedRow, FeedTab, Listing, PageError, Pages};
 
@@ -23,6 +24,8 @@ pub(super) struct Feed {
     pub(super) active: FeedEntry,
     pub(super) followed: Pages<FollowedAuthor>,
     pub(super) followed_scroll: ScrollHandle,
+    followed_head: Option<Page<FollowedAuthor>>,
+    pub(super) followed_refresh: Option<Task<()>>,
     recent: VecDeque<FeedEntry>,
 }
 
@@ -34,6 +37,8 @@ impl Feed {
             active: FeedEntry::new(tab.source()),
             followed: Pages::default(),
             followed_scroll: ScrollHandle::new(),
+            followed_head: None,
+            followed_refresh: None,
             recent: VecDeque::new(),
         }
     }
@@ -82,18 +87,60 @@ impl Feed {
         self.select(Source::Followed(id))
     }
 
+    pub(super) fn begin_followed(
+        &mut self,
+        mode: LoadMode,
+        store: &dyn SnapshotStore,
+    ) -> (bool, bool) {
+        let Some(owner) = self.owner.filter(|_| self.shows_followed()) else {
+            return (false, false);
+        };
+        if mode == LoadMode::Open
+            && (self.followed_refresh.is_some() || self.followed.request.is_some())
+        {
+            return (false, false);
+        }
+        let (page, fetch) = mode.plan(|| snapshots::followed_authors(owner).read(store));
+        let fetch = fetch && (mode == LoadMode::Refresh || page.is_some() || !self.followed.loaded);
+        let hydrated =
+            !self.followed.loaded && page.is_some_and(|page| self.replace_followed_head(page));
+        (hydrated, fetch)
+    }
+
+    pub(super) fn replace_followed_head(&mut self, mut page: Page<FollowedAuthor>) -> bool {
+        let mut seen = HashSet::new();
+        page.items.retain(|author| seen.insert(author.person.id));
+        if self.followed_head.as_ref() == Some(&page) {
+            return false;
+        }
+        self.followed = Pages {
+            rows: page.items.clone(),
+            next: page.next.clone(),
+            loaded: true,
+            ..Pages::default()
+        };
+        self.followed_head = Some(page);
+        true
+    }
+
     pub(super) fn receive_followed(
         &mut self,
         result: Result<Page<FollowedAuthor>, RequestError>,
         offset: Option<&str>,
     ) {
+        let result = match (offset, result) {
+            (None, Ok(page)) => {
+                self.followed.request = None;
+                self.followed.error = None;
+                self.replace_followed_head(page);
+                return;
+            }
+            (_, result) => result,
+        };
         let Some(items) = self.followed.finish(result, offset) else {
             return;
         };
         let rows = &mut self.followed.rows;
-        if offset.is_none() {
-            rows.clear();
-        }
         let mut ids: HashSet<_> = rows.iter().map(|author| author.person.id).collect();
         rows.extend(
             items
@@ -305,12 +352,12 @@ impl DynamicsView {
             OnEntry::Load => self.load_feed_head(false, cx),
             OnEntry::Check => self.check_feed_head(cx),
         }
-        self.ensure_followed(cx);
+        self.open_followed(LoadMode::Open, cx);
     }
 
     pub(super) fn refresh_feed(&mut self, cx: &mut Context<Self>) {
         self.load_feed_head(true, cx);
-        self.ensure_followed(cx);
+        self.open_followed(LoadMode::Refresh, cx);
     }
 
     pub(crate) fn reselect_feed(&mut self, cx: &mut Context<Self>) {
@@ -565,6 +612,50 @@ mod tests {
             assert!(feed.shows_followed());
             assert_eq!(feed.active.listing.source, Source::All);
         }
+    }
+
+    #[test]
+    fn followed_snapshot_is_account_scoped_and_unchanged_head_keeps_appended_authors() {
+        use crate::ui::snapshot::tests::Snapshots;
+
+        let uid = NonZeroU64::MIN;
+        let first = Page {
+            items: vec![followed_author(3)],
+            next: Some("next".into()),
+        };
+        let fresh = Snapshots::default();
+        snapshots::followed_authors(uid).write(&fresh, &first);
+        let mut feed = Feed::new(FeedTab::All, Some(uid));
+        assert_eq!(feed.begin_followed(LoadMode::Open, &fresh), (true, false));
+        assert_eq!(feed.followed.rows, first.items);
+        assert_eq!(feed.followed.next, first.next);
+        assert_eq!(
+            feed.begin_followed(LoadMode::Refresh, &fresh),
+            (false, true)
+        );
+
+        let stale = Snapshots::stale();
+        snapshots::followed_authors(uid).write(&stale, &first);
+        let mut feed = Feed::new(FeedTab::All, Some(uid));
+        assert_eq!(feed.begin_followed(LoadMode::Open, &stale), (true, true));
+        assert!(feed.select_followed_author(Some(first.items[0].person.id)));
+        feed.receive_followed(
+            Ok(Page {
+                items: vec![followed_author(4)],
+                next: None,
+            }),
+            Some("next"),
+        );
+        assert!(!feed.replace_followed_head(first));
+        assert_eq!(feed.followed.rows.len(), 2);
+        assert!(!feed.followed.rows[0].has_update);
+        assert!(feed.followed.next.is_none());
+
+        feed.set_owner(NonZeroU64::new(2));
+        assert_eq!(feed.begin_followed(LoadMode::Open, &stale), (false, true));
+        assert!(feed.followed.rows.is_empty());
+        feed.set_owner(None);
+        assert_eq!(feed.begin_followed(LoadMode::Open, &stale), (false, false));
     }
 
     #[test]

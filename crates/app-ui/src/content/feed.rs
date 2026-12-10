@@ -19,7 +19,7 @@ use app_core::{
     accounts::{Account, Purpose},
     feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
     links::{Bvid, VideoId, VideoLink},
-    snapshots::WEEKLY_ISSUES,
+    snapshots::{self, Snapshot, WEEKLY_ISSUES},
 };
 use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
@@ -59,6 +59,14 @@ enum Feed {
 }
 
 impl Feed {
+    fn snapshot(self) -> Option<Snapshot<CardPage>> {
+        match self {
+            Self::Ranking(category) => Some(snapshots::ranking(category)),
+            Self::Classics => Some(snapshots::classics()),
+            _ => None,
+        }
+    }
+
     fn scope(self) -> Scope {
         match self {
             Self::Recommended(source) => Scope::Recommendation(source),
@@ -70,9 +78,24 @@ impl Feed {
         let api = crate::application(cx);
         FeedRequest {
             started: Instant::now(),
-            task: cx
-                .background_executor()
-                .spawn(async move { self.fetch(&api, operation) }),
+            task: cx.background_executor().spawn(async move {
+                let snapshot = self
+                    .snapshot()
+                    .filter(|_| !matches!(operation, LoadKind::More(_)));
+                if snapshot.is_some()
+                    && let Self::Ranking(category) = self
+                    && let Ok(cards) = api.feeds().ranking_cards(category, None)
+                {
+                    return Ok(FeedResponse {
+                        page: CardPage { cards, next: None },
+                        snapshot,
+                    });
+                }
+                self.fetch(&api, operation).map(|page| FeedResponse {
+                    page,
+                    snapshot: snapshot.filter(|_| self == Self::Classics),
+                })
+            }),
         }
     }
 
@@ -122,7 +145,21 @@ enum LoadKind {
 
 struct FeedRequest {
     started: Instant,
-    task: Task<Result<CardPage, RequestError>>,
+    task: Task<Result<FeedResponse, RequestError>>,
+}
+
+struct FeedResponse {
+    page: CardPage,
+    snapshot: Option<Snapshot<CardPage>>,
+}
+
+impl FeedResponse {
+    fn persist(self, api: &Application, revision: u64) -> CardPage {
+        if let Some(snapshot) = self.snapshot {
+            snapshot.write_at(api.snapshots(), revision, &self.page);
+        }
+        self.page
+    }
 }
 
 enum AppendTrigger {
@@ -150,6 +187,7 @@ struct FeedState {
     refresh_buffer: Vec<Card>,
     cover_reveal: RefCell<CoverReveal>,
     status: Status,
+    revalidation: Option<Task<()>>,
     request_started: Instant,
     last_used: Instant,
     last_prefetch_card_count: Option<usize>,
@@ -157,6 +195,48 @@ struct FeedState {
 }
 
 impl FeedState {
+    fn new(now: Instant) -> Self {
+        Self {
+            keyboard: RefCell::default(),
+            cards: Vec::new(),
+            next: None,
+            loaded_cursors: VecDeque::new(),
+            retained: None,
+            refresh_buffer: Vec::new(),
+            cover_reveal: RefCell::default(),
+            status: Status::Ready,
+            revalidation: None,
+            request_started: now,
+            last_used: now,
+            last_prefetch_card_count: None,
+            refreshed_unchanged: None,
+        }
+    }
+
+    fn replace_snapshot(&mut self, mut page: CardPage) -> bool {
+        let mut seen = HashSet::new();
+        page.cards.retain(|card| seen.insert(card.target.clone()));
+        if self.cards == page.cards && self.next == page.next {
+            return false;
+        }
+        let positions: HashMap<_, _> = self
+            .cards
+            .iter()
+            .enumerate()
+            .map(|(index, card)| ((&card.target, &card.cover), index))
+            .collect();
+        self.cover_reveal.get_mut().retain_shown(
+            page.cards
+                .iter()
+                .map(|card| positions.get(&(&card.target, &card.cover)).copied()),
+        );
+        self.cards = page.cards;
+        self.next = page.next;
+        self.loaded_cursors.clear();
+        self.last_prefetch_card_count = None;
+        true
+    }
+
     fn has_new_cards(&self, cards: &[Card]) -> bool {
         let visible: HashSet<_> = self.cards.iter().map(|card| &card.target).collect();
         cards.iter().any(|card| !visible.contains(&card.target))
@@ -394,6 +474,7 @@ impl HomeFeed {
         let mut state = Self::new(source);
         state.initial = state
             .current(tab)
+            .filter(|feed| feed.snapshot().is_none())
             .map(|feed| (feed, feed.start(LoadKind::Initial, cx)));
         state
     }
@@ -426,6 +507,16 @@ impl HomeFeed {
             return None;
         }
         Some(feed)
+    }
+
+    fn insert_feed(&mut self, feed: Feed, state: FeedState) {
+        if self.lists.len() >= MAX_CACHED_FEEDS
+            && let Some((&oldest, _)) = self.lists.iter().min_by_key(|(_, list)| list.last_used)
+        {
+            self.lists.remove(&oldest);
+            self.prune_focus();
+        }
+        self.lists.insert(feed, state);
     }
 
     fn prune_focus(&mut self) {
@@ -583,10 +674,73 @@ impl MainView {
     }
 
     fn ensure_home_feed(page: &Rc<PageState>, tab: HomeTab, cx: &mut Context<Self>) {
-        let feed = page.feed().borrow_mut().unloaded_feed(tab);
-        if let Some(feed) = feed {
+        let mut home = page.feed().borrow_mut();
+        let Some(feed) = home.current(tab) else {
+            return;
+        };
+        let unloaded = home.unloaded_feed(tab).is_some();
+        if let Some(snapshot) = feed.snapshot() {
+            if home.lists.get(&feed).is_some_and(|state| {
+                !matches!(state.status, Status::Ready) || state.revalidation.is_some()
+            }) {
+                return;
+            }
+            drop(home);
+            Self::open_home_snapshot(page, feed, snapshot, cx);
+        } else if unloaded {
+            drop(home);
             Self::load_home_feed(page, feed, LoadKind::Initial, cx);
         }
+    }
+
+    fn open_home_snapshot(
+        page: &Rc<PageState>,
+        feed: Feed,
+        snapshot: Snapshot<CardPage>,
+        cx: &mut Context<Self>,
+    ) {
+        let api = crate::application(cx);
+        let (cached, fetch) = LoadMode::Open.plan(|| snapshot.read(api.snapshots()));
+        let mut home = page.feed().borrow_mut();
+        if !home.lists.contains_key(&feed)
+            && let Some(cached) = cached
+        {
+            let mut state = FeedState::new(Instant::now());
+            state.replace_snapshot(cached);
+            home.insert_feed(feed, state);
+            cx.notify();
+        }
+        if !fetch {
+            return;
+        }
+        let Some(state) = home.lists.get_mut(&feed) else {
+            drop(home);
+            Self::load_home_feed(page, feed, LoadKind::Initial, cx);
+            return;
+        };
+        let revision = api.snapshots().revision();
+        let target = Rc::downgrade(page);
+        let request = feed.start(LoadKind::Initial, cx).task;
+        state.revalidation = Some(cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let Some(target) = target.upgrade() else {
+                return;
+            };
+            let _ = view.update(cx, |_, cx| {
+                let mut home = target.feed().borrow_mut();
+                let Some(state) = home.lists.get_mut(&feed) else {
+                    return;
+                };
+                state.revalidation = None;
+                if let Ok(response) = result {
+                    if state.replace_snapshot(response.persist(&api, revision)) {
+                        state.status = Status::Ready;
+                        home.prune_focus();
+                        cx.notify();
+                    }
+                }
+            });
+        }));
     }
 
     pub fn refresh_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
@@ -606,6 +760,7 @@ impl MainView {
                 return;
             }
             let kind = match loaded {
+                _ if feed.snapshot().is_some() => LoadKind::Refresh(1),
                 Some(state) if !state.cards.is_empty() => {
                     LoadKind::Refresh(state.next.unwrap_or(1))
                 }
@@ -796,6 +951,9 @@ impl MainView {
             return;
         }
         let target = Rc::downgrade(page);
+        let snapshot_head = feed.snapshot().is_some() && !matches!(operation, LoadKind::More(_));
+        let api = crate::application(cx);
+        let revision = api.snapshots().revision();
         let FeedRequest {
             started: request_started,
             task: request,
@@ -830,10 +988,17 @@ impl MainView {
                     && !state.cards.is_empty())
                 .then_some(columns);
                 match result {
-                    Ok(page) => {
-                        let changed = state.accept(page, operation, retained_columns, |card| {
-                            view.home_feeds.allows(&view.settings.feed, feed, card)
-                        });
+                    Ok(response) => {
+                        let page = response.persist(&api, revision);
+                        let changed = if snapshot_head {
+                            let changed = state.replace_snapshot(page);
+                            state.status = Status::Ready;
+                            changed
+                        } else {
+                            state.accept(page, operation, retained_columns, |card| {
+                                view.home_feeds.allows(&view.settings.feed, feed, card)
+                            })
+                        };
                         if matches!(operation, LoadKind::Refresh(_)) && !changed {
                             state.refreshed_unchanged = Some(Feedback::pulse(cx));
                         }
@@ -880,35 +1045,17 @@ impl MainView {
             _delay: delay,
         };
         if let Some(state) = state.lists.get_mut(&feed) {
+            if !matches!(operation, LoadKind::More(_)) {
+                state.revalidation = None;
+            }
             state.status = status;
             state.request_started = request_started;
             state.last_used = request_started;
             state.refreshed_unchanged = None;
         } else {
-            if state.lists.len() >= MAX_CACHED_FEEDS
-                && let Some((&oldest, _)) =
-                    state.lists.iter().min_by_key(|(_, list)| list.last_used)
-            {
-                state.lists.remove(&oldest);
-                state.prune_focus();
-            }
-            state.lists.insert(
-                feed,
-                FeedState {
-                    keyboard: RefCell::default(),
-                    cards: Vec::new(),
-                    next: None,
-                    loaded_cursors: VecDeque::new(),
-                    retained: None,
-                    refresh_buffer: Vec::new(),
-                    cover_reveal: RefCell::default(),
-                    status,
-                    request_started,
-                    last_used: request_started,
-                    last_prefetch_card_count: None,
-                    refreshed_unchanged: None,
-                },
-            );
+            let mut list = FeedState::new(request_started);
+            list.status = status;
+            state.insert_feed(feed, list);
         }
         cx.notify();
     }
@@ -1139,20 +1286,72 @@ mod tests {
     use super::*;
 
     fn ready_feed() -> FeedState {
-        FeedState {
-            keyboard: RefCell::default(),
-            cards: Vec::new(),
+        FeedState::new(Instant::now())
+    }
+
+    #[test]
+    fn only_browse_heads_hydrate_and_unchanged_revalidation_keeps_revealed_covers() {
+        use crate::ui::snapshot::tests::Snapshots;
+
+        assert!(Feed::Recommended(Source::Web).snapshot().is_none());
+        assert!(Feed::Popular.snapshot().is_none());
+        assert!(Feed::Weekly(1).snapshot().is_none());
+        let ranking = Feed::Ranking(RankCategory::Anime).snapshot().unwrap();
+        let classics = Feed::Classics.snapshot().unwrap();
+        let page = CardPage {
+            cards: vec![
+                Card {
+                    target: CardTarget::Season(
+                        "https://www.bilibili.com/bangumi/play/ss1".parse().unwrap(),
+                    ),
+                    ..card(1)
+                },
+                Card {
+                    target: CardTarget::Video(VideoId::Bv(
+                        Bvid::from_aid(NonZeroU64::MIN).unwrap(),
+                    )),
+                    ..card(2)
+                },
+                Card {
+                    target: CardTarget::Dynamic("https://www.bilibili.com/opus/3".parse().unwrap()),
+                    ..card(3)
+                },
+            ],
             next: None,
-            loaded_cursors: VecDeque::new(),
-            retained: None,
-            refresh_buffer: Vec::new(),
-            cover_reveal: RefCell::default(),
-            status: Status::Ready,
-            request_started: Instant::now(),
-            last_used: Instant::now(),
-            last_prefetch_card_count: None,
-            refreshed_unchanged: None,
-        }
+        };
+
+        let fresh = Snapshots::default();
+        ranking.write(&fresh, &page);
+        assert_eq!(
+            LoadMode::Open.plan(|| ranking.read(&fresh)),
+            (Some(page.clone()), false)
+        );
+        assert!(matches!(
+            classics.read(&fresh),
+            snapshots::SnapshotLookup::Miss
+        ));
+        assert_eq!(
+            LoadMode::Refresh.plan(|| ranking.read(&fresh)),
+            (None, true)
+        );
+
+        let stale = Snapshots::stale();
+        classics.write(&stale, &page);
+        let (cached, fetch) = LoadMode::Open.plan(|| classics.read(&stale));
+        let mut state = ready_feed();
+        assert!(fetch && state.replace_snapshot(cached.unwrap()));
+        state
+            .cover_reveal
+            .get_mut()
+            .frame(Instant::now(), true)
+            .row(&[0], [None].into_iter());
+        assert!(!state.replace_snapshot(page.clone()));
+        assert!(!state.cover_reveal.get_mut().tracks(0));
+
+        let mut changed = page;
+        changed.cards[0].views = Some(30);
+        assert!(state.replace_snapshot(changed));
+        assert!(!state.cover_reveal.get_mut().tracks(0));
     }
 
     fn card(id: usize) -> Card {

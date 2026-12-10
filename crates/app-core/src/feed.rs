@@ -45,14 +45,27 @@ pub enum PageRequest {
     More(u32),
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum CardTarget {
     Video(VideoId),
-    Season(Url),
-    Dynamic(Url),
+    Season(#[serde(with = "target_url")] Url),
+    Dynamic(#[serde(with = "target_url")] Url),
 }
 
-#[derive(Clone, Debug)]
+mod target_url {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use url::Url;
+
+    pub(super) fn serialize<S: Serializer>(url: &Url, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(url)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Url, D::Error> {
+        Url::parse(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Card {
     pub target: CardTarget,
     pub title: String,
@@ -95,7 +108,7 @@ impl Card {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Page {
     pub cards: Vec<Card>,
     pub next: Option<u32>,
@@ -194,14 +207,14 @@ pub struct WeeklyIssueDates {
     pub end: NaiveDate,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AppFeedback {
     pub goto: String,
     pub id: NonZeroU64,
     pub reasons: Vec<FeedbackReason>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FeedbackReason {
     pub label: String,
     pub kind: FeedbackKind,
@@ -209,7 +222,7 @@ pub struct FeedbackReason {
     pub extend: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum FeedbackKind {
     Dislike,
     Report,

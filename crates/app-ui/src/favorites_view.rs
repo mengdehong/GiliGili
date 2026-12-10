@@ -1,20 +1,21 @@
 mod render;
 mod reorder;
 
-use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, rc::Rc};
+use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, rc::Rc, sync::Arc};
 
 use app_core::{
     Application, RequestError, VideoCard,
     accounts::Purpose,
     favorites::{
         FavoriteCategory, FavoriteEntryPage, FavoriteOrder, FavoritePage, FavoriteResource,
-        FavoriteScope, Folder, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE, ResourceId,
-        SubscriptionId, SubscriptionPage, Transfer,
+        FavoriteScope, Folder, FolderChange, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE,
+        ResourceId, SubscriptionId, SubscriptionPage, Transfer,
     },
     links::{LinkTarget, VideoLink},
     list::ListAction,
     pgc::FollowStatus,
     pgc_browse::{BrowseKind, FollowChange},
+    snapshots::{self, SnapshotStore},
     video::VideoAccount,
 };
 use gpui_kit::{
@@ -32,11 +33,12 @@ use crate::{
     account_view::AccountChanges,
     content::CardGrid,
     detail::VideoIdentity,
+    incognito::Incognito,
     mine::MineSubpage,
     navigation::{Route, Subpage},
     pgc_browse::publish_follow_change,
     settings_view::{OpenSettings, Section},
-    ui::{Palette, Read},
+    ui::{Palette, Read, snapshot::LoadMode},
 };
 
 #[derive(Clone)]
@@ -154,6 +156,18 @@ struct Resources {
     has_more: bool,
 }
 
+impl Resources {
+    fn empty(page: u64) -> Self {
+        Self {
+            items: Vec::new(),
+            info: None,
+            subscribed: None,
+            server_page: page,
+            has_more: false,
+        }
+    }
+}
+
 enum Page {
     Guest,
     Resources(Resources),
@@ -172,7 +186,7 @@ impl Page {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Source {
     Favorites(FavoriteScope, String, FavoriteOrder),
     SubscribedSeason(NonZeroU64),
@@ -348,6 +362,23 @@ enum Confirmation {
     },
 }
 
+fn write_folder_change(
+    store: &dyn SnapshotStore,
+    uid: NonZeroU64,
+    revision: u64,
+    change: &FolderChange,
+    fallback: Option<Vec<Folder>>,
+) {
+    if store.revision() != revision {
+        return;
+    }
+    let snapshot = snapshots::favorite_folders(uid);
+    if let Some(mut folders) = snapshot.read(store).into_value().or(fallback) {
+        change.apply(&mut folders);
+        snapshot.write_at(store, revision, &folders);
+    }
+}
+
 impl Confirmation {
     fn title(&self) -> &'static str {
         match self {
@@ -373,6 +404,7 @@ pub(crate) struct FavoritesView {
     input: Entity<InputState>,
     _input_event: Subscription,
     folders: Vec<Folder>,
+    folder_refresh: Option<Task<()>>,
     selected: Vec<Selection>,
     selected_notes: BTreeSet<NonZeroU64>,
     uid: Option<NonZeroU64>,
@@ -459,6 +491,7 @@ impl FavoritesView {
             input,
             _input_event: input_event,
             folders: Vec::new(),
+            folder_refresh: None,
             selected: Vec::new(),
             selected_notes: BTreeSet::new(),
             uid: None,
@@ -550,6 +583,7 @@ impl FavoritesView {
         }
         self.revision = revision;
         self.work = None;
+        self.folder_refresh = None;
         self.folders.clear();
         self.panel = None;
         self.notice = None;
@@ -589,15 +623,19 @@ impl FavoritesView {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
-        self.first(cx);
+        self.first_with_folders(LoadMode::Refresh, cx);
     }
 
     fn first(&mut self, cx: &mut Context<Self>) {
+        self.first_with_folders(LoadMode::Open, cx);
+    }
+
+    fn first_with_folders(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
         self.page = 1;
         self.last_page = None;
         self.selected.clear();
         self.selected_notes.clear();
-        self.load(cx);
+        self.load_with_folders(mode, cx);
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -627,23 +665,144 @@ impl FavoritesView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_with_folders(LoadMode::Open, cx);
+    }
+
+    fn owns_directory(&self) -> bool {
+        matches!(self.location, Location::Favorites) && self.tab == FavoritesTab::Videos
+    }
+
+    fn load_with_folders(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
         self.scroll.set_offset(Default::default());
+        self.folder_refresh = None;
+        let api = crate::application(cx);
+        let snapshot_revision = api.snapshots().revision();
+        let identity = match VideoIdentity::selected(&api) {
+            Ok(identity) => identity,
+            Err(error) => {
+                self.uid = None;
+                self.folders.clear();
+                self.data = Read::Failed(error);
+                cx.notify();
+                return;
+            }
+        };
+        let uid = identity.as_ref().map(VideoIdentity::mid);
+        if self.uid != uid {
+            self.folders.clear();
+            self.uid = uid;
+        }
+        match identity.map(Arc::new) {
+            Some(identity) if self.owns_directory() => {
+                self.load_directory(mode, api, identity, snapshot_revision, cx);
+            }
+            identity => self.load_page(api, identity, cx),
+        }
+    }
+
+    fn load_directory(
+        &mut self,
+        mode: LoadMode,
+        api: Application,
+        identity: Arc<VideoIdentity>,
+        snapshot_revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let uid = identity.mid();
+        let snapshot = snapshots::favorite_folders(uid);
+        let store = api.snapshots();
+        let (cached, fetch) = mode.plan(|| snapshot.read(store));
+        let silent = cached.is_some() && fetch;
+        let initial = fetch
+            .then(|| match mode {
+                LoadMode::Open => cached.clone(),
+                LoadMode::Refresh => snapshot.read(store).into_value(),
+            })
+            .flatten();
+        if let Some(folders) = cached {
+            self.folders = folders;
+        }
+        if !fetch {
+            self.load_page(api, Some(identity), cx);
+            return;
+        }
+        if silent {
+            self.load_page(api.clone(), Some(identity.clone()), cx);
+        }
+
+        let revision = self.revision;
+        let cookie = identity.account().cookie.clone();
+        let request = api.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { request.favorites().owned_favorite_folders(uid, &cookie) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if revision != AccountChanges::revision(cx, Purpose::Main) {
+                    view.refresh_account(cx);
+                    return;
+                }
+                view.folder_refresh = None;
+                match result {
+                    Ok(folders) => {
+                        let store = api.snapshots();
+                        let folders = match snapshot.read(store).into_value() {
+                            Some(latest) if initial.as_ref() != Some(&latest) => latest,
+                            _ => {
+                                snapshot.write_at(store, snapshot_revision, &folders);
+                                folders
+                            }
+                        };
+                        let source = view.source();
+                        let changed = view.folders != folders;
+                        view.folders = folders;
+                        if !silent || view.source() != source {
+                            view.load_page(api, Some(identity), cx);
+                        } else if changed {
+                            cx.notify();
+                        }
+                    }
+                    Err(error) if !silent => {
+                        view.data = Read::Failed(error);
+                        cx.notify();
+                    }
+                    Err(_) => {}
+                }
+            });
+        });
+        if silent {
+            self.folder_refresh = Some(task);
+        } else {
+            self.data = Read::Loading { _task: task };
+            cx.notify();
+        }
+    }
+
+    fn load_page(
+        &mut self,
+        api: Application,
+        identity: Option<Arc<VideoIdentity>>,
+        cx: &mut Context<Self>,
+    ) {
         let location = self.location.clone();
         let category = self.tab.category(self.follow, self.notes);
-        let api = crate::application(cx);
+        let source = self.source();
+        let owns_directory = self.owns_directory();
+        if owns_directory && identity.is_some() && source.is_none() {
+            self.data = Read::Ready(Page::Resources(Resources::empty(self.page)));
+            cx.notify();
+            return;
+        }
         let revision = self.revision;
         let page = self.page;
         let last = self.last_page;
         let reverse = self.reverse;
-        let order = self.order;
-        let keyword = self.keyword.clone();
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let identity = VideoIdentity::selected(&api)?;
-                    let account = identity.as_ref().map(VideoIdentity::account);
-                    let uid = account.as_ref().map(|account| account.mid);
+                    let account = identity.as_deref().map(VideoIdentity::account);
                     let cookie = account.as_ref().map(|account| account.cookie);
                     let mut folders = Vec::new();
                     let mut last = last;
@@ -666,28 +825,8 @@ impl FavoritesView {
                             )?)
                         }
                         _ => {
-                            if let Some(account) = &account {
-                                folders = match &location {
-                                    Location::Favorites => api
-                                        .favorites()
-                                        .owned_favorite_folders(account.mid, account.cookie)?,
-                                    Location::Detail {
-                                        id: SubscriptionId::Folder(_),
-                                        ..
-                                    } => api
-                                        .favorites()
-                                        .favorite_folders(account.mid, account.cookie)?,
-                                    _ => Vec::new(),
-                                };
-                            }
-                            let mut resources = Resources {
-                                items: Vec::new(),
-                                info: None,
-                                subscribed: None,
-                                server_page: page,
-                                has_more: false,
-                            };
-                            if let Some(source) = source(&location, &folders, &keyword, order) {
+                            let mut resources = Resources::empty(page);
+                            if let Some(source) = source {
                                 let (data, actual, end) =
                                     source.fetch_display(&api, page, reverse, last, cookie)?;
                                 last = reverse.then_some(end);
@@ -718,10 +857,22 @@ impl FavoritesView {
                                     has_more: data.has_more,
                                 };
                             }
+                            if let (
+                                Location::Detail {
+                                    id: SubscriptionId::Folder(_),
+                                    ..
+                                },
+                                Some(account),
+                            ) = (&location, &account)
+                            {
+                                folders = api
+                                    .favorites()
+                                    .favorite_folders(account.mid, account.cookie)?;
+                            }
                             Page::Resources(resources)
                         }
                     };
-                    Ok((uid, folders, last, loaded))
+                    Ok((folders, last, loaded))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -730,9 +881,10 @@ impl FavoritesView {
                     return;
                 }
                 view.data = result
-                    .map(|(uid, folders, last, data)| {
-                        view.uid = uid;
-                        view.folders = folders;
+                    .map(|(folders, last, data)| {
+                        if !owns_directory {
+                            view.folders = folders;
+                        }
                         view.last_page = last;
                         if let Some(last) = last {
                             view.page = view.page.min(last);
@@ -818,8 +970,68 @@ impl FavoritesView {
                 }
                 if view.tab == tab {
                     view.panel = None;
-                    view.first(cx);
+                    view.first_with_folders(LoadMode::Refresh, cx);
                 }
+            },
+        );
+    }
+
+    fn change_directory(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&Application, &VideoAccount<'_>) -> Result<FolderChange, RequestError>
+        + Send
+        + 'static,
+        finish: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(uid) = self.uid else {
+            cx.emit(Event::SignIn);
+            return;
+        };
+        if self.busy() || self.refresh_account(cx) {
+            return;
+        }
+        self.folder_refresh = None;
+        let revision = crate::application(cx).snapshots().revision();
+        let persist = cx
+            .try_global::<Incognito>()
+            .is_none_or(|mode| !mode.is_enabled());
+        self.run(
+            window,
+            cx,
+            move |api, account| {
+                let account =
+                    account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
+                let change = request(api, account)?;
+                let store = api.snapshots();
+                let fallback = if persist
+                    && store.revision() == revision
+                    && snapshots::favorite_folders(uid)
+                        .read(store)
+                        .into_value()
+                        .is_none()
+                {
+                    api.favorites()
+                        .owned_favorite_folders(uid, account.cookie)
+                        .ok()
+                } else {
+                    None
+                };
+                Ok((change, fallback))
+            },
+            move |view, (change, fallback), window, cx| {
+                if persist {
+                    write_folder_change(
+                        crate::application(cx).snapshots(),
+                        uid,
+                        revision,
+                        &change,
+                        fallback,
+                    );
+                }
+                change.apply(&mut view.folders);
+                finish(view, window, cx);
             },
         );
     }
@@ -1028,14 +1240,22 @@ impl FavoritesView {
             cx.notify();
             return;
         }
-        self.change(window, cx, None, move |api, account| {
-            if let Some(path) = local {
-                draft.cover = Some(api.favorites().upload_favorite_cover(account, &path)?);
-            }
-            api.favorites()
-                .save_favorite_folder(account, folder.as_ref(), draft)
-                .map(|_| ())
-        });
+        self.change_directory(
+            window,
+            cx,
+            move |api, account| {
+                if let Some(path) = local {
+                    draft.cover = Some(api.favorites().upload_favorite_cover(account, &path)?);
+                }
+                api.favorites()
+                    .save_favorite_folder(account, folder.as_ref(), draft)
+                    .map(FolderChange::Save)
+            },
+            |view, _, cx| {
+                view.panel = None;
+                view.first(cx);
+            },
+        );
     }
 
     fn start_resource_order(
@@ -1098,9 +1318,18 @@ impl FavoritesView {
             return;
         };
         let ids: Vec<_> = order.items.iter().map(|folder| folder.id).collect();
-        self.change(window, cx, None, move |api, account| {
-            api.favorites().sort_favorite_folders(account, &ids)
-        });
+        self.change_directory(
+            window,
+            cx,
+            move |api, account| {
+                api.favorites().sort_favorite_folders(account, &ids)?;
+                Ok(FolderChange::Sort(ids))
+            },
+            |view, _, cx| {
+                view.panel = None;
+                view.first(cx);
+            },
+        );
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1109,15 +1338,14 @@ impl FavoritesView {
         };
         let confirm = confirm.clone();
         if let Confirmation::Delete(id) = confirm {
-            self.run(
+            self.change_directory(
                 window,
                 cx,
                 move |api, account| {
-                    let account = account
-                        .ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
-                    api.favorites().delete_favorite_folder(account, id)
+                    api.favorites().delete_favorite_folder(account, id)?;
+                    Ok(FolderChange::Delete(id))
                 },
-                |view, (), window, cx| {
+                |view, window, cx| {
                     window.push_notification("已删除收藏夹", cx);
                     view.panel = None;
                     cx.emit(Event::CloseFolder);
@@ -1305,5 +1533,98 @@ impl MainView {
             },
         );
         (favorites, events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ui::snapshot::tests::Snapshots;
+
+    use super::*;
+
+    fn folder(owner: NonZeroU64, id: u64, title: &str) -> Folder {
+        Folder {
+            id: NonZeroU64::new(id).unwrap(),
+            owner: Some(owner),
+            title: title.into(),
+            intro: "intro".into(),
+            cover: Some("https://i0.hdslb.com/folder.jpg".into()),
+            media_count: 4,
+            contains_video: false,
+            subscribed: None,
+            default_folder: id == 1,
+            public: false,
+        }
+    }
+
+    #[test]
+    fn stale_directory_can_start_search_without_waiting_for_refresh() {
+        let uid = NonZeroU64::MIN;
+        let store = Snapshots::stale();
+        let snapshot = snapshots::favorite_folders(uid);
+        let folders = vec![folder(uid, 9, "later"), folder(uid, 1, "default")];
+        snapshot.write(&store, &folders);
+        let (cached, fetch) = LoadMode::Open.plan(|| snapshot.read(&store));
+        assert!(fetch);
+        assert_eq!(cached.as_ref(), Some(&folders));
+        assert!(
+            matches!(source(&Location::Favorites, &cached.unwrap(), "query", FavoriteOrder::Added),
+            Some(Source::Favorites(FavoriteScope::All(id), keyword, _)) if id == NonZeroU64::MIN && keyword == "query")
+        );
+    }
+
+    #[test]
+    fn folder_changes_write_through_without_touching_another_accounts_directory() {
+        let store = Snapshots::default();
+        let uid = NonZeroU64::MIN;
+        let other = NonZeroU64::new(2).unwrap();
+        let snapshot = snapshots::favorite_folders(uid);
+        let other_snapshot = snapshots::favorite_folders(other);
+        let default = folder(uid, 1, "default");
+        let created = folder(uid, 3, "created");
+        let other_folders = vec![folder(other, 3, "private")];
+        other_snapshot.write(&store, &other_folders);
+
+        write_folder_change(
+            &store,
+            uid,
+            0,
+            &FolderChange::Save(created.clone()),
+            Some(vec![default.clone(), created.clone()]),
+        );
+        assert_eq!(
+            snapshot.read(&store).into_value(),
+            Some(vec![default.clone(), created.clone()])
+        );
+
+        let renamed = Folder {
+            title: "renamed".into(),
+            public: true,
+            ..created.clone()
+        };
+        write_folder_change(
+            &store,
+            uid,
+            0,
+            &FolderChange::Save(Folder {
+                media_count: 999,
+                ..renamed.clone()
+            }),
+            None,
+        );
+        assert_eq!(
+            snapshot.read(&store).into_value(),
+            Some(vec![default.clone(), renamed])
+        );
+
+        let delete = FolderChange::Delete(created.id);
+        write_folder_change(&store, uid, 1, &delete, None);
+        assert_eq!(snapshot.read(&store).into_value().unwrap().len(), 2);
+        write_folder_change(&store, uid, 0, &delete, None);
+        assert_eq!(snapshot.read(&store).into_value(), Some(vec![default]));
+        assert_eq!(
+            other_snapshot.read(&store).into_value(),
+            Some(other_folders)
+        );
     }
 }

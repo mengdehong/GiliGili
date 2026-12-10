@@ -1,11 +1,14 @@
 use crate::RequestError;
 use std::{path::Path, sync::Arc};
 
+use serde::{Deserialize, Serialize};
+
 pub struct Profile {
     pub fields: ProfileFields,
     pub face: Option<String>,
 }
 
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub struct ProfileSummary {
     pub membership: Membership,
     pub avatar: Option<String>,
@@ -13,7 +16,7 @@ pub struct ProfileSummary {
     pub coin_balance: Option<CoinBalance>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Membership {
     #[default]
     Unknown,
@@ -25,7 +28,7 @@ pub enum Membership {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum MembershipTier {
     Monthly,
     Annual,
@@ -44,7 +47,8 @@ impl Membership {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(try_from = "f64")]
 pub struct CoinBalance(f64);
 
 impl CoinBalance {
@@ -60,6 +64,14 @@ impl CoinBalance {
 impl std::fmt::Display for CoinBalance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
+    }
+}
+
+impl TryFrom<f64> for CoinBalance {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::new(value).ok_or("invalid coin balance")
     }
 }
 
