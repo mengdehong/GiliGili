@@ -14,6 +14,17 @@ pub fn data_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "找不到应用数据目录。".to_owned())
 }
 
+pub fn cache_dir() -> Result<PathBuf, String> {
+    match dirs::cache_dir() {
+        Some(root) => Ok(root.join(APPLICATION_DIRECTORY)),
+        None => data_root().map(|root| root.join("cache")),
+    }
+}
+
+pub fn http_cache_dir() -> Result<PathBuf, String> {
+    cache_dir().map(|root| root.join("http-cache"))
+}
+
 pub fn data_dir() -> Result<PathBuf, String> {
     let path = data_root()?;
     fs::create_dir_all(&path).map_err(|error| format!("无法创建应用数据目录。{error}"))?;

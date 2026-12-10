@@ -10,7 +10,7 @@ use crate::{
     video::{Relation, TripleOutcome, VideoAccount},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SeasonLink {
     Season(NonZeroU64),
     Episode(NonZeroU64),
@@ -227,7 +227,7 @@ impl SeasonEpisode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FollowStatus {
     #[default]
     Unfollowed,

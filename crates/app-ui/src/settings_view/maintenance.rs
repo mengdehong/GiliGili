@@ -43,6 +43,7 @@ pub(crate) struct MaintenanceSettings {
     cache_limit: Entity<InputState>,
     network_error: Option<String>,
     cache_error: Option<String>,
+    cache_cleared: bool,
     log: Option<Entity<TextareaState>>,
     log_error: Option<String>,
     _draft_events: [Subscription; 4],
@@ -72,7 +73,7 @@ impl MaintenanceSettings {
         );
         let cache_limit = settings_input(
             &(network.cache_max_bytes / MIB).to_string(),
-            "64",
+            "MiB",
             false,
             window,
             cx,
@@ -106,6 +107,7 @@ impl MaintenanceSettings {
             cache_limit,
             network_error: None,
             cache_error: None,
+            cache_cleared: false,
             log: None,
             log_error: None,
             _draft_events: draft_events,
@@ -192,7 +194,9 @@ impl MainView {
     }
 
     pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> (Div, Div) {
-        let stats = crate::application(cx).catalog().cache_stats();
+        let api = crate::application(cx);
+        let stats = api.catalog().cache_stats();
+        let snapshots = api.snapshots().stats();
         let usage = div()
             .flex()
             .flex_col()
@@ -201,27 +205,46 @@ impl MainView {
                 ui::format_bytes(ui::decoded_image_cache_bytes(cx)),
             ))
             .child(format!(
-                "HTTP 图片 {} · 其他响应 {} · 共用上限 {}",
-                ui::format_bytes(stats.image_bytes),
-                ui::format_bytes(stats.network_bytes),
+                "HTTP 已用 {} / {}（两层重复内容只计一次）",
+                ui::format_bytes(stats.image_bytes + stats.network_bytes),
                 ui::format_bytes(stats.max_bytes),
-            ));
+            ))
+            .child(format!(
+                "磁盘图片 {} · 内存响应 {}",
+                ui::format_bytes(stats.disk_bytes),
+                ui::format_bytes(stats.memory_bytes),
+            ))
+            .child(format!(
+                "页面快照 {} · {} 条",
+                ui::format_bytes(snapshots.bytes),
+                snapshots.entries
+            ))
+            .child(if self.maintenance.cache_cleared {
+                "已清除图片、网络请求与页面快照"
+            } else {
+                "图片和页面快照可跨重启保留，无痕模式不写入磁盘缓存"
+            });
         let actions = choices([
             Button::new("refresh-request-cache")
                 .secondary()
                 .outline()
                 .small()
                 .label("刷新")
-                .on_click(cx.listener(|_, _, _, cx| cx.notify())),
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.maintenance.cache_cleared = false;
+                    cx.notify();
+                })),
             Button::new("clear-request-cache")
                 .danger()
                 .outline()
                 .small()
                 .label("清除缓存")
-                .on_click(cx.listener(|_, _, window, cx| {
-                    crate::application(cx).catalog().clear_cache();
+                .on_click(cx.listener(|view, _, window, cx| {
+                    let api = crate::application(cx);
+                    api.catalog().clear_cache();
+                    api.snapshots().clear();
                     ui::clear_cover_assets(window, cx);
-                    window.push_notification("已清除图片与网络请求缓存。", cx);
+                    view.maintenance.cache_cleared = true;
                     cx.notify();
                 })),
         ]);
@@ -235,7 +258,7 @@ impl MainView {
         let status = form_status(
             changed,
             self.maintenance.cache_error.as_deref(),
-            "已应用 · 设为 0 可关闭 HTTP 响应缓存",
+            "即时生效 · 设为 0 将清空并停用 HTTP 缓存",
             cx,
         );
         let apply = div()

@@ -156,7 +156,7 @@ impl RankCategory {
         match self {
             Self::All => "全站",
             Self::Anime => "番剧",
-            Self::Guochuang => "国创",
+            Self::Guochuang => "国创相关",
             Self::Douga => "动画",
             Self::Music => "音乐",
             Self::Dance => "舞蹈",
@@ -179,14 +179,16 @@ impl RankCategory {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct WeeklyIssue {
     pub number: u32,
     pub name: String,
+    #[serde(default)]
+    pub subject: String,
     pub dates: Option<WeeklyIssueDates>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WeeklyIssueDates {
     pub start: NaiveDate,
     pub end: NaiveDate,
@@ -277,4 +279,17 @@ pub trait FeedActions {
         cookie: Option<&HeaderValue>,
         card: &Card,
     ) -> Result<AiSummary, RequestError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_weekly_issue_without_subject_still_deserializes() {
+        let issue: WeeklyIssue =
+            serde_json::from_str(r#"{"number":402,"name":"第402期","dates":null}"#).unwrap();
+        assert_eq!(issue.number, 402);
+        assert!(issue.subject.is_empty());
+    }
 }

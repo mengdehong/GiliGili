@@ -62,6 +62,12 @@ impl MainView {
         if mode == previous {
             return;
         }
+        crate::application(cx)
+            .catalog()
+            .set_persist_enabled(!mode.is_enabled());
+        crate::application(cx)
+            .snapshots()
+            .set_persist_enabled(!mode.is_enabled());
         cx.set_global(mode);
         crate::watch_sync::reconcile(cx);
         if mode.is_enabled() != previous.is_enabled() {

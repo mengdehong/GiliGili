@@ -1,0 +1,342 @@
+use std::{marker::PhantomData, num::NonZeroU64, time::Duration};
+
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    feed::WeeklyIssue,
+    live_browse::LiveArea,
+    pgc_browse::{
+        AirDay, BrowseKind, CardPage, FilmCategory, FollowLibrary, IndexCategory, IndexFilters,
+        IndexPageSnapshot,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SnapshotScope {
+    Public,
+    Account(NonZeroU64),
+}
+
+#[derive(Clone, Copy)]
+pub struct SnapshotPolicy {
+    pub fresh_for: Duration,
+    pub max_stale: Duration,
+}
+
+impl SnapshotPolicy {
+    const fn new(fresh_for: Duration, max_stale: Duration) -> Self {
+        Self {
+            fresh_for,
+            max_stale,
+        }
+    }
+
+    pub fn classify<T>(self, age: Duration, value: T) -> SnapshotLookup<T> {
+        if age >= self.max_stale {
+            SnapshotLookup::Miss
+        } else if age < self.fresh_for {
+            SnapshotLookup::Fresh(value)
+        } else {
+            SnapshotLookup::Stale(value)
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SnapshotLookup<T> {
+    Fresh(T),
+    Stale(T),
+    Miss,
+}
+
+impl<T> SnapshotLookup<T> {
+    pub fn and_then<U>(self, decode: impl FnOnce(T) -> Option<U>) -> SnapshotLookup<U> {
+        match self {
+            Self::Fresh(value) => decode(value).map_or(SnapshotLookup::Miss, SnapshotLookup::Fresh),
+            Self::Stale(value) => decode(value).map_or(SnapshotLookup::Miss, SnapshotLookup::Stale),
+            Self::Miss => SnapshotLookup::Miss,
+        }
+    }
+
+    pub fn into_value(self) -> Option<T> {
+        match self {
+            Self::Fresh(value) | Self::Stale(value) => Some(value),
+            Self::Miss => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotLoad {
+    Open,
+    Refresh,
+}
+
+impl SnapshotLoad {
+    pub fn plan<T>(self, lookup: impl FnOnce() -> SnapshotLookup<T>) -> (Option<T>, bool) {
+        match self {
+            Self::Refresh => (None, true),
+            Self::Open => match lookup() {
+                SnapshotLookup::Fresh(value) => (Some(value), false),
+                SnapshotLookup::Stale(value) => (Some(value), true),
+                SnapshotLookup::Miss => (None, true),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotWrite {
+    Updated,
+    Unchanged,
+    Skipped,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotStats {
+    pub bytes: u64,
+    pub entries: u64,
+}
+
+pub trait SnapshotStore: Send + Sync {
+    fn read(
+        &self,
+        scope: SnapshotScope,
+        key: &str,
+        schema_version: u32,
+        policy: SnapshotPolicy,
+    ) -> SnapshotLookup<Vec<u8>>;
+
+    fn write(
+        &self,
+        scope: SnapshotScope,
+        key: &str,
+        schema_version: u32,
+        bytes: &[u8],
+        max_stale: Duration,
+    ) -> SnapshotWrite;
+
+    fn write_at(
+        &self,
+        revision: u64,
+        scope: SnapshotScope,
+        key: &str,
+        schema_version: u32,
+        bytes: &[u8],
+        max_stale: Duration,
+    ) -> SnapshotWrite {
+        if self.revision() != revision {
+            return SnapshotWrite::Skipped;
+        }
+        self.write(scope, key, schema_version, bytes, max_stale)
+    }
+
+    fn remove_account(&self, uid: NonZeroU64);
+    fn clear(&self);
+    fn stats(&self) -> SnapshotStats;
+    fn set_persist_enabled(&self, enabled: bool);
+    fn revision(&self) -> u64;
+}
+
+pub fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+pub fn read_json<T: DeserializeOwned>(
+    store: &dyn SnapshotStore,
+    scope: SnapshotScope,
+    key: &str,
+    schema_version: u32,
+    policy: SnapshotPolicy,
+) -> SnapshotLookup<T> {
+    store
+        .read(scope, key, schema_version, policy)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+pub fn write_json<T: Serialize>(
+    store: &dyn SnapshotStore,
+    scope: SnapshotScope,
+    key: &str,
+    schema_version: u32,
+    value: &T,
+    max_stale: Duration,
+) -> SnapshotWrite {
+    serde_json::to_vec(value).map_or(SnapshotWrite::Skipped, |bytes| {
+        store.write(scope, key, schema_version, &bytes, max_stale)
+    })
+}
+
+pub(crate) struct NoSnapshots;
+
+impl SnapshotStore for NoSnapshots {
+    fn read(
+        &self,
+        _: SnapshotScope,
+        _: &str,
+        _: u32,
+        _: SnapshotPolicy,
+    ) -> SnapshotLookup<Vec<u8>> {
+        SnapshotLookup::Miss
+    }
+
+    fn write(&self, _: SnapshotScope, _: &str, _: u32, _: &[u8], _: Duration) -> SnapshotWrite {
+        SnapshotWrite::Skipped
+    }
+
+    fn remove_account(&self, _: NonZeroU64) {}
+    fn clear(&self) {}
+    fn stats(&self) -> SnapshotStats {
+        SnapshotStats::default()
+    }
+    fn set_persist_enabled(&self, _: bool) {}
+    fn revision(&self) -> u64 {
+        0
+    }
+}
+
+pub struct Snapshot<T> {
+    scope: SnapshotScope,
+    key: &'static str,
+    schema_version: u32,
+    policy: SnapshotPolicy,
+    value: PhantomData<fn() -> T>,
+}
+
+impl<T> Copy for Snapshot<T> {}
+impl<T> Clone for Snapshot<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Snapshot<T> {
+    const fn new(
+        scope: SnapshotScope,
+        key: &'static str,
+        schema_version: u32,
+        policy: SnapshotPolicy,
+    ) -> Self {
+        Self {
+            scope,
+            key,
+            schema_version,
+            policy,
+            value: PhantomData,
+        }
+    }
+
+    const fn public(key: &'static str, schema_version: u32, policy: SnapshotPolicy) -> Self {
+        Self::new(SnapshotScope::Public, key, schema_version, policy)
+    }
+}
+
+impl<T: DeserializeOwned> Snapshot<T> {
+    pub fn read(self, store: &dyn SnapshotStore) -> SnapshotLookup<T> {
+        read_json(
+            store,
+            self.scope,
+            self.key,
+            self.schema_version,
+            self.policy,
+        )
+    }
+}
+
+impl<T: Serialize> Snapshot<T> {
+    pub fn write(self, store: &dyn SnapshotStore, value: &T) -> SnapshotWrite {
+        write_json(
+            store,
+            self.scope,
+            self.key,
+            self.schema_version,
+            value,
+            self.policy.max_stale,
+        )
+    }
+
+    pub fn write_at(self, store: &dyn SnapshotStore, revision: u64, value: &T) -> SnapshotWrite {
+        serde_json::to_vec(value).map_or(SnapshotWrite::Skipped, |bytes| {
+            store.write_at(
+                revision,
+                self.scope,
+                self.key,
+                self.schema_version,
+                &bytes,
+                self.policy.max_stale,
+            )
+        })
+    }
+}
+
+const DAY: Duration = Duration::from_hours(24);
+const WEEK: Duration = Duration::from_hours(7 * 24);
+const FEATURED: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(20), DAY);
+const DIRECTORY: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(30), DAY);
+pub const FOLLOW_POLICY: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(5), WEEK);
+
+pub const fn featured(kind: BrowseKind) -> Snapshot<CardPage> {
+    Snapshot::public(
+        match kind {
+            BrowseKind::Anime => "anime-featured",
+            BrowseKind::Film => "film-featured",
+        },
+        1,
+        FEATURED,
+    )
+}
+
+pub const SCHEDULE: Snapshot<Vec<AirDay>> = Snapshot::public("anime-schedule", 1, DIRECTORY);
+pub const WEEKLY_ISSUES: Snapshot<Vec<WeeklyIssue>> = Snapshot::public(
+    "weekly-issues",
+    2,
+    SnapshotPolicy::new(Duration::from_hours(2), WEEK),
+);
+pub const LIVE_AREAS: Snapshot<Vec<LiveArea>> = Snapshot::public(
+    "live-areas",
+    1,
+    SnapshotPolicy::new(Duration::from_hours(6), WEEK),
+);
+
+pub const fn index_filters(category: IndexCategory) -> Snapshot<IndexFilters> {
+    Snapshot::public(
+        match category {
+            IndexCategory::Anime => "anime-index-filters",
+            IndexCategory::Film(FilmCategory::All) => "film-index-filters",
+            IndexCategory::Film(FilmCategory::Movie) => "movie-index-filters",
+            IndexCategory::Film(FilmCategory::Series) => "series-index-filters",
+            IndexCategory::Film(FilmCategory::Documentary) => "documentary-index-filters",
+            IndexCategory::Film(FilmCategory::Variety) => "variety-index-filters",
+        },
+        1,
+        DIRECTORY,
+    )
+}
+
+pub const fn index_page(category: IndexCategory) -> Snapshot<IndexPageSnapshot> {
+    Snapshot::public(
+        match category {
+            IndexCategory::Anime => "anime-index-page",
+            IndexCategory::Film(FilmCategory::All) => "film-index-page",
+            IndexCategory::Film(FilmCategory::Movie) => "movie-index-page",
+            IndexCategory::Film(FilmCategory::Series) => "series-index-page",
+            IndexCategory::Film(FilmCategory::Documentary) => "documentary-index-page",
+            IndexCategory::Film(FilmCategory::Variety) => "variety-index-page",
+        },
+        1,
+        DIRECTORY,
+    )
+}
+
+pub const fn follows(kind: BrowseKind, uid: NonZeroU64) -> Snapshot<FollowLibrary> {
+    Snapshot::new(
+        SnapshotScope::Account(uid),
+        match kind {
+            BrowseKind::Anime => "anime-follows",
+            BrowseKind::Film => "film-follows",
+        },
+        1,
+        FOLLOW_POLICY,
+    )
+}

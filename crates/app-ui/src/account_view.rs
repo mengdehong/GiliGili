@@ -701,7 +701,8 @@ impl AccountView {
     }
 
     fn forget(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
-        let result = Self::with_accounts(cx, |store| store.forget(account.mid).map(|_| ()))
+        let result = crate::application(cx)
+            .forget_account(account.mid)
             .map_err(|error| format!("{}：{error}", account.name));
         match result {
             Ok(()) => {

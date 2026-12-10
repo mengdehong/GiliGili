@@ -18,18 +18,26 @@ pub(super) fn key(kind: Kind, url: &Url, referer: &str) -> Key {
     Key::new(kind, digest.finalize().into())
 }
 
-pub(super) fn expiry(response: &Response, url: &Url, kind: Kind) -> Option<Instant> {
+pub(super) fn expiry(response: &Response, url: &Url, kind: Kind) -> Option<SystemTime> {
     let headers = response.headers();
     if response.url() != url
         || response.status() != reqwest::StatusCode::OK
         || headers.contains_key(header::SET_COOKIE)
         || headers.contains_key(header::WWW_AUTHENTICATE)
-        || headers.get_all(header::PRAGMA).iter().any(|value| {
-            value
-                .to_str()
-                .map_or(true, |value| value.eq_ignore_ascii_case("no-cache"))
-        })
     {
+        return None;
+    }
+    header_expiry(headers, kind, SystemTime::now())
+}
+
+fn header_expiry(headers: &header::HeaderMap, kind: Kind, now: SystemTime) -> Option<SystemTime> {
+    if headers.get_all(header::PRAGMA).iter().any(|value| {
+        value.to_str().map_or(true, |value| {
+            value
+                .split(',')
+                .any(|name| name.trim().eq_ignore_ascii_case("no-cache"))
+        })
+    }) {
         return None;
     }
     for value in headers.get_all(header::VARY) {
@@ -42,7 +50,7 @@ pub(super) fn expiry(response: &Response, url: &Url, kind: Kind) -> Option<Insta
         }
     }
     let mut freshness = match kind {
-        Kind::Image => Duration::from_secs(600),
+        Kind::Image => Duration::from_secs(14 * 24 * 3600),
         Kind::Network => Duration::from_secs(15),
     };
     let mut max_age = None::<Duration>;
@@ -62,16 +70,20 @@ pub(super) fn expiry(response: &Response, url: &Url, kind: Kind) -> Option<Insta
             }
         }
     }
-    if let Some(max_age) = max_age {
-        let age = headers
+    let age = Duration::from_secs(
+        headers
             .get(header::AGE)
-            .map_or(Some(0), |age| age.to_str().ok()?.parse().ok())?;
-        freshness = freshness.min(max_age.saturating_sub(Duration::from_secs(age)));
+            .map_or(Some(0), |age| age.to_str().ok()?.parse().ok())?,
+    );
+    if let Some(max_age) = max_age {
+        freshness = freshness.min(max_age.saturating_sub(age));
     } else if let Some(expires) = headers.get(header::EXPIRES) {
         let expires = httpdate::parse_http_date(expires.to_str().ok()?).ok()?;
-        freshness = freshness.min(expires.duration_since(SystemTime::now()).ok()?);
+        freshness = freshness.min(expires.duration_since(now).ok()?);
+    } else {
+        freshness = freshness.saturating_sub(age);
     }
-    (!freshness.is_zero()).then(|| Instant::now() + freshness)
+    (!freshness.is_zero()).then(|| now + freshness)
 }
 
 type CredentialDigest = Option<[u8; 32]>;
@@ -151,6 +163,45 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_freshness_is_capped_and_respects_shorter_http_lifetimes() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let mut headers = header::HeaderMap::new();
+        let expected = Some(now + Duration::from_secs(14 * 24 * 3600));
+        assert_eq!(header_expiry(&headers, Kind::Image, now), expected);
+        assert_eq!(
+            header_expiry(&headers, Kind::Network, now),
+            Some(now + Duration::from_secs(15))
+        );
+        headers.insert(header::CACHE_CONTROL, "max-age=2592000".parse().unwrap());
+        assert_eq!(header_expiry(&headers, Kind::Image, now), expected);
+        headers.insert(header::CACHE_CONTROL, "max-age=120".parse().unwrap());
+        headers.insert(header::AGE, "20".parse().unwrap());
+        assert_eq!(
+            header_expiry(&headers, Kind::Image, now),
+            Some(now + Duration::from_secs(100))
+        );
+        headers.insert(header::AGE, "120".parse().unwrap());
+        assert_eq!(header_expiry(&headers, Kind::Image, now), None);
+    }
+
+    #[test]
+    fn image_freshness_does_not_override_private_or_variant_responses() {
+        let now = SystemTime::now();
+        for (name, value) in [
+            (header::CACHE_CONTROL, "public, max-age=3600, no-store"),
+            (header::CACHE_CONTROL, "max-age=3600, private"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::PRAGMA, "other, no-cache"),
+            (header::VARY, "Accept-Encoding, Cookie"),
+            (header::VARY, "*"),
+        ] {
+            let mut headers = header::HeaderMap::new();
+            headers.insert(name, value.parse().unwrap());
+            assert_eq!(header_expiry(&headers, Kind::Image, now), None);
+        }
+    }
 
     #[test]
     fn a_read_started_before_invalidation_does_not_replace_new_data() {

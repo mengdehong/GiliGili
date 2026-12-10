@@ -212,5 +212,6 @@ pub trait Catalog: Assets {
     fn cache_generation(&self) -> u64;
     fn clear_cache(&self);
     fn set_cache_max_bytes(&self, max_bytes: u64);
+    fn set_persist_enabled(&self, enabled: bool);
     fn user_agent(&self) -> &'static str;
 }

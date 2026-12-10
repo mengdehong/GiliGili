@@ -26,6 +26,7 @@ pub mod pgc_reviews;
 pub mod search;
 pub mod segments;
 pub mod sessions;
+pub mod snapshots;
 pub mod space;
 pub mod streams;
 pub mod subtitles;
@@ -96,6 +97,7 @@ pub struct Application {
     repositories: Arc<dyn Repositories>,
     backup: Arc<dyn backup::BackupTransfer>,
     offline: Arc<dyn offline::OfflineFiles>,
+    snapshots: Arc<dyn snapshots::SnapshotStore>,
     vod_routes: Arc<Mutex<streams::RouteHistory>>,
 }
 
@@ -111,8 +113,18 @@ impl Application {
             repositories: Arc::new(repositories),
             backup: Arc::new(backup),
             offline: Arc::new(offline),
+            snapshots: Arc::new(snapshots::NoSnapshots),
             vod_routes: Arc::default(),
         }
+    }
+
+    pub fn with_snapshots(mut self, snapshots: impl snapshots::SnapshotStore + 'static) -> Self {
+        self.snapshots = Arc::new(snapshots);
+        self
+    }
+
+    pub fn snapshots(&self) -> &dyn snapshots::SnapshotStore {
+        self.snapshots.as_ref()
     }
 
     pub fn accounts(&self) -> Result<Box<dyn accounts::Accounts>, String> {

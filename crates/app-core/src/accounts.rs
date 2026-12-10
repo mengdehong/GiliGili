@@ -477,9 +477,21 @@ impl crate::Application {
     pub fn logout(&self, session: &Session, buvid: Option<&Buvid>) -> Result<bool, String> {
         let store = self.accounts()?;
         match self.remote.logout_session(session, buvid) {
-            Ok(()) | Err(AuthError::Expired) => store.forget_session(session),
+            Ok(()) | Err(AuthError::Expired) => {
+                let removed = store.forget_session(session)?;
+                if removed {
+                    self.snapshots().remove_account(session.account().mid);
+                }
+                Ok(removed)
+            }
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    pub fn forget_account(&self, uid: NonZeroU64) -> Result<(), String> {
+        self.accounts()?.forget(uid)?;
+        self.snapshots().remove_account(uid);
+        Ok(())
     }
 
     pub fn read_account(

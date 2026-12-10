@@ -1,7 +1,8 @@
 use crate::{
     RequestError,
     list::{HistoryPosition, Progress},
-    pgc::{FollowStatus, Season, SeasonLink, SeasonResume},
+    pgc::{FollowStatus, Season, SeasonKind, SeasonLink, SeasonResume},
+    snapshots::{self, SnapshotStore},
     video::VideoAccount,
 };
 use chrono::{DateTime, Utc};
@@ -15,13 +16,13 @@ use std::{
 
 const RECENT_HISTORY_PAGES: usize = 12;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BrowseKind {
     Anime,
     Film,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FilmCategory {
     #[default]
     All,
@@ -51,12 +52,13 @@ impl FilmCategory {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum IndexCategory {
     Anime,
     Film(FilmCategory),
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct PgcCard {
     pub target: SeasonLink,
     pub season_id: Option<NonZeroU64>,
@@ -66,6 +68,7 @@ pub struct PgcCard {
     pub details: Vec<String>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct CardPage {
     pub cards: Vec<PgcCard>,
     pub has_next: bool,
@@ -107,6 +110,7 @@ pub enum FollowSort {
     FollowedAt,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct FollowedSeason {
     pub id: NonZeroU64,
     pub card: PgcCard,
@@ -120,13 +124,13 @@ pub struct FollowedSeason {
     pub watch: Option<PgcWatch>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct FollowPosition {
     pub episode: NonZeroU32,
     pub elapsed: Option<Duration>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PgcWatch {
     pub season: NonZeroU64,
     pub episode: NonZeroU64,
@@ -261,15 +265,148 @@ pub struct PgcWatchPage {
     pub next: Option<HistoryPosition>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct FollowLibrary {
     pub account: NonZeroU64,
     pub items: Vec<FollowedSeason>,
+    #[serde(skip)]
     pub history_error: Option<RequestError>,
+}
+
+#[derive(Clone)]
+pub struct FollowChange {
+    pub account: NonZeroU64,
+    pub id: NonZeroU64,
+    pub status: FollowStatus,
+    pub kind: Option<BrowseKind>,
+    entry: Option<FollowedSeason>,
+}
+
+impl FollowChange {
+    pub fn new(
+        account: NonZeroU64,
+        id: NonZeroU64,
+        status: FollowStatus,
+        kind: Option<BrowseKind>,
+    ) -> Self {
+        Self {
+            account,
+            id,
+            status,
+            kind,
+            entry: None,
+        }
+    }
+
+    pub fn with_card(
+        account: NonZeroU64,
+        id: NonZeroU64,
+        status: FollowStatus,
+        kind: BrowseKind,
+        card: PgcCard,
+    ) -> Self {
+        let mut change = Self::new(account, id, status, Some(kind));
+        if status != FollowStatus::Unfollowed {
+            change.entry = Some(FollowedSeason {
+                id,
+                card,
+                status,
+                total: None,
+                latest: None,
+                ongoing: false,
+                unread: false,
+                updated_at: None,
+                position: None,
+                watch: None,
+            });
+        }
+        change
+    }
+
+    pub fn for_season(account: NonZeroU64, season: &Season, status: FollowStatus) -> Self {
+        let kind = match season.kind {
+            SeasonKind::Anime => Some(BrowseKind::Anime),
+            SeasonKind::Film => Some(BrowseKind::Film),
+            SeasonKind::Course => None,
+        };
+        let Some(kind) = kind else {
+            return Self::new(account, season.id, status, None);
+        };
+        let mut change = Self::with_card(
+            account,
+            season.id,
+            status,
+            kind,
+            PgcCard {
+                target: SeasonLink::Season(season.id),
+                season_id: Some(season.id),
+                title: season.title.clone(),
+                cover: season.cover.clone(),
+                badge: None,
+                details: season.update.iter().cloned().collect(),
+            },
+        );
+        if let Some(entry) = &mut change.entry {
+            let episodes = season.sections.first().map(|section| &section.episodes);
+            entry.position = season.resume.and_then(|resume| {
+                let index = episodes?
+                    .iter()
+                    .position(|episode| episode.id == resume.episode)?;
+                Some(FollowPosition {
+                    episode: NonZeroU32::new(u32::try_from(index).ok()?.checked_add(1)?)?,
+                    elapsed: resume.elapsed,
+                })
+            });
+            entry.latest =
+                episodes.and_then(|episodes| NonZeroU32::new(u32::try_from(episodes.len()).ok()?));
+        }
+        change
+    }
+
+    pub fn apply(&self, kind: BrowseKind, library: &mut FollowLibrary) -> bool {
+        if library.account != self.account || self.kind.is_some_and(|target| target != kind) {
+            return false;
+        }
+        if let Some(index) = library.items.iter().position(|item| item.id == self.id) {
+            if self.status == FollowStatus::Unfollowed {
+                library.items.remove(index);
+                return true;
+            }
+            if library.items[index].status != self.status {
+                library.items[index].status = self.status;
+                return true;
+            }
+        } else if let Some(entry) = &self.entry {
+            library.items.insert(0, entry.clone());
+            return true;
+        }
+        false
+    }
+
+    pub fn write_through(&self, store: &dyn SnapshotStore, revision: u64) {
+        for kind in [BrowseKind::Anime, BrowseKind::Film] {
+            if self.kind.is_some_and(|target| target != kind) {
+                continue;
+            }
+            let key = snapshots::follows(kind, self.account);
+            if let Some(mut library) = key.read(store).into_value()
+                && self.apply(kind, &mut library)
+            {
+                key.write_at(store, revision, &library);
+            }
+        }
+    }
 }
 
 pub struct FollowWatchHistory {
     watches: HashMap<NonZeroU64, PgcWatch>,
     error: Option<RequestError>,
+}
+
+impl FollowWatchHistory {
+    pub fn is_complete(&self) -> bool {
+        self.error.is_none()
+    }
 }
 
 impl FollowLibrary {
@@ -379,6 +516,7 @@ impl FollowLibrary {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct AirDay {
     pub timestamp: u64,
     pub date: String,
@@ -387,18 +525,20 @@ pub struct AirDay {
     pub cards: Vec<PgcCard>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
 pub struct IndexFilters(pub Vec<IndexGroup>);
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IndexGroup {
     name: String,
     field: IndexField,
+    #[serde(deserialize_with = "index_options")]
     options: Vec<IndexOption>,
+    #[serde(skip)]
     selected: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub enum IndexField {
     Order,
     Region,
@@ -409,11 +549,21 @@ pub enum IndexField {
     Filter(String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IndexOption {
     pub name: String,
     pub keyword: String,
     pub sort: Option<String>,
+}
+
+fn index_options<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<IndexOption>, D::Error> {
+    let options: Vec<IndexOption> = serde::Deserialize::deserialize(deserializer)?;
+    if options.is_empty() {
+        return Err(serde::de::Error::custom("empty index group"));
+    }
+    Ok(options)
 }
 
 impl IndexGroup {
@@ -456,7 +606,56 @@ impl IndexGroup {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct IndexPageSnapshot {
+    filters: IndexFilters,
+    page: CardPage,
+}
+
+impl IndexPageSnapshot {
+    pub fn new(filters: IndexFilters, page: CardPage) -> Self {
+        Self { filters, page }
+    }
+
+    pub fn for_query(self, filters: &IndexFilters) -> Option<CardPage> {
+        self.filters.same_query(filters).then_some(self.page)
+    }
+}
+
 impl IndexFilters {
+    pub fn is_default(&self) -> bool {
+        self.0.iter().all(|group| group.active_option().is_none())
+    }
+
+    pub fn retain_selections(&mut self, previous: &Self) {
+        for group in &mut self.0 {
+            if let Some(option) = previous
+                .0
+                .iter()
+                .find(|prior| prior.field == group.field)
+                .and_then(IndexGroup::active_option)
+                && let Some(selected) = group.options.iter().position(|candidate| {
+                    candidate.keyword == option.keyword && candidate.sort == option.sort
+                })
+            {
+                group.selected = selected;
+            }
+        }
+    }
+
+    pub fn same_query(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().all(|group| {
+                other.0.iter().any(|prior| {
+                    let option = group.selected_option();
+                    let selected = prior.selected_option();
+                    group.field == prior.field
+                        && option.keyword == selected.keyword
+                        && option.sort == selected.sort
+                })
+            })
+    }
+
     pub fn groups(&self) -> &[IndexGroup] {
         &self.0
     }

@@ -162,6 +162,15 @@ impl OfflineFiles for LocalFiles {
     fn prepare_directory(&self, path: &Path) -> io::Result<PathBuf> {
         fs::create_dir_all(path)?;
         let directory = path.canonicalize()?;
+        if let Ok(cache) = crate::paths::http_cache_dir()
+            && let Ok(cache) = cache.canonicalize()
+            && directory.starts_with(cache)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "不能将 HTTP 缓存目录用作离线下载目录。",
+            ));
+        }
         NamedTempFile::new_in(&directory)?;
         Ok(directory)
     }

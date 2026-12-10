@@ -308,6 +308,10 @@ impl app_core::Catalog for Api {
         self.cache.set_max_bytes(max_bytes);
     }
 
+    fn set_persist_enabled(&self, enabled: bool) {
+        self.cache.set_persist_enabled(enabled);
+    }
+
     fn detail(&self, id: &VideoId) -> Result<VideoDetail, RequestError> {
         self.detail_for_playback(id, None, false)
     }

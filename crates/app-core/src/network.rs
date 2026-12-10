@@ -15,6 +15,7 @@ pub struct NetworkPrefs {
 impl NetworkPrefs {
     pub const MAX_RETRY_COUNT: u8 = 8;
     pub const MAX_RETRY_DELAY_MS: u64 = 1_000;
+    pub const DEFAULT_CACHE_BYTES: u64 = 256 * 1024 * 1024;
     pub const MAX_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
 }
 
@@ -25,7 +26,7 @@ impl Default for NetworkPrefs {
             http2: false,
             retry_count: 2,
             retry_delay_ms: 500,
-            cache_max_bytes: 64 * 1024 * 1024,
+            cache_max_bytes: Self::DEFAULT_CACHE_BYTES,
         }
     }
 }

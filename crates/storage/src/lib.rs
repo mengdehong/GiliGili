@@ -7,6 +7,7 @@ pub mod offline;
 mod paths;
 mod reset;
 mod settings;
+pub mod snapshots;
 pub mod uninstall;
 
 pub struct Repositories;

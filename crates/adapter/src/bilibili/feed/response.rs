@@ -24,6 +24,7 @@ pub(super) fn weekly_issue(row: &Value) -> Option<WeeklyIssue> {
     Some(WeeklyIssue {
         number,
         name: name.into(),
+        subject: text(&row["subject"]).unwrap_or_default().into(),
         dates: weekly_issue_dates(name, number),
     })
 }
@@ -349,6 +350,22 @@ fn display_count(value: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn weekly_issue_trims_subject_and_defaults_when_unavailable() {
+        let row = json!({"number":402, "name":"2026第402期 11.27 - 12.03"});
+        assert_eq!(weekly_issue(&row).unwrap().subject, "");
+
+        for (subject, expected) in [
+            (json!("  到底啥是黎曼猜想  "), "到底啥是黎曼猜想"),
+            (json!(" \t"), ""),
+            (Value::Null, ""),
+        ] {
+            let mut row = row.clone();
+            row["subject"] = subject;
+            assert_eq!(weekly_issue(&row).unwrap().subject, expected);
+        }
+    }
 
     #[test]
     fn weekly_issue_dates_roll_over_in_january() {

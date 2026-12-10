@@ -6,7 +6,8 @@ use std::{
 
 use tempfile::NamedTempFile;
 
-use crate::paths::{config_dir, data_root};
+use crate::paths::{config_dir, data_root, http_cache_dir};
+use crate::{cache, snapshots};
 
 use crate::offline::{Queue, default_path};
 
@@ -29,7 +30,7 @@ pub fn run_pending() -> Result<bool, String> {
         Ok(_) => {}
     }
 
-    let result = data_root().and_then(|data| purge(&config, &data));
+    let result = data_root().and_then(|data| purge(&config, &data, &http_cache_dir()?));
     fs::remove_file(marker).map_err(|error| format!("无法清除重置标记。{error}"))?;
     result.map(|()| true)
 }
@@ -38,8 +39,14 @@ fn marker(config: &Path) -> PathBuf {
     config.with_file_name("giligili-reset-pending")
 }
 
-fn purge(config: &Path, data: &Path) -> Result<(), String> {
+fn purge(config: &Path, data: &Path, http_cache: &Path) -> Result<(), String> {
     let mut failures = Vec::new();
+    if let Err(error) = snapshots::remove_files(http_cache.parent().expect("HTTP cache parent")) {
+        failures.push(format!("页面快照清理失败。{error}"));
+    }
+    if let Err(error) = cache::remove_directory(http_cache) {
+        failures.push(format!("HTTP 缓存清理失败。{error}"));
+    }
     if data.try_exists().map_err(|error| error.to_string())? {
         let downloads = Queue::reset_downloads(data)?;
         let default_download_path = default_path(data);
@@ -48,6 +55,7 @@ fn purge(config: &Path, data: &Path) -> Result<(), String> {
         }
         match clear_local_data(data, |entry| {
             downloads.keeps(&entry.file_name())
+                || http_cache.starts_with(entry.path())
                 || downloads.error.is_some() && entry.path() == default_download_path
         }) {
             Ok(()) => {}
@@ -92,5 +100,34 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     match fs::remove_dir_all(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_removes_http_and_page_caches_without_removing_download_siblings() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        let data = directory.path().join("data");
+        let cache = directory.path().join("cache");
+        for cache in [cache, data.join("cache")] {
+            let http = cache.join("http-cache");
+            fs::create_dir_all(&config).unwrap();
+            fs::create_dir_all(http.join("blobs/ab")).unwrap();
+            fs::write(http.join("blobs/ab/image"), b"image").unwrap();
+            fs::write(cache.join("download"), b"keep").unwrap();
+            let snapshots = snapshots::files(&cache);
+            for file in &snapshots {
+                fs::write(file, b"snapshot").unwrap();
+            }
+            purge(&config, &data, &http).unwrap();
+            assert!(!http.exists());
+            assert!(snapshots.iter().all(|file| !file.exists()));
+            assert!(!config.exists());
+            assert_eq!(fs::read(cache.join("download")).unwrap(), b"keep");
+        }
     }
 }

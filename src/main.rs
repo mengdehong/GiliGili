@@ -1,9 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::sync::Arc;
-
 use app_core::Application;
-use storage::{backup::WebDav, cache::MemoryCache, offline::LocalFiles};
+use storage::{backup::WebDav, cache::PersistentCache, offline::LocalFiles};
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -18,13 +16,14 @@ fn main() {
         storage::backup::LocalFiles,
         media_mpv::MpvBackend::default(),
         |prefs| {
-            let cache = Arc::new(MemoryCache::new(prefs.cache_max_bytes));
+            let cache = PersistentCache::open_or_memory(prefs.cache_max_bytes);
             Ok(Application::new(
                 adapter::connect(prefs, cache)?,
                 storage::Repositories,
                 WebDav,
                 LocalFiles,
-            ))
+            )
+            .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory()))
         },
     );
 }

@@ -2,12 +2,14 @@ use crate::RequestError;
 use http::HeaderValue;
 use std::num::{NonZeroU32, NonZeroU64};
 
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct LiveArea {
     pub id: NonZeroU32,
     pub name: String,
     pub children: Vec<LiveSubarea>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct LiveSubarea {
     pub id: NonZeroU32,
     pub name: String,
