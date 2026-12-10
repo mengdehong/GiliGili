@@ -1,17 +1,12 @@
-use std::rc::Rc;
-
 use gpui_kit::{
-    Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, Div, FontWeight, Stateful, Window,
-    WindowButton, WindowButtonLayout,
+    Action, App, ClickEvent, Context, Div, FontWeight, Stateful, Window, WindowButton,
+    WindowButtonLayout,
     assets::IconName,
-    base::{LayoutDirection, LogicalStyledExt, Tab, Tabs},
+    base::{LayoutDirection, LogicalStyledExt, Tabs},
     component::{
-        ActiveTheme, Disableable, Icon, Sizable, Size, TITLE_BAR_HEIGHT, TitleBar,
-        button::{Button, ButtonVariants},
-        input::Input,
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        ActiveTheme, Disableable, Icon, TITLE_BAR_HEIGHT, TitleBar, button::ButtonVariants, input::Input,
     },
-    div, point,
+    div,
     prelude::*,
     px, rgb,
 };
@@ -28,10 +23,10 @@ use crate::{
 };
 
 use super::{TheaterView, theater};
+use ui_kit::ui::toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, icon_button, toolbar_tabs_menu};
 
 pub(crate) const TOP_HEIGHT: f32 = 48.;
 const TOOLBAR_INSET: f32 = 8.;
-pub(crate) const TOOLBAR_BUTTON: f32 = 32.;
 const TOOLBAR_GAP: f32 = 4.;
 const HISTORY_BUTTONS_WIDTH: f32 = 2. * TOOLBAR_BUTTON + TOOLBAR_GAP;
 const PAGE_ACTIONS: [TitleBarAction; 3] = [
@@ -158,7 +153,7 @@ impl MainView {
             TabCommand::Position(index) => index,
             TabCommand::Cycle { backwards } if tabs.len() > 1 => {
                 let count = tabs.len();
-                match (tabs.iter().position(|tab| tab.selected), backwards) {
+                match (tabs.iter().position(ToolbarTab::is_selected), backwards) {
                     (Some(index), true) => (index + count - 1) % count,
                     (Some(index), false) => (index + 1) % count,
                     (None, true) => count - 1,
@@ -174,8 +169,7 @@ impl MainView {
             cx.propagate();
             return;
         };
-        let select = tab.select.clone();
-        window.defer(cx, move |window, cx| select(&ClickEvent::default(), window, cx));
+        tab.defer_select(window, cx);
     }
 
     pub(crate) fn style_toolbar_titlebar(
@@ -228,7 +222,7 @@ impl MainView {
                         };
                         browse.configure(&mut spec.actions, tabs, || {
                             ToolbarButton::icon(
-                                Self::icon_button(
+                                icon_button(
                                     "live-room-entry-trigger",
                                     IconName::LogIn,
                                     "打开直播间",
@@ -312,7 +306,7 @@ impl MainView {
         let id = action.id();
         let button = match action {
             TitleBarAction::SearchSettings => {
-                Self::icon_button(id, IconName::Settings, "搜索设置", TOOLBAR_BUTTON)
+                icon_button(id, IconName::Settings, "搜索设置", TOOLBAR_BUTTON)
                     .custom(
                         ui::browse::ghost_colors(palette.muted, palette, cx)
                             .hover(ui::browse::filter_fill(palette).into()),
@@ -321,7 +315,7 @@ impl MainView {
                         view.open_settings(OpenSettings::Section(Section::Search), window, cx);
                     }))
             }
-            TitleBarAction::Search => Self::icon_button(id, IconName::Search, "搜索", TOOLBAR_BUTTON)
+            TitleBarAction::Search => icon_button(id, IconName::Search, "搜索", TOOLBAR_BUTTON)
                 .tooltip_with_action("搜索", &Search, Some("Global"))
                 .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
             TitleBarAction::Refresh => {
@@ -330,7 +324,7 @@ impl MainView {
                 } else {
                     "当前页面无需刷新"
                 };
-                Self::icon_button(
+                icon_button(
                     id,
                     if refresh.refreshed {
                         IconName::Check
@@ -350,7 +344,7 @@ impl MainView {
             TitleBarAction::Incognito => {
                 let incognito = *cx.global::<Incognito>();
                 let enabled = incognito.is_enabled();
-                Self::icon_button(
+                icon_button(
                     id,
                     if enabled { IconName::EyeOff } else { IconName::Eye },
                     if enabled {
@@ -552,7 +546,7 @@ impl TitleBarSpec {
         let width = viewport - start - end;
         let content_center = (viewport + sidebar.unwrap_or_default()) / 2. - start;
         let left = HISTORY_BUTTONS_WIDTH;
-        let right = actions.iter().map(|action| action.width).sum::<f32>()
+        let right = actions.iter().map(ToolbarButton::width).sum::<f32>()
             + actions.len().saturating_sub(1) as f32 * TOOLBAR_GAP;
         let center_inset = TOOLBAR_INSET + TOOLBAR_GAP;
         let window_center = viewport / 2. - start;
@@ -667,7 +661,8 @@ impl TitleBarSpec {
                         .items_center()
                         .when(titlebar_controls, |tabs| tabs.occlude())
                         .child(if collapsed {
-                            toolbar_tabs_menu("toolbar-tabs-menu", tabs, "切换视图").render(scale)
+                            toolbar_tabs_menu("toolbar-tabs-menu", tabs, "切换视图", COLLAPSED_TABS)
+                                .render(scale)
                         } else {
                             Tabs::new("toolbar-tabs")
                                 .flex()
@@ -686,7 +681,7 @@ impl TitleBarSpec {
         };
         let history_button = |id, icon, label, direction, action: &dyn Action| {
             ToolbarButton::icon(
-                MainView::icon_button(id, icon, label, TOOLBAR_BUTTON)
+                icon_button(id, icon, label, TOOLBAR_BUTTON)
                     .tooltip_with_action(label, action, Some("Global"))
                     .disabled(if direction < 0 { !can_back } else { !can_forward })
                     .on_click(
@@ -738,157 +733,11 @@ impl TitleBarSpec {
     }
 }
 
-type BuildMenu = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
-
-pub(crate) struct ToolbarButton {
-    button: Button,
-    width: f32,
-    label: Option<&'static str>,
-    menu: Option<BuildMenu>,
-}
-
-impl ToolbarButton {
-    pub(crate) fn labeled(button: Button, label: &'static str, width: f32) -> Self {
-        Self { button, width, label: Some(label), menu: None }
-    }
-
-    pub(crate) fn menu(
-        mut self,
-        build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
-    ) -> Self {
-        self.menu = Some(Box::new(build));
-        self
-    }
-
-    pub(crate) fn icon(button: Button) -> Self {
-        Self {
-            button,
-            width: TOOLBAR_BUTTON,
-            label: None,
-            menu: None,
-        }
-    }
-
-    fn render(self, scale: f32) -> AnyElement {
-        let button = self
-            .button
-            .with_size(Size::Size(px(TOOLBAR_BUTTON * 2. / 3. * scale)))
-            .w(px(self.width * scale))
-            .h(px(TOOLBAR_BUTTON * scale))
-            .px(px(8. * scale))
-            .flex_none()
-            .when_some(self.label, |button, label| {
-                button.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6. * scale))
-                        .text_size(px(13. * scale))
-                        .whitespace_nowrap()
-                        .child(label)
-                        .children(
-                            self.menu
-                                .is_some()
-                                .then(|| Icon::new(IconName::ChevronDown).size(px(12. * scale))),
-                        ),
-                )
-            });
-        match self.menu {
-            Some(build) => button
-                .dropdown_menu_with_anchor(Anchor::TopRight, build)
-                .into_any_element(),
-            None => button.into_any_element(),
-        }
-    }
-}
-
-type SelectTab = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-pub(crate) struct ToolbarTab {
-    label: &'static str,
-    selected: bool,
-    select: SelectTab,
-}
-
-impl ToolbarTab {
-    pub(crate) fn new(
-        label: &'static str,
-        selected: bool,
-        select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self { label, selected, select: Rc::new(select) }
-    }
-
-    fn width(&self) -> f32 {
-        14. * self.label.chars().count() as f32 + 18.
-    }
-
-    fn segment(self, scale: f32, palette: Palette, cx: &App) -> Tab {
-        let width = self.width();
-        let Self { label, selected, select } = self;
-        let ring = cx.theme().ring;
-        Tab::new(label)
-            .selected(selected)
-            .accessibility_label(label)
-            .rounded(px(6. * scale))
-            .w(px(width * scale))
-            .h(px(28. * scale))
-            .text_size(px(13. * scale))
-            .text_color(rgb(palette.muted))
-            .styles(|styles| {
-                styles.selected(|tab| {
-                    let tab = if palette.is_dark() {
-                        tab.bg(rgb(palette.pressed))
-                    } else {
-                        gpui_kit::component::tab::light_segment_thumb(tab)
-                    };
-                    tab.text_color(rgb(palette.ink)).font_weight(FontWeight::MEDIUM)
-                })
-            })
-            .hover(move |tab| tab.text_color(rgb(palette.ink)))
-            .focus_visible(move |tab| {
-                tab.shadow(vec![BoxShadow {
-                    color: ring,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(2.),
-                    inset: true,
-                }])
-            })
-            .whitespace_nowrap()
-            .child(label)
-            .on_click(move |event, window, cx| select(event, window, cx))
-    }
-}
-
-fn toolbar_tabs_menu(id: &'static str, tabs: Vec<ToolbarTab>, tooltip: &'static str) -> ToolbarButton {
-    let label = tabs.iter().find(|tab| tab.selected).unwrap_or(&tabs[0]).label;
-    ToolbarButton::labeled(
-        Button::new(id)
-            .ghost()
-            .tooltip(tooltip)
-            .accessibility_label(format!("{tooltip}，当前{label}")),
-        label,
-        COLLAPSED_TABS,
-    )
-    .menu(move |mut menu, _, _| {
-        for tab in &tabs {
-            let select = tab.select.clone();
-            menu = menu.item(
-                PopupMenuItem::new(tab.label)
-                    .checked(tab.selected)
-                    .on_click(move |event, window, cx| select(event, window, cx)),
-            );
-        }
-        menu
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{PageContent, PageState};
-    use gpui_kit::ScrollHandle;
+    use gpui_kit::{ScrollHandle, component::button::Button, point};
 
     fn spec(center: TitleBarCenter, leading: Vec<ToolbarButton>) -> TitleBarSpec {
         TitleBarSpec {
@@ -906,7 +755,7 @@ mod tests {
 
     fn actions(spec: &mut TitleBarSpec, mode: TitleBarMode) -> Vec<&'static str> {
         spec.configure_actions(mode, |action, _| test_button(action.id()));
-        spec.actions.iter().map(|button| button.label.unwrap()).collect()
+        spec.actions.iter().map(|button| button.label().unwrap()).collect()
     }
 
     fn search_input() -> TitleBarSearch {
@@ -933,7 +782,7 @@ mod tests {
                 vec![ToolbarTab::new("标签", true, |_, _, _| {})],
                 || test_button("live-room-entry-trigger"),
             );
-            assert!(matches!(&spec.center, TitleBarCenter::Tabs(tabs) if tabs[0].selected));
+            assert!(matches!(&spec.center, TitleBarCenter::Tabs(tabs) if tabs[0].is_selected()));
             assert_eq!(actions(&mut spec, TitleBarMode::Page), expected);
         }
     }

@@ -556,17 +556,18 @@ impl MainView {
                 let preview = self.home_feeds.preview.as_ref().filter(|preview| preview.id == *id);
                 let id = id.clone();
                 let accounts = super::AccountRevision::read(cx);
-                let later = Self::icon_button("watch-later", IconName::Clock, "稍后再看", 28. * scale)
-                    .track_focus(&focus.later)
-                    .bg(rgb(palette.popover))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.stop_feed_preview(window, cx);
-                        if view.card_accounts_current(accounts, cx) {
-                            MenuAction::Later(id.clone()).run(view, window, cx);
-                        }
-                    }));
+                let later =
+                    ui::toolbar::icon_button("watch-later", IconName::Clock, "稍后再看", 28. * scale)
+                        .track_focus(&focus.later)
+                        .bg(rgb(palette.popover))
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.stop_feed_preview(window, cx);
+                            if view.card_accounts_current(accounts, cx) {
+                                MenuAction::Later(id.clone()).run(view, window, cx);
+                            }
+                        }));
                 (Some(menu), preview.map(|preview| preview.frame.clone()), Some(later))
             }
             _ => (None, None, None),

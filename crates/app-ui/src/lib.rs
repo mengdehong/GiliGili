@@ -4,23 +4,14 @@ mod background_playback;
 mod browse_nav;
 mod content;
 mod desktop;
-mod dynamics_view;
-mod favorites_view;
 mod keyboard_view;
-mod library_view;
 mod live_browse;
-mod messages_view;
 mod mine;
 mod navigation;
 mod offline_view;
 mod pgc_browse;
-mod pgc_reviews;
 mod playback;
-mod relations_view;
-mod search_view;
 mod settings_view;
-mod space_account_view;
-mod space_view;
 
 use std::{
     borrow::Cow,
@@ -45,12 +36,12 @@ use gpui_kit::{
 };
 
 use app_core::{
-    Application, Episode, VideoCard,
+    Application, Episode,
     article::ArticleSource,
     comments::Source as CommentSource,
     dynamics::{DetailTarget, DynamicId},
     favorites::SubscriptionId,
-    links::{Bvid, CommentAnchor, LinkTarget, SpaceLink, VideoId, VideoLink},
+    links::{CommentAnchor, LinkTarget, SpaceLink, VideoId, VideoLink},
     messages::ShareCard,
     offline::{Key, MediaAvailability},
     pgc::Season,
@@ -91,7 +82,7 @@ use ui_core::{
         OpenCommandPalette, OpenContentLink, OpenSettings, OpenSpace, RefreshPage, Search, SearchText,
         ShareMessage, ShortcutHelp, ShowOffline, ToggleSidebar,
     },
-    browser, content_links, diagnostics, incognito, media_session, preferences, shortcuts, sponsor,
+    browser, diagnostics, incognito, media_session, preferences, shortcuts, sponsor,
     content_links::{LinkPlayback, PlaybackLink, SeasonOpen},
     navigation::SettingsSection,
     playback::{Departure, PlaybackTitlePlacement, SuspendedPlayback},
@@ -100,6 +91,10 @@ use ui_core::{
     services::{CurrentSettings, LocalHistory, Services, application, local_data, playback_backend},
 };
 pub use ui_core::playback::ListPlayback;
+use ui_dynamics as dynamics_view;
+use ui_library::{favorites_view, library_view, pgc_reviews, relations_view, space_view};
+use ui_messages as messages_view;
+use ui_search as search_view;
 use ui_account as account_view;
 use ui_comments::{self as comments, CommentsView};
 use ui_detail as detail;
@@ -112,6 +107,28 @@ use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
 use platform::APP_NAME;
 
+fn composer_chrome<'a>(
+    owner: NonZeroU64,
+    window: &Window,
+    cx: &'a gpui_kit::App,
+) -> dynamics_view::compose::ComposerChrome<'a> {
+    let main = window
+        .root::<gpui_kit::base::Root>()
+        .flatten()
+        .and_then(|root| root.read(cx).view().clone().downcast::<MainView>().ok())
+        .map(|main| main.read(cx));
+    dynamics_view::compose::ComposerChrome {
+        title_in_chrome: main.is_some_and(|main| main.composer_title_span(window, cx).is_some()),
+        avatar: main
+            .and_then(|main| {
+                main.account_view
+                    .read(cx)
+                    .summary(app_core::accounts::Identity::Saved(owner))
+            })
+            .and_then(|profile| profile.avatar.as_ref()),
+    }
+}
+
 fn bind_application_keys(cx: &mut gpui_kit::App) {
     ui_core::shortcuts::bind_application_keys(cx);
     #[cfg(target_os = "macos")]
@@ -119,28 +136,6 @@ fn bind_application_keys(cx: &mut gpui_kit::App) {
 }
 
 const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
-
-fn video_card_preview(
-    link: &VideoLink,
-    title: &str,
-    owner: &str,
-    owner_id: Option<NonZeroU64>,
-    cover: Option<&str>,
-) -> Option<VideoCard> {
-    let bvid = match &link.id {
-        VideoId::Bv(bvid) => bvid.clone(),
-        VideoId::Av(aid) => Bvid::from_aid(*aid)?,
-    };
-    Some(VideoCard {
-        bvid,
-        title: title.to_owned(),
-        owner: owner.to_owned(),
-        owner_id,
-        cover: cover.map(str::to_owned),
-        duration: None,
-        views: None,
-    })
-}
 
 struct InterfaceFonts {
     default: String,
@@ -1072,7 +1067,7 @@ impl MainView {
     }
 
     fn dynamics_route(screen: DynamicsScreen, window: &mut Window, cx: &mut Context<Self>) -> Route {
-        let dynamics = cx.new(|cx| DynamicsView::new(screen, window, cx));
+        let dynamics = cx.new(|cx| DynamicsView::new(screen, composer_chrome, window, cx));
         let events = cx.subscribe_in(&dynamics, window, |view, dynamics, event: &DynamicsEvent, window, cx| {
             if !matches!(view.history.current(), Route::Dynamics { view: current, .. } if current == dynamics) {
                 return;
@@ -1777,8 +1772,8 @@ impl MainView {
             cx.on_focus_out(&self.focus, window, |view, _, _, cx| {
                 view.cancel_history_swipe(cx);
             }),
-            cx.observe_global_in::<settings_view::DataRestored>(window, |view, window, cx| {
-                let restored = *cx.global::<settings_view::DataRestored>();
+            cx.observe_global_in::<preferences::changes::DataRestored>(window, |view, window, cx| {
+                let restored = *cx.global::<preferences::changes::DataRestored>();
                 if restored.settings {
                     view.reload_restored_settings(window, cx);
                 }

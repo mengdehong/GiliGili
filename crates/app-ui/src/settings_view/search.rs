@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use app_core::history::{History, HistoryResult, SearchHint};
 use gpui_kit::{
-    App, Context, Div, Entity, Global, IntoElement, Stateful, Subscription, Window,
+    App, Context, Div, Entity, IntoElement, Stateful, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::{
         Disableable, Sizable,
@@ -19,7 +19,8 @@ use crate::{
     ui::settings::{SettingRow, hint, inset_input, row_inset, settings_switch},
 };
 
-use super::{Card, DataRestored, DataSettings, keywords::keyword_chip};
+use super::{Card, DataSettings, keywords::keyword_chip};
+use ui_core::preferences::changes::{DataRestored, SearchSettingsChanged};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OptionKind {
@@ -78,16 +79,6 @@ impl OptionKind {
     }
 }
 
-pub(crate) struct SearchSettingsChanged(Option<SearchHint>);
-
-impl Global for SearchSettingsChanged {}
-
-impl SearchSettingsChanged {
-    pub(crate) fn affects_browse_hints(&self) -> bool {
-        self.0.is_some_and(|hint| hint != SearchHint::Suggestions)
-    }
-}
-
 struct Saved {
     enabled: [bool; OPTIONS.len()],
     blocked: Vec<NonZeroU64>,
@@ -118,7 +109,7 @@ fn change_search_settings(
     cx: &mut App,
 ) -> Result<(), String> {
     with_history(cx, operation)?;
-    cx.set_global(SearchSettingsChanged(hint));
+    cx.set_global(SearchSettingsChanged::new(hint));
     Ok(())
 }
 

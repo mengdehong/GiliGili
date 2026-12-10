@@ -2,17 +2,18 @@ use std::rc::{Rc, Weak};
 
 mod cover;
 mod feed;
-mod grid;
 mod resize;
 mod video_card;
 
 pub(crate) use feed::{HomeFeed, HomeFeeds};
-pub(crate) use grid::{BrowseCardLayout, CardGrid, GridSelection};
-pub(crate) use resize::{BrowseResize, ReadingPage};
+pub(crate) use ui_kit::ui::grid::{
+    BrowseCardLayout, CardGrid, GridSelection, adjacent_category, selection_outline,
+};
+pub(crate) use resize::BrowseResize;
 
 use gpui_kit::{
     App, Context, Div, ScrollEvent, Window, assets::IconName, component::menu::PopupMenu, div,
-    prelude::*, px, rgb,
+    prelude::*, px,
 };
 
 use crate::{
@@ -21,21 +22,6 @@ use crate::{
     shortcuts::GridCommand,
     ui::{self, Palette},
 };
-
-pub(crate) fn adjacent_category<T: Copy + Eq>(categories: &[T], active: T, next: bool) -> Option<T> {
-    let index = categories.iter().position(|category| *category == active)?;
-    let target = if next { index + 1 } else { index.checked_sub(1)? };
-    categories.get(target).copied()
-}
-
-pub(crate) fn selection_outline(palette: Palette) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .border_2()
-        .border_color(rgb(palette.accent))
-        .rounded(px(4.))
-}
 
 pub(crate) fn plain_browse_grid(scale: f32) -> Div {
     div().flex().flex_col().pt(px(INSET * scale))

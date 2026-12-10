@@ -3,7 +3,7 @@ use std::{fmt::Display, future::Future, path::PathBuf};
 use app_core::backup::{BackupInput, FontChange, Format, PreparedImport, WebDavPrefs};
 use chrono::{Local, Utc};
 use gpui_kit::{
-    Anchor, App, ClipboardItem, Context, Div, ElementId, Entity, Focusable, Global, PathPromptOptions,
+    Anchor, App, ClipboardItem, Context, Div, ElementId, Entity, Focusable, PathPromptOptions,
     Subscription, Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::{
@@ -25,6 +25,8 @@ use crate::{
 
 use crate::ui::settings::{action_footer, form_grid, form_status, hint, inset_input};
 
+use ui_core::preferences::changes::DataRestored;
+
 use super::{choices, controls::field, settings_input};
 
 const WEBDAV_FIELDS: [(&str, &str); 4] = [
@@ -33,14 +35,6 @@ const WEBDAV_FIELDS: [(&str, &str); 4] = [
     ("密码", "webdav-password"),
     ("备份目录", "webdav-directory"),
 ];
-
-#[derive(Clone, Copy)]
-pub(crate) struct DataRestored {
-    pub(crate) settings: bool,
-    pub(crate) accounts: bool,
-}
-
-impl Global for DataRestored {}
 
 enum WebDavCheck {
     Checking,

@@ -14,7 +14,7 @@ use gpui_kit::{
     base::{ResizeHandleState, animation::ease_out_cubic},
     canvas,
     component::{
-        Disableable, Icon, Selectable, Sizable, Size, WindowExt,
+        Disableable, Icon, Selectable, WindowExt,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
         popover::{Popover, PopoverState},
@@ -29,7 +29,8 @@ mod theater;
 mod titlebar;
 
 pub(crate) use theater::TheaterView;
-pub(crate) use titlebar::{TOOLBAR_BUTTON, TOP_HEIGHT, ToolbarButton, ToolbarTab};
+pub(crate) use titlebar::TOP_HEIGHT;
+pub(crate) use ui_kit::ui::toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab};
 
 use super::{Destination, PrimaryNavigationPosition, SidebarSlot};
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
@@ -47,7 +48,7 @@ use crate::{
 };
 
 pub(crate) use ui_kit::ui::page::PAGE_INSET as INSET;
-pub(crate) const CARD_GAP: f32 = 16.;
+pub(crate) use ui_kit::ui::page::content_width;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR: f32 = 144.;
 const MIN_SIDEBAR: f32 = 128.;
@@ -60,10 +61,6 @@ const SIDEBAR_VERTICAL_INSET: f32 = 12.;
 const SIDEBAR_BUTTON_INSET: f32 = 10.;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
 const SIDEBAR_SNAP_DURATION: Duration = Duration::from_millis(120);
-
-pub(crate) fn content_width(width: f32, scale: f32) -> f32 {
-    (width / scale - 2. * INSET).max(1.)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarMode {
@@ -595,20 +592,6 @@ impl MainView {
                 }
             })
             .content(move |_, window, cx| account_menu(accounts.read(cx), scale, palette, window, cx))
-    }
-
-    pub(crate) fn icon_button(
-        id: impl Into<ElementId>,
-        icon: IconName,
-        label: &'static str,
-        size: f32,
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .with_size(Size::Size(px(size)))
-            .icon(Icon::new(icon).size(px(size * 0.5)))
-            .tooltip(label)
-            .accessibility_label(label)
     }
 
     fn message_badge(count: u64, compact: bool, scale: f32, palette: Palette) -> Div {

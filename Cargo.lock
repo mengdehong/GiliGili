@@ -297,20 +297,22 @@ dependencies = [
  "gpui-kit",
  "gpui_platform_linux",
  "http",
- "image",
  "media-core",
  "platform",
  "regex",
  "serde_json",
- "smallvec",
  "tempfile",
  "ui-account",
  "ui-comments",
  "ui-core",
  "ui-detail",
  "ui-downloads",
+ "ui-dynamics",
  "ui-kit",
+ "ui-library",
  "ui-live",
+ "ui-messages",
+ "ui-search",
  "unicode-segmentation",
  "unicode-width",
  "url",
@@ -9003,6 +9005,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-dynamics"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "chrono",
+ "dirs 5.0.1",
+ "gpui",
+ "gpui-kit",
+ "http",
+ "image",
+ "regex",
+ "tempfile",
+ "ui-account",
+ "ui-comments",
+ "ui-core",
+ "ui-kit",
+ "url",
+]
+
+[[package]]
 name = "ui-kit"
 version = "0.1.10"
 dependencies = [
@@ -9024,6 +9046,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-library"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "chrono",
+ "gpui-kit",
+ "http",
+ "ui-account",
+ "ui-core",
+ "ui-kit",
+]
+
+[[package]]
 name = "ui-live"
 version = "0.1.10"
 dependencies = [
@@ -9035,6 +9070,36 @@ dependencies = [
  "media-core",
  "platform",
  "ui-account",
+ "ui-core",
+ "ui-kit",
+ "url",
+]
+
+[[package]]
+name = "ui-messages"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "chrono",
+ "gpui",
+ "gpui-kit",
+ "platform",
+ "regex",
+ "ui-account",
+ "ui-comments",
+ "ui-core",
+ "ui-kit",
+]
+
+[[package]]
+name = "ui-search"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "chrono",
+ "gpui-kit",
+ "http",
+ "media-core",
  "ui-core",
  "ui-kit",
  "url",

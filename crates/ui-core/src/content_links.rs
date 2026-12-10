@@ -1,10 +1,13 @@
 use std::{num::NonZeroU64, ops::Range, sync::LazyLock, time::Duration};
 
 use app_core::{
+    VideoCard,
     article::ArticleSource,
     comments::Source as CommentSource,
     dynamics::AlbumId,
-    links::{CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, VideoLink},
+    links::{
+        Bvid, VideoId, CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, VideoLink,
+    },
     pgc::SeasonLink,
     pgc_browse::FollowResume,
 };
@@ -76,6 +79,28 @@ pub fn room_from_url(url: &url::Url) -> Option<NonZeroU64> {
     }
     let room = url.path().trim_matches('/');
     room.strip_prefix("blanc/").unwrap_or(room).parse().ok()
+}
+
+pub fn video_card_preview(
+    link: &VideoLink,
+    title: &str,
+    owner: &str,
+    owner_id: Option<NonZeroU64>,
+    cover: Option<&str>,
+) -> Option<VideoCard> {
+    let bvid = match &link.id {
+        VideoId::Bv(bvid) => bvid.clone(),
+        VideoId::Av(aid) => Bvid::from_aid(*aid)?,
+    };
+    Some(VideoCard {
+        bvid,
+        title: title.to_owned(),
+        owner: owner.to_owned(),
+        owner_id,
+        cover: cover.map(str::to_owned),
+        duration: None,
+        views: None,
+    })
 }
 
 const LINK_START: &str = r"(?i:[a-z][a-z0-9+.-]*://|(?://)?(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*/)";

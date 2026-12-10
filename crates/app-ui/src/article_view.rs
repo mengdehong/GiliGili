@@ -341,6 +341,7 @@ impl ArticleView {
                 writer.session,
                 writer.cookie,
                 None,
+                crate::composer_chrome,
                 window,
                 cx,
             )

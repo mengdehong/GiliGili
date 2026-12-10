@@ -33,6 +33,7 @@ pub mod browse;
 pub mod cdn;
 mod feed_cover;
 pub mod feedback;
+pub mod grid;
 pub mod icons;
 pub(crate) mod image_cache;
 pub mod keycaps;
@@ -47,6 +48,7 @@ pub mod settings;
 pub mod split;
 pub mod theme;
 pub mod tick_slider;
+pub mod toolbar;
 pub use auth_gate::AuthGateEmptyState;
 pub use feed_cover::{
     FeedCoverFrame, begin_feed_cover_frame, feed_cover, load_feed_cover, present_feed_cover,

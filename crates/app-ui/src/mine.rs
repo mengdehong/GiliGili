@@ -1,3 +1,4 @@
+mod library;
 mod blacklist;
 
 pub(crate) use blacklist::Blacklist;

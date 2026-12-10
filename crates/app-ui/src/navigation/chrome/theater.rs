@@ -60,7 +60,7 @@ fn departing_view<T: PartialEq>(current: &mut Option<T>, next: Option<T>) -> Opt
 pub(super) fn pin_button(view: &TheaterView, palette: Palette, cx: &Context<MainView>) -> ToolbarButton {
     let pinned = view.pinned(cx);
     ToolbarButton::icon(
-        MainView::icon_button(
+        ui::toolbar::icon_button(
             "theater-pin",
             IconName::Pin,
             if pinned { "取消置顶" } else { "置顶窗口" },
@@ -100,7 +100,7 @@ pub(super) fn live_chat_button(
     };
     let entity = live.downgrade();
     ToolbarButton::icon(
-        MainView::icon_button("theater-live-chat", IconName::MessagesSquare, label, TOOLBAR_BUTTON)
+        ui::toolbar::icon_button("theater-live-chat", IconName::MessagesSquare, label, TOOLBAR_BUTTON)
             .custom(ui::browse::ghost_colors(
                 if open { palette.accent } else { palette.muted },
                 palette,

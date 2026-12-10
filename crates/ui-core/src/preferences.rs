@@ -1,3 +1,4 @@
+pub mod changes;
 pub mod danmaku;
 pub mod feed;
 pub mod media;

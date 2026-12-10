@@ -23,6 +23,7 @@ use crate::{
     },
 };
 
+use ui_dynamics::ReadingPage;
 use super::CardGrid;
 
 const HIT_WIDTH: f32 = 12.;
@@ -33,35 +34,6 @@ const DRAG_THRESHOLD: f32 = 3.;
 const RAIL_HOVER_DELAY: Duration = Duration::from_millis(120);
 const RAIL_FADE: Duration = Duration::from_millis(100);
 const HUD_FADE: Duration = Duration::from_millis(180);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReadingPage {
-    DynamicsFeed,
-    DynamicDetail,
-}
-
-impl ReadingPage {
-    pub(crate) fn default_width(self, scale: f32) -> f32 {
-        let width = match self {
-            Self::DynamicsFeed => 644.,
-            Self::DynamicDetail => 720.,
-        };
-        width * scale
-    }
-    fn preference(self, settings: &Settings) -> Option<BrowseWidth> {
-        match self {
-            Self::DynamicsFeed => settings.dynamics.feed_width,
-            Self::DynamicDetail => settings.dynamics.detail_width,
-        }
-    }
-
-    fn save(self, settings: &mut Settings, preference: Option<BrowseWidth>) {
-        match self {
-            Self::DynamicsFeed => settings.dynamics.feed_width = preference,
-            Self::DynamicDetail => settings.dynamics.detail_width = preference,
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResizeTarget {

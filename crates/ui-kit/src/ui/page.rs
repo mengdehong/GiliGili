@@ -323,6 +323,10 @@ pub fn section_more_link(
         .child(Icon::new(IconName::ChevronRight).size(px(12.)))
 }
 
+pub fn content_width(width: f32, scale: f32) -> f32 {
+    (width / scale - 2. * PAGE_INSET).max(1.)
+}
+
 pub const PAGE_INSET: f32 = 24.;
 
 type ListPlaybackHandler = dyn Fn(ListAction, &mut Window, &mut App);

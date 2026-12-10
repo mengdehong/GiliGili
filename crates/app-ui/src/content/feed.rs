@@ -37,7 +37,7 @@ use crate::{
     ui::{feedback::Feedback, reveal::CoverReveal},
 };
 
-use super::grid::{BrowseColumns, CardGrid};
+use ui_kit::ui::grid::{BrowseColumns, CardGrid};
 use actions::CardActions;
 
 const RECOMMENDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(500);

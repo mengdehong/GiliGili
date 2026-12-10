@@ -24,12 +24,12 @@ mod updates;
 
 pub(crate) use cdn::CdnSettings;
 pub(crate) use danmaku::RuleEditor;
-pub(crate) use data::{DataRestored, DataSettings};
+pub(crate) use data::DataSettings;
 pub(crate) use feed::FeedSettings;
 pub(crate) use keywords::PreferenceKeywords;
 pub(crate) use maintenance::MaintenanceSettings;
 pub(crate) use messages::{EditMessagePrefs, MessageSettings};
-pub(crate) use search::{SearchSettings, SearchSettingsChanged};
+pub(crate) use search::SearchSettings;
 pub(crate) use sections::Sections;
 use ui_core::navigation::SettingsSection as Section;
 pub(crate) use segments::SegmentSettings;
