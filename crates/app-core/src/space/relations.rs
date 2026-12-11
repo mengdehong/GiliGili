@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
-use crate::{RequestError, space::SpaceSession};
+use crate::RequestError;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FollowOrder {
@@ -119,24 +119,19 @@ pub enum ConnectionEdit {
 }
 
 impl ConnectionEdit {
-    pub fn apply(
-        &self,
-        session: &dyn SpaceSession,
-        owner: NonZeroU64,
-        targets: BTreeSet<NonZeroU64>,
-    ) -> Vec<(NonZeroU64, Result<(), RequestError>)> {
-        targets
-            .into_iter()
-            .map(|uid| {
-                let edit = match self {
-                    Self::Relationship(change) => RelationEdit::Relationship(uid, *change),
-                    Self::Special(enable) => RelationEdit::Special(uid, *enable),
-                    Self::AssignGroups(groups) => RelationEdit::AssignGroups(uid, groups.clone()),
-                };
-                (uid, session.edit_relations(owner, edit))
-            })
-            .collect()
+    pub fn for_target(&self, uid: NonZeroU64) -> RelationEdit {
+        match self {
+            Self::Relationship(change) => RelationEdit::Relationship(uid, *change),
+            Self::Special(enable) => RelationEdit::Special(uid, *enable),
+            Self::AssignGroups(groups) => RelationEdit::AssignGroups(uid, groups.clone()),
+        }
     }
+}
+
+#[derive(Debug, Default)]
+pub struct RelationBatchResult {
+    pub completed: Vec<(NonZeroU64, Result<(), RequestError>)>,
+    pub paused: Option<RequestError>,
 }
 
 #[derive(Clone, Debug)]

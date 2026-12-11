@@ -1,7 +1,9 @@
+mod writes;
+
 use app_core::space::SpaceSession;
 pub(super) use app_core::space::relations::*;
 
-use std::{num::NonZeroU64, sync::Mutex};
+use std::{collections::BTreeSet, num::NonZeroU64, thread};
 
 use http::header;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -9,13 +11,13 @@ use serde_json::json;
 use url::Url;
 
 use super::{SPACE, SpaceClient, checked, endpoint_url};
-use crate::bilibili::network::ResponseRead;
-use crate::bilibili::{Envelope, RequestError, cover_url, http_error, links::LinkTarget};
+use crate::bilibili::network::{CooldownReason, ResponseRead};
+use crate::bilibili::{Envelope, RequestError, cover_url, links::LinkTarget};
+use writes::{WriteError, enqueue, run_batch};
 
 const PAGE_SIZE: u32 = 20;
 const DEVICE: &str = r#"{"platform":"web","device":"pc","spmid":"333.1387"}"#;
 const SPACE_LOCATION: &str = "333.1387";
-static RELATION_WRITE: Mutex<()> = Mutex::new(());
 
 const PROFILE_SCOPE: &str = "只能操作当前主账号的关注关系。";
 
@@ -264,10 +266,35 @@ impl SpaceClient {
     }
 
     pub fn edit_relations(&self, owner: NonZeroU64, edit: RelationEdit) -> Result<(), RequestError> {
+        enqueue(self, owner, edit).map_err(WriteError::into_request_error)
+    }
+
+    pub fn edit_connections(
+        &self,
+        owner: NonZeroU64,
+        edit: ConnectionEdit,
+        targets: BTreeSet<NonZeroU64>,
+    ) -> Result<RelationBatchResult, RequestError> {
         self.require_owner(owner)?;
-        let _write = RELATION_WRITE
-            .try_lock()
-            .map_err(|_| RequestError::Retryable("另一项关注关系操作正在提交，请稍后重试。".into()))?;
+        let retry_limited = targets.len() > 1
+            && matches!(
+                edit,
+                ConnectionEdit::Relationship(
+                    RelationshipChange::Unfollow
+                        | RelationshipChange::Unblock
+                        | RelationshipChange::RemoveFan
+                )
+            );
+        Ok(run_batch(
+            targets,
+            retry_limited,
+            |uid| enqueue(self, owner, edit.for_target(uid)),
+            thread::sleep,
+        ))
+    }
+
+    fn write_relation(&self, owner: NonZeroU64, edit: RelationEdit) -> Result<(), WriteError> {
+        self.require_owner(owner)?;
         match edit {
             RelationEdit::Relationship(target, change) => {
                 self.require_other(owner, target)?;
@@ -347,7 +374,7 @@ impl SpaceClient {
             RelationEdit::Report { target, content, reason } => {
                 self.require_other(owner, target)?;
                 if content.is_empty() {
-                    return Err(RequestError::Unavailable("请选择至少一项举报内容。".into()));
+                    return Err(RequestError::Unavailable("请选择至少一项举报内容。".into()).into());
                 }
                 let content = content
                     .iter()
@@ -372,7 +399,8 @@ impl SpaceClient {
                 } else {
                     Err(RequestError::Retryable(
                         response.message.unwrap_or_else(|| "举报失败，请稍后重试。".into()),
-                    ))
+                    )
+                    .into())
                 }
             }
         }
@@ -400,7 +428,7 @@ impl SpaceClient {
         endpoint: &str,
         target: NonZeroU64,
         fields: &[(&str, &str)],
-    ) -> Result<(), RequestError> {
+    ) -> Result<(), WriteError> {
         let mut url = Url::parse(&endpoint_url(endpoint)).map_err(|error| {
             eprintln!("Bilibili relation endpoint: {error}");
             RequestError::Unavailable("无法构造关注操作地址。".into())
@@ -411,7 +439,11 @@ impl SpaceClient {
                 .append_pair("statistics", r#"{"appId":100,"platform":5}"#);
         }
         let response: Envelope<serde_json::Value> = self.relation_form(url.as_str(), target, fields)?;
-        checked(response).map(drop)
+        if CooldownReason::from_api_code(response.code).is_some() {
+            self.api.transport.observe_api_code(&url, response.code);
+            self.api.transport.check_cooldown(&url)?;
+        }
+        checked(response).map(drop).map_err(Into::into)
     }
 
     fn relation_form<T: DeserializeOwned>(
@@ -419,7 +451,7 @@ impl SpaceClient {
         endpoint: &str,
         target: NonZeroU64,
         fields: &[(&str, &str)],
-    ) -> Result<T, RequestError> {
+    ) -> Result<T, WriteError> {
         let (cookie, csrf) = self.write_credentials()?;
         self.api
             .transport
@@ -428,10 +460,9 @@ impl SpaceClient {
             .header(header::ORIGIN, SPACE)
             .header(header::REFERER, LinkTarget::user_home(target).as_str())
             .header(header::ACCEPT, "application/json")
-            .send_form(fields.iter().copied().chain([("csrf", csrf)]))
-            .map_err(http_error)?
+            .send_form(fields.iter().copied().chain([("csrf", csrf)]))?
             .read_json()
-            .map_err(http_error)
+            .map_err(Into::into)
     }
 }
 

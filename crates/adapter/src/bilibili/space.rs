@@ -3,7 +3,7 @@ pub mod account;
 pub mod content;
 pub mod relations;
 
-use std::num::NonZeroU64;
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 use app_core::{
     accounts::account_cookie,
@@ -11,7 +11,10 @@ use app_core::{
     space::{
         SpaceSession,
         content::{CollectionId, ContentKind, ContentPage, Cursor, Medal, Profile},
-        relations::{FollowGroup, RelationEdit, RelationList, RelationPage, Relationship},
+        relations::{
+            ConnectionEdit, FollowGroup, RelationBatchResult, RelationEdit, RelationList, RelationPage,
+            Relationship,
+        },
     },
 };
 
@@ -190,6 +193,15 @@ impl SpaceSession for SpaceClient {
 
     fn edit_relations(&self, owner: NonZeroU64, edit: RelationEdit) -> Result<(), RequestError> {
         Self::edit_relations(self, owner, edit)
+    }
+
+    fn edit_connections(
+        &self,
+        owner: NonZeroU64,
+        edit: ConnectionEdit,
+        targets: BTreeSet<NonZeroU64>,
+    ) -> Result<RelationBatchResult, RequestError> {
+        Self::edit_connections(self, owner, edit, targets)
     }
 
     fn content(

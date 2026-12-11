@@ -28,6 +28,7 @@ use ui_kit::ui::Palette;
 
 use connections::Connections;
 use feed::{FeedLoad, RelationFeed};
+use crate::user_card::{UserCardGrid, UserSelection};
 
 pub enum RelationsEvent {
     OpenSpace(NonZeroU64),
@@ -114,6 +115,8 @@ pub struct RelationsView {
     order: FollowOrder,
     listing: Option<Listing>,
     feed: Option<RelationFeed>,
+    user_grid: Option<UserCardGrid>,
+    selection: UserSelection,
     status: Read<Status>,
     groups: Read<Vec<FollowGroup>>,
     hidden: Result<Vec<BlockedAuthor>, String>,
@@ -124,7 +127,9 @@ pub struct RelationsView {
     name_input: Entity<InputState>,
     _input_events: [Subscription; 2],
     count_request: Option<Task<()>>,
+    confirmation_request: Option<Task<()>>,
     editing: bool,
+    batch_size: Option<usize>,
 }
 
 impl EventEmitter<RelationsEvent> for RelationsView {}
@@ -169,6 +174,8 @@ impl RelationsView {
             order: FollowOrder::Recent,
             listing: None,
             feed: None,
+            user_grid: None,
+            selection: UserSelection::default(),
             status: Read::Idle,
             groups: Read::Idle,
             hidden: Self::read_hidden(cx),
@@ -179,7 +186,9 @@ impl RelationsView {
             name_input,
             _input_events: [search, name],
             count_request: None,
+            confirmation_request: None,
             editing: false,
+            batch_size: None,
         }
     }
 
@@ -221,6 +230,21 @@ impl RelationsView {
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
         if self.palette != palette {
             self.palette = palette;
+            cx.notify();
+        }
+    }
+
+    pub fn set_user_card_layout(
+        &mut self,
+        width: f32,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_palette(palette, cx);
+        let grid = UserCardGrid::new(width, window);
+        if self.user_grid != Some(grid) {
+            self.user_grid = Some(grid);
             cx.notify();
         }
     }
@@ -333,7 +357,7 @@ impl RelationsView {
 
     fn set_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         self.reset_scroll();
-        self.connections.reset_selection();
+        self.selection.clear();
         self.connections.clear_menu();
         self.notice = None;
         self.close_editor(cx);
@@ -483,7 +507,7 @@ impl RelationsView {
 
     fn go_to_page(&mut self, page: NonZeroU64, cx: &mut Context<Self>) {
         self.reset_scroll();
-        self.connections.reset_selection();
+        self.selection.clear();
         self.connections.clear_menu();
         self.feed = None;
         self.notice = None;
@@ -593,12 +617,6 @@ impl RelationsView {
                 _ => self.name.clone(),
             },
         );
-        let unblocked = match (&self.presentation, &edit) {
-            (Presentation::Blacklist, RelationEdit::Relationship(uid, RelationshipChange::Unblock)) => {
-                Some(*uid)
-            }
-            _ => None,
-        };
         let window = window.window_handle();
         self.notice = None;
         self.editing = true;
@@ -610,11 +628,6 @@ impl RelationsView {
                 match result {
                     Ok(()) => {
                         view.close_editor(cx);
-                        if let Some(uid) = unblocked
-                            && let Some(feed) = &mut view.feed
-                        {
-                            feed.users.retain(|user| user.uid != uid);
-                        }
                         if creating_connection_group {
                             view.load_groups(cx);
                             view.submit_due_unfollows(cx);

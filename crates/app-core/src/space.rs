@@ -1,12 +1,15 @@
 use crate::{RequestError, favorites::FavoritePage, links::VideoId};
-use std::{num::NonZeroU64, sync::Arc};
+use std::{collections::BTreeSet, num::NonZeroU64, sync::Arc};
 
 pub mod account;
 pub mod content;
 pub mod relations;
 
 use content::{CollectionId, ContentKind, ContentPage, Cursor, Medal, Profile};
-use relations::{FollowGroup, RelationEdit, RelationList, RelationPage, Relationship};
+use relations::{
+    ConnectionEdit, FollowGroup, RelationBatchResult, RelationEdit, RelationList, RelationPage,
+    Relationship,
+};
 
 pub type SpaceClient = Arc<dyn SpaceSession>;
 
@@ -21,6 +24,12 @@ pub trait SpaceSession: Send + Sync {
     fn relationship_counts(&self, uid: NonZeroU64) -> Result<(u64, u64), RequestError>;
     fn follow_groups(&self, owner: NonZeroU64) -> Result<Vec<FollowGroup>, RequestError>;
     fn edit_relations(&self, owner: NonZeroU64, edit: RelationEdit) -> Result<(), RequestError>;
+    fn edit_connections(
+        &self,
+        owner: NonZeroU64,
+        edit: ConnectionEdit,
+        targets: BTreeSet<NonZeroU64>,
+    ) -> Result<RelationBatchResult, RequestError>;
     fn content(
         &self,
         uid: NonZeroU64,

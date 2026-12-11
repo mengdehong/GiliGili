@@ -5,11 +5,11 @@ use std::{
 };
 
 use app_core::space::relations::{ConnectionEdit, FollowState, GroupId, RelationUser, RelationshipChange};
-use gpui_kit::{Context, Task, Window};
-use ui_kit::ui::{self, ConfirmAction, Palette, grid::CardGrid, page::library_body_width};
+use gpui_kit::{Context, Window};
+use ui_kit::ui::{self, ConfirmAction};
 
 use super::{
-    Following, Panel, RelationsView,
+    Following, Panel, Presentation, RelationsView,
     feed::{FeedLoad, FeedRequest, UnfollowedCard},
 };
 
@@ -17,21 +17,13 @@ const UNFOLLOW_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct Connections {
-    pub(super) grid: Option<CardGrid>,
     pub(super) mutual_only: bool,
-    pub(super) selecting: bool,
-    pub(super) selected: BTreeSet<NonZeroU64>,
     pub(super) menu: Option<NonZeroU64>,
-    confirmation: Option<Task<()>>,
     staged_unfollows: BTreeMap<NonZeroU64, Instant>,
     refresh_after_menu: bool,
 }
 
 impl Connections {
-    pub(super) fn reset_selection(&mut self) {
-        self.selected.clear();
-    }
-
     pub(super) fn clear_menu(&mut self) {
         self.menu = None;
         self.refresh_after_menu = false;
@@ -58,7 +50,7 @@ impl RelationsView {
     pub fn refresh_connections(&mut self, cx: &mut Context<Self>) {
         if !self.can_refresh_connections()
             || self.refreshing_connections()
-            || self.connections.confirmation.is_some()
+            || self.confirmation_request.is_some()
         {
             return;
         }
@@ -66,33 +58,6 @@ impl RelationsView {
         self.load_counts(cx);
         self.load_groups(cx);
         self.refresh_relation_feed(cx);
-    }
-
-    pub fn set_connections_layout(
-        &mut self,
-        width: f32,
-        palette: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        const TWO_COLUMNS: f32 = 43.;
-        const THREE_COLUMNS: f32 = 72.;
-        let width = library_body_width(width, window);
-        let width_in_rems = width / f32::from(window.rem_size());
-        let columns = if width_in_rems >= THREE_COLUMNS {
-            3
-        } else if width_in_rems >= TWO_COLUMNS {
-            2
-        } else {
-            1
-        };
-        self.set_palette(palette, cx);
-        let gap = window.pixel_snap(ui::rem(8.).to_pixels(window.rem_size()));
-        let grid = CardGrid::fit(width, f32::from(gap), columns);
-        if self.connections.grid != Some(grid) {
-            self.connections.grid = Some(grid);
-            cx.notify();
-        }
     }
 
     pub(super) fn set_mutual_filter(&mut self, mutual: bool, cx: &mut Context<Self>) {
@@ -116,11 +81,7 @@ impl RelationsView {
     }
 
     pub(super) fn select_connection(&mut self, uid: NonZeroU64, selected: bool, cx: &mut Context<Self>) {
-        if selected {
-            self.connections.selected.insert(uid);
-        } else {
-            self.connections.selected.remove(&uid);
-        }
+        self.selection.set(uid, selected);
         cx.notify();
     }
 
@@ -128,7 +89,7 @@ impl RelationsView {
         self.connections.staged(user.uid).is_none()
             && match panel {
                 Panel::Following => user.relationship.follows(),
-                Panel::Fans => true,
+                Panel::Fans | Panel::Blacklist => true,
                 _ => false,
             }
     }
@@ -139,7 +100,7 @@ impl RelationsView {
         }
         let deadline = Instant::now() + UNFOLLOW_GRACE;
         self.connections.staged_unfollows.insert(uid, deadline);
-        self.connections.selected.remove(&uid);
+        self.selection.set(uid, false);
         self.set_connection_menu(None, cx);
         self.notice = None;
         let view = cx.entity();
@@ -165,7 +126,7 @@ impl RelationsView {
     }
 
     pub(super) fn submit_due_unfollows(&mut self, cx: &mut Context<Self>) {
-        if !self.editing && self.connections.confirmation.is_none() {
+        if !self.editing && self.confirmation_request.is_none() {
             let now = Instant::now();
             let targets = self
                 .connections
@@ -173,15 +134,11 @@ impl RelationsView {
                 .iter()
                 .filter_map(|(&uid, &deadline)| (now >= deadline).then_some(uid))
                 .collect();
-            self.edit_connections(
-                targets,
-                ConnectionEdit::Relationship(RelationshipChange::Unfollow),
-                cx,
-            );
+            self.edit_feed(targets, ConnectionEdit::Relationship(RelationshipChange::Unfollow), cx);
         }
     }
 
-    pub(super) fn confirm_connection_change(
+    pub(super) fn confirm_relationship_change(
         &mut self,
         label: &'static str,
         detail: String,
@@ -190,7 +147,7 @@ impl RelationsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if targets.is_empty() || self.editing || self.connections.confirmation.is_some() {
+        if targets.is_empty() || self.editing || self.confirmation_request.is_some() {
             return;
         }
         let scope = self.relation_list();
@@ -201,19 +158,19 @@ impl RelationsView {
             Some(detail.into()),
             ConfirmAction::Danger(label),
         );
-        self.connections.confirmation = Some(cx.spawn(async move |view, cx| {
+        self.confirmation_request = Some(cx.spawn(async move |view, cx| {
             let confirmed = response.recv().await == Ok(true);
             let _ = view.update(cx, |view, cx| {
-                view.connections.confirmation = None;
+                view.confirmation_request = None;
                 if confirmed && view.relation_list() == scope {
-                    view.edit_connections(targets, ConnectionEdit::Relationship(change), cx);
+                    view.edit_feed(targets, ConnectionEdit::Relationship(change), cx);
                 }
                 view.submit_due_unfollows(cx);
             });
         }));
     }
 
-    pub(super) fn edit_connections(
+    pub(super) fn edit_feed(
         &mut self,
         targets: BTreeSet<NonZeroU64>,
         edit: ConnectionEdit,
@@ -241,21 +198,24 @@ impl RelationsView {
             }
         });
         self.editing = true;
+        self.batch_size = (targets.len() > 1).then_some(targets.len());
         self.request(
             cx,
-            move |client| Ok(request_edit.apply(client.as_ref(), owner, request_targets)),
+            move |client| client.edit_connections(owner, request_edit, request_targets),
             move |view, result, cx| {
                 view.editing = false;
+                view.batch_size = None;
                 if matches!(edit, ConnectionEdit::Relationship(RelationshipChange::Unfollow)) {
                     for uid in &targets {
                         view.connections.staged_unfollows.remove(uid);
                     }
                 }
                 match result {
-                    Ok(results) => {
+                    Ok(batch) => {
+                        let pending = targets.len().saturating_sub(batch.completed.len());
                         let mut succeeded = BTreeSet::new();
                         let mut errors = Vec::new();
-                        for (uid, result) in results {
+                        for (uid, result) in batch.completed {
                             match result {
                                 Ok(()) => {
                                     succeeded.insert(uid);
@@ -263,26 +223,41 @@ impl RelationsView {
                                 Err(error) => errors.push(error),
                             }
                         }
-                        for uid in &succeeded {
-                            view.connections.selected.remove(uid);
-                        }
+                        view.selection.retain(|uid| !succeeded.contains(uid));
                         if view.relation_list() == scope {
-                            view.apply_connection_changes(&succeeded, &staged, &edit, cx);
+                            view.apply_feed_changes(&succeeded, &staged, &edit, cx);
                         } else if !succeeded.is_empty() {
                             view.refresh_relation_feed(cx);
                         }
-                        if !succeeded.is_empty() && matches!(edit, ConnectionEdit::Relationship(_)) {
+                        if !succeeded.is_empty()
+                            && matches!(view.presentation, Presentation::Connections(_))
+                            && matches!(edit, ConnectionEdit::Relationship(_))
+                        {
                             view.load_counts(cx);
                         }
-                        view.notice = match errors.first() {
-                            Some(error) if targets.len() == 1 => Some(error.to_string()),
-                            Some(error) => Some(format!(
-                                "已完成 {} 项，{} 项失败：{error}",
-                                succeeded.len(),
-                                errors.len()
-                            )),
-                            None if targets.len() > 1 => Some(format!("已完成 {} 项", succeeded.len())),
-                            None => None,
+                        view.notice = if let Some(error) = batch.paused {
+                            Some(if targets.len() == 1 {
+                                error.to_string()
+                            } else {
+                                format!(
+                                    "已完成 {} 项，失败 {} 项，暂停 {pending} 项：{error}",
+                                    succeeded.len(),
+                                    errors.len()
+                                )
+                            })
+                        } else {
+                            match errors.first() {
+                                Some(error) if targets.len() == 1 => Some(error.to_string()),
+                                Some(error) => Some(format!(
+                                    "已完成 {} 项，{} 项失败：{error}",
+                                    succeeded.len(),
+                                    errors.len()
+                                )),
+                                None if targets.len() > 1 => {
+                                    Some(format!("已完成 {} 项", succeeded.len()))
+                                }
+                                None => None,
+                            }
                         };
                     }
                     Err(error) => view.notice = Some(error.to_string()),
@@ -303,14 +278,14 @@ impl RelationsView {
         cx.notify();
     }
 
-    fn apply_connection_changes(
+    fn apply_feed_changes(
         &mut self,
         targets: &BTreeSet<NonZeroU64>,
         staged: &BTreeSet<NonZeroU64>,
         edit: &ConnectionEdit,
         cx: &mut Context<Self>,
     ) {
-        use RelationshipChange::{Block, Follow, RemoveFan, Unfollow};
+        use RelationshipChange::{Block, Follow, RemoveFan, Unblock, Unfollow};
         if targets.is_empty() {
             return;
         }
@@ -318,6 +293,8 @@ impl RelationsView {
         let following = self.panel == Some(Panel::Following);
         let fans = self.panel == Some(Panel::Fans);
         let remove = matches!(edit, ConnectionEdit::Relationship(Block))
+            || (self.panel == Some(Panel::Blacklist)
+                && matches!(edit, ConnectionEdit::Relationship(Unblock)))
             || (fans && matches!(edit, ConnectionEdit::Relationship(RemoveFan)))
             || ((following || self.connections.mutual_only)
                 && matches!(edit, ConnectionEdit::Relationship(Unfollow)));

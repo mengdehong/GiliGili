@@ -6,6 +6,7 @@ pub mod space_view;
 mod space_account_view;
 pub mod relations_view;
 pub mod pgc_reviews;
+pub mod user_card;
 
 fn relative_date(date: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let age = now.signed_duration_since(date);

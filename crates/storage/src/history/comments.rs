@@ -6,6 +6,8 @@ use rusqlite::{Result, params, types::Type};
 
 use super::HistoryStore;
 
+const UNBLOCK_AUTHOR: &str = "DELETE FROM blocked_comment_authors WHERE uid = ?1";
+
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS sent_comments (
         account TEXT NOT NULL,
@@ -83,9 +85,22 @@ impl CommentHistory for HistoryStore {
     }
 
     fn unblock_author(&self, uid: NonZeroU64) -> HistoryResult<()> {
-        self.connection
-            .execute("DELETE FROM blocked_comment_authors WHERE uid = ?1", [uid.to_string()])?;
+        self.connection.execute(UNBLOCK_AUTHOR, [uid.to_string()])?;
         Ok(())
+    }
+
+    fn unblock_authors(&self, uids: &BTreeSet<NonZeroU64>) -> HistoryResult<usize> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let removed = {
+            let mut delete = transaction.prepare(UNBLOCK_AUTHOR)?;
+            let mut removed = 0;
+            for uid in uids {
+                removed += delete.execute([uid.to_string()])?;
+            }
+            removed
+        };
+        transaction.commit()?;
+        Ok(removed)
     }
 }
 
@@ -93,4 +108,35 @@ pub(super) fn read_id(row: &rusqlite::Row<'_>, column: usize) -> Result<NonZeroU
     row.get::<_, String>(column)?
         .parse()
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_unblock_rolls_back_if_a_delete_fails() -> HistoryResult<()> {
+        let store = HistoryStore::open(":memory:")?;
+        let first = NonZeroU64::MIN;
+        let second = first.saturating_add(1);
+        let other = second.saturating_add(1);
+        let selected = BTreeSet::from([first, second]);
+        let blocked = BTreeSet::from([first, second, other]);
+        store.import_blocked_authors(&blocked)?;
+        store.connection.execute_batch(
+            "CREATE TRIGGER refuse_unblock BEFORE DELETE ON blocked_comment_authors
+             WHEN old.uid = '2' BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+        )?;
+
+        assert!(store.unblock_authors(&selected).is_err());
+        let blocked_authors = || -> HistoryResult<BTreeSet<_>> {
+            Ok(store.blocked_authors()?.into_iter().map(|author| author.uid).collect())
+        };
+        assert_eq!(blocked_authors()?, blocked);
+
+        store.connection.execute_batch("DROP TRIGGER refuse_unblock;")?;
+        assert_eq!(store.unblock_authors(&selected)?, 2);
+        assert_eq!(blocked_authors()?, BTreeSet::from([other]));
+        Ok(())
+    }
 }

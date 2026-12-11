@@ -7,14 +7,13 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Anchor, AnyElement, ClipboardItem, Context, Div, FontWeight, ScrollHandle, Window,
-    accesskit::Role,
+    Anchor, AnyElement, ClipboardItem, Context, Div, ScrollHandle, Window,
     assets::IconName,
-    black, div,
+    div,
     prelude::*,
-    px, rgb, white,
+    rgb,
     component::{
-        ActiveTheme, Disableable, Sizable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
@@ -26,17 +25,16 @@ use ui_core::{actions::MessageUser, navigation::MineTab, snapshot::Read};
 use ui_kit::ui::{
     self,
     page::{
-        BatchBar, PageHeader, PageLayout, RowActions, SelectionMark, batch_action, batch_button,
-        batch_done, batch_remove, more_button, search_input, segmented_filter, soft_accent_colors,
-        underline_tab, underline_tabs,
+        BatchBar, PageHeader, PageLayout, RowActions, batch_action, batch_button, batch_remove,
+        more_button, search_input, segmented_filter, soft_accent_colors, underline_tab, underline_tabs,
     },
 };
 
 use super::{Editor, EditorLocation, Following, Panel, RelationsEvent, RelationsView, column};
-use crate::relations_view::{OwnRelationsTab, feed::RelationFeed};
-
-const CONNECTION_CARD: &str = "connection-card";
-const CARD_HEIGHT: f32 = 70.;
+use crate::{
+    relations_view::{OwnRelationsTab, feed::RelationFeed},
+    user_card::UserCard,
+};
 
 impl RelationsView {
     pub(super) fn connections_page(
@@ -84,18 +82,9 @@ impl RelationsView {
                     header.action(self.fans_filter(cx))
                 }
             })
-            .tool(
-                batch_button("manage-connections", self.connections.selecting, self.palette, cx)
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.set_connection_menu(None, cx);
-                        view.connections.selecting = !view.connections.selecting;
-                        view.connections.reset_selection();
-                        cx.notify();
-                    })),
-            );
-        let header = if self.connections.selecting {
-            header.batch(self.connection_batch_bar(cx))
+            .tool(self.feed_batch_button("manage-connections", cx));
+        let header = if let Some(bar) = self.panel.and_then(|panel| self.feed_batch_bar(panel, cx)) {
+            header.batch(bar)
         } else {
             header
         };
@@ -116,6 +105,27 @@ impl RelationsView {
             })
             .children(self.panel.map(|panel| self.render_feed(panel, window, cx)));
         PageLayout::library(scroll, header, body).render()
+    }
+
+    pub fn blacklist_batch_controls(
+        &self,
+        cx: &Context<Self>,
+    ) -> (Button, Option<BatchBar>, Option<Div>) {
+        (
+            self.feed_batch_button("manage-platform-blacklist", cx),
+            self.feed_batch_bar(Panel::Blacklist, cx),
+            self.selection.is_active().then(|| self.feedback()).flatten(),
+        )
+    }
+
+    fn feed_batch_button(&self, id: &'static str, cx: &Context<Self>) -> Button {
+        batch_button(id, self.selection.is_active(), self.palette, cx)
+            .disabled(self.editing)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.set_connection_menu(None, cx);
+                view.selection.toggle();
+                cx.notify();
+            }))
     }
 
     fn following_group_menu(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -206,7 +216,7 @@ impl RelationsView {
             .on_click(cx.listener(|view, &index: &usize, _, cx| view.set_mutual_filter(index == 1, cx)))
     }
 
-    pub(super) fn connection_grid(
+    pub(super) fn user_card_grid(
         &self,
         panel: Panel,
         feed: &RelationFeed,
@@ -214,43 +224,36 @@ impl RelationsView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let Some(grid) = self.connections.grid else {
+        let Some(grid) = self.user_grid else {
             return div();
         };
         let view = cx.weak_entity();
         let scope = feed.scope.clone();
-        let height = ui::rem(CARD_HEIGHT).to_pixels(window.rem_size());
-        let heights = std::iter::repeat_n(height, count.div_ceil(usize::from(grid.columns)));
-        div().w_full().child(grid.visible_rows_with_row_gap(
-            count,
-            heights,
-            px(grid.gap),
-            move |rows, window, cx| {
-                view.update(cx, |view, cx| {
-                    let Some(feed) = view.feed.as_ref().filter(|feed| feed.scope == scope) else {
-                        return Vec::new();
-                    };
-                    let cards = feed.cards();
-                    if let Some(uid) = view.connections.menu
-                        && !rows.card_range().any(|index| cards[index].uid == uid)
-                    {
-                        let view = cx.weak_entity();
-                        window.defer(cx, move |_, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                if view.connections.menu == Some(uid) {
-                                    view.set_connection_menu(None, cx);
-                                }
-                            });
+        grid.render(count, window, move |rows, window, cx| {
+            view.update(cx, |view, cx| {
+                let Some(feed) = view.feed.as_ref().filter(|feed| feed.scope == scope) else {
+                    return Vec::new();
+                };
+                let cards = feed.cards();
+                if let Some(uid) = view.connections.menu
+                    && !rows.card_range().any(|index| cards[index].uid == uid)
+                {
+                    let view = cx.weak_entity();
+                    window.defer(cx, move |_, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if view.connections.menu == Some(uid) {
+                                view.set_connection_menu(None, cx);
+                            }
                         });
-                    }
-                    rows.render(|index| view.connection_card(panel, cards[index], window, cx))
-                })
-                .unwrap_or_default()
-            },
-        ))
+                    });
+                }
+                rows.render(|index| view.relation_card(panel, cards[index], window, cx))
+            })
+            .unwrap_or_default()
+        })
     }
 
-    fn connection_card(
+    fn relation_card(
         &self,
         panel: Panel,
         user: &RelationUser,
@@ -258,104 +261,64 @@ impl RelationsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let uid = user.uid;
-        let relation = &user.relationship;
-        let selecting = self.connections.selecting;
-        let selectable = self.connection_selectable(panel, user);
-        let selected = self.connections.selected.contains(&uid);
+        let open = cx.listener(move |_, _, _, cx| cx.emit(RelationsEvent::OpenSpace(uid)));
         let busy = self.editing;
-        let palette = self.palette;
-        let neutral = if cx.theme().is_dark() { white() } else { black() };
-        let card = div()
-            .id(("connection", uid.get()))
-            .group(CONNECTION_CARD)
-            .flex()
-            .items_center()
-            .min_w_0()
-            .h(ui::rem(CARD_HEIGHT))
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(neutral.opacity(0.07))
-            .bg(neutral.opacity(0.02))
-            .hover(move |card| card.border_color(neutral.opacity(0.16)).bg(neutral.opacity(0.04)))
-            .focus_visible(move |card| card.border_color(rgb(palette.accent)))
-            .when(selected, |card| card.bg(rgb(palette.accent).opacity(0.10)));
-        let identity = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .relative()
-                    .size(ui::rem(44.))
-                    .flex_none()
-                    .child(ui::avatar(user.avatar.as_ref()))
-                    .when(user.live, |avatar| {
-                        avatar.child(
-                            div()
-                                .absolute()
-                                .right_0()
-                                .bottom_0()
-                                .size(ui::rem(10.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(rgb(palette.surface))
-                                .bg(rgb(palette.danger.ink))
-                                .id("connection-live")
-                                .aria_label("直播中"),
-                        )
-                    }),
-            )
-            .child(
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(user.name.clone()),
-                            )
-                            .when(relation.state == FollowState::Mutual, |name| {
-                                name.child(self.connection_badge("互粉", false))
-                            })
-                            .when(relation.state == FollowState::Quiet, |name| {
-                                name.child(self.connection_badge("悄悄关注", false))
-                            })
-                            .when(relation.special(), |name| {
-                                name.child(self.connection_badge("★ 特别", true))
-                            }),
-                    )
-                    .child(
-                        self.muted(user.signature.as_deref().unwrap_or("暂无签名"))
-                            .min_w_0()
-                            .truncate(),
-                    ),
-            );
-        if selecting {
+        let blacklist = panel == Panel::Blacklist;
+        let card = if blacklist {
+            let uid_label = format!("UID {uid}");
+            let subtitle = user
+                .signature
+                .as_deref()
+                .or_else(|| (user.name != uid_label).then_some(uid_label.as_str()));
+            UserCard::new(("relation-user", uid.get()), user.name.clone(), self.palette)
+                .avatar(user.avatar.as_ref())
+                .when_some(subtitle, |card, subtitle| card.subtitle(subtitle.to_owned()))
+        } else {
+            let relation = &user.relationship;
+            UserCard::new(("connection", uid.get()), user.name.clone(), self.palette)
+                .avatar(user.avatar.as_ref())
+                .live(user.live)
+                .subtitle(user.signature.as_deref().unwrap_or("暂无签名").to_owned())
+                .when(relation.state == FollowState::Quiet, |card| {
+                    card.badge(self.connection_badge("悄悄关注", false))
+                })
+                .when(relation.special(), |card| card.badge(self.connection_badge("★ 特别", true)))
+        };
+        if self.selection.is_active() {
             return card
-                .child(
+                .selectable(
                     Checkbox::new(("select-connection", uid.get()))
-                        .size_full()
-                        .items_center()
-                        .px_3()
-                        .accessibility_label(format!("选择 {}", user.name))
-                        .checked(selected)
-                        .disabled(busy || !selectable)
+                        .disabled(busy || !self.connection_selectable(panel, user))
                         .on_click(cx.listener(move |view, &checked: &bool, _, cx| {
                             view.select_connection(uid, checked, cx);
-                        }))
-                        .child(identity),
+                        })),
+                    self.selection.contains(uid),
+                    window,
+                    cx,
+                )
+                .into_any_element();
+        }
+        if blacklist {
+            let name = user.name.clone();
+            return card
+                .link(
+                    RowActions::in_group(UserCard::HOVER_GROUP).child(
+                        ui::page::icon_button("space-unblock-user", IconName::ShieldOff, "解除拉黑")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.confirm_relationship_change(
+                                    "解除拉黑",
+                                    name.clone(),
+                                    [uid].into(),
+                                    RelationshipChange::Unblock,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+                    open,
+                    window,
+                    cx,
                 )
                 .into_any_element();
         }
@@ -364,29 +327,19 @@ impl RelationsView {
             .disabled(busy || self.connections.staged(uid).is_some())
             .dropdown_menu_with_anchor(Anchor::TopRight, menu.clone());
         let more = if panel == Panel::Fans {
-            RowActions::in_group(CONNECTION_CARD).child(more).into_any_element()
+            RowActions::in_group(UserCard::HOVER_GROUP)
+                .child(more)
+                .into_any_element()
         } else {
             more.into_any_element()
         };
-        card.px_3()
-            .role(Role::Link)
-            .aria_label(user.name.clone())
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(RelationsEvent::OpenSpace(uid))))
-            .child(identity)
-            .child(
-                div()
-                    .id("connection-actions")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(self.connection_action(panel, user, window, cx))
-                    .child(more),
-            )
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(self.connection_action(panel, user, window, cx))
+            .child(more);
+        card.link(actions, open, window, cx)
             .context_menu(menu)
             .into_any_element()
     }
@@ -441,7 +394,7 @@ impl RelationsView {
                             if staged.is_some() {
                                 view.undo_unfollow(uid, cx);
                             } else {
-                                view.edit_connections(
+                                view.edit_feed(
                                     [uid].into(),
                                     ConnectionEdit::Relationship(RelationshipChange::Follow),
                                     cx,
@@ -527,7 +480,7 @@ impl RelationsView {
                         .checked(groups.is_empty())
                         .disabled(busy || groups.is_empty())
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_connections(
+                            view.edit_feed(
                                 [uid].into(),
                                 ConnectionEdit::AssignGroups(BTreeSet::new()),
                                 cx,
@@ -549,11 +502,7 @@ impl RelationsView {
                                 } else {
                                     groups.remove(&id);
                                 }
-                                view.edit_connections(
-                                    [uid].into(),
-                                    ConnectionEdit::AssignGroups(groups),
-                                    cx,
-                                );
+                                view.edit_feed([uid].into(), ConnectionEdit::AssignGroups(groups), cx);
                             }))
                     },
                 ))
@@ -600,7 +549,7 @@ impl RelationsView {
                     .justify_start()
                     .disabled(busy)
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit_connections([uid].into(), ConnectionEdit::Special(!special), cx);
+                        view.edit_feed([uid].into(), ConnectionEdit::Special(!special), cx);
                     })),
             )
             .child(divider())
@@ -667,7 +616,7 @@ impl RelationsView {
                 menu.item(PopupMenuItem::new("移除粉丝").danger().disabled(busy).on_click(
                     move |_, _, cx| {
                         let _ = remove.update(cx, |view, cx| {
-                            view.edit_connections(
+                            view.edit_feed(
                                 [uid].into(),
                                 ConnectionEdit::Relationship(RelationshipChange::RemoveFan),
                                 cx,
@@ -682,7 +631,7 @@ impl RelationsView {
                     .disabled(busy || blocked)
                     .on_click(move |_, window, cx| {
                         let _ = block.update(cx, |view, cx| {
-                            view.confirm_connection_change(
+                            view.confirm_relationship_change(
                                 "加入黑名单",
                                 block_name.clone(),
                                 [uid].into(),
@@ -696,60 +645,42 @@ impl RelationsView {
         }
     }
 
-    fn connection_batch_bar(&self, cx: &Context<Self>) -> BatchBar {
-        let panel = self.panel.unwrap_or(Panel::Following);
-        let busy = self.editing;
-        let selected = &self.connections.selected;
-        let ids: BTreeSet<_> = self
+    fn feed_batch_bar(&self, panel: Panel, cx: &Context<Self>) -> Option<BatchBar> {
+        let candidates = self
             .feed
             .as_ref()
             .into_iter()
             .flat_map(|feed| &feed.users)
             .filter(|user| self.connection_selectable(panel, user))
-            .map(|user| user.uid)
-            .collect();
-        let all = SelectionMark::from_selection(
-            !ids.is_empty() && ids.is_subset(selected),
-            !selected.is_empty(),
-        );
-        let select_all = all
-            .checkbox("select-connections", "全选已加载")
-            .disabled(busy || ids.is_empty())
-            .on_click(cx.listener(move |view, &checked: &bool, _, cx| {
-                view.connections.selected = if checked { ids.clone() } else { BTreeSet::new() };
-                cx.notify();
-            }));
-        let done = batch_done("finish-connection-management")
-            .disabled(busy)
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.connections.selecting = false;
-                view.connections.reset_selection();
-                cx.notify();
-            }));
-        let (label, change) = if panel == Panel::Following {
-            ("批量取消关注", RelationshipChange::Unfollow)
-        } else {
-            ("批量移除粉丝", RelationshipChange::RemoveFan)
+            .map(|user| user.uid);
+        let (label, change) = match panel {
+            Panel::Following => ("批量取消关注", RelationshipChange::Unfollow),
+            Panel::Fans => ("批量移除粉丝", RelationshipChange::RemoveFan),
+            Panel::Blacklist => ("批量解除拉黑", RelationshipChange::Unblock),
+            _ => return None,
         };
-        let bar = BatchBar::new(self.palette, select_all, selected.len(), done).remove(
-            batch_remove("remove-connections", label, self.palette, cx)
-                .disabled(busy || selected.is_empty())
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    let targets = view.connections.selected.clone();
-                    view.confirm_connection_change(
-                        label,
-                        format!("已选 {} 位用户", targets.len()),
-                        targets,
-                        change,
-                        window,
-                        cx,
-                    );
-                })),
-        );
+        let bar = self
+            .selection
+            .batch_bar(candidates, self.editing, self.palette, |view| &mut view.selection, cx)?
+            .remove(
+                batch_remove("remove-selected-users", label, self.palette, cx)
+                    .disabled(self.editing || self.selection.is_empty())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        let targets = view.selection.targets();
+                        view.confirm_relationship_change(
+                            label,
+                            format!("已选 {} 位用户", targets.len()),
+                            targets,
+                            change,
+                            window,
+                            cx,
+                        );
+                    })),
+            );
         if panel == Panel::Following {
-            bar.action(self.batch_move_connections(cx))
+            Some(bar.action(self.batch_move_connections(cx)))
         } else {
-            bar
+            Some(bar)
         }
     }
 
@@ -769,7 +700,7 @@ impl RelationsView {
         let view = cx.weak_entity();
         batch_action("move-connections", IconName::FolderCog, "批量移动分组")
             .dropdown_caret(true)
-            .disabled(self.editing || self.connections.selected.is_empty() || !ready)
+            .disabled(self.editing || self.selection.is_empty() || !ready)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 groups.iter().fold(menu, |menu, (id, label)| {
                     let id = *id;
@@ -781,8 +712,8 @@ impl RelationsView {
                             } else {
                                 [id].into()
                             };
-                            view.edit_connections(
-                                view.connections.selected.clone(),
+                            view.edit_feed(
+                                view.selection.targets(),
                                 ConnectionEdit::AssignGroups(groups),
                                 cx,
                             );

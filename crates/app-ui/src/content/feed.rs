@@ -633,7 +633,10 @@ impl MainView {
 
     pub fn refresh_local_blocks(&mut self, cx: &mut Context<Self>) {
         match local_blocks(cx) {
-            Ok(blocked) => self.home_feeds.local_blocks = blocked,
+            Ok(blocked) => {
+                self.blacklist.retain_local_selection(|uid| blocked.contains_key(uid));
+                self.home_feeds.local_blocks = blocked;
+            }
             Err(error) => self.home_feeds.actions.notice = Some(error.to_string()),
         }
         cx.notify();

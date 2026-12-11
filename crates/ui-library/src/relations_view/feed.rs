@@ -6,7 +6,7 @@ use app_core::{
 };
 use gpui_kit::{Context, Task};
 
-use super::{Presentation, RelationsView};
+use super::RelationsView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::relations_view) enum FeedRequest {
@@ -143,7 +143,7 @@ impl RelationsView {
         let Some(scope) = self.relation_list() else { return };
         if self.feed.as_ref().is_none_or(|feed| feed.scope != scope) {
             self.reset_scroll();
-            self.connections.reset_selection();
+            self.selection.clear();
             self.feed = Some(RelationFeed::new(scope));
         }
         if let Some(feed) = &self.feed {
@@ -214,11 +214,9 @@ impl RelationsView {
                         }
                         result.users = users;
                         feed.accept(request, page, result);
-                        if matches!(request, FeedRequest::Refresh(_))
-                            && matches!(view.presentation, Presentation::Connections(_))
-                        {
+                        if matches!(request, FeedRequest::Refresh(_)) && view.selection.is_active() {
                             let visible: BTreeSet<_> = feed.users.iter().map(|user| user.uid).collect();
-                            view.connections.selected.retain(|uid| visible.contains(uid));
+                            view.selection.retain(|uid| visible.contains(uid));
                         }
                     }
                     Err(error) => feed.load = FeedLoad::Failed { request, error },

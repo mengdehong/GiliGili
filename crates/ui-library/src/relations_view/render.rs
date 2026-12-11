@@ -53,7 +53,7 @@ impl Render for RelationsView {
         match &self.presentation {
             Presentation::Blacklist => {
                 return column()
-                    .when(self.editor.is_none(), |body| body.children(self.feedback()))
+                    .when(!self.selection.is_active(), |body| body.children(self.feedback()))
                     .child(self.render_feed(Panel::Blacklist, window, cx));
             }
             Presentation::Connections(scroll) => {
@@ -480,11 +480,7 @@ impl RelationsView {
         };
         let count = feed.users.len() + feed.unfollowed.len();
         let mut body = column().when(count > 0, |body| {
-            if matches!(self.presentation, Presentation::Connections(_)) {
-                body.child(self.connection_grid(panel, feed, count, window, cx))
-            } else {
-                body.children(feed.users.iter().map(|user| self.list_user(panel, user, cx)))
-            }
+            body.child(self.user_card_grid(panel, feed, count, window, cx))
         });
         if !self.editing
             && let Some(request) = feed.next_request()
@@ -732,7 +728,9 @@ impl RelationsView {
     }
 
     fn feedback(&self) -> Option<Div> {
-        if self.editing {
+        if let Some(count) = self.batch_size {
+            Some(self.muted(&format!("正在排队提交 {count} 项操作…")))
+        } else if self.editing {
             Some(self.muted("正在提交操作…"))
         } else {
             self.notice.as_ref().map(|notice| self.muted(notice))

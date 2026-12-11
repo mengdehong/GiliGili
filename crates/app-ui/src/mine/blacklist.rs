@@ -2,14 +2,14 @@ use std::{collections::BTreeSet, fs, io::Write, num::NonZeroU64};
 
 use app_core::{accounts::Purpose, links::SpaceLink};
 use gpui_kit::{
-    Anchor, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, ScrollHandle, Stateful,
+    Anchor, ClipboardItem, Context, Div, Entity, PathPromptOptions, ScrollHandle, Stateful,
     Subscription, Task, Window,
-    accesskit::Role,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Sizable, WindowExt,
+        Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -20,16 +20,17 @@ use gpui_kit::{
 use tempfile::NamedTempFile;
 
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+use ui_library::user_card::{UserCard, UserCardGrid, UserSelection};
 
 use ui_core::accounts::AccountChanges;
 use crate::{
     LocalHistory, MainView,
-    navigation::{MineTab, Subpage},
+    navigation::{MineTab, Page, Route, Subpage},
     relations_view::{RelationsEvent, RelationsView},
     ui::{
-        Palette,
+        self, ConfirmAction, Palette,
         page::{
-            PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
+            PageHeader, PageLayout, RowActions, batch_button, batch_remove, empty_state, icon_button,
             underline_tab, underline_tabs,
         },
     },
@@ -52,13 +53,14 @@ enum Tab {
 enum PlatformList {
     SignIn,
     Failed(String),
-    Users(Entity<RelationsView>, Subscription),
+    Users(Entity<RelationsView>, [Subscription; 2]),
 }
 
 pub(crate) struct Blacklist {
     tab: Tab,
     input: Entity<InputState>,
     notice: Option<String>,
+    selection: UserSelection,
     dialog: Option<Task<()>>,
     _input_events: Subscription,
 }
@@ -75,6 +77,7 @@ impl Blacklist {
             tab: Tab::Local,
             input,
             notice: None,
+            selection: UserSelection::default(),
             dialog: None,
             _input_events: input_events,
         }
@@ -85,6 +88,10 @@ impl Blacklist {
             Tab::Local => BlacklistTab::Local,
             Tab::Platform { .. } => BlacklistTab::Platform,
         }
+    }
+
+    pub(crate) fn retain_local_selection(&mut self, keep: impl FnMut(&NonZeroU64) -> bool) {
+        self.selection.retain(keep);
     }
 }
 
@@ -101,6 +108,7 @@ impl MainView {
         if let Some(page) = self.current_page() {
             page.reset_scroll();
         }
+        self.blacklist.selection.finish();
         match tab {
             BlacklistTab::Local => {
                 self.blacklist.tab = Tab::Local;
@@ -134,7 +142,18 @@ impl MainView {
                         let RelationsEvent::OpenSpace(uid) = *event;
                         view.open_space(SpaceLink::home(uid), window, cx);
                     });
-                    PlatformList::Users(view, events)
+                    let toolbar = cx.observe(&view, |main, sender, cx| {
+                        if matches!(
+                            main.history.current(),
+                            Route::List(Page::Mine(MineTab::Blacklist), _)
+                        ) && matches!(&main.blacklist.tab, Tab::Platform {
+                                list: PlatformList::Users(active, _), ..
+                            } if active == &sender)
+                        {
+                            cx.notify();
+                        }
+                    });
+                    PlatformList::Users(view, [events, toolbar])
                 }
             },
         };
@@ -148,7 +167,9 @@ impl MainView {
     pub(super) fn blacklist_page(
         &self,
         scroll: &ScrollHandle,
+        width: f32,
         palette: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let tab = self.blacklist.tab();
@@ -168,6 +189,7 @@ impl MainView {
         );
         let mut header = PageHeader::new(MineTab::Blacklist.label(), palette).filter(tabs);
         if local {
+            let busy = self.blacklist.dialog.is_some();
             header = header
                 .tool(
                     Input::new(&self.blacklist.input)
@@ -186,10 +208,51 @@ impl MainView {
                             view.import_blacklist_input(window, cx);
                         })),
                 )
-                .action(self.blacklist_transfer_menu(cx));
+                .tool(self.blacklist_transfer_menu(cx))
+                .tool(
+                    batch_button(
+                        "manage-local-blacklist",
+                        self.blacklist.selection.is_active(),
+                        palette,
+                        cx,
+                    )
+                    .disabled(busy)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.blacklist.selection.toggle();
+                        cx.notify();
+                    })),
+                );
+            if let Some(bar) = self.blacklist.selection.batch_bar(
+                self.home_feeds.local_blocks.keys().copied(),
+                busy,
+                palette,
+                |view| &mut view.blacklist.selection,
+                cx,
+            ) {
+                header = header.batch(
+                    bar.remove(
+                        batch_remove(
+                            "remove-local-blacklist-selection",
+                            "批量解除本地屏蔽",
+                            palette,
+                            cx,
+                        )
+                        .disabled(busy || self.blacklist.selection.is_empty())
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.confirm_local_unblock(window, cx)),
+                        ),
+                    ),
+                );
+            }
         }
+        let mut feedback = None;
         let body = match &self.blacklist.tab {
-            Tab::Local => self.local_blacklist(palette, cx),
+            Tab::Local => {
+                if self.blacklist.selection.is_active() {
+                    feedback = self.local_blacklist_feedback(palette);
+                }
+                self.local_blacklist(width, palette, window, cx)
+            }
             Tab::Platform { list, .. } => match list {
                 PlatformList::SignIn => div()
                     .flex()
@@ -227,12 +290,27 @@ impl MainView {
                             })),
                     ),
                 PlatformList::Users(view, _events) => {
-                    view.update(cx, |view, cx| view.set_palette(palette, cx));
+                    let (button, bar, status) = view.update(cx, |view, cx| {
+                        view.set_user_card_layout(width, palette, window, cx);
+                        view.blacklist_batch_controls(cx)
+                    });
+                    feedback = status;
+                    header = header.tool(button);
+                    if let Some(bar) = bar {
+                        header = header.batch(bar);
+                    }
                     div().child(view.clone())
                 }
             },
         };
-        PageLayout::new(scroll, header, div().id("mine-blacklist-scroll").child(body)).render()
+        let header = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .children(feedback);
+        PageLayout::library(scroll, header, div().id("mine-blacklist-scroll").child(body)).render()
     }
 
     fn blacklist_transfer_menu(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -284,67 +362,120 @@ impl MainView {
             })
     }
 
-    fn local_blacklist(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let blocked = &self.home_feeds.local_blocks;
+    fn local_blacklist(&self, width: f32, palette: Palette, window: &Window, cx: &Context<Self>) -> Div {
+        let users: Vec<_> = self.home_feeds.local_blocks.keys().copied().collect();
+        let view = cx.weak_entity();
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .children(
-                self.blacklist
-                    .notice
-                    .as_ref()
-                    .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone())),
-            )
-            .when(blocked.is_empty(), |body| {
+            .gap_2()
+            .when(!self.blacklist.selection.is_active(), |body| {
+                body.children(self.local_blacklist_feedback(palette))
+            })
+            .when(users.is_empty(), |body| {
                 body.h_full()
                     .child(empty_state(IconName::Shield, "本地黑名单为空", None, palette).flex_1())
             })
-            .children(
-                blocked
-                    .iter()
-                    .map(|(&uid, label)| self.local_block_row(uid, label, palette, cx)),
-            )
+            .when(!users.is_empty(), |body| {
+                body.child(UserCardGrid::new(width, window).render(
+                    users.len(),
+                    window,
+                    move |rows, window, cx| {
+                        view.update(cx, |view, cx| {
+                            if view.blacklist.tab() != BlacklistTab::Local {
+                                return Vec::new();
+                            }
+                            rows.render(|index| {
+                                let uid = users[index];
+                                let Some(name) = view.home_feeds.local_blocks.get(&uid) else {
+                                    return div().into_any_element();
+                                };
+                                view.local_block_card(uid, name, palette, window, cx).into_any_element()
+                            })
+                        })
+                        .unwrap_or_default()
+                    },
+                ))
+            })
     }
 
-    fn local_block_row(
+    fn local_blacklist_feedback(&self, palette: Palette) -> Option<Div> {
+        self.blacklist
+            .notice
+            .as_ref()
+            .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone()))
+    }
+
+    fn local_block_card(
         &self,
         uid: NonZeroU64,
         name: &str,
         palette: Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        interactive_row(("local-block", uid.get()), palette)
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_h_10()
-            .px_2()
-            .child(
-                div().flex().flex_1().min_w_0().child(
-                    div()
-                        .id("local-block-user")
-                        .role(Role::Link)
-                        .max_w_full()
-                        .focusable()
-                        .tab_stop(true)
-                        .cursor_pointer()
-                        .text_color(rgb(palette.ink))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .hover(move |style| style.underline().text_color(rgb(palette.accent)))
-                        .focus_visible(move |style| style.underline().text_color(rgb(palette.accent)))
-                        .child(div().text_ellipsis().overflow_hidden().child(name.to_owned()))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_space(SpaceLink::home(uid), window, cx);
-                        })),
-                ),
-            )
-            .child(
-                RowActions::default().child(
-                    icon_button("remove-local-block", IconName::ShieldOff, "解除本地屏蔽")
-                        .on_click(cx.listener(move |view, _, _, cx| view.remove_local_block(uid, cx))),
-                ),
-            )
+        let uid_label = format!("UID {uid}");
+        let has_nickname = name != uid_label;
+        let card = UserCard::new(("local-block", uid.get()), name.to_owned(), palette)
+            .when(has_nickname, |card| card.subtitle(uid_label));
+        if self.blacklist.selection.is_active() {
+            return card.selectable(
+                Checkbox::new(("select-local-block", uid.get()))
+                    .disabled(self.blacklist.dialog.is_some())
+                    .on_click(cx.listener(move |view, &checked: &bool, _, cx| {
+                        view.blacklist.selection.set(uid, checked);
+                        cx.notify();
+                    })),
+                self.blacklist.selection.contains(uid),
+                window,
+                cx,
+            );
+        }
+        card.link(
+            RowActions::in_group(UserCard::HOVER_GROUP).child(
+                icon_button("remove-local-block", IconName::ShieldOff, "解除本地屏蔽")
+                    .on_click(cx.listener(move |view, _, _, cx| view.remove_local_block(uid, cx))),
+            ),
+            cx.listener(move |view, _, window, cx| view.open_space(SpaceLink::home(uid), window, cx)),
+            window,
+            cx,
+        )
+    }
+
+    fn confirm_local_unblock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.blacklist.selection.targets();
+        if targets.is_empty() || self.blacklist.dialog.is_some() {
+            return;
+        }
+        let response = ui::confirm(
+            window,
+            cx,
+            format!("解除 {} 位用户的本地屏蔽？", targets.len()),
+            None,
+            ConfirmAction::Danger("解除屏蔽"),
+        );
+        self.blacklist.dialog = Some(cx.spawn(async move |view, cx| {
+            let confirmed = response.recv().await == Ok(true);
+            let _ = view.update(cx, |view, cx| {
+                view.blacklist.dialog = None;
+                if confirmed && view.blacklist.tab() == BlacklistTab::Local {
+                    let result = cx.global::<LocalHistory>().store().and_then(|store| {
+                        store.unblock_authors(&targets).map_err(|error| error.to_string())
+                    });
+                    view.blacklist.notice = Some(match result {
+                        Ok(removed) => {
+                            view.blacklist.selection.retain(|uid| !targets.contains(uid));
+                            view.home_feeds.local_blocks.retain(|uid, _| !targets.contains(uid));
+                            view.refresh_local_blocks(cx);
+                            format!("已解除 {removed} 位用户的本地屏蔽")
+                        }
+                        Err(error) => format!("无法批量解除本地屏蔽。{error}"),
+                    });
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn remove_local_block(&mut self, uid: NonZeroU64, cx: &mut Context<Self>) {

@@ -161,6 +161,7 @@ pub trait CommentHistory {
     fn block_author(&self, uid: NonZeroU64, name: &str) -> HistoryResult<()>;
     fn import_blocked_authors(&self, uids: &BTreeSet<NonZeroU64>) -> HistoryResult<usize>;
     fn unblock_author(&self, uid: NonZeroU64) -> HistoryResult<()>;
+    fn unblock_authors(&self, uids: &BTreeSet<NonZeroU64>) -> HistoryResult<usize>;
 }
 
 pub trait PlayerPreferences {

@@ -371,7 +371,7 @@ impl MainView {
                     }
                     Some(Ok(Some(AccountPageView::Connections { view, .. }))) => {
                         view.update(cx, |view, cx| {
-                            view.set_connections_layout(width, palette, window, cx)
+                            view.set_user_card_layout(width, palette, window, cx)
                         });
                         return view.clone().into_any_element();
                     }
@@ -394,7 +394,9 @@ impl MainView {
                 return self.offline_page(&page.scroll, library_body_width(width, window), palette, cx);
             }
             PageContent::MineBlacklist => {
-                return self.blacklist_page(&page.scroll, palette, cx).into_any_element();
+                return self
+                    .blacklist_page(&page.scroll, width, palette, window, cx)
+                    .into_any_element();
             }
             _ => unreachable!(),
         };
