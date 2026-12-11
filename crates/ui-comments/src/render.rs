@@ -686,7 +686,7 @@ impl CommentsView {
                     None
                 },
             });
-            let height = rem(442.).to_pixels(rem_size);
+            let (height, measurement) = self.scroll.active().thread_viewport(window);
             let rows = list(thread.list.clone(), move |index, window, cx| {
                 owner
                     .update(cx, |view, cx| {
@@ -713,6 +713,8 @@ impl CommentsView {
                 rows.h(height)
             };
             ui::nested_list(&thread.list, rows, routing)
+                .relative()
+                .child(measurement.absolute().inset_0())
         } else {
             thread.reveal.take();
             div().flex().flex_col().children(

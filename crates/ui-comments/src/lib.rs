@@ -11,6 +11,7 @@ mod sent;
 mod thread;
 
 use std::{
+    cell::Cell,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
     time::Duration,
@@ -25,7 +26,7 @@ use app_core::{
     links::CommentAnchor,
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, ElementId, EventEmitter, FocusHandle, Global, ListState,
+    AnyElement, AnyView, App, Context, ElementId, EventEmitter, FocusHandle, Global, ListState, Pixels,
     ScrollHandle, Task, Window, component::WindowExt,
 };
 use http::HeaderValue;
@@ -195,6 +196,7 @@ pub enum CommentsPresentation {
 
 struct ScrollBinding {
     target: Target,
+    viewport_height: Rc<Cell<Pixels>>,
     top: Anchor,
     selected: Anchor,
     draft: Anchor,
@@ -203,6 +205,7 @@ struct ScrollBinding {
 impl ScrollBinding {
     fn new(target: Target) -> Self {
         Self {
+            viewport_height: Rc::default(),
             top: Anchor::new(&target),
             selected: Anchor::new(&target),
             draft: Anchor::new(&target),
