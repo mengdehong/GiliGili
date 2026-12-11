@@ -535,7 +535,6 @@ impl MainView {
         let close_changed = current.window.close != next.window.close;
         let tray_changed = current.window.tray != next.window.tray;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
-        let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let system_media_changed = current.media.system_media != next.media.system_media;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
@@ -559,9 +558,6 @@ impl MainView {
         if cache_path_changed {
             let root = downloads::cache_path(next.offline_cache_path.as_ref(), cx);
             downloads::global(cx).update(cx, |queue, cx| queue.set_root(root, cx));
-        }
-        if window_audio_changed {
-            media_session::set_window_audio(next.media.window_audio, cx);
         }
         if system_media_changed {
             media_session::set_preferences(next.media.system_media, cx);
@@ -2546,7 +2542,7 @@ pub fn run(
         cx.set_global(history);
         Services::install(api, local.clone(), Arc::new(playback_backend), cx);
         AccountChanges::on_publish(watch_sync::reconcile, cx);
-        media_session::init(&settings.media, cx);
+        media_session::init(settings.media.system_media, cx);
         let incognito = Incognito::from_settings(&settings);
         application(cx).catalog().set_persist_enabled(!incognito.is_enabled());
         application(cx).snapshots().set_persist_enabled(!incognito.is_enabled());

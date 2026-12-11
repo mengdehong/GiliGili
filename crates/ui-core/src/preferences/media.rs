@@ -183,7 +183,6 @@ pub struct MediaPrefs {
     pub volume: Volume,
     pub wheel_volume: bool,
     pub audio_end: EndBehavior,
-    pub window_audio: WindowAudio,
     pub system_media: SystemMedia,
     pub home_mini_player: bool,
     pub scroll_mini_player: bool,
@@ -335,7 +334,6 @@ impl Default for MediaPrefs {
             volume: Volume::default(),
             wheel_volume: true,
             audio_end: EndBehavior::Advance,
-            window_audio: WindowAudio::default(),
             system_media: SystemMedia::default(),
             home_mini_player: false,
             scroll_mini_player: true,
@@ -343,19 +341,6 @@ impl Default for MediaPrefs {
             player_sidebar_width: PlayerSidebarWidth::default(),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WindowAudio {
-    #[default]
-    Foreground,
-    Mix,
-}
-
-impl WindowAudio {
-    pub const ALL: [(Self, &'static str); 2] =
-        [(Self::Foreground, "仅当前发声"), (Self::Mix, "混合播放")];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -601,17 +586,16 @@ mod tests {
     }
 
     #[test]
-    fn obsolete_window_wheel_volume_preference_is_ignored() {
-        let prefs: MediaPrefs =
-            serde_json::from_str(r#"{"wheel_volume":true,"window_wheel_volume":true}"#).unwrap();
-        assert!(prefs.wheel_volume);
+    fn obsolete_window_audio_preferences_are_ignored() {
+        let prefs: MediaPrefs = serde_json::from_str(
+            r#"{"wheel_volume":false,"window_wheel_volume":true,"window_audio":"mix"}"#,
+        )
+        .unwrap();
+        assert!(!prefs.wheel_volume);
         assert!(prefs.scroll_mini_player);
-        assert!(
-            serde_json::to_value(prefs)
-                .unwrap()
-                .get("window_wheel_volume")
-                .is_none()
-        );
+        let saved = serde_json::to_value(prefs).unwrap();
+        assert!(saved.get("window_wheel_volume").is_none());
+        assert!(saved.get("window_audio").is_none());
     }
 
     #[test]

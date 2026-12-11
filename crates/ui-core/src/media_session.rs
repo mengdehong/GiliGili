@@ -14,11 +14,7 @@ use platform::media_session::{self, Snapshot, Source};
 pub use platform::media_session::{Command, Metadata, Playback};
 
 pub use crate::actions::MenuAction;
-use crate::{
-    playback::update_in_owner_window,
-    preferences::media::{MediaPrefs, SystemMedia, WindowAudio},
-    window::is_wayland,
-};
+use crate::{playback::update_in_owner_window, preferences::media::SystemMedia, window::is_wayland};
 
 pub enum TrackCommand {
     System(Command),
@@ -129,7 +125,6 @@ impl Active {
 #[derive(Default)]
 struct Tracks {
     by_focus: Vec<Active>,
-    window_audio: WindowAudio,
     preferences: SystemMedia,
 }
 
@@ -199,7 +194,7 @@ impl Tracks {
     fn sync_audio(&self) {
         if let Some((active, others)) = self.by_focus.split_last() {
             for track in others {
-                track.audio.set_muted(self.window_audio == WindowAudio::Foreground);
+                track.audio.set_muted(true);
             }
             active.audio.set_muted(false);
         }
@@ -322,18 +317,14 @@ struct Session {
 
 impl Global for Session {}
 
-pub fn init(prefs: &MediaPrefs, cx: &mut App) {
+pub fn init(preferences: SystemMedia, cx: &mut App) {
     let (changed, changes) = async_channel::bounded(1);
     let (menu_changed, menu_changes) = async_channel::bounded(1);
     #[cfg(target_os = "macos")]
     let api = crate::services::application(cx);
     cx.set_global(Session {
         shared: Shared {
-            tracks: Arc::new(Mutex::new(Tracks {
-                window_audio: prefs.window_audio,
-                preferences: prefs.system_media,
-                ..Tracks::default()
-            })),
+            tracks: Arc::new(Mutex::new(Tracks { preferences, ..Tracks::default() })),
             changed,
             menu_changed,
             #[cfg(target_os = "macos")]
@@ -347,7 +338,7 @@ pub fn init(prefs: &MediaPrefs, cx: &mut App) {
         output_monitor: None,
     });
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    sync_output_monitor(prefs.system_media.pause_on_disconnect, cx);
+    sync_output_monitor(preferences.pause_on_disconnect, cx);
 }
 
 pub fn menu_changes(cx: &App) -> Receiver<()> {
@@ -363,12 +354,6 @@ pub fn run_menu_action(id: u64, action: MenuAction, cx: &App) {
     if let Some(active) = tracks.menu_track_for(id, action) {
         let _ = active.commands.try_send(TrackCommand::Menu(action));
     }
-}
-
-pub fn set_window_audio(window_audio: WindowAudio, cx: &App) {
-    let mut tracks = cx.global::<Session>().shared.lock_tracks();
-    tracks.window_audio = window_audio;
-    tracks.sync_audio();
 }
 
 pub fn set_preferences(preferences: SystemMedia, cx: &mut App) {
@@ -760,7 +745,6 @@ mod tests {
         let foreground_audio = foreground.audio.clone();
         let (session, changes, menu_changes) = shared(Tracks {
             by_focus: vec![background, foreground],
-            window_audio: WindowAudio::Foreground,
             ..Tracks::default()
         });
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

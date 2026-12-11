@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::{
     SettingsView,
-    preferences::media::{MediaPrefs, NetworkProfile, StreamPrefs, WindowAudio},
+    preferences::media::{MediaPrefs, NetworkProfile, StreamPrefs},
 };
 use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, Volume};
 
@@ -84,7 +84,7 @@ pub(super) fn matches_advanced(title: &str, query: &str) -> bool {
 }
 
 impl SettingsView {
-    pub(super) fn audio_rows(&self, cx: &Context<Self>) -> [MediaRow; 3] {
+    pub(super) fn audio_rows(&self, cx: &Context<Self>) -> [MediaRow; 2] {
         const WHEEL_VOLUME: &str = "鼠标滚轮调节音量";
         let prefs = &self.settings.media;
         [
@@ -112,21 +112,6 @@ impl SettingsView {
                     prefs.volume.limit,
                     Volume::LIMIT_RANGE,
                     "%",
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackBehavior,
-                "多窗口音频",
-                "立即生效。切换播放器时，后台画面继续播放。",
-                segmented(
-                    "window-audio",
-                    WindowAudio::ALL,
-                    prefs.window_audio,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.media.window_audio = value)
-                    },
                     cx,
                 )
                 .into_any_element(),
