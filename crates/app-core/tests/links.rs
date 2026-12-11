@@ -51,6 +51,23 @@ fn comment_links_keep_the_root_and_selected_reply() {
 }
 
 #[test]
+fn id_shaped_b23_links_preserve_playback_options_and_comment_targets() {
+    let video = VideoLink::parse("https://www.bilibili.com/video/BV1gciBYWE8H?p=2&t=90").unwrap();
+    assert_eq!(
+        LinkTarget::parse("https://b23.tv/BV1gciBYWE8H?p=2&t=90"),
+        Some(LinkTarget::Video(video.clone())),
+    );
+    let root = NonZeroU64::new(123).unwrap();
+    let reply = NonZeroU64::new(124).unwrap();
+    assert_eq!(
+        LinkTarget::parse(
+            "https://b23.tv/BV1gciBYWE8H?p=2&t=90&comment_root_id=123&comment_secondary_id=124"
+        ),
+        Some(LinkTarget::VideoComment(video, CommentAnchor { id: reply, root: Some(root) })),
+    );
+}
+
+#[test]
 fn opens_notification_comment_links_at_the_selected_reply() {
     let root = NonZeroU64::new(700).unwrap();
     let reply = NonZeroU64::new(701).unwrap();

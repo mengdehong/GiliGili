@@ -104,14 +104,24 @@ pub fn video_card_preview(
 }
 
 const LINK_START: &str = r"(?i:[a-z][a-z0-9+.-]*://|(?://)?(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*/)";
+const PROSE_ADDRESS: &str = r"[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+";
+const TIMECODE: &str = r"[0-9]{1,3}:(?:[0-5][0-9]:)?[0-5][0-9]";
 
 #[expect(
     clippy::expect_used,
     reason = "the prose pattern is a fixed regular expression"
 )]
 static PROSE_LINKS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"{LINK_START}[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+"))
-        .expect("valid prose link pattern")
+    Regex::new(&format!(r"{LINK_START}{PROSE_ADDRESS}")).expect("valid prose link pattern")
+});
+
+#[expect(
+    clippy::expect_used,
+    reason = "the video reference pattern is a fixed regular expression"
+)]
+static PROSE_VIDEO_LINKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"{LINK_START}{PROSE_ADDRESS}|(?i:bv)[a-zA-Z0-9]{{10}}|av[0-9]+"))
+        .expect("valid video reference pattern")
 });
 
 #[expect(
@@ -119,11 +129,15 @@ static PROSE_LINKS: LazyLock<Regex> = LazyLock::new(|| {
     reason = "the description pattern is a fixed regular expression"
 )]
 static DESCRIPTION_PARTS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"{LINK_START}[^\s<>"'，。！？；：、）】》]+|[0-9]{{1,3}}:(?:[0-5][0-9]:)?[0-5][0-9]"#
-    ))
-    .expect("valid description link pattern")
+    Regex::new(&format!(r#"{LINK_START}[^\s<>"'，。！？；：、）】》]+|{TIMECODE}"#))
+        .expect("valid description link pattern")
 });
+
+pub fn timecodes(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> {
+    DESCRIPTION_PARTS
+        .find_iter(text)
+        .filter_map(|part| Some((part.range(), seek_seconds(text, part)?)))
+}
 
 pub fn parse(input: &str) -> Option<Url> {
     let url = Url::parse(input).ok().or_else(|| {
@@ -145,13 +159,41 @@ pub fn in_prose(text: &str) -> impl Iterator<Item = (Range<usize>, Url)> {
     })
 }
 
+pub fn in_prose_with_video_ids(text: &str) -> impl Iterator<Item = (Range<usize>, Url)> {
+    PROSE_VIDEO_LINKS.find_iter(text).filter_map(|part| {
+        if let Some((label, url)) = matched_link(text, part) {
+            return Some((part.start()..part.start() + label.len(), url));
+        }
+        let id = part.as_str();
+        let before = &text[..part.start()];
+        let after = &text[part.end()..];
+        if id.contains(['/', ':'])
+            || before
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch == '.' || in_identifier(ch))
+            || after.starts_with(in_identifier)
+            || after
+                .strip_prefix('.')
+                .is_some_and(|tail| tail.starts_with(in_identifier))
+        {
+            return None;
+        }
+        Some((part.range(), VideoLink::parse(id)?.to_url()))
+    })
+}
+
+fn in_identifier(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '/' | '@' | '_' | '-')
+}
+
 fn matched_link<'a>(text: &'a str, part: Match<'a>) -> Option<(&'a str, Url)> {
     let label = part.as_str().trim_end_matches(['.', ',', ';', '!', '?', ')', ']', '}']);
     if !label.contains("://")
         && text[..part.start()]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '/' | '@' | '_' | '-'))
+            .is_some_and(|ch| ch == '.' || in_identifier(ch))
     {
         return None;
     }
@@ -234,6 +276,22 @@ mod tests {
         let false_links =
             "bilibili://unsupported/123 fakeb23.tv/abc example.b23.tv/abc other://b23.tv/abc";
         assert_eq!(in_prose(false_links).count(), 0);
+    }
+
+    #[test]
+    fn detects_standalone_video_ids_without_promoting_embedded_ids() {
+        let text = "看BV1gciBYWE8H、av123。AV1 file/av123 av123.mp4 BV1gciBYWE8H_extra https://example.org/av456 bilibili://unsupported/av789";
+        let links: Vec<_> = in_prose_with_video_ids(text)
+            .map(|(range, target)| (&text[range], String::from(target)))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                ("BV1gciBYWE8H", "https://www.bilibili.com/video/BV1gciBYWE8H".into()),
+                ("av123", "https://www.bilibili.com/video/av123".into()),
+                ("https://example.org/av456", "https://example.org/av456".into()),
+            ]
+        );
     }
 
     #[test]

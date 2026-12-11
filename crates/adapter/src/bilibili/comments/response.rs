@@ -3,7 +3,10 @@ use std::{
     num::NonZeroU64,
 };
 
-use app_core::links::LinkTarget;
+use app_core::{
+    comments::CommentLink,
+    links::{LinkTarget, SHOP_SHORT_LINK_PREFIX, VideoLink},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -58,7 +61,16 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
         )
         .collect();
     let links = object_entries(&content["jump_url"])
-        .filter_map(|(label, data)| Some((label.to_owned(), jump_url(data)?)))
+        .filter_map(|(token, data)| {
+            Some((
+                token.to_owned(),
+                CommentLink {
+                    url: jump_url(token, data)?,
+                    title: text(&data["title"]).map(str::to_owned),
+                    icon: asset(&data["prefix_icon"]),
+                },
+            ))
+        })
         .collect();
     let message = content["message"].as_str().unwrap_or_default();
     let commercial = commercial_url(message)
@@ -310,31 +322,53 @@ fn text(value: &Value) -> Option<&str> {
 
 fn asset(value: &Value) -> Option<String> {
     let normalized = public_url(text(value)?)?;
-    super::super::https_url(&normalized).map(|url| url.into())
+    super::super::https_url(normalized.as_str()).map(|url| url.into())
 }
 
-fn jump_url(data: &Value) -> Option<String> {
+fn jump_url(token: &str, data: &Value) -> Option<Url> {
+    let mut web = None;
     let mut app = None;
     let mut fallback = None;
-    for raw in [&data["pc_url"], &data["url"], data, &data["app_url"]]
-        .into_iter()
-        .filter_map(text)
+    for raw in [
+        &data["pc_url"],
+        &data["url"],
+        data,
+        &data["app_url"],
+        &data["app_url_schema"],
+    ]
+    .into_iter()
+    .filter_map(text)
     {
-        if let Some(url) = public_url(raw) {
-            if LinkTarget::from_web(&url).is_some() {
+        if let Some(url) = public_url(raw).or_else(|| native_web_url(raw)) {
+            if let Some(target) = LinkTarget::from_web(url.as_str()) {
+                if target.comment_anchor().is_some() {
+                    return Some(url);
+                }
+                web.get_or_insert(url);
+            } else {
+                fallback.get_or_insert(url);
+            }
+        } else if let Some(target) = LinkTarget::parse_app_url(raw)
+            && let Ok(url) = Url::parse(raw)
+        {
+            if target.comment_anchor().is_some() {
                 return Some(url);
             }
-            fallback.get_or_insert(url);
-        } else if let Some(LinkTarget::Short(url)) = LinkTarget::from_web(raw) {
-            return Some(url.into());
-        } else if app.is_none() && LinkTarget::parse_app_url(raw).is_some() {
-            app = Some(raw.to_owned());
+            app.get_or_insert(url);
         }
     }
-    app.or(fallback)
+    web.or(app)
+        .or_else(|| native_web_url(token))
+        .or_else(|| VideoLink::parse(token).map(|link| link.to_url()))
+        .or(fallback)
 }
 
-fn public_url(text: &str) -> Option<String> {
+fn native_web_url(raw: &str) -> Option<Url> {
+    LinkTarget::from_web(raw)?;
+    public_url(raw).or_else(|| public_url(&format!("https://{raw}")))
+}
+
+fn public_url(text: &str) -> Option<Url> {
     let mut url = match text.strip_prefix("//") {
         Some(path) => Url::parse(&format!("https://{path}")),
         None => Url::parse(text),
@@ -348,11 +382,14 @@ fn public_url(text: &str) -> Option<String> {
         "https" => {}
         _ => return None,
     }
-    Some(url.into())
+    Some(url)
 }
 
 fn commercial_url(text: &str) -> bool {
-    text.contains("//gaoneng.bilibili.com/tetris") || text.contains("//b23.tv/mall-")
+    text.contains("//gaoneng.bilibili.com/tetris")
+        || text
+            .match_indices(SHOP_SHORT_LINK_PREFIX)
+            .any(|(start, _)| text[..start].ends_with("//"))
 }
 
 #[cfg(test)]
@@ -377,6 +414,7 @@ mod tests {
     #[test]
     fn maps_comment_jump_targets_without_losing_app_only_links() {
         let app = "bilibili://video/123?p=2&t=37";
+        let comment_app = "bilibili://comment/detail/1/123/654?anchor=655";
         let comment = reply(&json!({
             "rpid": 42,
             "content": {
@@ -385,16 +423,45 @@ mod tests {
                     "网页": {"pc_url": "//www.bilibili.com/video/av123", "app_url": app},
                     "客户端": {"app_url": app},
                     "外部": {"pc_url": "https://example.org/"},
+                    "评论": {"pc_url": "//www.bilibili.com/video/av123", "app_url": comment_app},
+                    "av123": {"title": "视频标题"},
                     "忽略": {"app_url": "bilibili://unsupported/123"}
                 }
             }
         }))
         .unwrap();
-        assert_eq!(comment.links["占位"], app);
-        assert_eq!(comment.links["网页"], "https://www.bilibili.com/video/av123");
-        assert_eq!(comment.links["客户端"], app);
-        assert_eq!(comment.links["外部"], "https://example.org/");
+        assert_eq!(comment.links["占位"].url.as_str(), app);
+        assert_eq!(comment.links["网页"].url.as_str(), "https://www.bilibili.com/video/av123");
+        assert_eq!(comment.links["客户端"].url.as_str(), app);
+        assert_eq!(comment.links["外部"].url.as_str(), "https://example.org/");
+        assert_eq!(comment.links["评论"].url.as_str(), comment_app);
+        assert_eq!(comment.links["av123"].url.as_str(), "https://www.bilibili.com/video/av123");
+        assert_eq!(comment.links["av123"].title.as_deref(), Some("视频标题"));
         assert!(!comment.links.contains_key("忽略"));
+    }
+
+    #[test]
+    fn retains_bangumi_titles_when_the_jump_target_is_the_map_key() {
+        let token = "https://b23.tv/ep173181";
+        let comment = reply(&json!({
+            "rpid": 42,
+            "content": {
+                "message": "0:50 https://b23.tv/ep173181 雏鹤爱",
+                "jump_url": {
+                    (token): {
+                        "title": "龙王的工作！",
+                        "prefix_icon": "https://i0.hdslb.com/play.png",
+                        "pc_url": "",
+                        "app_url_schema": ""
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let link = &comment.links[token];
+        assert_eq!(link.url.as_str(), token);
+        assert_eq!(link.title.as_deref(), Some("龙王的工作！"));
+        assert_eq!(link.icon.as_deref(), Some("https://i0.hdslb.com/play.png"));
     }
 
     #[test]
@@ -437,7 +504,7 @@ mod tests {
         assert!(item.folded);
         assert!(item.commercial);
         assert_eq!(item.mentions["测试"].get(), 7);
-        assert_eq!(item.links["商品"], "https://www.bilibili.com/");
+        assert_eq!(item.links["商品"].url.as_str(), "https://www.bilibili.com/");
         assert_eq!(item.emotes["[doge]"].label, "doge");
         assert_eq!(item.emotes["[doge]"].size, EmoteSize::Small);
         let dress = &item.emotes["[香奈美·追寻那道光_委屈]"];

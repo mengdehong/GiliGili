@@ -1,308 +1,203 @@
-use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
+use std::{collections::BTreeMap, ops::Range};
 
 use app_core::comments::{Emote, EmoteSize};
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Rems, SharedString, StyledText, Subscription,
-    Window,
-    base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun},
-    div, img, point,
-    prelude::*,
-    px, quad, rgb, size, transparent_black,
+    AnyElement, App, HighlightStyle, Pixels, Rems, SharedString, Window, assets::IconName,
+    combine_highlights, div, img, prelude::*, rgb,
 };
 
-use ui_kit::ui::{self, Palette, rem};
+use ui_core::actions::OpenContentLink;
+use ui_kit::ui::{
+    self, INLINE_OBJECT, Palette,
+    inline_text::{self, ImageSource, InlineImage, InlineText},
+    rem,
+};
 
-use super::render::highlights;
+use super::{
+    SeekTimestamp,
+    format::{InlineAction, InlineIcon, InlineSpan},
+    render::highlights,
+};
 
 const PADDING: Rems = rem(1.);
+const LINK_ICON_SIZE: Rems = rem(14.);
 
-struct Slot {
-    offset: usize,
-    emote: Emote,
+enum Fragment<'a> {
+    Emote(&'a Emote),
+    Link(InlineSpan<'a>),
 }
 
-impl Slot {
-    fn size(&self, rem_size: Pixels) -> Pixels {
-        match self.emote.size {
-            EmoteSize::Small => rem(20.),
-            EmoteSize::Large => rem(28.),
+struct Target {
+    range: Range<usize>,
+    action: InlineAction,
+}
+
+impl InlineAction {
+    pub(super) fn activate(&self, seek: Option<&SeekTimestamp>, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Open(url) => window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx),
+            Self::Seek(seconds) => {
+                if let Some(seek) = seek {
+                    seek(*seconds, window, cx);
+                }
+            }
         }
-        .to_pixels(rem_size)
     }
 }
 
 pub struct Message {
     text: SharedString,
-    slots: Vec<Slot>,
-    widths: Vec<(usize, Pixels)>,
+    images: Vec<InlineImage>,
+    targets: Vec<Target>,
+    has_large_emote: bool,
     rem_size: Pixels,
 }
 
 impl Message {
     pub fn new(message: &str, emotes: &BTreeMap<String, Emote>, rem_size: Pixels) -> Self {
+        Self::with_spans(message, emotes, rem_size, Vec::new())
+    }
+
+    pub(super) fn with_spans(
+        message: &str,
+        emotes: &BTreeMap<String, Emote>,
+        rem_size: Pixels,
+        spans: Vec<InlineSpan<'_>>,
+    ) -> Self {
         let mut matches: Vec<_> = emotes
             .values()
             .filter(|emote| !emote.token.is_empty())
             .flat_map(|emote| {
                 message
                     .match_indices(&emote.token)
-                    .map(move |(offset, _)| (offset, emote))
+                    .map(move |(offset, token)| (offset..offset + token.len(), Fragment::Emote(emote)))
             })
+            .chain(spans.into_iter().map(|span| (span.range.clone(), Fragment::Link(span))))
             .collect();
-        matches.sort_unstable_by_key(|(offset, emote)| (*offset, std::cmp::Reverse(emote.token.len())));
-        let (mut text, mut slots, mut widths) = (String::new(), Vec::new(), Vec::new());
+        matches.sort_unstable_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+        let (mut text, mut images, mut targets) = (String::new(), Vec::new(), Vec::new());
         let padding = PADDING.to_pixels(rem_size);
         let mut consumed = 0;
-        for (offset, emote) in matches {
-            if offset < consumed {
+        let mut has_large_emote = false;
+        for (range, fragment) in matches {
+            if range.start < consumed {
                 continue;
             }
-            text.push_str(&message[consumed..offset]);
-            let slot = Slot { offset: text.len(), emote: emote.clone() };
-            widths.push((slot.offset, slot.size(rem_size) + padding * 2.));
-            slots.push(slot);
-            text.push(ui::INLINE_OBJECT);
-            consumed = offset + emote.token.len();
+            text.push_str(&message[consumed..range.start]);
+            consumed = range.end;
+            let start = text.len();
+            match fragment {
+                Fragment::Emote(emote) => {
+                    let size = match emote.size {
+                        EmoteSize::Small => rem(20.),
+                        EmoteSize::Large => {
+                            has_large_emote = true;
+                            rem(28.)
+                        }
+                    };
+                    let emote = emote.clone();
+                    images.push(
+                        InlineImage::new(
+                            start,
+                            ImageSource::Url(emote.url.clone().into()),
+                            size.to_pixels(rem_size),
+                            padding,
+                        )
+                        .copy_as(emote.token.clone())
+                        .tooltip(move |palette, _, cx| {
+                            cx.new(|_| Preview { emote: emote.clone(), palette }).into()
+                        }),
+                    );
+                    text.push(INLINE_OBJECT);
+                }
+                Fragment::Link(span) => {
+                    if let Some(icon) = span.icon {
+                        let source = match icon {
+                            InlineIcon::Remote(url) => ImageSource::Url(url.to_owned().into()),
+                            InlineIcon::Video => ImageSource::Icon(IconName::CirclePlay),
+                            InlineIcon::Comment => ImageSource::Icon(IconName::MessageSquare),
+                        };
+                        images.push(InlineImage::new(
+                            start,
+                            source,
+                            LINK_ICON_SIZE.to_pixels(rem_size),
+                            padding,
+                        ));
+                        text.push(INLINE_OBJECT);
+                    }
+                    text.push_str(span.title.as_deref().unwrap_or(&message[range]));
+                    targets.push(Target { range: start..text.len(), action: span.action });
+                }
+            }
         }
         text.push_str(&message[consumed..]);
-        Self { text: text.into(), slots, widths, rem_size }
+        Self {
+            text: text.into(),
+            images,
+            targets,
+            has_large_emote,
+            rem_size,
+        }
     }
 
     pub(super) fn text(&self) -> &SharedString {
         &self.text
     }
 
-    pub(super) fn line_height(&self) -> Pixels {
-        if self.slots.iter().any(|slot| slot.emote.size == EmoteSize::Large) {
-            rem(30.)
-        } else {
-            rem(22.)
-        }
-        .to_pixels(self.rem_size)
-        .round()
+    pub(super) fn actions(&self) -> impl Iterator<Item = (&str, &InlineAction)> {
+        self.targets.iter().map(|target| {
+            (
+                self.text[target.range.clone()].trim_start_matches(INLINE_OBJECT),
+                &target.action,
+            )
+        })
     }
 
-    pub(super) fn has_emotes(&self) -> bool {
-        !self.slots.is_empty()
+    pub(super) fn line_height(&self) -> Pixels {
+        if self.has_large_emote { rem(30.) } else { rem(22.) }
+            .to_pixels(self.rem_size)
+            .round()
+    }
+
+    pub(super) fn has_images(&self) -> bool {
+        !self.images.is_empty()
     }
 
     pub(super) fn exceeds_lines(&self, width: Pixels, limit: usize, window: &Window) -> bool {
-        if limit == 0 {
-            return false;
-        }
-        let style = window.text_style();
-        window
-            .text_system()
-            .shape_text_with_inline_widths(
-                self.text.clone(),
-                self.rem_size,
-                &[style.to_run(self.text.len())],
-                Some(width),
-                Some(limit + 1),
-                &self.widths,
-            )
-            .is_ok_and(|lines| {
-                lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>() > limit
-            })
+        inline_text::exceeds_lines(&self.text, self.rem_size, &self.images, width, limit, window)
     }
 
     pub fn into_text(self, tokens: Vec<String>, hints: bool, palette: Palette) -> AnyElement {
+        self.into_interactive_text(tokens, hints, palette, None)
+    }
+
+    pub(super) fn into_interactive_text(
+        self,
+        tokens: Vec<String>,
+        hints: bool,
+        palette: Palette,
+        seek: Option<SeekTimestamp>,
+    ) -> AnyElement {
         let styles = highlights(&self.text, tokens, palette.accent);
-        if self.slots.is_empty() {
-            return gpui_kit::base::SelectableText::new("comment-message", self.text)
-                .highlights(styles)
-                .into_any_element();
-        }
-        let styled = ui::inline_text(self.text.clone(), styles, self.widths);
-        InlineText {
-            text: self.text,
-            slots: self.slots,
-            styled,
-            rem_size: self.rem_size,
-            hints,
-            palette,
-        }
-        .into_any_element()
-    }
-}
-
-struct InlineText {
-    text: SharedString,
-    slots: Vec<Slot>,
-    styled: StyledText,
-    rem_size: Pixels,
-    hints: bool,
-    palette: Palette,
-}
-
-#[derive(Clone)]
-struct Selection {
-    handle: TextSelectionHandle,
-    text: Rc<RefCell<String>>,
-    _refresh: Rc<Subscription>,
-}
-
-impl InlineText {
-    fn copy_range(&self, range: Range<usize>) -> String {
-        let mut text = String::new();
-        let mut start = range.start;
-        for slot in self.slots.iter().filter(|slot| range.contains(&slot.offset)) {
-            text.push_str(&self.text[start..slot.offset]);
-            text.push_str(&slot.emote.token);
-            start = slot.offset + ui::INLINE_OBJECT.len_utf8();
-        }
-        text.push_str(&self.text[start..range.end]);
-        text
-    }
-
-    fn emote_bounds(&self, slot: &Slot) -> Option<Bounds<Pixels>> {
-        let layout = self.styled.layout();
-        let end = layout.position_for_index(slot.offset + ui::INLINE_OBJECT.len_utf8())?;
-        let diameter = slot.size(self.rem_size);
-        let padding = PADDING.to_pixels(self.rem_size);
-        Some(Bounds::new(
-            point(end.x - diameter - padding, end.y + (layout.line_height() - diameter) / 2.),
-            size(diameter, diameter),
-        ))
-    }
-}
-
-impl Element for InlineText {
-    type RequestLayoutState = Selection;
-    type PrepaintState = Vec<AnyElement>;
-
-    fn id(&self) -> Option<ElementId> {
-        Some("comment-message".into())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Selection) {
-        let selection =
-            window.with_optional_element_state(id, |state: Option<Option<Selection>>, window| {
-                let has_id = state.is_some();
-                let selection = state.flatten().unwrap_or_else(|| {
-                    let handle = TextSelectionHandle::new(self.text.clone(), cx);
-                    let text = Rc::new(RefCell::new(String::new()));
-                    let copied = text.clone();
-                    handle.copy_with(move |_| copied.borrow().clone(), cx);
-                    Selection {
-                        _refresh: Rc::new(handle.refresh_window_on_change(window, cx)),
-                        handle,
-                        text,
-                    }
-                });
-                (selection.clone(), has_id.then_some(selection))
-            });
-        (self.styled.request_layout(id, inspector, window, cx).0, selection)
-    }
-
-    fn prepaint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        selection: &mut Selection,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        self.styled.prepaint(id, inspector, bounds, &mut (), window, cx);
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let registration = TextSelectionRegistration::new(hitbox, bounds)
-            .with_text_bounds(vec![bounds])
-            .with_rendered_element(&selection.handle, window, cx);
-        selection.handle.register(registration, window, cx);
-        if !self.hints {
-            return Vec::new();
-        }
-        let clip = window.content_mask().bounds;
-        self.slots
-            .iter()
-            .filter_map(|slot| {
-                let bounds = self.emote_bounds(slot)?.intersect(&clip);
-                if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
-                    return None;
-                }
-                let emote = slot.emote.clone();
-                let palette = self.palette;
-                let mut hover = div()
-                    .id(("inline-emote", slot.offset))
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
-                    .tooltip(move |_, cx| cx.new(|_| Preview { emote: emote.clone(), palette }).into())
-                    .into_any_element();
-                hover.prepaint_as_root(
-                    bounds.origin,
-                    bounds.size.map(AvailableSpace::Definite),
-                    window,
-                    cx,
-                );
-                Some(hover)
+        let accent = HighlightStyle {
+            color: Some(rgb(palette.accent).into()),
+            ..Default::default()
+        };
+        let styles =
+            combine_highlights(styles, self.targets.iter().map(|target| (target.range.clone(), accent)))
+                .collect();
+        let (ranges, actions): (Vec<_>, Vec<_>) = self
+            .targets
+            .into_iter()
+            .map(|target| (target.range, target.action))
+            .unzip();
+        InlineText::new("comment-message", self.text, palette)
+            .highlights(styles)
+            .images(self.images, hints)
+            .on_activate(ranges, move |index, window, cx| {
+                actions[index].activate(seek.as_ref(), window, cx)
             })
-            .collect()
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        selection: &mut Selection,
-        hover: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let layout = self.styled.layout();
-        let projection = selection
-            .handle
-            .update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)], cx);
-        let range = projection.ranges().first().and_then(Clone::clone);
-        *selection.text.borrow_mut() =
-            range.clone().map_or_else(String::new, |range| self.copy_range(range));
-        if let Some(range) = range
-            && let (Some(start), Some(end)) =
-                (layout.position_for_index(range.start), layout.position_for_index(range.end))
-        {
-            let mut top = start.y;
-            let line_height = layout.line_height();
-            while top <= end.y {
-                let left = if top == start.y { start.x } else { bounds.left() };
-                let right = if top == end.y { end.x } else { bounds.right() };
-                if right > left {
-                    window.paint_quad(quad(
-                        Bounds::from_corners(point(left, top), point(right, top + line_height)),
-                        px(0.),
-                        rgb(self.palette.selection),
-                        px(0.),
-                        transparent_black(),
-                        gpui_kit::BorderStyle::Solid,
-                    ));
-                }
-                top += line_height;
-            }
-        }
-        self.styled.paint(id, inspector, bounds, &mut (), &mut (), window, cx);
-        let clip = window.content_mask().bounds;
-        for slot in &self.slots {
-            if let Some(bounds) = self.emote_bounds(slot)
-                && bounds.intersects(&clip)
-                && let Some(image) = ui::load_original_image(&slot.emote.url, window, cx)
-            {
-                let _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
-            }
-        }
-        for element in hover {
-            element.paint(window, cx);
-        }
+            .build()
     }
 }
 

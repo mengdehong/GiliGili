@@ -2344,6 +2344,10 @@ impl DetailView {
                 if history.is_some() && (!self.history_pending || !automatic) {
                     comments.activate(cx);
                 }
+                let player = owner.clone();
+                comments.set_timestamp_handler(move |seconds, window, cx| {
+                    let _ = player.update(cx, |view, cx| view.seek_to_timestamp(seconds, window, cx));
+                });
                 comments.set_section_heading(move |count, window, cx| {
                     let view = owner.upgrade()?;
                     let view = view.read(cx);

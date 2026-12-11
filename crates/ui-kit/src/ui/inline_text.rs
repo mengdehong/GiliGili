@@ -1,0 +1,585 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
+
+use gpui_kit::{
+    AnyElement, AnyView, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FocusHandle,
+    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage,
+    SharedString, StyledText, Subscription, TextLayout, Window,
+    assets::IconName,
+    base::{
+        SelectableText, TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
+    },
+    component::Icon,
+    div, point,
+    prelude::*,
+    px, quad, rgb, size, transparent_black,
+};
+
+use super::{INLINE_OBJECT, Palette, inline_text, load_original_image};
+
+const CLICK_SLOP: f64 = 4.;
+
+type Activate = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type ImageTooltip = Rc<dyn Fn(Palette, &mut Window, &mut App) -> AnyView>;
+
+pub enum ImageSource {
+    Url(SharedString),
+    Loaded(Arc<RenderImage>),
+    Icon(IconName),
+}
+
+pub struct InlineImage {
+    offset: usize,
+    source: ImageSource,
+    size: Pixels,
+    padding: Pixels,
+    copy_text: SharedString,
+    tooltip: Option<ImageTooltip>,
+}
+
+impl InlineImage {
+    pub fn new(offset: usize, source: ImageSource, size: Pixels, padding: Pixels) -> Self {
+        Self {
+            offset,
+            source,
+            size,
+            padding,
+            copy_text: SharedString::default(),
+            tooltip: None,
+        }
+    }
+
+    pub fn copy_as(mut self, text: impl Into<SharedString>) -> Self {
+        self.copy_text = text.into();
+        self
+    }
+
+    pub fn tooltip(
+        mut self,
+        build: impl Fn(Palette, &mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
+        self.tooltip = Some(Rc::new(build));
+        self
+    }
+
+    fn width(&self) -> (usize, Pixels) {
+        (self.offset, self.size + self.padding * 2.)
+    }
+
+    fn bounds(&self, layout: &TextLayout, visible: &str) -> Option<Bounds<Pixels>> {
+        let after = self.offset + INLINE_OBJECT.len_utf8();
+        if visible
+            .get(self.offset..after)
+            .is_none_or(|text| !text.starts_with(INLINE_OBJECT))
+        {
+            return None;
+        }
+        let end = layout.position_for_index(after)?;
+        Some(Bounds::new(
+            point(
+                end.x - self.size - self.padding,
+                end.y + (layout.line_height() - self.size) / 2.,
+            ),
+            size(self.size, self.size),
+        ))
+    }
+}
+
+pub fn exceeds_lines(
+    text: &SharedString,
+    rem_size: Pixels,
+    images: &[InlineImage],
+    width: Pixels,
+    limit: usize,
+    window: &Window,
+) -> bool {
+    if limit == 0 {
+        return false;
+    }
+    let widths: Vec<_> = images.iter().map(InlineImage::width).collect();
+    window
+        .text_system()
+        .shape_text_with_inline_widths(
+            text.clone(),
+            rem_size,
+            &[window.text_style().to_run(text.len())],
+            Some(width),
+            Some(limit + 1),
+            &widths,
+        )
+        .is_ok_and(|lines| {
+            lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>() > limit
+        })
+}
+
+pub struct InlineText {
+    id: ElementId,
+    text: SharedString,
+    palette: Palette,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    images: Vec<InlineImage>,
+    show_tooltips: bool,
+    targets: Rc<[Range<usize>]>,
+    activate: Option<Activate>,
+}
+
+impl InlineText {
+    pub fn new(id: impl Into<ElementId>, text: SharedString, palette: Palette) -> Self {
+        Self {
+            id: id.into(),
+            text,
+            palette,
+            highlights: Vec::new(),
+            images: Vec::new(),
+            show_tooltips: false,
+            targets: Rc::default(),
+            activate: None,
+        }
+    }
+
+    pub fn highlights(mut self, highlights: Vec<(Range<usize>, HighlightStyle)>) -> Self {
+        self.highlights = highlights;
+        self
+    }
+
+    pub fn images(mut self, mut images: Vec<InlineImage>, show_tooltips: bool) -> Self {
+        images.sort_unstable_by_key(|image| image.offset);
+        images.dedup_by_key(|image| image.offset);
+        images.retain(|image| {
+            self.text
+                .get(image.offset..image.offset.saturating_add(INLINE_OBJECT.len_utf8()))
+                .is_some_and(|text| text.starts_with(INLINE_OBJECT))
+        });
+        self.images = images;
+        self.show_tooltips = show_tooltips;
+        self
+    }
+
+    pub fn on_activate(
+        mut self,
+        ranges: Vec<Range<usize>>,
+        handler: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.targets = ranges.into();
+        self.activate = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn build(self) -> AnyElement {
+        if self.images.is_empty() && self.targets.is_empty() {
+            return SelectableText::new(self.id, self.text)
+                .highlights(self.highlights)
+                .into_any_element();
+        }
+        let widths = self.images.iter().map(InlineImage::width).collect();
+        let styled = inline_text(self.text.clone(), self.highlights, widths);
+        TextElement {
+            id: self.id,
+            text: self.text,
+            styled,
+            images: self.images,
+            show_tooltips: self.show_tooltips,
+            targets: self.targets,
+            activate: self.activate,
+            palette: self.palette,
+        }
+        .into_any_element()
+    }
+}
+
+struct TextElement {
+    id: ElementId,
+    text: SharedString,
+    styled: StyledText,
+    images: Vec<InlineImage>,
+    show_tooltips: bool,
+    targets: Rc<[Range<usize>]>,
+    activate: Option<Activate>,
+    palette: Palette,
+}
+
+#[derive(Clone)]
+struct Selection {
+    handle: TextSelectionHandle,
+    text: Rc<RefCell<String>>,
+    press: Rc<Cell<Option<(usize, Point<Pixels>)>>>,
+    focus: Rc<RefCell<BTreeMap<usize, FocusHandle>>>,
+    _refresh: Rc<Subscription>,
+}
+
+impl TextElement {
+    fn copy_range(&self, range: Range<usize>) -> String {
+        let mut text = String::new();
+        let mut start = range.start;
+        for image in self.images.iter().filter(|image| range.contains(&image.offset)) {
+            text.push_str(&self.text[start..image.offset]);
+            text.push_str(&image.copy_text);
+            start = image.offset + INLINE_OBJECT.len_utf8();
+        }
+        text.push_str(&self.text[start..range.end]);
+        text
+    }
+
+    fn prepaint_targets(
+        &self,
+        selection: &Selection,
+        visible: &str,
+        overlays: &mut Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(activate) = &self.activate else { return };
+        let layout = self.styled.layout();
+        let clip = window.content_mask().bounds;
+        let accent = rgb(self.palette.accent);
+        let mut focus = selection.focus.borrow_mut();
+        focus.retain(|offset, _| self.targets.iter().any(|range| range.start == *offset));
+
+        for (index, range) in self.targets.iter().enumerate() {
+            if range.is_empty() || self.text.get(range.clone()).is_none() {
+                continue;
+            }
+            let Some(bounds) =
+                target_bounds(layout, visible, range).map(|bounds| bounds.intersect(&clip))
+            else {
+                continue;
+            };
+            if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                continue;
+            }
+            let handle = focus
+                .entry(range.start)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+            let activate = activate.clone();
+            let mut link = div()
+                .id(("inline-target", range.start))
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .track_focus(handle)
+                .role(gpui_kit::accesskit::Role::Link)
+                .aria_label(self.copy_range(range.clone()))
+                .border_1()
+                .border_color(transparent_black())
+                .rounded_sm()
+                .focus_visible(move |style| style.border_color(accent))
+                .on_key_down(move |event, window, cx| {
+                    if !event.is_held
+                        && !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        activate(index, window, cx);
+                    }
+                })
+                .into_any_element();
+            link.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
+            overlays.push(link);
+        }
+    }
+
+    fn paint_targets(&self, hitbox: &Hitbox, selection: &Selection, window: &mut Window) {
+        let Some(activate) = &self.activate else { return };
+        let layout = self.styled.layout();
+        let hovered = target_at(hitbox, layout, &self.targets, window.mouse_position(), window);
+        if hovered.is_some() {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
+        window.on_mouse_event({
+            let (hitbox, layout, targets, press) =
+                (hitbox.clone(), layout.clone(), self.targets.clone(), selection.press.clone());
+            move |event: &MouseDownEvent, phase, window, _| {
+                if phase.capture() && event.button == MouseButton::Left {
+                    let target = (event.click_count == 1 && !event.modifiers.shift)
+                        .then(|| target_at(&hitbox, &layout, &targets, event.position, window))
+                        .flatten();
+                    press.set(target.map(|target| (target, event.position)));
+                }
+            }
+        });
+        window.on_mouse_event({
+            let (hitbox, layout, targets, press) =
+                (hitbox.clone(), layout.clone(), self.targets.clone(), selection.press.clone());
+            move |event: &MouseMoveEvent, phase, window, _| {
+                if !phase.bubble() {
+                    return;
+                }
+                if press
+                    .get()
+                    .is_some_and(|(_, start)| (event.position - start).magnitude() > CLICK_SLOP)
+                {
+                    press.set(None);
+                }
+                if target_at(&hitbox, &layout, &targets, event.position, window) != hovered {
+                    window.refresh();
+                }
+            }
+        });
+        window.on_mouse_event({
+            let (hitbox, layout, targets, press, activate) = (
+                hitbox.clone(),
+                layout.clone(),
+                self.targets.clone(),
+                selection.press.clone(),
+                activate.clone(),
+            );
+            move |event: &MouseUpEvent, phase, window, cx| {
+                if !phase.bubble() || event.button != MouseButton::Left {
+                    return;
+                }
+                let Some((target, start)) = press.take() else {
+                    return;
+                };
+                if (event.position - start).magnitude() > CLICK_SLOP
+                    || target_at(&hitbox, &layout, &targets, event.position, window) != Some(target)
+                    || !TextSelection::selected_text(window, cx).is_empty()
+                {
+                    return;
+                }
+                TextSelection::end(window, cx);
+                cx.stop_propagation();
+                activate(target, window, cx);
+            }
+        });
+    }
+}
+
+fn target_bounds(layout: &TextLayout, visible: &str, range: &Range<usize>) -> Option<Bounds<Pixels>> {
+    let first = visible.get(range.start..)?.chars().next()?;
+    let leading = layout.position_for_index(range.start)?;
+    let trailing = layout.position_for_index(range.start + first.len_utf8())?;
+    let end = layout.position_for_index(range.end);
+    let left = if leading.y == trailing.y {
+        leading.x
+    } else {
+        layout.bounds().left()
+    };
+    let right = end
+        .filter(|end| end.y == trailing.y)
+        .map_or_else(|| layout.bounds().right(), |end| end.x);
+    Some(Bounds::new(point(left, trailing.y), size(right - left, layout.line_height())))
+}
+
+fn target_at(
+    hitbox: &Hitbox,
+    layout: &TextLayout,
+    targets: &[Range<usize>],
+    position: Point<Pixels>,
+    window: &Window,
+) -> Option<usize> {
+    if !hitbox.is_hovered(window) {
+        return None;
+    }
+    let index = layout.index_for_position(position).ok()?;
+    targets.iter().position(|range| range.contains(&index))
+}
+
+impl Element for TextElement {
+    type RequestLayoutState = Selection;
+    type PrepaintState = (Hitbox, Vec<AnyElement>);
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn a11y_role(&self) -> Option<gpui_kit::accesskit::Role> {
+        Some(gpui_kit::accesskit::Role::Label)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui_kit::accesskit::Node) {
+        node.set_value(self.copy_range(0..self.text.len()));
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Selection) {
+        let selection =
+            window.with_optional_element_state(id, |state: Option<Option<Selection>>, window| {
+                let has_id = state.is_some();
+                let selection = state.flatten().unwrap_or_else(|| {
+                    let handle = TextSelectionHandle::new(self.text.clone(), cx);
+                    let text = Rc::new(RefCell::new(String::new()));
+                    let copied = text.clone();
+                    handle.copy_with(move |_| copied.borrow().clone(), cx);
+                    Selection {
+                        _refresh: Rc::new(handle.refresh_window_on_change(window, cx)),
+                        handle,
+                        text,
+                        press: Rc::default(),
+                        focus: Rc::default(),
+                    }
+                });
+                (selection.clone(), has_id.then_some(selection))
+            });
+        (self.styled.request_layout(id, inspector, window, cx).0, selection)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        selection: &mut Selection,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.styled.prepaint(id, inspector, bounds, &mut (), window, cx);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
+            .with_text_bounds(vec![bounds])
+            .with_rendered_element(&selection.handle, window, cx);
+        selection.handle.register(registration, window, cx);
+        let clip = window.content_mask().bounds;
+        let palette = self.palette;
+        let layout = self.styled.layout();
+        let visible_text = layout.text();
+        let mut overlays = self
+            .images
+            .iter()
+            .filter_map(|image| {
+                let bounds = image.bounds(layout, &visible_text)?;
+                let visible = bounds.intersect(&clip);
+                if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+                    return None;
+                }
+                let (mut element, bounds) = match &image.source {
+                    ImageSource::Icon(name) => (
+                        Icon::new(*name)
+                            .size(image.size)
+                            .text_color(rgb(palette.accent))
+                            .into_any_element(),
+                        bounds,
+                    ),
+                    _ if self.show_tooltips => {
+                        let tooltip = image.tooltip.clone()?;
+                        let hover = div()
+                            .id(("inline-image", image.offset))
+                            .w(visible.size.width)
+                            .h(visible.size.height)
+                            .tooltip(move |window, cx| tooltip(palette, window, cx));
+                        (hover.into_any_element(), visible)
+                    }
+                    _ => return None,
+                };
+                element.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                Some(element)
+            })
+            .collect();
+        self.prepaint_targets(selection, &visible_text, &mut overlays, window, cx);
+        (hitbox, overlays)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        selection: &mut Selection,
+        (hitbox, overlays): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let layout = self.styled.layout();
+        let projection = selection
+            .handle
+            .update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)], cx);
+        let range = projection.ranges().first().and_then(Clone::clone);
+        *selection.text.borrow_mut() =
+            range.clone().map_or_else(String::new, |range| self.copy_range(range));
+        if let Some(range) = range
+            && let (Some(start), Some(end)) =
+                (layout.position_for_index(range.start), layout.position_for_index(range.end))
+        {
+            let mut top = start.y;
+            let line_height = layout.line_height();
+            while top <= end.y {
+                let left = if top == start.y { start.x } else { bounds.left() };
+                let right = if top == end.y { end.x } else { bounds.right() };
+                if right > left {
+                    window.paint_quad(quad(
+                        Bounds::from_corners(point(left, top), point(right, top + line_height)),
+                        px(0.),
+                        rgb(self.palette.selection),
+                        px(0.),
+                        transparent_black(),
+                        gpui_kit::BorderStyle::Solid,
+                    ));
+                }
+                top += line_height;
+            }
+        }
+        self.styled.paint(id, inspector, bounds, &mut (), &mut (), window, cx);
+        let clip = window.content_mask().bounds;
+        let layout = self.styled.layout();
+        let visible = layout.text();
+        for image in &self.images {
+            let Some(bounds) = image.bounds(layout, &visible).filter(|bounds| bounds.intersects(&clip))
+            else {
+                continue;
+            };
+            let loaded = match &image.source {
+                ImageSource::Url(url) => load_original_image(url, window, cx),
+                ImageSource::Loaded(image) => Some(image.clone()),
+                ImageSource::Icon(_) => continue,
+            };
+            if let Some(image) = loaded {
+                let image_bounds = ObjectFit::Contain.get_bounds(bounds, image.size(0));
+                let _ = window.paint_image(bounds, image_bounds, Default::default(), image, 0, false);
+            }
+        }
+        if !self.targets.is_empty() {
+            self.paint_targets(hitbox, selection, window);
+        }
+        for element in overlays {
+            element.paint(window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copying_through_inline_objects_preserves_emote_tokens_and_omits_decorative_icons() {
+        let text: SharedString = format!("前{INLINE_OBJECT}后{INLINE_OBJECT}标题").into();
+        let emote = InlineImage::new("前".len(), ImageSource::Url("emoji".into()), px(20.), px(1.))
+            .copy_as("[表情]");
+        let icon = InlineImage::new(
+            "前后".len() + INLINE_OBJECT.len_utf8(),
+            ImageSource::Icon(IconName::CirclePlay),
+            px(14.),
+            px(1.),
+        );
+        let text = TextElement {
+            id: "inline-test".into(),
+            styled: StyledText::new(text.clone()),
+            text,
+            images: vec![emote, icon],
+            show_tooltips: false,
+            targets: Rc::default(),
+            activate: None,
+            palette: Palette::LIGHT,
+        };
+        assert_eq!(text.copy_range("前".len()..text.text.len()), "[表情]后标题");
+    }
+}

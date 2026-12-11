@@ -12,6 +12,7 @@ mod thread;
 
 use std::{
     num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
     time::Duration,
 };
 
@@ -101,7 +102,14 @@ fn history_comment_bytes(comment: &Comment) -> usize {
         + comment
             .links
             .iter()
-            .map(|(token, url)| 2 * std::mem::size_of::<String>() + token.len() + url.len())
+            .map(|(token, link)| {
+                std::mem::size_of_val(token)
+                    + token.len()
+                    + std::mem::size_of_val(link)
+                    + link.url.as_str().len()
+                    + link.title.as_ref().map_or(0, String::len)
+                    + link.icon.as_ref().map_or(0, String::len)
+            })
             .sum::<usize>()
 }
 
@@ -234,6 +242,7 @@ struct ThreadButtons {
 }
 
 type SectionHeading = Box<dyn Fn(Option<u64>, &Window, &App) -> Option<AnyElement>>;
+type SeekTimestamp = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
 type Reload = fn(&mut CommentsView, &mut Window, &mut Context<CommentsView>);
 type Resume = Box<dyn FnOnce(&mut CommentsView, &mut Window, &mut Context<CommentsView>)>;
@@ -259,6 +268,7 @@ pub struct CommentsView {
     page: Load<Page>,
     panel: Panel,
     section_heading: Option<SectionHeading>,
+    seek_timestamp: Option<SeekTimestamp>,
     reader: Result<Reader, RequestError>,
     blocked: Vec<BlockedAuthor>,
     sort: Sort,
@@ -414,6 +424,7 @@ impl CommentsView {
             page: Load::Loading,
             panel: Panel::Comments,
             section_heading: None,
+            seek_timestamp: None,
             reader: Reader::selected(&application(cx)),
             blocked: Vec::new(),
             sort: Sort::Hot,
@@ -463,6 +474,10 @@ impl CommentsView {
             view.start(cx);
         }
         view
+    }
+
+    pub fn set_timestamp_handler(&mut self, seek: impl Fn(u64, &mut Window, &mut App) + 'static) {
+        self.seek_timestamp = Some(Rc::new(seek));
     }
 
     pub fn set_section_heading(

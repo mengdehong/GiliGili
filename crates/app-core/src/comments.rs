@@ -61,11 +61,18 @@ pub struct Comment {
     pub pictures: Vec<Picture>,
     pub emotes: BTreeMap<String, Emote>,
     pub mentions: BTreeMap<String, NonZeroU64>,
-    pub links: BTreeMap<String, String>,
+    pub links: BTreeMap<String, CommentLink>,
     pub folded: bool,
     pub pin: Option<Pin>,
     pub author_liked: bool,
     pub commercial: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommentLink {
+    pub url: Url,
+    pub title: Option<String>,
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

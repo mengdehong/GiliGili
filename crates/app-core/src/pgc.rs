@@ -5,7 +5,7 @@ use url::Url;
 
 use crate::{
     RequestError, SITE, VideoDetail, VideoPart,
-    links::{Bvid, VideoId, VideoLink, is_main_host, number, page_path},
+    links::{Bvid, VideoId, VideoLink, is_main_host, number, page_path, web_page},
     streams::PlaybackRestriction,
     video::{Relation, TripleOutcome, VideoAccount},
 };
@@ -20,16 +20,25 @@ pub enum SeasonLink {
 }
 
 impl SeasonLink {
+    pub fn from_short_url(url: &Url) -> Option<Self> {
+        let ("b23.tv", path) = web_page(url)? else {
+            return None;
+        };
+        let (prefix, digits) = path.strip_suffix('/').unwrap_or(path).split_at_checked(2)?;
+        let id = number(digits)?;
+        match prefix {
+            "ss" => Some(Self::Season(id)),
+            "ep" => Some(Self::Episode(id)),
+            _ => None,
+        }
+    }
+
     pub fn from_url(url: &Url) -> Option<Self> {
-        if !matches!(url.scheme(), "https" | "http")
-            || !is_main_host(url.host_str()?)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-        {
+        let (host, path) = web_page(url)?;
+        if !is_main_host(host) {
             return None;
         }
-        let path = page_path(url.path().trim_matches('/'));
+        let path = page_path(path.trim_matches('/'));
         let (kind, id) = path.rsplit_once('/')?;
         let (prefix, digits) = id.split_at_checked(2)?;
         let id = number(digits)?;

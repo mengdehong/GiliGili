@@ -9,6 +9,7 @@ use std::{
 use url::Url;
 
 pub const SHORT_LINK_HOSTS: [&str; 5] = ["b23.tv", "bili22.cn", "bili23.cn", "bili33.cn", "bili2233.cn"];
+pub const SHOP_SHORT_LINK_PREFIX: &str = "b23.tv/mall-";
 
 pub(crate) const ALBUM_HOST: &str = "t.bilibili.com";
 
@@ -132,10 +133,14 @@ impl VideoLink {
 
     fn from_url(url: &Url, path: &str) -> Option<Self> {
         let id = VideoId::parse(path.strip_prefix("video/")?)?;
+        Some(Self::with_address(id, url))
+    }
+
+    fn with_address(id: VideoId, url: &Url) -> Self {
         let part = url
             .query_pairs()
             .find_map(|(name, value)| (name == "p").then(|| value.parse().ok()).flatten());
-        Some(Self { id, part, start: Self::playback_offset(url) })
+        Self { id, part, start: Self::playback_offset(url) }
     }
 
     pub fn playback_offset(url: &Url) -> Option<Duration> {
@@ -382,6 +387,19 @@ impl CommentAnchor {
 }
 
 impl LinkTarget {
+    pub fn comment_anchor(&self) -> Option<CommentAnchor> {
+        match self {
+            Self::VideoComment(_, anchor) => Some(*anchor),
+            Self::Page(url)
+                if crate::comments::Source::from_url(url).is_some()
+                    || crate::article::ArticleSource::from_url(url).is_some() =>
+            {
+                CommentAnchor::parse(url)
+            }
+            _ => None,
+        }
+    }
+
     pub fn parse_app_url(input: &str) -> Option<Self> {
         let (scheme, _) = input.split_once("://")?;
         if !scheme.eq_ignore_ascii_case("bilibili")
@@ -506,9 +524,12 @@ impl LinkTarget {
         let (mut url, raw_path) = web_url(input)?;
         let path = raw_path.strip_suffix('/').unwrap_or(raw_path);
         let host = url.host_str()?;
-        if is_main_host(host)
-            && let Some(video) = VideoLink::from_url(&url, page_path(raw_path))
-        {
+        let video = match host {
+            "b23.tv" => VideoId::parse(path).map(|id| VideoLink::with_address(id, &url)),
+            host if is_main_host(host) => VideoLink::from_url(&url, page_path(raw_path)),
+            _ => None,
+        };
+        if let Some(video) = video {
             return Some(match CommentAnchor::parse(&url) {
                 Some(anchor) => Self::VideoComment(video, anchor),
                 None => Self::Video(video),
@@ -617,7 +638,7 @@ pub fn web_url(input: &str) -> Option<(Url, &str)> {
     (url.port().is_none()).then_some((url, path.split(['?', '#']).next()?))
 }
 
-fn web_page(url: &Url) -> Option<(&str, &str)> {
+pub(crate) fn web_page(url: &Url) -> Option<(&str, &str)> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()

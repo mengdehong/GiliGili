@@ -1,16 +1,16 @@
 use std::{ops::Range, rc::Rc};
 
 use app_core::dynamics::DynamicId;
-use gpui_kit::{
-    App, Bounds, Context, HighlightStyle, InteractiveText, ObjectFit, SharedString, WeakEntity, Window,
-    canvas, div, point, prelude::*, rgb, size,
-};
+use gpui_kit::{App, Context, HighlightStyle, SharedString, WeakEntity, Window, prelude::*, rgb};
 
 use crate::{
     DynamicsEvent, DynamicsView, Screen,
     snapshot::{BodyPlan, SpanKind, TextAction},
 };
-use ui_kit::ui;
+use ui_kit::ui::{
+    self, Palette,
+    inline_text::{ImageSource, InlineImage, InlineText},
+};
 
 const EMOJI_SIZE: gpui_kit::Rems = ui::rem(20.);
 const EMOJI_PADDING: gpui_kit::Rems = ui::rem(1.);
@@ -19,7 +19,7 @@ const EMOJI_PADDING: gpui_kit::Rems = ui::rem(1.);
 pub(super) struct BodyText {
     id: DynamicId,
     plan: Rc<BodyPlan>,
-    accent: u32,
+    palette: Palette,
     emote_hints: bool,
     view: WeakEntity<DynamicsView>,
 }
@@ -29,7 +29,7 @@ impl DynamicsView {
         BodyText {
             id,
             plan,
-            accent: self.palette.accent,
+            palette: self.palette,
             emote_hints: self.interactions.emote_hints,
             view: cx.weak_entity(),
         }
@@ -41,7 +41,7 @@ struct ResolvedBody<T> {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     ranges: Vec<Range<usize>>,
     actions: Vec<usize>,
-    images: Vec<(usize, T)>,
+    images: Vec<(usize, T, SharedString)>,
 }
 
 fn resolve_body<T>(
@@ -64,7 +64,7 @@ fn resolve_body<T>(
             text.push_str(&plan.text[source_end..span.range.start]);
             text.push(ui::INLINE_OBJECT);
             source_end = span.range.end;
-            images.push((start, image));
+            images.push((start, image, plan.text[span.range.clone()].to_owned().into()));
             if emote_hints {
                 ranges.push(start..text.len());
                 actions.push(index);
@@ -101,7 +101,7 @@ fn resolve_body<T>(
 impl RenderOnce for BodyText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let accent = HighlightStyle {
-            color: Some(rgb(self.accent).into()),
+            color: Some(rgb(self.palette.accent).into()),
             ..Default::default()
         };
         let ResolvedBody { text, highlights, ranges, actions, images } =
@@ -110,19 +110,19 @@ impl RenderOnce for BodyText {
             });
         let emoji_size = EMOJI_SIZE.to_pixels(window.rem_size());
         let emoji_padding = EMOJI_PADDING.to_pixels(window.rem_size());
-        let emoji_width = emoji_size + emoji_padding * 2.;
-        let styled = ui::inline_text(
-            text,
-            highlights,
-            images.iter().map(|(offset, _)| (*offset, emoji_width)).collect(),
-        );
-        let layout = styled.layout().clone();
+        let images = images
+            .into_iter()
+            .map(|(offset, image, token)| {
+                InlineImage::new(offset, ImageSource::Loaded(image), emoji_size, emoji_padding)
+                    .copy_as(token)
+            })
+            .collect();
         let view = self.view;
         let plan = self.plan;
-        let text = InteractiveText::new(format!("dynamic-body-{}", self.id.0), styled).on_click(
-            ranges,
-            move |index, _, cx| {
-                cx.stop_propagation();
+        InlineText::new(("dynamic-body", self.id.0.get()), text, self.palette)
+            .highlights(highlights)
+            .images(images, false)
+            .on_activate(ranges, move |index, _, cx| {
                 let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
                     SpanKind::Accent(Some(TextAction::User(id))) => cx.emit(DynamicsEvent::User(*id)),
                     SpanKind::Accent(Some(TextAction::Topic(topic))) => {
@@ -140,51 +140,8 @@ impl RenderOnce for BodyText {
                     }
                     SpanKind::Accent(None) => {}
                 });
-            },
-        );
-        div().relative().child(text).when(!images.is_empty(), |body| {
-            body.child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, (), window, _| {
-                        let visible = layout.text();
-                        let clip = window.content_mask().bounds;
-                        for (offset, image) in images {
-                            let end = offset + ui::INLINE_OBJECT.len_utf8();
-                            if visible
-                                .get(offset..end)
-                                .is_none_or(|text| !text.starts_with(ui::INLINE_OBJECT))
-                            {
-                                continue;
-                            }
-                            let Some(end) = layout.position_for_index(end) else {
-                                continue;
-                            };
-                            let bounds = Bounds::new(
-                                point(
-                                    end.x - emoji_width + emoji_padding,
-                                    end.y + (layout.line_height() - emoji_size) / 2.,
-                                ),
-                                size(emoji_size, emoji_size),
-                            );
-                            if bounds.intersects(&clip) {
-                                let image_bounds = ObjectFit::Contain.get_bounds(bounds, image.size(0));
-                                let _ = window.paint_image(
-                                    bounds,
-                                    image_bounds,
-                                    Default::default(),
-                                    image,
-                                    0,
-                                    false,
-                                );
-                            }
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-        })
+            })
+            .build()
     }
 }
 
@@ -230,7 +187,7 @@ mod tests {
         let ready = resolve(true, true);
         let object = ui::INLINE_OBJECT.to_string();
         assert_eq!(ready.text.as_ref(), format!("前言{object}#活动#[稍后]🎁 抽奖链接"));
-        assert_eq!(ready.images, [("前言".len(), ())]);
+        assert_eq!(ready.images, [("前言".len(), (), "[就绪]".into())]);
         assert_eq!(ready.actions, [0, 1, 2, 4]);
         assert_eq!(
             shown(&ready.text, ready.ranges),

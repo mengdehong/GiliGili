@@ -764,8 +764,17 @@ impl CommentsView {
         let text_width =
             (width - avatar - gap - tree_indent).clamp(px(1.), BODY_MAX_WIDTH.to_pixels(rem_size));
         let lines = usize::from(self.prefs.fold_lines);
-        let (body, links) = format::comment_links(&row.message, &row.links);
-        let message = super::inline::Message::new(&body, &row.emotes, rem_size);
+        let body = format::comment_body(&row.message, &row.links, self.seek_timestamp.is_some());
+        let message = super::inline::Message::with_spans(&body.text, &row.emotes, rem_size, body.spans);
+        let links = body.chips;
+        let inline_actions: std::rc::Rc<[_]> = if platform_fold {
+            std::rc::Rc::default()
+        } else {
+            message
+                .actions()
+                .map(|(label, action)| (label.to_owned(), action.clone()))
+                .collect()
+        };
         let long = message.exceeds_lines(text_width, lines, window);
         let clamped = long && !expanded;
         let tokens = row
@@ -863,52 +872,57 @@ impl CommentsView {
                     .child(format!("· {}", format::timestamp_label(row.posted_at))),
             );
 
-        let content = if platform_fold {
-            div()
-                .text_sm()
-                .text_color(rgb(palette.muted))
-                .child("平台已折叠这条评论")
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .max_w(BODY_MAX_WIDTH)
-                .gap_1()
-                .when(!message.text().trim().is_empty(), |body| {
-                    let height = message.line_height();
-                    let inline = message.has_emotes();
-                    body.child(
-                        div()
-                            .text_base()
-                            .line_height(height)
-                            .when(clamped, |text| {
-                                text.overflow_hidden()
-                                    .when(inline, |text| text.max_h(height * lines as f32))
-                                    .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
-                            })
-                            .child(message.into_text(tokens, self.interactions.emote_hints, palette)),
-                    )
-                })
-                .children(mentions)
-                .when(!links.is_empty(), |body| {
-                    body.child(
-                        flow()
-                            .children(links.into_iter().map(|(label, url)| self.link_chip(label, url))),
-                    )
-                })
-                .when(!row.pictures.is_empty(), |body| {
-                    let pictures: Arc<[_]> = row.pictures.clone().into();
-                    body.child(flow().children(
-                        (0..pictures.len()).map(|index| super::pictures::Thumbnail {
-                            pictures: pictures.clone(),
-                            index,
-                        }),
-                    ))
-                })
-                .into_any_element()
-        };
+        let content =
+            if platform_fold {
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child("平台已折叠这条评论")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .max_w(BODY_MAX_WIDTH)
+                    .gap_1()
+                    .when(!message.text().trim().is_empty(), |body| {
+                        let height = message.line_height();
+                        let inline = message.has_images();
+                        let message = message.into_interactive_text(
+                            tokens,
+                            self.interactions.emote_hints,
+                            palette,
+                            self.seek_timestamp.clone(),
+                        );
+                        body.child(
+                            div()
+                                .text_base()
+                                .line_height(height)
+                                .when(clamped, |text| {
+                                    text.overflow_hidden()
+                                        .when(inline, |text| text.max_h(height * lines as f32))
+                                        .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
+                                })
+                                .child(message),
+                        )
+                    })
+                    .children(mentions)
+                    .when(!links.is_empty(), |body| {
+                        body.child(
+                            flow().children(
+                                links.into_iter().map(|(label, url)| self.link_chip(label, url)),
+                            ),
+                        )
+                    })
+                    .when(!row.pictures.is_empty(), |body| {
+                        let pictures: Arc<[_]> = row.pictures.clone().into();
+                        body.child(flow().children((0..pictures.len()).map(|index| {
+                            super::pictures::Thumbnail { pictures: pictures.clone(), index }
+                        })))
+                    })
+                    .into_any_element()
+            };
         let busy = self.work.is_some() || self.request.is_some() || self.thread_request.is_some();
         let vote = |target, label, key, icon| {
             let previous = row.vote;
@@ -998,6 +1012,7 @@ impl CommentsView {
         let anchor = CommentAnchor { id, root: row.root };
         let top_level = row.root.is_none();
         let view = cx.weak_entity();
+        let seek = self.seek_timestamp.clone();
         let menu = move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let selection = TextSelection::selected_text(window, cx);
             if !selection.is_empty() {
@@ -1008,6 +1023,26 @@ impl CommentsView {
             menu = menu
                 .item(ui::feedback::copy_text_item("复制整条评论", copy))
                 .item(ui::feedback::copy_text_item("复制评论链接", link));
+            if !inline_actions.is_empty() {
+                let inline_actions = inline_actions.clone();
+                let seek = seek.clone();
+                menu = menu.submenu("正文链接", window, cx, move |mut menu, _, _| {
+                    for (label, action) in inline_actions.iter() {
+                        let item = match action {
+                            format::InlineAction::Open(_) => PopupMenuItem::new(label.clone()),
+                            format::InlineAction::Seek(_) => {
+                                PopupMenuItem::new(format!("跳转到 {label}"))
+                            }
+                        };
+                        let action = action.clone();
+                        let seek = seek.clone();
+                        menu = menu.item(item.on_click(move |_, window, cx| {
+                            action.activate(seek.as_ref(), window, cx);
+                        }));
+                    }
+                    menu
+                });
+            }
             menu = super::export::menu(menu, &view, &export, window, cx);
             if let Some(mode) = view.upgrade().and_then(|view| {
                 view.read(cx)
