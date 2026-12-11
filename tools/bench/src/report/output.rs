@@ -1,14 +1,13 @@
 use super::{
-    Metadata, Metric, MetricAggregate, ResultFile, RunRecord, RunSet, SCHEMA_VERSION, Statistics,
+    Format, Input, Metadata, MetricAggregate, ResultFile, RunSet, SCHEMA_VERSION, Statistics,
     TargetAggregate,
 };
 use crate::{
     adapters::AppTarget,
-    metrics::Summary,
     platform::Environment,
     scenarios::{Parameters, Scenario},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::{
     fs,
@@ -20,6 +19,33 @@ use std::{
 pub struct PreparedOutput {
     directory: PathBuf,
     created_at: DateTime<Utc>,
+}
+
+pub struct Artifacts {
+    pub json: PathBuf,
+    pub markdown: PathBuf,
+    pub html: PathBuf,
+}
+
+impl Artifacts {
+    fn in_directory(directory: &Path) -> Self {
+        Self {
+            json: directory.join("result.json"),
+            markdown: directory.join("summary.md"),
+            html: directory.join("report.html"),
+        }
+    }
+
+    fn ensure_available(&self) -> Result<()> {
+        for path in [&self.json, &self.markdown, &self.html] {
+            match fs::symlink_metadata(path) {
+                Ok(_) => anyhow::bail!("{} already exists", path.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
+            }
+        }
+        Ok(())
+    }
 }
 
 impl PreparedOutput {
@@ -35,11 +61,7 @@ impl PreparedOutput {
             fs::create_dir_all(&directory).with_context(|| format!("create {}", directory.display()))?;
             directory.canonicalize()?
         };
-        ensure!(
-            !directory.join("result.json").exists(),
-            "result.json already exists in {}",
-            directory.display()
-        );
+        Artifacts::in_directory(&directory).ensure_available()?;
         Ok(Self { directory, created_at })
     }
 
@@ -69,19 +91,39 @@ impl PreparedOutput {
         &self.directory
     }
 
-    pub fn write(self, report: &ResultFile) -> Result<PathBuf> {
-        let path = self.directory.join("result.json");
-        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-        {
-            let mut buffer = BufWriter::new(file.as_file_mut());
-            serde_json::to_writer_pretty(&mut buffer, report)?;
+    pub fn write(self, report: &ResultFile) -> Result<Artifacts> {
+        let artifacts = Artifacts::in_directory(&self.directory);
+        persist_new(&artifacts.json, |buffer| {
+            serde_json::to_writer_pretty(&mut *buffer, report)?;
             writeln!(buffer)?;
-            buffer.flush()?;
+            Ok(())
+        })?;
+        let input = Input { result: report, path: &artifacts.json };
+        for (path, format) in [(&artifacts.markdown, Format::Markdown), (&artifacts.html, Format::Html)]
+        {
+            persist_new(path, |buffer| {
+                buffer.write_all(super::render(input, format).as_bytes())?;
+                Ok(())
+            })?;
         }
-        file.persist_noclobber(&path)
-            .with_context(|| format!("write {}", path.display()))?;
-        Ok(path)
+        Ok(artifacts)
     }
+}
+
+fn persist_new(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<&mut fs::File>) -> Result<()>,
+) -> Result<()> {
+    let directory = path.parent().context("report artifact has no parent directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    {
+        let mut buffer = BufWriter::new(file.as_file_mut());
+        write(&mut buffer).with_context(|| format!("write {}", path.display()))?;
+        buffer.flush().with_context(|| format!("flush {}", path.display()))?;
+    }
+    file.persist_noclobber(path)
+        .with_context(|| format!("write {}", path.display()))?;
+    Ok(())
 }
 
 impl ResultFile {
@@ -100,21 +142,7 @@ impl ResultFile {
                     .flat_map(|(_, rows)| rows.iter())
                     .map(|row| MetricAggregate {
                         metric: row.metric,
-                        stats: statistics(runs.iter().filter_map(|run| {
-                            match row.metric {
-                                Metric::Playback(metric) => metric.value(run.playback.as_ref()?),
-                                Metric::Online(metric) => metric.value(run.online.as_ref()?),
-                                Metric::TimeToProcessMs | Metric::TimeToWindowMs
-                                    if run
-                                        .chrome_navigation
-                                        .as_ref()
-                                        .is_some_and(|nav| nav.resident_baseline.is_some()) =>
-                                {
-                                    None
-                                }
-                                metric => value(metric, run),
-                            }
-                        })),
+                        stats: statistics(runs.iter().filter_map(|run| row.metric.read_run(run))),
                     })
                     .collect();
                 TargetAggregate {
@@ -149,34 +177,6 @@ fn statistics(values: impl Iterator<Item = f64>) -> Option<Statistics> {
     Some(Statistics { sample_count: count, median, p95, min, max })
 }
 
-fn value(metric: Metric, run: &RunRecord) -> Option<f64> {
-    let summary: &Summary = &run.summary;
-    let baseline = || Some(&run.chrome_navigation.as_ref()?.resident_baseline.as_ref()?.resources);
-
-    match metric {
-        Metric::TimeToProcessMs => summary.time_to_process_ms,
-        Metric::TimeToWindowMs => summary.time_to_window_ms,
-        Metric::PeakFootprintMb => summary.peak_footprint_mb,
-        Metric::IdleSteadyFootprintMb => summary.idle_steady_footprint_mb,
-        Metric::FootprintDedupMb => summary.footprint_dedup_mb,
-        Metric::PeakRssMb => summary.peak_rss_mb,
-        Metric::IdleSteadyRssMb => summary.idle_steady_rss_mb,
-        Metric::IdleCpuMedianPercent => summary.idle_cpu_median_percent,
-        Metric::IdleCpuPeakPercent => summary.idle_cpu_peak_percent,
-        Metric::PeakProcessCount => Some(summary.peak_process_count as f64),
-        Metric::PeakThreadCount => summary.peak_thread_count.map(|count| count as f64),
-        Metric::ChromeVisibleHomeMs => Some(run.chrome_navigation.as_ref()?.first_visible_home_link_ms),
-        Metric::ChromeBlankFootprintMb => baseline()?.steady_footprint_mb,
-        Metric::ChromeBlankDedupMb => baseline()?.dedup_footprint_mb,
-        Metric::ChromeBlankRssMb => baseline()?.steady_rss_mb,
-        Metric::ChromeBlankCpu => baseline()?.steady_cpu_pct,
-        Metric::ChromeDeltaFootprintMb => run.chrome_navigation.as_ref()?.delta_footprint_mib,
-        Metric::ChromeDeltaDedupMb => run.chrome_navigation.as_ref()?.delta_dedup_footprint_mib,
-        Metric::ChromeDeltaRssMb => run.chrome_navigation.as_ref()?.delta_rss_mib,
-        Metric::Playback(_) | Metric::Online(_) => None,
-    }
-}
-
 fn git_revision() -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -193,6 +193,20 @@ fn git_revision() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_the_three_artifacts_without_changing_the_raw_result() -> Result<()> {
+        let result = super::super::human::tests::fixture();
+        let dir = tempfile::tempdir()?;
+        let output = PreparedOutput::prepare(Some(dir.path().into()), Scenario::ColdStart)?;
+        let artifacts = output.write(&result)?;
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&artifacts.json)?)?;
+        assert_eq!(saved, serde_json::to_value(&result)?);
+        assert!(fs::read_to_string(artifacts.markdown)?.contains("逐轮与采集明细"));
+        assert!(fs::read_to_string(artifacts.html)?.contains("<!doctype html>"));
+        assert!(PreparedOutput::prepare(Some(dir.path().into()), Scenario::ColdStart).is_err());
+        Ok(())
+    }
 
     #[test]
     fn computes_even_median_and_nearest_rank_p95() {

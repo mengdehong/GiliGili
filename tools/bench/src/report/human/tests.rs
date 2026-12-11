@@ -1,0 +1,399 @@
+use super::*;
+use crate::report::{
+    Metric, MetricAggregate, Statistics,
+    local::{ExecutionMetric, PlaybackMetric},
+};
+use serde_json::json;
+
+pub(in crate::report) fn fixture() -> ResultFile {
+    serde_json::from_value(json!({
+        "schema_version": 1,
+        "metadata": {
+            "created_at_utc": "2026-01-01",
+            "git_revision": "0123456789abcdef",
+            "scenario": "cold-start",
+            "cache_semantics": "Process-cold",
+            "parameters": {
+                "runs": 2, "settle_secs": 5, "cooldown_secs": 2, "sample_ms": 200,
+                "window_poll_ms": 10, "startup_timeout_secs": 45,
+                "min_window_width_pt": 120.0, "min_window_height_pt": 120.0
+            },
+            "environment": {
+                "os": "macOS", "os_version": "26", "chip": "Apple M5", "gpus": [],
+                "primary_display": {
+                    "width_px": 3840, "height_px": 2160, "logical_width": 1920,
+                    "logical_height": 1080, "scale": 2, "refresh_hz": 60
+                }
+            },
+            "targets": []
+        },
+        "warmups": [],
+        "runs": [{
+            "round": 1,
+            "target": "giligili",
+            "before_launch": {"requested_gui_quit": true, "signaled_pids": [], "remaining_pids": []},
+            "after_run": {"requested_gui_quit": true, "signaled_pids": [], "remaining_pids": []},
+            "samples": [],
+            "startup_window": {"x_pt": 20.0, "y_pt": 20.0, "width_pt": 1280.0, "height_pt": 800.0},
+            "summary": {
+                "time_to_window_ms": 242.3, "idle_steady_footprint_mb": 140.0,
+                "peak_process_count": 1, "complete_footprint_samples": 4, "steady_cpu_samples": 4
+            }
+        }],
+        "aggregates": [
+            {"target": "giligili", "run_count": 2, "metrics": []},
+            {"target": "piliplus", "run_count": 2, "metrics": []}
+        ]
+    }))
+    .expect("valid benchmark fixture")
+}
+
+fn metric(id: Metric, median: f64, max: f64) -> MetricAggregate {
+    MetricAggregate {
+        metric: id,
+        stats: Some(Statistics {
+            sample_count: 2,
+            median,
+            min: median,
+            max,
+            p95: max,
+        }),
+    }
+}
+
+fn populated() -> ResultFile {
+    let mut result = fixture();
+    result.aggregates[0].metrics = vec![
+        metric(Metric::TimeToWindowMs, 242.3, 250.0),
+        metric(Metric::IdleSteadyFootprintMb, 150.5, 180.2),
+        metric(Metric::PeakFootprintMb, 200.0, 202.0),
+        metric(Metric::IdleCpuMedianPercent, 0.003, 1.0),
+        metric(Metric::IdleSteadyRssMb, 180.0, 195.0),
+    ];
+    result.aggregates[1].metrics = vec![
+        metric(Metric::TimeToWindowMs, 484.6, 490.0),
+        metric(Metric::IdleSteadyFootprintMb, 301.0, 310.0),
+        metric(Metric::IdleCpuMedianPercent, 0.6, 1.0),
+    ];
+    result
+}
+
+fn input<'a>(result: &'a ResultFile, name: &'a str) -> Input<'a> {
+    Input { result, path: Path::new(name) }
+}
+
+#[test]
+fn formats_compact_markdown_and_keeps_secondary_metrics_and_rounds_folded() {
+    let doc = render(input(&populated(), "result.json"), Format::Markdown);
+    let (main, details) = doc.split_once("<details>").unwrap();
+    assert!(main.starts_with("# 进程冷启动 · GiliGili / PiliPlus"));
+    assert!(
+        main.contains("Apple M5 · macOS 26 · 显示 3840×2160 px · 窗口 1280×800 pt · 2 轮 · Git 0123456")
+    );
+    assert!(main.contains("| 首窗可见 | 242.3 ms | 484.6 ms 2.00× |"));
+    assert!(main.contains("| 峰值 Footprint | 202.0 MiB | — |"));
+    assert!(main.contains("| 稳态 CPU | &lt;0.01% | 0.60% |"));
+    assert!(!main.contains("RSS"));
+    assert!(details.contains("Steady RSS"));
+    assert!(details.contains("Round 1 · GiliGili"));
+    assert!(details.contains("<code>result.json</code>"));
+    assert!(!details.contains("\"summary\""));
+}
+
+#[test]
+fn renders_empty_and_partial_saved_results_without_fabricating_values() {
+    let mut result = fixture();
+    result.metadata.git_revision = None;
+    result.metadata.environment.primary_display = None;
+    result.aggregates[0].run_count = 0;
+    result.aggregates[1].metrics = vec![metric(Metric::TimeToWindowMs, 242.3, 242.3)];
+    let panel = Panel::single(input(&result, "result.json"));
+    assert!(panel.cards().next().is_none());
+    assert_eq!(panel.core_table().rows[0].values[0].text, MISSING);
+    assert!(panel.core_table().rows[0].values[1].relative.is_none());
+    let html = render(input(&result, "result.json"), Format::Html);
+    assert!(html.contains("GiliGili · 0/2 轮"));
+    assert!(!html.contains("Git "));
+    assert!(html.contains("242.3 ms"));
+    result.aggregates[1].metrics.clear();
+    let html = render(input(&result, "result.json"), Format::Html);
+    assert!(html.contains("暂无可用指标"));
+    assert!(!html.contains("<figure>"));
+}
+
+#[test]
+fn standalone_html_is_escaped_and_uses_only_inline_graphics() {
+    let result = populated();
+    let html = render(input(&result, "a<&>'\"/result.json"), Format::Html);
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("<style>"));
+    assert!(html.contains("<svg class=\"plot-wide\""));
+    assert!(html.contains("<svg class=\"plot-compact\""));
+    assert!(html.contains("a&lt;&amp;&gt;&#39;&quot;/result.json"));
+    assert!(html.contains("class=\"baseline\""));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("<link"));
+    assert!(!html.contains("<details open"));
+    assert!(html.contains("font-variant-numeric: tabular-nums"));
+    let mut svg = String::new();
+    svg::open_svg(&mut svg, "plot-wide", 900.0, 90, "</title><script>♂ & \"'");
+    assert!(svg.contains("<title>&lt;/title&gt;&lt;script&gt;♂ &amp; &quot;&#39;</title>"));
+    assert!(!svg.contains("<script>"));
+}
+
+#[test]
+fn suite_shares_metadata_and_scope_and_lists_scenarios_in_order() -> Result<()> {
+    let first = populated();
+    let mut second = populated();
+    second.metadata.scenario = Scenario::WarmStart;
+    second.metadata.git_revision = Some("987654321".into());
+    let inputs = [input(&first, "cold/result.json"), input(&second, "warm/result.json")];
+    let title = "Review <&> [render](invalid)";
+    let md = render_suite(&inputs, Some(title), Format::Markdown)?;
+    let html = render_suite(&inputs, Some(title), Format::Html)?;
+    assert_eq!(md.matches("Apple M5").count(), 1);
+    assert_eq!(html.matches("Apple M5").count(), 1);
+    assert_eq!(md.matches("实测外窗尺寸一致").count(), 1);
+    assert_eq!(html.matches("实测外窗尺寸一致").count(), 1);
+    assert!(html.contains("<title>Review &lt;&amp;&gt; [render](invalid)</title>"));
+    assert!(md.contains("Review &lt;&amp;&gt; \\[render\\](invalid)"));
+    assert_eq!(html.matches("class=\"scene\"").count(), 2);
+    assert!(html.contains("href=\"#scene-2\""));
+    assert!(md.find("## 进程冷启动").unwrap() < md.find("## 热缓存重启").unwrap());
+    assert!(md.contains("Git 9876543"));
+    assert!(render_suite(&inputs[..1], None, Format::Html).is_err());
+    assert!(render_suite(&inputs, None, Format::Table).is_err());
+    Ok(())
+}
+
+#[test]
+fn single_target_uses_the_core_table_without_unstacked_charts() -> Result<()> {
+    let mut result = populated();
+    result.aggregates.truncate(1);
+    let file = input(&result, "single/result.json");
+    let html = render(file, Format::Html);
+    assert!(!html.contains("<figure>"));
+    assert!(html.contains("<th scope=\"row\">首窗可见</th>"));
+    let suite = render_suite(&[file, file], None, Format::Html)?;
+    assert!(!suite.contains("<figure>"));
+    let compare = render_comparison(file, input(&result, "candidate/result.json"), Format::Html)?;
+    assert!(compare.contains("<figure>"));
+    Ok(())
+}
+
+#[test]
+fn local_headline_uses_first_frame_only_with_stamped_media_and_matching_open_methods() -> Result<()> {
+    use crate::{
+        fixtures::{MediaMode, barcode::Geometry},
+        local::OpenMethod,
+    };
+    use PlaybackMetric::{
+        CaptureCpu, CombinedPower, FirstFrame, GpuPower, MpvLoaded, SteadyCpu, SteadyFootprint,
+        SteadyRss, WindowPixelArea,
+    };
+    let mut result = fixture();
+    result.metadata.scenario = Scenario::Local4kPlay;
+    result.metadata.playback = Some(serde_json::from_value(json!({
+        "media": {
+            "path": "fixture.mp4", "sha256": "media", "ffprobe": {},
+            "source_rate": {"numerator": 60, "denominator": 1},
+            "mode": {"kind": "unstamped"}
+        },
+        "play_secs": 12, "baseline_secs": 4, "power_backend": "ioreport",
+        "xctrace": "none", "guided": false, "greybox": true
+    }))?);
+    for target in &mut result.aggregates {
+        target.metrics = [
+            (FirstFrame, 8745.6),
+            (SteadyFootprint, 262.8),
+            (SteadyCpu, 0.60),
+            (GpuPower, 0.313),
+            (CombinedPower, 0.827),
+            (SteadyRss, 400.0),
+            (WindowPixelArea, 1_000_000.0),
+            (MpvLoaded, 82.0),
+            (CaptureCpu, 3.0),
+        ]
+        .into_iter()
+        .map(|(id, value)| metric(Metric::Playback(id), value, value))
+        .collect();
+    }
+    for target in [TargetName::Giligili, TargetName::Piliplus] {
+        let mut run = serde_json::to_value(&result.measurements.runs[0])?;
+        run["target"] = serde_json::to_value(target)?;
+        run["playback"] = json!({"open_method": "os_open_file", "resources": {}, "idle_resources": {},
+            "power": {"baseline": {}, "steady": {"samples": 0, "cpu_channels": [], "gpu_channels": [],
+            "ane_channels": [], "dram_channels": [], "gpu_residency_channels": []}}});
+        run["playback"]["power"]["baseline"] = run["playback"]["power"]["steady"].clone();
+        result.measurements.runs.push(serde_json::from_value(run)?);
+    }
+    result.measurements.runs.remove(0);
+    let labels = |result: &ResultFile| -> Vec<&'static str> {
+        Panel::single(input(result, "play/result.json"))
+            .cards()
+            .map(|card| card.label)
+            .collect::<Vec<_>>()
+    };
+    let html = render(input(&result, "play/result.json"), Format::Html);
+    let (_, details) = html.split_once("<details").context("expected folded detail")?;
+    let markdown = render(input(&result, "play/result.json"), Format::Markdown);
+    for heading in [
+        "进程树",
+        "窗口呈现",
+        "整机功耗与 GPU",
+        "GiliGili 灰盒分阶段计时",
+        "采集质量与开销",
+        "缓存口径：重启目标",
+    ] {
+        assert!(details.contains(heading), "{heading}");
+        assert!(markdown.contains(heading), "{heading}");
+    }
+    assert!(!details.contains("Process-cold"));
+    assert_eq!(result.metadata.cache_semantics, "Process-cold");
+    assert_eq!(
+        labels(&result),
+        ["稳态 Footprint", "稳态 CPU", "GPU 功耗", "CPU + GPU + ANE 功耗"]
+    );
+    assert!(html.contains("<th scope=\"row\">首帧可见</th>"));
+    result.metadata.playback.as_mut().context("playback config")?.media.mode = MediaMode::Stamped {
+        manifest: "manifest.json".into(),
+        geometry: Geometry::default(),
+        frame_count: 120,
+    };
+    assert_eq!(labels(&result), ["稳态 Footprint", "稳态 CPU", "GPU 功耗", "首帧可见"]);
+    result.measurements.runs[1]
+        .playback
+        .as_mut()
+        .context("playback run")?
+        .open_method = OpenMethod::PiliplusOfflineCache;
+    assert_eq!(
+        labels(&result),
+        ["稳态 Footprint", "稳态 CPU", "GPU 功耗", "CPU + GPU + ANE 功耗"]
+    );
+    result.aggregates[0]
+        .metrics
+        .retain(|row| row.metric != Metric::Playback(CombinedPower));
+    assert_eq!(labels(&result), ["稳态 Footprint", "稳态 CPU", "GPU 功耗"]);
+    Ok(())
+}
+
+#[test]
+fn archived_chrome_first_link_falls_back_to_per_round_values() {
+    let mut result = populated();
+    result.metadata.chrome_startup = Some(crate::report::ChromeStartup {
+        official_home: true,
+        mode: ChromeStartupMode::RealProfileCold,
+        login_requested: true,
+        login_source: crate::adapters::ChromeLoginSource::RealProfile,
+    });
+    result.aggregates.truncate(1);
+    result.aggregates[0].target = TargetName::Chrome;
+    result.measurements.runs[0].target = TargetName::Chrome;
+    result.measurements.runs[0].chrome_navigation = Some(crate::report::ChromeNavigation {
+        first_visible_home_link_ms: 1263.4,
+        resident_baseline: None,
+        delta_footprint_mib: None,
+        delta_dedup_footprint_mib: None,
+        delta_rss_mib: None,
+    });
+    let doc = render(input(&result, "chrome/result.json"), Format::Markdown);
+    assert!(doc.contains("| 首页首个视频链接可见 | 1,263.4 ms |"));
+    assert!(doc.contains("| 首窗可见 | 242.3 ms |"));
+}
+
+#[test]
+fn metal_stacks_both_owners_and_reports_relative_total_without_mutating_aggregates() -> Result<()> {
+    use crate::local::GpuOwner::{Target, WindowServer};
+    let mut result = fixture();
+    result.metadata.scenario = Scenario::Local4kPlay;
+    for (aggregate, (target, window)) in
+        result.aggregates.iter_mut().zip([(1900.0, 2100.0), (4200.0, 1800.0)])
+    {
+        for (owner, value) in [(Target, target), (WindowServer, window)] {
+            aggregate.metrics.push(metric(
+                Metric::Playback(PlaybackMetric::MetalExecution(owner, ExecutionMetric::Time)),
+                value,
+                value,
+            ));
+        }
+    }
+    let before = serde_json::to_value(&result)?;
+    let doc = render(input(&result, "metal/result.json"), Format::Html);
+    assert!(doc.contains("<rect class=\"target-bar\""));
+    assert!(doc.contains("<rect class=\"window-bar\""));
+    assert!(doc.contains("4,000.0 ms"));
+    assert!(doc.contains("6,000.0 ms"));
+    assert!(doc.contains("+50.0%"));
+    assert!(doc.contains("WindowServer · 2,100.0 ms"));
+    assert!(doc.contains("各引擎时段可重叠"));
+    assert!(doc.contains("segment-value segment-target"));
+    assert!(doc.contains("segment-value segment-window"));
+    assert!(doc.contains(">1,900 ms</text>"));
+    assert!(doc.contains(">2,100 ms</text>"));
+    assert_eq!(serde_json::to_value(&result)?, before);
+    result.aggregates.truncate(1);
+    result.aggregates[0].metrics[0] = metric(
+        Metric::Playback(PlaybackMetric::MetalExecution(Target, ExecutionMetric::Time)),
+        1.0,
+        1.0,
+    );
+    let single = render(input(&result, "metal/result.json"), Format::Html);
+    assert!(single.contains("<figure>"));
+    assert!(single.contains("<rect class=\"target-bar\""));
+    assert!(!single.contains("segment-value segment-target"));
+    assert!(single.contains(">2,100 ms</text>"));
+    Ok(())
+}
+
+#[test]
+fn comparison_preserves_signed_delta_and_checks_compatible_inputs() -> Result<()> {
+    let mut before = populated();
+    let mut after = populated();
+    after.aggregates[0].metrics[0] = metric(Metric::TimeToWindowMs, 180.0, 192.0);
+    let a = input(&before, "baseline.json");
+    let b = input(&after, "candidate.json");
+    let html = render_comparison(a, b, Format::Html)?;
+    assert!(html.contains("−25.7%"));
+    assert!(html.contains("−62.3 ms"));
+    assert!(html.contains("candidate.json") && html.contains("baseline.json"));
+    let md = render_comparison(a, b, Format::Markdown)?;
+    assert!(md.contains("| 首窗可见 | 242.3 ms | 180.0 ms −25.7% |"));
+    before.metadata.scenario = Scenario::WarmStart;
+    assert!(render_comparison(input(&before, "baseline.json"), b, Format::Table).is_err());
+    after.aggregates.truncate(1);
+    after.aggregates[0].target = TargetName::Custom;
+    before.metadata.scenario = Scenario::ColdStart;
+    assert!(
+        render_comparison(
+            input(&before, "baseline.json"),
+            input(&after, "candidate.json"),
+            Format::Html
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn formats_units_finite_values_and_rounding() {
+    assert_eq!(metrics::decimal(-1_234.567, 2), "−1,234.57");
+    assert_eq!(metrics::decimal(-0.0001, 2), "0.00");
+    assert_eq!(metrics::decimal(0.3129, 3), "0.313");
+    assert_eq!(metrics::percent_change(0.672), Some("−32.8%".into()));
+    assert_eq!(metrics::percent_change(1.5), Some("+50.0%".into()));
+    assert!(metrics::finite(f64::NAN).is_none());
+    assert!(metrics::finite(f64::INFINITY).is_none());
+}
+
+#[test]
+fn explicit_output_cannot_replace_a_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("result.json");
+    let output = dir.path().join("summary.md");
+    std::fs::write(&source, "raw input")?;
+    write("summary", Some(&output), &[&source])?;
+    assert_eq!(std::fs::read_to_string(&output)?, "summary");
+    assert!(write("summary", Some(&source), &[&source]).is_err());
+    assert_eq!(std::fs::read_to_string(&source)?, "raw input");
+    Ok(())
+}

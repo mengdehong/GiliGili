@@ -1,4 +1,4 @@
-mod compare;
+mod human;
 mod local;
 mod online;
 mod table;
@@ -12,8 +12,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, io::BufReader, path::Path};
-pub use compare::compare;
-pub use table::{Format, render};
+pub use human::{Format, Input, render, render_comparison, render_suite, write};
 
 #[cfg(target_os = "macos")]
 mod output;
@@ -88,16 +87,6 @@ pub enum NativeSession {
     SignedIn,
 }
 
-impl NativeSession {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Guest => "guest",
-            Self::AccountSelected => "saved account selected",
-            Self::SignedIn => "signed in",
-        }
-    }
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ChromeStartup {
     pub official_home: bool,
@@ -167,6 +156,42 @@ pub enum Metric {
     ChromeDeltaRssMb,
     Playback(local::PlaybackMetric),
     Online(online::OnlineMetric),
+}
+
+impl Metric {
+    pub fn read_run(self, run: &RunRecord) -> Option<f64> {
+        let summary: &Summary = &run.summary;
+        let baseline = || Some(&run.chrome_navigation.as_ref()?.resident_baseline.as_ref()?.resources);
+
+        let resident = baseline().is_some();
+
+        match self {
+            Metric::TimeToProcessMs if !resident => summary.time_to_process_ms,
+            Metric::TimeToWindowMs if !resident => summary.time_to_window_ms,
+            Metric::PeakFootprintMb => summary.peak_footprint_mb,
+            Metric::IdleSteadyFootprintMb => summary.idle_steady_footprint_mb,
+            Metric::FootprintDedupMb => summary.footprint_dedup_mb,
+            Metric::PeakRssMb => summary.peak_rss_mb,
+            Metric::IdleSteadyRssMb => summary.idle_steady_rss_mb,
+            Metric::IdleCpuMedianPercent => summary.idle_cpu_median_percent,
+            Metric::IdleCpuPeakPercent => summary.idle_cpu_peak_percent,
+            Metric::PeakProcessCount => Some(summary.peak_process_count as f64),
+            Metric::PeakThreadCount => summary.peak_thread_count.map(|count| count as f64),
+            Metric::ChromeVisibleHomeMs => {
+                Some(run.chrome_navigation.as_ref()?.first_visible_home_link_ms)
+            }
+            Metric::ChromeBlankFootprintMb => baseline()?.steady_footprint_mb,
+            Metric::ChromeBlankDedupMb => baseline()?.dedup_footprint_mb,
+            Metric::ChromeBlankRssMb => baseline()?.steady_rss_mb,
+            Metric::ChromeBlankCpu => baseline()?.steady_cpu_pct,
+            Metric::ChromeDeltaFootprintMb => run.chrome_navigation.as_ref()?.delta_footprint_mib,
+            Metric::ChromeDeltaDedupMb => run.chrome_navigation.as_ref()?.delta_dedup_footprint_mib,
+            Metric::ChromeDeltaRssMb => run.chrome_navigation.as_ref()?.delta_rss_mib,
+            Metric::TimeToProcessMs | Metric::TimeToWindowMs => None,
+            Metric::Playback(metric) => metric.value(run.playback.as_ref()?),
+            Metric::Online(metric) => metric.value(run.online.as_ref()?),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]

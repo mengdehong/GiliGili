@@ -76,7 +76,6 @@ mod sampling;
 #[cfg(target_os = "macos")]
 pub use sampling::{millis, sample, summarize, unix_micros};
 
-#[cfg(any(target_os = "macos", test))]
 pub fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     let mut values = values.collect::<Vec<_>>();
     values.sort_by(f64::total_cmp);

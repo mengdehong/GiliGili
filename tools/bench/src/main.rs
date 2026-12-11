@@ -34,12 +34,25 @@ enum Commands {
         candidate: PathBuf,
         #[arg(long, value_enum, default_value = "table")]
         format: report::Format,
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
-    #[command(about = "Render a saved benchmark result")]
+    #[command(about = "Render one saved result or a multi-scenario suite")]
     Report {
-        result: PathBuf,
-        #[arg(long, value_enum, default_value = "table")]
-        format: report::Format,
+        #[arg(
+            value_name = "RESULT",
+            required_unless_present = "suite",
+            conflicts_with = "suite"
+        )]
+        result: Option<PathBuf>,
+        #[arg(long, value_name = "RESULT", num_args = 2..)]
+        suite: Vec<PathBuf>,
+        #[arg(long, requires = "suite", conflicts_with = "result", value_parser = nonempty_title)]
+        title: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<report::Format>,
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
 }
 
@@ -157,6 +170,15 @@ fn bundle_override(value: &str) -> Result<(TargetName, String), String> {
     Ok((name, id.into()))
 }
 
+fn nonempty_title(title: &str) -> Result<String, &'static str> {
+    let title = title.trim();
+    if title.is_empty() {
+        Err("title cannot be empty")
+    } else {
+        Ok(title.into())
+    }
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Commands::Doctor => doctor(),
@@ -166,16 +188,39 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Run(args) => run(*args),
-        Commands::Compare { baseline, candidate, format } => {
-            print!(
-                "{}",
-                report::compare(&report::read(&baseline)?, &report::read(&candidate)?, format)?
-            );
-            Ok(())
+        Commands::Compare { baseline, candidate, format, out } => {
+            let text = report::render_comparison(
+                report::Input { result: &report::read(&baseline)?, path: &baseline },
+                report::Input {
+                    result: &report::read(&candidate)?,
+                    path: &candidate,
+                },
+                format,
+            )?;
+            report::write(&text, out.as_deref(), &[&baseline, &candidate])
         }
-        Commands::Report { result, format } => {
-            print!("{}", report::render(&report::read(&result)?, format));
-            Ok(())
+        Commands::Report { result, suite, title, format, out } => {
+            if let Some(path) = result {
+                let text = report::render(
+                    report::Input { result: &report::read(&path)?, path: &path },
+                    format.unwrap_or(report::Format::Table),
+                );
+                return report::write(&text, out.as_deref(), &[&path]);
+            }
+            let format = format.unwrap_or(report::Format::Markdown);
+            anyhow::ensure!(format != report::Format::Table, "--suite supports markdown or html");
+            let results = suite
+                .iter()
+                .map(|path| report::read(path))
+                .collect::<Result<Vec<_>>>()?;
+            let inputs = suite
+                .iter()
+                .zip(&results)
+                .map(|(path, result)| report::Input { result, path })
+                .collect::<Vec<_>>();
+            let text = report::render_suite(&inputs, title.as_deref(), format)?;
+            let sources = suite.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+            report::write(&text, out.as_deref(), &sources)
         }
     }
 }
@@ -360,9 +405,10 @@ fn run(args: RunArgs) -> Result<()> {
         .run(&metadata.targets, destination.directory(), platform::macos::interrupted)?
     };
     let report = report::ResultFile::from_runs(metadata, measurements);
-    let path = destination.write(&report)?;
-    print!("{}", report::render(&report, report::Format::Table));
-    println!("JSON: {}", path.display());
+    let artifacts = destination.write(&report)?;
+    println!("HTML     {}", artifacts.html.display());
+    println!("Markdown {}", artifacts.markdown.display());
+    println!("JSON     {}", artifacts.json.display());
     anyhow::ensure!(
         !report.measurements.runs.iter().any(|r| r
             .playback
@@ -407,6 +453,77 @@ fn run(_args: RunArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_single_suite_and_comparison_output_options() -> Result<()> {
+        assert!(matches!(
+            Cli::try_parse_from([
+                "bench",
+                "report",
+                "result.json",
+                "--format",
+                "html",
+                "--out",
+                "report.html"
+            ])?
+            .command,
+            Commands::Report {
+                result: Some(_),
+                format: Some(report::Format::Html),
+                out: Some(_),
+                ..
+            }
+        ));
+        let Commands::Report { result, suite, title, format, out } = Cli::try_parse_from([
+            "bench",
+            "report",
+            "--suite",
+            "cold.json",
+            "play.json",
+            "--title",
+            "Suite",
+            "--format",
+            "markdown",
+            "--out",
+            "suite.md",
+        ])?
+        .command
+        else {
+            anyhow::bail!("expected suite report")
+        };
+        assert!(result.is_none());
+        assert_eq!(suite, [PathBuf::from("cold.json"), PathBuf::from("play.json")]);
+        assert_eq!(title.as_deref(), Some("Suite"));
+        assert_eq!(format, Some(report::Format::Markdown));
+        assert_eq!(out.as_deref(), Some(std::path::Path::new("suite.md")));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "bench",
+                "compare",
+                "base.json",
+                "next.json",
+                "--format",
+                "html",
+                "--out",
+                "changes.html"
+            ])?
+            .command,
+            Commands::Compare { format: report::Format::Html, out: Some(_), .. }
+        ));
+        for invalid in [
+            vec!["report"],
+            vec!["report", "--suite", "one.json"],
+            vec!["report", "one.json", "--suite", "two.json", "three.json"],
+            vec!["report", "one.json", "--title", "Single"],
+            vec!["report", "--suite", "one.json", "two.json", "--title", " "],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("bench").chain(invalid.iter().copied())).is_err(),
+                "{invalid:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn parses_interleaved_targets_and_custom_bundle_override() -> Result<()> {

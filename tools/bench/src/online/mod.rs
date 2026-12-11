@@ -118,20 +118,6 @@ pub enum OpenMethod {
     PiliplusGuided,
 }
 
-impl OpenMethod {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::ChromeBilibiliNavigation => "chrome_bilibili_navigation",
-            Self::GiligiliBilibiliDeepLink => "giligili_bilibili_deep_link",
-            Self::BilibiliGuided => "bilibili_guided",
-            Self::BilibiliAxSearch => "bilibili_ax_search",
-            Self::BilibiliDesktopSearch => "bilibili_desktop_search",
-            Self::PiliplusAxSearch => "piliplus_ax_search",
-            Self::PiliplusGuided => "piliplus_guided",
-        }
-    }
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Playback {
     pub open_method: OpenMethod,

@@ -1,6 +1,5 @@
 use super::table::Row;
 use crate::local::GpuOwner;
-#[cfg(target_os = "macos")]
 use crate::local::Playback;
 use serde::{Deserialize, Serialize};
 
@@ -100,7 +99,6 @@ pub enum PresentationMetric {
     MaxHitch,
 }
 
-#[cfg(target_os = "macos")]
 impl PlaybackMetric {
     pub fn value(self, p: &Playback) -> Option<f64> {
         if p.failure.is_some() {
@@ -319,7 +317,7 @@ macro_rules! presentation_rows {
 
 pub const GROUPS: &[(&str, &[Row])] = &[
     (
-        "Process tree",
+        "进程树",
         &[
             Row::playback(PlaybackMetric::SteadyFootprint, "Steady footprint (MiB)", false, 2),
             Row::playback(PlaybackMetric::PeakFootprint, "Peak footprint (MiB)", true, 2),
@@ -333,7 +331,7 @@ pub const GROUPS: &[(&str, &[Row])] = &[
         ],
     ),
     (
-        "Window presentation",
+        "窗口呈现",
         &[
             Row::playback(PlaybackMetric::FirstFrame, "Time to first visual (ms)", false, 2),
             Row::playback(PlaybackMetric::SourceFps, "Source FPS", false, 3),
@@ -356,12 +354,12 @@ pub const GROUPS: &[(&str, &[Row])] = &[
             ),
         ],
     ),
-    ("Metal GPU · target process tree", execution_rows!(Target)),
+    ("Metal GPU · 目标进程树", execution_rows!(Target)),
     ("Metal GPU · WindowServer", execution_rows!(WindowServer)),
-    ("Metal GPU · other identified processes", execution_rows!(Other)),
-    ("Metal GPU · unattributed", execution_rows!(Unattributed)),
+    ("Metal GPU · 其他已识别进程", execution_rows!(Other)),
+    ("Metal GPU · 未归因", execution_rows!(Unattributed)),
     (
-        "Metal command buffer submissions · target process tree",
+        "Metal 命令缓冲区提交 · 目标进程树",
         &[
             Row::playback(PlaybackMetric::MetalCommandCount, "Submissions", false, 0),
             Row::playback(PlaybackMetric::MetalCommandP50, "Submission interval P50 (ms)", false, 3),
@@ -369,10 +367,10 @@ pub const GROUPS: &[(&str, &[Row])] = &[
             Row::playback(PlaybackMetric::MetalCommandMax, "Submission interval max (ms)", true, 3),
         ],
     ),
-    ("Animation Hitches · PID-attributed subset", presentation_rows!(Target)),
-    ("Animation Hitches · display-wide", presentation_rows!(Display)),
+    ("动画卡顿 · 可归因至目标进程的部分", presentation_rows!(Target)),
+    ("动画卡顿 · 整个显示器", presentation_rows!(Display)),
     (
-        "System-wide power and GPU",
+        "整机功耗与 GPU",
         &[
             Row::playback(PlaybackMetric::IdleCombinedPower, "Idle CPU+GPU+ANE (W)", false, 3),
             Row::playback(PlaybackMetric::CombinedPower, "Playback CPU+GPU+ANE (W)", false, 3),
@@ -395,7 +393,7 @@ pub const GROUPS: &[(&str, &[Row])] = &[
         ],
     ),
     (
-        "GiliGili greybox (since Begin)",
+        "GiliGili 灰盒分阶段计时（自起播开始）",
         &[
             Row::playback(PlaybackMetric::MpvLoaded, "MpvFileLoaded (ms)", false, 2),
             Row::playback(PlaybackMetric::FirstProduced, "FirstFrameProduced (ms)", false, 2),
@@ -403,7 +401,7 @@ pub const GROUPS: &[(&str, &[Row])] = &[
         ],
     ),
     (
-        "Capture quality and overhead",
+        "采集质量与开销",
         &[
             Row::playback(PlaybackMetric::Callbacks, "Capture callbacks", false, 1),
             Row::playback(PlaybackMetric::CompleteFrames, "Capture complete frames", false, 1),

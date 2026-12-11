@@ -1,5 +1,4 @@
 use super::{Metric, table::Row};
-#[cfg(target_os = "macos")]
 use crate::online::Playback;
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +20,6 @@ pub enum OnlineMetric {
     VideoAdvance,
 }
 
-#[cfg(target_os = "macos")]
 impl OnlineMetric {
     pub fn value(self, playback: &Playback) -> Option<f64> {
         if playback.failure.is_some() {
@@ -53,7 +51,7 @@ const fn row(metric: OnlineMetric, label: &'static str, max: bool, precision: us
 
 pub const GROUPS: &[(&str, &[Row])] = &[
     (
-        "Online playback process tree",
+        "在线播放进程树",
         &[
             row(OnlineMetric::SteadyFootprint, "Steady footprint (MiB)", false, 2),
             row(OnlineMetric::PeakFootprint, "Peak footprint (MiB)", true, 2),
@@ -66,7 +64,7 @@ pub const GROUPS: &[(&str, &[Row])] = &[
         ],
     ),
     (
-        "System-wide power and GPU",
+        "整机功耗与 GPU",
         &[
             row(OnlineMetric::SocPower, "CPU+GPU+ANE (W)", false, 3),
             row(OnlineMetric::CpuPower, "CPU power (W)", false, 3),
