@@ -59,3 +59,6 @@ pub enum ChromeLoginSource {
 
 #[cfg(target_os = "macos")]
 pub mod chrome;
+
+#[cfg(target_os = "macos")]
+pub mod piliplus;

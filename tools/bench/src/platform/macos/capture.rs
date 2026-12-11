@@ -170,7 +170,7 @@ pub fn native_session(
     })
 }
 
-fn probe(
+pub(crate) fn probe(
     helper: &Path,
     operation: &str,
     pid: i32,

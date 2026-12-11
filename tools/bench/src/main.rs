@@ -190,6 +190,9 @@ fn run(args: RunArgs) -> Result<()> {
     let is_local = args.scenario == Scenario::Local4kPlay;
     let is_online = args.scenario == Scenario::OnlinePlay;
     let is_startup = !is_local && !is_online;
+    if is_local && args.targets.contains(&TargetName::Piliplus) {
+        adapters::piliplus::reject_local_playback()?;
+    }
     let has_chrome = args.targets.contains(&TargetName::Chrome);
     let test_profile_requested = args.chrome_reuse_login || args.chrome_profile.is_some();
     let source_requested = test_profile_requested || args.chrome_cookies.is_some();
@@ -389,6 +392,20 @@ mod tests {
         assert_eq!(args.target_bundle_id[0].1, "io.example.test");
         assert_eq!(args.runs, 3);
         assert_eq!(args.sample_ms, 200);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rejects_piliplus_local_playback_before_opening_media_even_when_guided() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "bench", "run", "--scenario", "local-4k-play", "--targets", "giligili,piliplus",
+            "--media", "/nonexistent/fixture.mp4", "--guided",
+        ])?;
+        let Commands::Run(args) = cli.command else {
+            anyhow::bail!("expected run")
+        };
+        assert!(run(*args).unwrap_err().to_string().contains("PiliPlus does not open standalone local MP4"));
         Ok(())
     }
 

@@ -16,7 +16,7 @@ impl Helpers {
         compile(
             "swiftc",
             &["-O", "-parse-as-library"],
-            &[&source.join("window.swift"), &source.join("online.swift")],
+            &[&source.join("window.swift"), &source.join("online.swift"), &source.join("piliplus.swift")],
             &window,
         )?;
         Ok(Self { window, power: PowerProbe::build(out, power) })

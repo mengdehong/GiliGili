@@ -114,6 +114,8 @@ pub enum OpenMethod {
     BilibiliGuided,
     BilibiliAxSearch,
     BilibiliDesktopSearch,
+    PiliplusAxSearch,
+    PiliplusGuided,
 }
 
 impl OpenMethod {
@@ -124,6 +126,8 @@ impl OpenMethod {
             Self::BilibiliGuided => "bilibili_guided",
             Self::BilibiliAxSearch => "bilibili_ax_search",
             Self::BilibiliDesktopSearch => "bilibili_desktop_search",
+            Self::PiliplusAxSearch => "piliplus_ax_search",
+            Self::PiliplusGuided => "piliplus_guided",
         }
     }
 }
@@ -139,6 +143,10 @@ pub struct Playback {
     #[serde(default)]
     pub attempts: u32,
     pub video_advanced_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_start_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_end_secs: Option<f64>,
     #[serde(default)]
     pub initial_progress_confirmed: bool,
     #[serde(default)]
@@ -151,6 +159,10 @@ pub struct Playback {
     pub chrome_quality: Option<PlayerQuality>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_quality: Option<PlayerQuality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_quality: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_quality_unavailable_reason: Option<String>,
     #[serde(default)]
     pub progress_evidence: Option<ProgressEvidence>,
     #[serde(default)]
@@ -192,6 +204,8 @@ pub fn quality_label(code: u16) -> &'static str {
         125 => "HDR",
         126 => "Dolby Vision",
         127 => "8K",
+        129 => "HDR Vivid",
+        100 => "super resolution",
         _ => "unrecognized",
     }
 }
@@ -217,8 +231,8 @@ pub fn validate_options(
 ) -> Result<()> {
     use crate::adapters::TargetName::*;
     ensure!(
-        targets.iter().all(|name| matches!(name, Chrome | Giligili | Bilibili)),
-        "online-play supports Chrome, GiliGili and Bilibili"
+        targets.iter().all(|name| matches!(name, Chrome | Giligili | Bilibili | Piliplus)),
+        "online-play supports Chrome, GiliGili, Bilibili and PiliPlus"
     );
     ensure!(
         seed.is_none() || targets.contains(&Chrome),
@@ -230,6 +244,16 @@ pub fn validate_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn supports_piliplus_without_chrome_login_options() -> Result<()> {
+        use crate::adapters::TargetName::*;
+        validate_options(&[Giligili, Piliplus], None)?;
+        assert!(validate_options(&[Piliplus, Safari], None).is_err());
+        assert!(validate_options(&[Piliplus], Some(std::path::Path::new("test-profile"))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn validates_bilibili_url_and_bvid() -> Result<()> {

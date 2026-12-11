@@ -319,6 +319,12 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                 if let Some((width, height)) = playback.video_width.zip(playback.video_height) {
                     let _ = writeln!(output, "    observed video {width}×{height}");
                 }
+                if let Some(quality) = playback.native_quality {
+                    let _ = writeln!(output, "    player quality {}", crate::online::quality_label(quality));
+                }
+                if let Some(reason) = &playback.native_quality_unavailable_reason {
+                    let _ = writeln!(output, "    quality observation incomplete ({reason})");
+                }
                 if let Some(quality) =
                     playback.chrome_quality.as_ref().or(playback.desktop_quality.as_ref())
                 {

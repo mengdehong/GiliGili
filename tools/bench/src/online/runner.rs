@@ -1,6 +1,6 @@
 use super::{PlayerQuality, Config, OpenMethod, Playback, ProgressEvidence};
 use crate::{
-    adapters::{AppTarget, ChromeLoginSource, TargetKind, TargetName, chrome},
+    adapters::{AppTarget, ChromeLoginSource, TargetKind, TargetName, chrome, piliplus},
     local::{Power, PowerBackend, Resources},
     metrics::{self, FootprintCheck, Phase, Sample},
     platform::{
@@ -38,10 +38,11 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
         directory,
         matches!(config.power_backend, PowerBackend::Auto | PowerBackend::Ioreport),
     )?;
-    let public_video = (config.chrome_login_source == ChromeLoginSource::CookieFile
-        && metadata.targets.iter().any(|target| target.name != TargetName::Chrome))
+    let public_video = (metadata.targets.iter().any(|target| target.name == TargetName::Giligili)
+        || (config.chrome_login_source == ChromeLoginSource::CookieFile
+            && metadata.targets.iter().any(|target| target.name == TargetName::Bilibili)))
     .then(|| capture::public_video(&helpers.window, config.video.bvid(), config.video.part_number()))
-    .transpose()?;
+    .and_then(Result::ok);
     let mut results = RunSet::default();
     let mut ordinal = 0;
     for round in 1..=metadata.parameters.runs {
@@ -94,7 +95,8 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
                     .chrome_web
                     .as_ref()
                     .is_some_and(|web| web.web_logged_in == Some(false))
-                    || matches!(state.native_session, Some(crate::report::NativeSession::Guest));
+                    || (target.name != TargetName::Piliplus
+                        && matches!(state.native_session, Some(crate::report::NativeSession::Guest)));
                 if state.playback.failure.is_some()
                     && !known_signed_out
                     && attempt < attempts
@@ -146,7 +148,8 @@ fn opening_method(target: &AppTarget, guided: bool) -> Result<OpenMethod> {
         } else {
             OpenMethod::BilibiliAxSearch
         }),
-        _ => anyhow::bail!("online-play requires Chrome or a native GiliGili/Bilibili bundle"),
+        TargetName::Piliplus if target.kind == TargetKind::Bundle => Ok(piliplus::opening_method(guided)),
+        _ => anyhow::bail!("online-play requires Chrome or a native GiliGili/Bilibili/PiliPlus bundle"),
     }
 }
 
@@ -173,12 +176,16 @@ impl Observation {
                 confirmed_by_operator: false,
                 attempts: 1,
                 video_advanced_secs: None,
+                video_start_secs: None,
+                video_end_secs: None,
                 initial_progress_confirmed: false,
                 video_width: None,
                 video_height: None,
                 player_paused: None,
                 chrome_quality: None,
                 desktop_quality: None,
+                native_quality: None,
+                native_quality_unavailable_reason: None,
                 progress_evidence: None,
                 window: None,
                 resources: Resources::default(),
@@ -255,6 +262,9 @@ impl RunContext<'_> {
         state.window_ms = millis(host_clock_ns() - state.start_ns);
         state.playback.target_pid = Some(root.pid);
         wait_until(Instant::now() + Duration::from_secs(parameters.settle_secs))?;
+        if target.name == TargetName::Piliplus {
+            state.native_session = capture::native_session(&self.helpers.window, root.pid, target.name)?;
+        }
         let mut account = chrome::WebAccount::default();
         let mut page = match state.playback.open_method {
             OpenMethod::ChromeBilibiliNavigation => {
@@ -295,7 +305,15 @@ impl RunContext<'_> {
                 state.playback.t0_host_ns = Some(t0);
                 None
             }
-            OpenMethod::BilibiliGuided => None,
+            OpenMethod::PiliplusAxSearch => {
+                let requested = self.config.window_size.bounds();
+                capture::align(&self.helpers.window, root.pid, requested)?;
+                let t0 = host_clock_ns();
+                piliplus::open(&self.helpers.window, root.pid, &self.config.video)?;
+                state.playback.t0_host_ns = Some(t0);
+                None
+            }
+            OpenMethod::BilibiliGuided | OpenMethod::PiliplusGuided => None,
         };
         if self.config.guided {
             guide(&self.config.video.web_url(), target.name)?;
@@ -325,10 +343,10 @@ impl RunContext<'_> {
                 "Chrome login gate failed; playback sampling was not started"
             );
         }
-        if verify_quality && target.name != TargetName::Chrome {
+        if target.name == TargetName::Giligili || (verify_quality && target.name == TargetName::Bilibili) {
             state.native_session = capture::native_session(&self.helpers.window, root.pid, target.name)?;
             ensure!(
-                !matches!(state.native_session, Some(crate::report::NativeSession::Guest)),
+                !verify_quality || !matches!(state.native_session, Some(crate::report::NativeSession::Guest)),
                 "native player is signed out"
             );
         }
@@ -349,6 +367,13 @@ impl RunContext<'_> {
             page = Some(player);
         }
         let requires_hd = verify_quality && page.is_some();
+        let clock = NativeClock {
+            helper: &self.helpers.window,
+            pid: root.pid,
+            window: window_id,
+            target: target.name,
+            duration: self.public_video.map(|video| video.duration),
+        };
         let beginning = if let Some(page) = &page {
             let browser = session.devtools.as_mut().context("missing private player connection")?;
             let initial = wait_for_playback(browser, page, !self.config.guided, timeout)?;
@@ -377,23 +402,11 @@ impl RunContext<'_> {
             };
             Progress::Clock(beginning.time, evidence)
         } else {
-            let clock_duration = self.public_video.map(|video| video.duration);
-            let beginning = wait_for_native_playback(
-                &self.helpers.window,
-                root.pid,
-                window_id,
-                target.name,
-                !self.config.guided,
-                timeout,
-                clock_duration,
-            )?;
-            if verify_quality {
-                self.giligili_video_size(state, root.pid, window_id)?;
+            let beginning = clock.wait(!self.config.guided, timeout)?;
+            if target.name == TargetName::Giligili {
+                self.observe_native_quality(state, &clock, verify_quality)?;
                 match beginning {
-                    Progress::Clock(_, evidence) => Progress::Clock(
-                        reacquire_position(&self.helpers.window, root.pid, window_id, clock_duration)?,
-                        evidence,
-                    ),
+                    Progress::Clock(_, evidence) => Progress::Clock(clock.reacquire()?, evidence),
                     Progress::Motion => Progress::Motion,
                 }
             } else {
@@ -402,6 +415,9 @@ impl RunContext<'_> {
         };
         state.playback.progress_evidence = Some(beginning.evidence());
         state.playback.initial_progress_confirmed = true;
+        if let Progress::Clock(seconds, _) = beginning {
+            state.playback.video_start_secs = Some(seconds);
+        }
         let sampler = power::start(
             &self.helpers.power,
             self.config.power_backend,
@@ -442,16 +458,13 @@ impl RunContext<'_> {
                     }
                     end.time
                 } else {
-                    reacquire_position(
-                        &self.helpers.window,
-                        root.pid,
-                        window_id,
-                        self.public_video.map(|video| video.duration),
-                    )?
+                    clock.reacquire()?
                 };
                 let advanced = end - beginning;
+                state.playback.video_end_secs = Some(end);
                 state.playback.video_advanced_secs = Some(advanced);
-                let minimum = duration.as_secs_f64() * if verify_quality { 0.88 } else { 0.5 };
+                let rigorous_clock = verify_quality || target.name == TargetName::Piliplus;
+                let minimum = duration.as_secs_f64() * if rigorous_clock { 0.88 } else { 0.5 };
                 let maximum = duration.as_secs_f64() + 4.0;
                 ensure!(
                     advanced >= minimum && advanced <= maximum,
@@ -466,8 +479,8 @@ impl RunContext<'_> {
                 );
             }
         }
-        if verify_quality && page.is_none() {
-            self.giligili_video_size(state, root.pid, window_id)?;
+        if matches!(target.name, TargetName::Piliplus | TargetName::Giligili) {
+            self.observe_native_quality(state, &clock, verify_quality)?;
         }
         let actual = capture::geometry(&self.helpers.window, root.pid, window_id)?;
         ensure!(actual == bounds, "online playback window changed during sampling");
@@ -485,15 +498,28 @@ impl RunContext<'_> {
         capture::open_bvid(&self.helpers.window, pid, self.config.video.bvid())
     }
 
-    fn giligili_video_size(&self, state: &mut Observation, pid: i32, window: u32) -> Result<()> {
-        let (width, height) = capture::giligili_video_size(&self.helpers.window, pid, window)?
-            .context("native player did not expose decoded dimensions")?;
-        state.playback.video_width = Some(width);
-        state.playback.video_height = Some(height);
-        ensure!(
-            width >= 1920 || height >= 1080,
-            "native player reported sub-HD video at {width}x{height}"
-        );
+    fn observe_native_quality(&self, state: &mut Observation, clock: &NativeClock<'_>, verify_quality: bool) -> Result<()> {
+        let (size, quality) = if clock.target == TargetName::Piliplus {
+            match piliplus::video_info(clock.helper, clock.pid, clock.window) {
+                Ok(info) => (Some((info.width, info.height)), info.quality),
+                Err(error) => {
+                    state.playback.native_quality_unavailable_reason = Some(format!("{error:#}"));
+                    return Ok(());
+                }
+            }
+        } else {
+            let size = capture::giligili_video_size(clock.helper, clock.pid, clock.window)?;
+            if verify_quality {
+                let (width, height) = size.context("native player did not expose decoded dimensions")?;
+                ensure!(width >= 1920 || height >= 1080, "native player reported sub-HD video at {width}x{height}");
+            }
+            (size, None)
+        };
+        if let Some((width, height)) = size {
+            state.playback.video_width = Some(width);
+            state.playback.video_height = Some(height);
+            state.playback.native_quality = quality;
+        }
         Ok(())
     }
 
@@ -715,75 +741,85 @@ fn wait_for_buffer(
     Ok(video)
 }
 
-fn wait_for_native_playback(
-    helper: &Path,
+struct NativeClock<'a> {
+    helper: &'a Path,
     pid: i32,
     window: u32,
     target: TargetName,
-    automatic: bool,
-    timeout: Duration,
-    clock_duration: Option<f64>,
-) -> Result<Progress> {
-    let start = Instant::now();
-    let deadline = start + timeout;
-    let mut previous = None;
-    let mut attempted = false;
-    loop {
-        check_interrupted()?;
-        if let Some((position, evidence)) = native_position(helper, pid, window, clock_duration)? {
-            if previous.is_some_and(|before| position > before) {
-                return Ok(Progress::Clock(position, evidence));
-            }
-            previous = Some(position);
-        }
-        if target == TargetName::Giligili
-            && (clock_duration.is_none() || start.elapsed() >= Duration::from_secs(4))
-            && capture::giligili_motion(helper, pid, window)?
-        {
-            return Ok(Progress::Motion);
-        }
-        if automatic && !attempted && start.elapsed() >= Duration::from_secs(3) {
-            attempted = capture::start_playback(helper, pid, target)?;
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "no advancing native player clock within {}s; use --guided if playback needs interaction",
-            timeout.as_secs()
-        );
-        thread::sleep(Duration::from_millis(500));
-    }
-}
-
-fn native_position(
-    helper: &Path,
-    pid: i32,
-    window: u32,
     duration: Option<f64>,
-) -> Result<Option<(f64, ProgressEvidence)>> {
-    if let Some(duration) = duration
-        && let Some(position) = capture::giligili_progress(helper, pid, duration)?
-    {
-        return Ok(Some((position, ProgressEvidence::Accessibility)));
-    }
-    capture::playback_position(helper, pid, window)
 }
 
-fn reacquire_position(helper: &Path, pid: i32, window: u32, duration: Option<f64>) -> Result<f64> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        check_interrupted()?;
-        if let Some((seconds, _)) = native_position(helper, pid, window, duration)? {
-            return Ok(seconds);
+impl NativeClock<'_> {
+    fn wait(&self, automatic: bool, timeout: Duration) -> Result<Progress> {
+        let start = Instant::now();
+        let deadline = start + timeout;
+        let mut previous: Option<(f64, Instant)> = None;
+        let mut attempted = false;
+        loop {
+            check_interrupted()?;
+            if let Some((position, evidence)) = self.position()? {
+                let now = Instant::now();
+                if previous.is_some_and(|(before, observed)| {
+                    position > before && (self.target != TargetName::Piliplus
+                        || position - before <= (now - observed).as_secs_f64() + 1.0)
+                }) {
+                    return Ok(Progress::Clock(position, evidence));
+                }
+                previous = Some((position, now));
+            }
+            if self.target == TargetName::Giligili
+                && (self.duration.is_none() || start.elapsed() >= Duration::from_secs(4))
+                && capture::giligili_motion(self.helper, self.pid, self.window)?
+            {
+                return Ok(Progress::Motion);
+            }
+            if automatic && !attempted && start.elapsed() >= Duration::from_secs(3) {
+                attempted = capture::start_playback(self.helper, self.pid, self.target)?;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "no advancing native player clock within {}s; use --guided if playback needs interaction",
+                timeout.as_secs()
+            );
+            thread::sleep(Duration::from_millis(500));
         }
-        thread::sleep(PAGE_POLL);
     }
-    anyhow::bail!("native playback clock disappeared during sampling")
+
+    fn position(&self) -> Result<Option<(f64, ProgressEvidence)>> {
+        if self.target == TargetName::Piliplus {
+            return Ok(piliplus::position(self.helper, self.pid)?
+                .map(|position| (position, ProgressEvidence::Accessibility)));
+        }
+        if self.target == TargetName::Giligili
+            && let Some(duration) = self.duration
+            && let Some(position) = capture::giligili_progress(self.helper, self.pid, duration)?
+        {
+            return Ok(Some((position, ProgressEvidence::Accessibility)));
+        }
+        capture::playback_position(self.helper, self.pid, self.window)
+    }
+
+    fn reacquire(&self) -> Result<f64> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            check_interrupted()?;
+            if let Some((seconds, _)) = self.position()? {
+                return Ok(seconds);
+            }
+            thread::sleep(PAGE_POLL);
+        }
+        anyhow::bail!("native playback clock disappeared during sampling")
+    }
 }
 
 fn guide(url: &str, target: TargetName) -> Result<()> {
-    eprintln!(
-        "  guided · play {url} in {target}, choose a quality, then press Enter here to start sampling"
-    );
+    if target == TargetName::Piliplus {
+        eprintln!("  guided · paste {url} into PiliPlus Search and submit, then start playback and press Enter here");
+    } else {
+        eprintln!(
+            "  guided · play {url} in {target}, choose a quality, then press Enter here to start sampling"
+        );
+    }
     let mut stdin = libc::pollfd {
         fd: libc::STDIN_FILENO,
         events: libc::POLLIN,
@@ -812,6 +848,25 @@ fn guide(url: &str, target: TargetName) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_piliplus_player_with_explicit_guided_fallback() {
+        let mut target = AppTarget {
+            name: TargetName::Piliplus,
+            path: "PiliPlus.app".into(),
+            executable: "PiliPlus.app/Contents/MacOS/PiliPlus".into(),
+            bundle_id: None,
+            build: None,
+            version: None,
+            architectures: vec![],
+            kind: TargetKind::Bundle,
+        };
+        assert_eq!(opening_method(&target, false).unwrap(), OpenMethod::PiliplusAxSearch);
+        assert_eq!(opening_method(&target, true).unwrap(), OpenMethod::PiliplusGuided);
+        target.kind = TargetKind::Executable;
+        assert!(opening_method(&target, false).is_err());
+        assert!(opening_method(&target, true).is_err());
+    }
 
     fn video(width: u32, height: u32, paused: bool, quality: u16) -> chrome::VideoState {
         chrome::VideoState {

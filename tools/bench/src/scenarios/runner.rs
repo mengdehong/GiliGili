@@ -162,10 +162,11 @@ impl<'a> BenchmarkRunner<'a> {
             };
             let native_session = if let Some(helper) = &self.window_probe
                 && target.name != TargetName::Chrome
-                && self
-                    .options
-                    .source
-                    .is_some_and(|source| source.kind() == ChromeLoginSource::CookieFile)
+                && (target.name == TargetName::Piliplus
+                    || self
+                        .options
+                        .source
+                        .is_some_and(|source| source.kind() == ChromeLoginSource::CookieFile))
                 && let Some(root) = session.observe()?.roots.first()
             {
                 capture::native_session(helper, root.pid, target.name)?

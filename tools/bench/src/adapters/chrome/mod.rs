@@ -95,7 +95,7 @@ impl Launch {
             InitialPage::Website(_) if self.cookies.is_some() => "about:blank".into(),
             InitialPage::Website(url) => url.clone(),
         };
-        [
+        let mut args: Vec<OsString> = [
             profile,
             format!("--profile-directory={}", self.name).into(),
             "--no-first-run".into(),
@@ -106,9 +106,13 @@ impl Launch {
             "--disable-extensions".into(),
             "--disable-session-crashed-bubble".into(),
             "--remote-debugging-pipe".into(),
-            page.into(),
         ]
-        .into()
+        .into();
+        if self.cookies.is_some() {
+            args.push("--incognito".into());
+        }
+        args.push(page.into());
+        args
     }
 }
 

@@ -311,12 +311,31 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
                 }
                 return
             }
+            if args[1] == "piliplus-open", args.count == 4 {
+                try await openPiliPlusVideo(pid, address: args[3])
+                return
+            }
+            if args[1] == "piliplus-position", args.count == 3 {
+                if let position = try await piliPlusPosition(pid) { send(String(position)) }
+                return
+            }
+            if args[1] == "piliplus-video-info", args.count == 4, let id = CGWindowID(args[3]) {
+                let info = try await piliPlusVideoInfo(pid, id: id)
+                send(String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
+                return
+            }
             if args[1] == "native-session", args.count == 4 {
-                if let session = nativeSession(pid, giligili: args[3] == "giligili") { send(session) }
+                let session = args[3] == "piliplus"
+                    ? piliPlusSession(pid)
+                    : nativeSession(pid, giligili: args[3] == "giligili")
+                if let session { send(session) }
                 return
             }
             if args[1] == "start-playback", args.count == 4 {
-                send(try startPlayback(pid, giligili: args[3] == "giligili") ? "true" : "false")
+                let started = try args[3] == "piliplus"
+                    ? startPiliPlusPlayback(pid)
+                    : startPlayback(pid, giligili: args[3] == "giligili")
+                send(started ? "true" : "false")
                 return
             }
             if args[1] == "open", args.count == 4 {
