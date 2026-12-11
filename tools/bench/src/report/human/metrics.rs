@@ -36,6 +36,7 @@ enum Unit {
     Percent,
     Watts,
     Fps,
+    MsPerSec,
     Count,
 }
 
@@ -56,6 +57,7 @@ impl MetricSpec {
             Unit::Percent => (2, "%"),
             Unit::Watts => (3, " W"),
             Unit::Fps => (2, " fps"),
+            Unit::MsPerSec => (2, " ms/s"),
             Unit::Count => (0, ""),
         }
     }
@@ -244,6 +246,25 @@ const ONLINE_CORE: &[MetricSpec] = &[
     ONLINE_THREADS,
 ];
 
+const FRAGMENT: MetricSpec = metric(
+    Metric::Playback(Local::MetalFragment(GpuOwner::Target)),
+    "App Fragment",
+    Unit::Ms,
+);
+const APP_HITCH: MetricSpec = metric(
+    Metric::Playback(Local::Presentation(PresentationScope::Target, PresentationMetric::HitchRatio)),
+    "App Hitch Ratio",
+    Unit::MsPerSec,
+);
+const DISPLAY_HITCH: MetricSpec = metric(
+    Metric::Playback(Local::Presentation(
+        PresentationScope::Display,
+        PresentationMetric::HitchRatio,
+    )),
+    "Display Hitch Ratio",
+    Unit::MsPerSec,
+);
+
 pub(super) fn core(scene: Scene) -> impl Iterator<Item = MetricSpec> {
     let (prefix, remaining): (&[_], &[_]) = match scene {
         Scene::Cold | Scene::Warm => (&[FIRST_WINDOW], START_CORE),
@@ -254,7 +275,13 @@ pub(super) fn core(scene: Scene) -> impl Iterator<Item = MetricSpec> {
             &[METAL_SUM, METAL_TARGET, METAL_WINDOW, LOCAL_FOOT, LOCAL_PEAK, LOCAL_CPU],
             &[],
         ),
-        Scene::Online { .. } => (ONLINE_CORE, &[]),
+        Scene::DanmakuMask(crate::local::TraceMode::Metal) => {
+            (&[METAL_SUM, METAL_TARGET, FRAGMENT, METAL_WINDOW], ONLINE_CORE)
+        }
+        Scene::DanmakuMask(crate::local::TraceMode::Hitches) => {
+            (&[APP_HITCH, DISPLAY_HITCH], ONLINE_CORE)
+        }
+        Scene::Online { .. } | Scene::DanmakuMask(_) => (ONLINE_CORE, &[]),
     };
     prefix.iter().chain(remaining).copied()
 }
@@ -266,7 +293,9 @@ pub(super) fn charts(scene: Scene) -> &'static [MetricSpec] {
         Scene::ChromeResident => &[HOME_VISIBLE, START_FOOT, DELTA_FOOT],
         Scene::Local { .. } => &[LOCAL_FOOT, LOCAL_CPU, LOCAL_GPU],
         Scene::Metal { .. } => &[METAL_SUM],
-        Scene::Online { .. } => &[ONLINE_FOOT, ONLINE_CPU, ONLINE_GPU],
+        Scene::DanmakuMask(crate::local::TraceMode::Metal) => &[METAL_SUM],
+        Scene::DanmakuMask(crate::local::TraceMode::Hitches) => &[APP_HITCH, DISPLAY_HITCH],
+        Scene::Online { .. } | Scene::DanmakuMask(_) => &[ONLINE_FOOT, ONLINE_CPU, ONLINE_GPU],
     }
 }
 
@@ -283,7 +312,11 @@ pub(super) fn highlights(
         }
         Scene::Local { .. } => &[LOCAL_FOOT, LOCAL_CPU, LOCAL_GPU, LOCAL_SOC],
         Scene::Metal { .. } => &[METAL_SUM, METAL_TARGET, METAL_WINDOW],
-        Scene::Online { .. } => &[ONLINE_FOOT, ONLINE_CPU, ONLINE_GPU, ONLINE_SOC],
+        Scene::DanmakuMask(crate::local::TraceMode::Metal) => &[METAL_TARGET, FRAGMENT, METAL_WINDOW],
+        Scene::DanmakuMask(crate::local::TraceMode::Hitches) => &[APP_HITCH, DISPLAY_HITCH],
+        Scene::Online { .. } | Scene::DanmakuMask(_) => {
+            &[ONLINE_FOOT, ONLINE_CPU, ONLINE_GPU, ONLINE_SOC]
+        }
     }
 }
 

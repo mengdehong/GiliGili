@@ -62,6 +62,7 @@ pub enum PlaybackMetric {
     CaptureCoverage,
     MetalExecution(GpuOwner, ExecutionMetric),
     MetalCommandCount,
+    MetalFragment(GpuOwner),
     MetalCommandP50,
     MetalCommandP95,
     MetalCommandMax,
@@ -159,8 +160,25 @@ impl PlaybackMetric {
             Self::CaptureCpu => p.capture.as_ref()?.capture_cpu_pct,
             Self::VisionCpu => p.capture.as_ref()?.vision_cpu_pct,
             Self::CaptureCoverage => Some(p.capture.as_ref()?.capture_window_coverage_pct),
+            _ => self.trace_value(p.xctrace.as_ref()?),
+        }
+    }
+
+    pub fn trace_value(self, trace: &crate::local::Trace) -> Option<f64> {
+        match self {
+            Self::MetalFragment(owner) => {
+                let workload = trace.metal.as_ref()?.execution.get(&owner)?;
+                let mut fragment =
+                    workload
+                        .engine_time_ms_by_channel
+                        .iter()
+                        .filter_map(|(channel, &time)| {
+                            channel.to_ascii_lowercase().contains("fragment").then_some(time)
+                        });
+                Some(fragment.next()? + fragment.sum::<f64>())
+            }
             Self::MetalExecution(owner, metric) => {
-                let workload = p.xctrace.as_ref()?.metal.as_ref()?.execution.get(&owner)?;
+                let workload = trace.metal.as_ref()?.execution.get(&owner)?;
                 match metric {
                     ExecutionMetric::Count => Some(workload.intervals as f64),
                     ExecutionMetric::Time => Some(workload.engine_time_ms),
@@ -170,20 +188,12 @@ impl PlaybackMetric {
                     ExecutionMetric::Max => workload.interval_ms.max_ms,
                 }
             }
-            Self::MetalCommandCount => {
-                Some(p.xctrace.as_ref()?.metal.as_ref()?.target_command_submissions as f64)
-            }
-            Self::MetalCommandP50 => {
-                p.xctrace.as_ref()?.metal.as_ref()?.target_command_interval_ms.p50_ms
-            }
-            Self::MetalCommandP95 => {
-                p.xctrace.as_ref()?.metal.as_ref()?.target_command_interval_ms.p95_ms
-            }
-            Self::MetalCommandMax => {
-                p.xctrace.as_ref()?.metal.as_ref()?.target_command_interval_ms.max_ms
-            }
+            Self::MetalCommandCount => Some(trace.metal.as_ref()?.target_command_submissions as f64),
+            Self::MetalCommandP50 => trace.metal.as_ref()?.target_command_interval_ms.p50_ms,
+            Self::MetalCommandP95 => trace.metal.as_ref()?.target_command_interval_ms.p95_ms,
+            Self::MetalCommandMax => trace.metal.as_ref()?.target_command_interval_ms.max_ms,
             Self::Presentation(scope, metric) => {
-                let signal = p.xctrace.as_ref()?.hitches.as_ref()?;
+                let signal = trace.hitches.as_ref()?;
                 let (frames, lifetime, hitches, total, ratio, max) = match scope {
                     PresentationScope::Target => (
                         signal.target_presented_frame_count,
@@ -209,10 +219,11 @@ impl PlaybackMetric {
                     PresentationMetric::Max => lifetime.max_ms,
                     PresentationMetric::Hitches => Some(hitches as f64),
                     PresentationMetric::TotalHitch => Some(total),
-                    PresentationMetric::HitchRatio => Some(ratio),
+                    PresentationMetric::HitchRatio => (frames > 0).then_some(ratio),
                     PresentationMetric::MaxHitch => max,
                 }
             }
+            _ => None,
         }
     }
 }

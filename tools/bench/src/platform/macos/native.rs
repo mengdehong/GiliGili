@@ -22,6 +22,7 @@ impl Helpers {
                 &source.join("online.swift"),
                 &source.join("piliplus.swift"),
                 &source.join("chrome.swift"),
+                &source.join("../../../danmaku_mask/native.swift"),
             ],
             &window,
         )?;

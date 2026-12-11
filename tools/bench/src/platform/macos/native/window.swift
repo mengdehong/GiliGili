@@ -311,6 +311,22 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
                 else if let position = await visualPosition(pid, id: id) { send("video \(position)") }
                 return
             }
+            if args[1] == "danmaku-evidence", args.count == 5, let id = CGWindowID(args[3]) {
+                try await captureDanmakuEvidence(pid, id: id, destination: args[4])
+                return
+            }
+            if args[1] == "danmaku-giligili-state", args.count == 3 {
+                if let enabled = try danmakuToggleState(pid) { send(String(enabled)) }
+                return
+            }
+            if args[1] == "danmaku-giligili-playing", args.count == 4, let playing = Bool(args[3]) {
+                try setDanmakuPlayback(pid, playing: playing)
+                return
+            }
+            if args[1] == "danmaku-giligili-seek", args.count == 4, let fraction = Double(args[3]) {
+                try seekDanmakuPlayback(pid, fraction: fraction)
+                return
+            }
             if args[1] == "giligili-motion", args.count == 4, let id = CGWindowID(args[3]) {
                 send(await giligiliMotion(pid, id: id) ? "true" : "false")
                 return

@@ -115,6 +115,11 @@ pub(super) fn render(page: &Page<'_>) -> String {
         table(&mut out, &panel.core_table(), true);
         out.push_str("</div>\n");
         notes(&mut out, &panel.scope, "口径与边界");
+        if let Some(evidence) = super::danmaku::table(panel) {
+            out.push_str("<div class=\"surface core\"><h3>弹幕与蒙版逐轮核验</h3>");
+            table(&mut out, &evidence, false);
+            out.push_str("</div>");
+        }
         details(&mut out, panel);
         out.push_str("</section>\n");
     }
