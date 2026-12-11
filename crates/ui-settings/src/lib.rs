@@ -200,7 +200,7 @@ impl Card {
             Self::Diagnostics => "诊断",
             Self::Transport => "传输协议",
             Self::ProxyAndRetry => "代理与重试",
-            Self::RequestCache => "图片与网络请求缓存",
+            Self::RequestCache => "缓存",
             Self::Files => "本地存储",
             Self::Backup => "导入与导出",
             Self::WebDav => "WebDAV 备份与恢复",
@@ -1074,7 +1074,7 @@ impl SettingsView {
             panel(Card::ProxyAndRetry, self.network_controls(row_width, cx).into_any_element()),
             custom_row(
                 Card::RequestCache,
-                "当前占用",
+                "缓存占用",
                 Some(cache_usage.into_any_element()),
                 cache_actions.into_any_element(),
             ),

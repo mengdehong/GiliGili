@@ -174,27 +174,14 @@ impl SettingsView {
         let usage = div()
             .flex()
             .flex_col()
-            .child(format!("已解码图片 {}", ui::format_bytes(ui::decoded_image_cache_bytes(cx)),))
+            .child(format!("图片内存 {}", ui::format_bytes(ui::decoded_image_cache_bytes(cx)),))
             .child(format!(
-                "HTTP 已用 {} / {}（两层重复内容只计一次）",
+                "HTTP 缓存 {} / {}",
                 ui::format_bytes(stats.image_bytes + stats.network_bytes),
                 ui::format_bytes(stats.max_bytes),
             ))
-            .child(format!(
-                "磁盘图片 {} · 内存响应 {}",
-                ui::format_bytes(stats.disk_bytes),
-                ui::format_bytes(stats.memory_bytes),
-            ))
-            .child(format!(
-                "页面快照 {} · {} 条",
-                ui::format_bytes(snapshots.bytes),
-                snapshots.entries
-            ))
-            .child(if self.maintenance.cache_cleared {
-                "已清除图片、网络请求与页面快照"
-            } else {
-                "图片和页面快照可跨重启保留，无痕模式不写入磁盘缓存"
-            });
+            .child(format!("页面缓存 {}", ui::format_bytes(snapshots.bytes)))
+            .when(self.maintenance.cache_cleared, |usage| usage.child("已清除缓存"));
         let actions = choices([
             Button::new("refresh-request-cache")
                 .secondary()
@@ -229,7 +216,7 @@ impl SettingsView {
         let status = form_status(
             changed,
             self.maintenance.cache_error.as_deref(),
-            "即时生效 · 设为 0 将清空并停用 HTTP 缓存",
+            "立即生效 · 设为 0 即清空并停用",
             cx,
         );
         let apply = div()
