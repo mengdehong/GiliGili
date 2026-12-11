@@ -41,7 +41,8 @@ impl CardGrid {
         Self::fit(width, grid.gap, grid.columns.min(4))
     }
 
-    fn fit(width: f32, gap: f32, columns: u16) -> Self {
+    pub fn fit(width: f32, gap: f32, columns: u16) -> Self {
+        let columns = columns.max(1);
         Self {
             columns,
             gap,
@@ -78,7 +79,16 @@ impl CardGrid {
         window: &Window,
         build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
     ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
-        let gap = window.pixel_snap(px(24. * scale));
+        self.visible_rows_with_row_gap(count, heights, window.pixel_snap(px(24. * scale)), build)
+    }
+
+    pub fn visible_rows_with_row_gap(
+        self,
+        count: usize,
+        heights: impl Iterator<Item = Pixels>,
+        gap: Pixels,
+        build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
         let mut offset = px(0.);
         VirtualGrid {
             grid: self,

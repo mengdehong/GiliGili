@@ -1,3 +1,5 @@
+mod connections;
+mod feed;
 mod render;
 
 use std::{collections::BTreeSet, num::NonZeroU64};
@@ -23,6 +25,9 @@ use app_core::{
 use ui_core::snapshot::Read;
 use ui_core::services::LocalHistory;
 use ui_kit::ui::Palette;
+
+use connections::Connections;
+use feed::{FeedLoad, RelationFeed};
 
 pub enum RelationsEvent {
     OpenSpace(NonZeroU64),
@@ -59,9 +64,11 @@ enum Panel {
     Hidden,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 enum Following {
     All,
     Group(GroupId),
+    Quiet,
     Search(String),
 }
 
@@ -103,8 +110,10 @@ pub struct RelationsView {
     panel: Option<Panel>,
     presentation: Presentation,
     following: Following,
+    connections: Connections,
     order: FollowOrder,
     listing: Option<Listing>,
+    feed: Option<RelationFeed>,
     status: Read<Status>,
     groups: Read<Vec<FollowGroup>>,
     hidden: Result<Vec<BlockedAuthor>, String>,
@@ -115,7 +124,7 @@ pub struct RelationsView {
     name_input: Entity<InputState>,
     _input_events: [Subscription; 2],
     count_request: Option<Task<()>>,
-    pending: Option<Task<()>>,
+    editing: bool,
 }
 
 impl EventEmitter<RelationsEvent> for RelationsView {}
@@ -156,8 +165,10 @@ impl RelationsView {
             panel: None,
             presentation: Presentation::Profile,
             following: Following::All,
+            connections: Connections::default(),
             order: FollowOrder::Recent,
             listing: None,
+            feed: None,
             status: Read::Idle,
             groups: Read::Idle,
             hidden: Self::read_hidden(cx),
@@ -168,7 +179,7 @@ impl RelationsView {
             name_input,
             _input_events: [search, name],
             count_request: None,
-            pending: None,
+            editing: false,
         }
     }
 
@@ -235,23 +246,32 @@ impl RelationsView {
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.hidden = Self::read_hidden(cx);
-        if self.pending.is_none() {
+        if !self.editing {
             if !matches!(self.status, Read::Loading { .. }) {
                 self.load_status(cx);
             }
-            if self.count_request.is_none() && self.counts != (None, None) {
+            if self.count_request.is_none()
+                && (self.counts != (None, None)
+                    || matches!(self.presentation, Presentation::Connections(_)))
+            {
                 self.load_counts(cx);
             }
             if !matches!(self.groups, Read::Loading { .. })
-                && self.panel == Some(Panel::Following)
+                && (self.panel == Some(Panel::Following)
+                    || matches!(self.presentation, Presentation::Connections(_)))
                 && self.is_own()
             {
                 self.load_groups(cx);
             }
-            if self
-                .listing
+            let loading_feed = self
+                .feed
                 .as_ref()
-                .is_none_or(|list| !matches!(list.data, Read::Loading { .. }))
+                .is_some_and(|feed| matches!(feed.load, FeedLoad::Loading { .. }));
+            if !loading_feed
+                && self
+                    .listing
+                    .as_ref()
+                    .is_none_or(|list| !matches!(list.data, Read::Loading { .. }))
             {
                 self.load_page(self.current_page(), cx);
             }
@@ -305,7 +325,7 @@ impl RelationsView {
     }
 
     fn select_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.editing {
             return;
         }
         self.set_panel((self.panel != Some(panel)).then_some(panel), cx);
@@ -313,8 +333,12 @@ impl RelationsView {
 
     fn set_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         self.reset_scroll();
+        self.connections.reset_selection();
+        self.connections.clear_menu();
+        self.notice = None;
         self.close_editor(cx);
         self.listing = None;
+        self.feed = None;
         self.panel = panel;
         if let Some(panel) = panel {
             if panel == Panel::Following && self.is_own() && matches!(self.groups, Read::Idle) {
@@ -395,10 +419,12 @@ impl RelationsView {
                 Following::Group(group) => {
                     RelationList::Group { owner: self.uid, group: *group, order: self.order }
                 }
+                Following::Quiet => RelationList::QuietFollowing(self.uid),
                 Following::Search(name) => {
                     RelationList::SearchFollowing { owner: self.uid, name: name.clone() }
                 }
             },
+            Panel::Fans if self.connections.mutual_only => RelationList::MutualFans(self.uid),
             Panel::Fans => RelationList::Fans(self.uid),
             Panel::Mutual => RelationList::Mutual(self.uid),
             Panel::Blacklist => RelationList::Blacklist,
@@ -407,6 +433,10 @@ impl RelationsView {
     }
 
     fn load_page(&mut self, page: NonZeroU64, cx: &mut Context<Self>) {
+        if !matches!(self.presentation, Presentation::Profile) {
+            self.refresh_relation_feed(cx);
+            return;
+        }
         let Some(list) = self.relation_list() else {
             return;
         };
@@ -425,12 +455,10 @@ impl RelationsView {
     }
 
     fn set_following(&mut self, filter: Following, cx: &mut Context<Self>) {
-        if self.pending.is_none() {
-            self.reset_scroll();
-            self.close_editor(cx);
+        if !self.editing {
             self.following = filter;
             self.managing_groups = false;
-            self.load_page(NonZeroU64::MIN, cx);
+            self.go_to_page(NonZeroU64::MIN, cx);
         }
     }
 
@@ -447,12 +475,20 @@ impl RelationsView {
     }
 
     fn change_order(&mut self, order: FollowOrder, cx: &mut Context<Self>) {
-        if self.pending.is_none() && self.order != order {
-            self.reset_scroll();
-            self.close_editor(cx);
+        if !self.editing && self.order != order {
             self.order = order;
-            self.load_page(NonZeroU64::MIN, cx);
+            self.go_to_page(NonZeroU64::MIN, cx);
         }
+    }
+
+    fn go_to_page(&mut self, page: NonZeroU64, cx: &mut Context<Self>) {
+        self.reset_scroll();
+        self.connections.reset_selection();
+        self.connections.clear_menu();
+        self.feed = None;
+        self.notice = None;
+        self.close_editor(cx);
+        self.load_page(page, cx);
     }
 
     fn toggle_group_management(&mut self, cx: &mut Context<Self>) {
@@ -540,7 +576,7 @@ impl RelationsView {
 
     fn run_edit(&mut self, edit: RelationEdit, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.viewer else { return };
-        if self.pending.is_some() {
+        if self.editing {
             return;
         }
         let deleted_current_group = matches!(
@@ -548,6 +584,8 @@ impl RelationsView {
             (RelationEdit::DeleteGroup(deleted), Following::Group(current)) if deleted == current
         );
         let report = matches!(edit, RelationEdit::Report { .. });
+        let creating_connection_group = matches!(edit, RelationEdit::CreateGroup(_))
+            && matches!(self.presentation, Presentation::Connections(_));
         let refresh_counts = matches!(edit, RelationEdit::Relationship(..));
         let blocked = matches!(edit, RelationEdit::Relationship(_, RelationshipChange::Block)).then(
             || match &self.editor {
@@ -555,16 +593,33 @@ impl RelationsView {
                 _ => self.name.clone(),
             },
         );
+        let unblocked = match (&self.presentation, &edit) {
+            (Presentation::Blacklist, RelationEdit::Relationship(uid, RelationshipChange::Unblock)) => {
+                Some(*uid)
+            }
+            _ => None,
+        };
         let window = window.window_handle();
         self.notice = None;
-        self.pending = Some(self.request(
+        self.editing = true;
+        self.request(
             cx,
             move |client| client.edit_relations(owner, edit),
             move |view, result, cx| {
-                view.pending = None;
+                view.editing = false;
                 match result {
                     Ok(()) => {
                         view.close_editor(cx);
+                        if let Some(uid) = unblocked
+                            && let Some(feed) = &mut view.feed
+                        {
+                            feed.users.retain(|user| user.uid != uid);
+                        }
+                        if creating_connection_group {
+                            view.load_groups(cx);
+                            view.submit_due_unfollows(cx);
+                            return;
+                        }
                         let receipt = if report {
                             Some("已提交举报".into())
                         } else {
@@ -596,9 +651,11 @@ impl RelationsView {
                     }
                     Err(error) => view.notice = Some(error.to_string()),
                 }
+                view.submit_due_unfollows(cx);
                 cx.notify();
             },
-        ));
+        )
+        .detach();
         cx.notify();
     }
 

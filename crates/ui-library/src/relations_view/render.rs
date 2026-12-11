@@ -1,16 +1,17 @@
+mod connections;
+
 use std::num::NonZeroU64;
 
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Context, Div, ElementId, Entity, FontWeight, ObjectFit, ScrollHandle, Stateful, Window,
+    Context, Div, ElementId, Entity, FontWeight, Stateful, Window,
     accesskit::Role,
     assets::IconName,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-        tab::Tab,
+        menu::{PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -23,37 +24,40 @@ use app_core::space::relations::{
 };
 
 use ui_core::snapshot::Read;
-use ui_core::navigation::MineTab;
 use ui_kit::{
     ui::{
         self,
         page::{
-            PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
-            profile_metric, search_input, segmented_filter, underline_tab, underline_tabs,
+            PaginationTrigger, RowActions, empty_state, icon_button, interactive_row,
+            on_list_near_bottom, profile_metric,
         },
     },
 };
 
-use super::{Editor, Following, OwnRelationsTab, Panel, Presentation, RelationsEvent, RelationsView};
+use super::{
+    Editor, Following, Panel, Presentation, RelationsEvent, RelationsView,
+    feed::{FeedLoad, FeedRequest},
+};
 
 #[derive(PartialEq, Eq)]
 enum EditorLocation {
     Profile,
+    Connections,
     Groups,
     Group(GroupId),
     User(NonZeroU64),
 }
 
 impl Render for RelationsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.presentation {
             Presentation::Blacklist => {
                 return column()
                     .when(self.editor.is_none(), |body| body.children(self.feedback()))
-                    .child(self.render_list(Panel::Blacklist, cx));
+                    .child(self.render_feed(Panel::Blacklist, window, cx));
             }
             Presentation::Connections(scroll) => {
-                return self.connections_page(scroll, cx);
+                return self.connections_page(scroll, window, cx);
             }
             Presentation::Profile => {}
         }
@@ -74,119 +78,6 @@ impl Render for RelationsView {
 }
 
 impl RelationsView {
-    fn connections_page(&self, scroll: &ScrollHandle, cx: &Context<Self>) -> Div {
-        let tabs = [
-            (OwnRelationsTab::Following, "my-following", "关注"),
-            (OwnRelationsTab::Fans, "my-fans", "粉丝"),
-        ];
-        let tabs = underline_tabs("my-relation-tabs").children(tabs.map(|(tab, id, label)| {
-            underline_tab(id, label, self.panel == Some(tab.into()), self.palette)
-                .disabled(self.pending.is_some())
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.own_tab() != Some(tab) {
-                        cx.emit(tab);
-                    }
-                }))
-        }));
-        let mut header = PageHeader::new(MineTab::Connections.label(), self.palette).filter(tabs);
-        let following = self.panel == Some(Panel::Following);
-        if following {
-            header = header
-                .tool(
-                    search_input(&self.search_input, cx)
-                        .accessibility_id("my-following-search")
-                        .disabled(self.pending.is_some()),
-                )
-                .filter(self.following_group_menu(cx));
-            if !matches!(self.following, Following::Search(_)) {
-                header = header.action(self.following_order(cx));
-            }
-        }
-
-        let body = column()
-            .id("my-relation-scroll")
-            .when(self.editor.is_none(), |body| body.children(self.feedback()))
-            .when(following, |body| {
-                body.children(self.group_load_error(cx))
-                    .when(self.managing_groups, |body| body.child(self.group_management(cx)))
-                    .children(match &self.following {
-                        Following::Search(name) => Some(self.muted(&format!("“{name}”的搜索结果"))),
-                        _ => None,
-                    })
-            })
-            .children(self.panel.map(|panel| self.render_list(panel, cx)));
-        PageLayout::new(scroll, header, body).render()
-    }
-
-    fn following_group_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        let groups: Vec<_> = match &self.groups {
-            Read::Ready(groups) => groups
-                .iter()
-                .map(|group| (group.id, count_label(&group.name, Some(group.count))))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let selected = match &self.following {
-            Following::Group(id) => Some(*id),
-            _ => None,
-        };
-        let all = matches!(self.following, Following::All);
-        let managing = self.managing_groups;
-        let label = groups
-            .iter()
-            .find(|(id, _)| Some(*id) == selected)
-            .map(|(_, label)| label.as_str())
-            .unwrap_or("全部关注");
-        let weak = cx.weak_entity();
-        Button::new("my-following-groups")
-            .secondary()
-            .outline()
-            .small()
-            .icon(IconName::ChevronDown)
-            .label(label.to_owned())
-            .accessibility_label(format!("关注分组：{label}"))
-            .disabled(self.pending.is_some())
-            .dropdown_menu(move |menu, _, _| {
-                let options = std::iter::once((None, "全部关注"))
-                    .chain(groups.iter().map(|(id, label)| (Some(*id), label.as_str())));
-                let menu = options.fold(menu, |menu, (id, label)| {
-                    let weak = weak.clone();
-                    let checked = id.map_or(all, |id| selected == Some(id));
-                    menu.item(PopupMenuItem::new(label.to_owned()).checked(checked).on_click(
-                        move |_, window, cx| {
-                            let _ = weak.update(cx, |view, cx| {
-                                if view.pending.is_none() {
-                                    view.set_following(id.map_or(Following::All, Following::Group), cx);
-                                    view.search_input.update(cx, |input, cx| {
-                                        input.set_value("", window, cx);
-                                    });
-                                }
-                            });
-                        },
-                    ))
-                });
-                let weak = weak.clone();
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new("管理分组")
-                            .checked(managing)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |view, cx| view.toggle_group_management(cx));
-                            }),
-                    )
-            })
-    }
-
-    fn following_order(&self, cx: &Context<Self>) -> impl IntoElement {
-        let orders = [(FollowOrder::Recent, "最近关注"), (FollowOrder::Frequent, "最常访问")];
-        segmented_filter("my-following-order")
-            .children(orders.map(|(_, label)| Tab::new().label(label).disabled(self.pending.is_some())))
-            .selected_index(usize::from(self.order == FollowOrder::Frequent))
-            .on_click(
-                cx.listener(move |view, &index: &usize, _, cx| view.change_order(orders[index].0, cx)),
-            )
-    }
-
     fn group_load_error(&self, cx: &Context<Self>) -> Option<Div> {
         let Read::Failed(error) = &self.groups else {
             return None;
@@ -223,7 +114,7 @@ impl RelationsView {
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Button {
         let button = ui::button(id, label, primary);
-        if enabled && self.pending.is_none() {
+        if enabled && !self.editing {
             button.on_click(cx.listener(move |view, _, window, cx| run(view, window, cx)))
         } else {
             button.disabled(true)
@@ -251,7 +142,7 @@ impl RelationsView {
         .filter(|(panel, _, _, _)| *panel != Panel::Mutual || (self.viewer.is_some() && !self.is_own()))
         .map(|(panel, id, label, count)| {
             profile_metric(id, label, count, self.panel == Some(panel), self.palette)
-                .disabled(self.pending.is_some())
+                .disabled(self.editing)
                 .on_click(window.listener_for(entity, move |view, _, _, cx| {
                     view.select_panel(panel, cx);
                 }))
@@ -268,7 +159,7 @@ impl RelationsView {
                     .small()
                     .outline()
                     .label("取消关注")
-                    .disabled(self.pending.is_some())
+                    .disabled(self.editing)
                     .on_click(window.listener_for(entity, |view, _, window, cx| {
                         view.change_relationship("取消关注", Unfollow, window, cx);
                     })),
@@ -279,7 +170,7 @@ impl RelationsView {
                     .primary()
                     .icon(IconName::Plus)
                     .label("关注")
-                    .disabled(self.pending.is_some())
+                    .disabled(self.editing)
                     .on_click(window.listener_for(entity, |view, _, window, cx| {
                         view.change_relationship("关注", Follow, window, cx);
                     })),
@@ -292,7 +183,7 @@ impl RelationsView {
                     .small()
                     .outline()
                     .label("私信")
-                    .disabled(self.pending.is_some())
+                    .disabled(self.editing)
                     .on_click(window.listener_for(entity, |view, _, window, cx| {
                         window.dispatch_action(
                             Box::new(ui_core::actions::MessageUser(view.uid, view.name.clone())),
@@ -311,7 +202,7 @@ impl RelationsView {
     ) -> PopupMenu {
         use RelationshipChange::{Block, RemoveFan, Unblock};
 
-        let disabled = self.pending.is_some();
+        let disabled = self.editing;
         let list_item = |panel, label| {
             PopupMenuItem::new(label)
                 .checked(self.panel == Some(panel))
@@ -523,7 +414,7 @@ impl RelationsView {
             let id = group.id;
             let name = group.name.clone();
             let remove_name = name.clone();
-            let busy = self.pending.is_some();
+            let busy = self.editing;
             let moves = [
                 ("上移", IconName::ArrowUp, index.checked_sub(1)),
                 ("下移", IconName::ArrowDown, (index + 1 < groups.len()).then_some(index + 1)),
@@ -583,6 +474,53 @@ impl RelationsView {
         }))
     }
 
+    fn render_feed(&self, panel: Panel, window: &Window, cx: &Context<Self>) -> Div {
+        let Some(feed) = &self.feed else {
+            return div();
+        };
+        let count = feed.users.len() + feed.unfollowed.len();
+        let mut body = column().when(count > 0, |body| {
+            if matches!(self.presentation, Presentation::Connections(_)) {
+                body.child(self.connection_grid(panel, feed, count, window, cx))
+            } else {
+                body.children(feed.users.iter().map(|user| self.list_user(panel, user, cx)))
+            }
+        });
+        if !self.editing
+            && let Some(request) = feed.next_request()
+        {
+            let scope = feed.scope.clone();
+            let view = cx.weak_entity();
+            body = on_list_near_bottom(
+                body,
+                PaginationTrigger::HalfViewportBeforeBottom,
+                px(0.),
+                move |cx| {
+                    let _ = view.update(cx, |view, cx| view.append_relation_feed(&scope, request, cx));
+                },
+            );
+        }
+        match &feed.load {
+            FeedLoad::Loading { request: FeedRequest::Append(_), .. } => {
+                body.child(self.muted("正在加载更多…"))
+            }
+            FeedLoad::Loading { .. } if count == 0 => body.child(self.muted("正在读取列表…")),
+            FeedLoad::Failed { error, .. } => {
+                body.child(row().child(self.muted(&error.to_string())).child(self.action(
+                    "retry-relation-feed",
+                    "重试",
+                    false,
+                    cx,
+                    |view, _, cx| view.retry_relation_feed(cx),
+                )))
+            }
+            FeedLoad::Idle if count == 0 && feed.loaded() && feed.next_request().is_none() => {
+                body.child(self.empty_list(panel))
+            }
+            _ => body,
+        }
+    }
+
     fn render_list(&self, panel: Panel, cx: &Context<Self>) -> Div {
         let Some(list) = &self.listing else {
             return div();
@@ -621,8 +559,10 @@ impl RelationsView {
             }
             Presentation::Connections(_) => {
                 let title = match (&self.following, panel) {
+                    (_, Panel::Fans) if self.connections.mutual_only => "暂无互相关注的粉丝",
                     (_, Panel::Fans) => "暂无粉丝",
                     (Following::Search(_), _) => "没有匹配的关注",
+                    (Following::Quiet, _) => "暂无悄悄关注",
                     (Following::Group(_), _) => "此分组暂无用户",
                     _ => "暂无关注",
                 };
@@ -633,9 +573,7 @@ impl RelationsView {
 
     fn page_button(&self, label: &'static str, page: NonZeroU64, cx: &Context<Self>) -> Button {
         self.action(label, label, false, cx, move |view, _, cx| {
-            view.reset_scroll();
-            view.close_editor(cx);
-            view.load_page(page, cx);
+            view.go_to_page(page, cx);
         })
     }
 
@@ -660,7 +598,7 @@ impl RelationsView {
                     .flex_none()
                     .rounded_full()
                     .overflow_hidden()
-                    .child(ui::cover(user.avatar.as_ref(), ObjectFit::Cover)),
+                    .child(ui::avatar(user.avatar.as_ref())),
             )
             .child(
                 column()
@@ -681,7 +619,7 @@ impl RelationsView {
             } else {
                 ui::button((id, uid.get()), label, false)
             };
-            button.disabled(self.pending.is_some())
+            button.disabled(self.editing)
         };
         let actions = match panel {
             Panel::Following if self.is_own() => Some(
@@ -774,6 +712,9 @@ impl RelationsView {
     fn editor_at(&self, location: EditorLocation, cx: &Context<Self>) -> Option<Div> {
         let editor = self.editor.as_ref()?;
         let anchor = match editor {
+            Editor::GroupName(None) if matches!(self.presentation, Presentation::Connections(_)) => {
+                EditorLocation::Connections
+            }
             Editor::GroupName(None) => EditorLocation::Groups,
             Editor::GroupName(Some(group))
             | Editor::Confirm { change: RelationEdit::DeleteGroup(group), .. } => {
@@ -791,7 +732,7 @@ impl RelationsView {
     }
 
     fn feedback(&self) -> Option<Div> {
-        if self.pending.is_some() {
+        if self.editing {
             Some(self.muted("正在提交操作…"))
         } else {
             self.notice.as_ref().map(|notice| self.muted(notice))
@@ -810,18 +751,7 @@ impl RelationsView {
                 } else {
                     "新建分组"
                 }))
-                .child(
-                    row()
-                        .child(div().w(px(250.)).max_w_full().child(Input::new(&self.name_input)))
-                        .child(self.action(
-                            "space-save-group-name",
-                            "保存",
-                            true,
-                            cx,
-                            |view, window, cx| view.save_group_name(window, cx),
-                        ))
-                        .child(cancel),
-                ),
+                .child(self.group_name_form(cx, cancel)),
             Editor::Assign { uid, name, choices } => {
                 let uid = *uid;
                 let content = match (choices, &self.groups) {
@@ -989,6 +919,21 @@ impl RelationsView {
         }
     }
 
+    fn group_name_form(&self, cx: &Context<Self>, cancel: Button) -> Div {
+        row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .max_w(px(250.))
+                    .child(Input::new(&self.name_input).small()),
+            )
+            .child(self.action("space-save-group-name", "保存", true, cx, |view, window, cx| {
+                view.save_group_name(window, cx);
+            }))
+            .child(cancel)
+    }
+
     fn assign_option(
         &self,
         index: usize,
@@ -1033,8 +978,4 @@ fn row() -> Div {
 
 fn title(label: &str) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(label.to_owned())
-}
-
-fn count_label(label: &str, count: Option<u64>) -> String {
-    count.map_or_else(|| label.into(), |count| format!("{label} {count}"))
 }

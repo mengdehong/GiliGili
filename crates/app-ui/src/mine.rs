@@ -326,7 +326,9 @@ impl MainView {
                         return view.clone().into_any_element();
                     }
                     Some(Ok(Some(AccountPageView::Connections { view, .. }))) => {
-                        view.update(cx, |view, cx| view.set_palette(palette, cx));
+                        view.update(cx, |view, cx| {
+                            view.set_connections_layout(width, palette, window, cx)
+                        });
                         return view.clone().into_any_element();
                     }
                     Some(Ok(None)) => {

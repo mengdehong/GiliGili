@@ -9,6 +9,7 @@ pub(crate) use feed::{HomeFeed, HomeFeeds};
 pub(crate) use ui_kit::ui::grid::{
     BrowseCardLayout, CardGrid, GridSelection, adjacent_category, selection_outline,
 };
+pub(crate) use ui_kit::ui::page::PaginationTrigger;
 pub(crate) use resize::BrowseResize;
 
 use gpui_kit::{
@@ -34,12 +35,6 @@ pub(crate) fn copy_link_menu(
         let link = link.clone();
         menu.item(ui::feedback::copy_text_item("复制链接", link))
     }
-}
-
-pub(crate) enum PaginationTrigger {
-    AtBottom,
-    HalfViewportBeforeBottom,
-    OneViewportBeforeBottom,
 }
 
 impl MainView {
@@ -100,31 +95,11 @@ impl MainView {
         let visit = Rc::downgrade(page);
         let view = cx.weak_entity();
         let bottom_threshold = px(24. * self.settings.scale());
-        list.on_children_prepainted(move |children, window, cx| {
-            let viewport = window.content_mask().bounds;
-            let threshold = match trigger {
-                PaginationTrigger::AtBottom => bottom_threshold,
-                PaginationTrigger::HalfViewportBeforeBottom => {
-                    (viewport.size.height / 2.).max(bottom_threshold)
+        ui::page::on_list_near_bottom(list, trigger, bottom_threshold, move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                if let Some(page) = view.active_page(&visit) {
+                    append(view, &page, cx);
                 }
-                PaginationTrigger::OneViewportBeforeBottom => viewport.size.height,
-            };
-            if viewport.size.height <= px(0.)
-                || children
-                    .last()
-                    .is_some_and(|bounds| bounds.bottom() > viewport.bottom() + threshold)
-            {
-                return;
-            }
-            let append = append.clone();
-            let visit = visit.clone();
-            let view = view.clone();
-            window.defer(cx, move |_, cx| {
-                let _ = view.update(cx, |view, cx| {
-                    if let Some(page) = view.active_page(&visit) {
-                        append(view, &page, cx);
-                    }
-                });
             });
         })
     }

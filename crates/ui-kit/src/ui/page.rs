@@ -173,6 +173,39 @@ pub struct PageLayout {
 const PAGE_PADDING: Rems = rems(1.);
 const LIBRARY_SCROLL_GUTTER: Rems = rems(0.75);
 
+pub enum PaginationTrigger {
+    AtBottom,
+    HalfViewportBeforeBottom,
+    OneViewportBeforeBottom,
+}
+
+pub fn on_list_near_bottom(
+    list: Div,
+    trigger: PaginationTrigger,
+    bottom_threshold: Pixels,
+    append: impl FnOnce(&mut App) + Clone + 'static,
+) -> Div {
+    list.on_children_prepainted(move |children, window, cx| {
+        let viewport = window.content_mask().bounds;
+        let threshold = match trigger {
+            PaginationTrigger::AtBottom => bottom_threshold,
+            PaginationTrigger::HalfViewportBeforeBottom => {
+                (viewport.size.height / 2.).max(bottom_threshold)
+            }
+            PaginationTrigger::OneViewportBeforeBottom => viewport.size.height,
+        };
+        if viewport.size.height <= px(0.)
+            || children
+                .last()
+                .is_some_and(|bounds| bounds.bottom() > viewport.bottom() + threshold)
+        {
+            return;
+        }
+        let append = append.clone();
+        window.defer(cx, move |_, cx| append(cx));
+    })
+}
+
 pub fn library_body_width(width: f32, window: &Window) -> f32 {
     let inset = (PAGE_PADDING * 2. + LIBRARY_SCROLL_GUTTER).to_pixels(window.rem_size());
     (width - f32::from(inset)).max(1.)
