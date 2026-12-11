@@ -10,8 +10,9 @@ mod environment;
 mod footprint;
 mod processes;
 mod windows;
+pub mod viewport;
 
-pub use environment::doctor;
+pub use environment::{active_displays, doctor};
 
 pub struct Macos;
 

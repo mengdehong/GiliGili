@@ -126,7 +126,7 @@ func axBounds(_ window: AXUIElement) -> CGRect? {
     return CGRect(origin: point, size: extent)
 }
 
-func resize(_ pid: pid_t, _ origin: CGPoint, _ size: CGSize) throws -> CGWindowID {
+func resize(_ pid: pid_t, _ origin: CGPoint, _ size: CGSize, moveFirst: Bool) throws -> CGWindowID {
     guard AXIsProcessTrusted() else { throw ProbeError("Accessibility permission is required") }
     let app = AXUIElementCreateApplication(pid)
     guard let window = waitFor({
@@ -160,12 +160,26 @@ func resize(_ pid: pid_t, _ origin: CGPoint, _ size: CGSize) throws -> CGWindowI
             return matches(bounds) || stableReads >= 8 ? bounds : nil
         }) != nil else { throw ProbeError("AX window geometry did not settle in CGWindowList") }
     }
+    func move() throws {
+        let moved = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, axPosition)
+        guard moved == .success else { throw ProbeError("AXPosition failed (\(moved.rawValue))") }
+        try settled { $0.origin == origin }
+    }
+    if moveFirst, let current = cgWindows(pid).first(where: { $0.0 == id })?.1 {
+        let source = CGPoint(x: current.midX, y: current.midY)
+        let destination = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+        let crossesDisplays = NSScreen.screens.contains { screen in
+            guard let display = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+            else { return false }
+            let frame = CGDisplayBounds(display)
+            return frame.contains(destination) && !frame.contains(source)
+        }
+        if crossesDisplays { try move() }
+    }
     let resized = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, axSize)
     guard resized == .success else { throw ProbeError("AXSize failed (\(resized.rawValue))") }
     try settled { $0.size == size }
-    let moved = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, axPosition)
-    guard moved == .success else { throw ProbeError("AXPosition failed (\(moved.rawValue))") }
-    try settled { $0.origin == origin }
+    try move()
     return id
 }
 
@@ -370,27 +384,43 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
                 try selectPath(pid, args[3])
                 return
             }
-            if args[1] == "resize", args.count == 7,
+            if ["resize", "place"].contains(args[1]), args.count == 7,
                 let x = Double(args[3]), let y = Double(args[4]),
                 let width = Double(args[5]), let height = Double(args[6])
             {
-                send(String(try resize(pid, CGPoint(x: x, y: y), CGSize(width: width, height: height))))
+                send(String(try resize(pid, CGPoint(x: x, y: y), CGSize(width: width, height: height), moveFirst: args[1] == "place")))
                 return
             }
             if args[1] == "geometry", args.count == 4, let id = CGWindowID(args[3]) {
                 send(coordinates(try geometry(pid, id)))
                 return
             }
-            guard args[1] == "capture", args.count == 6,
+            if args[1] == "fullscreen-enter", args.count == 6,
+               let original = CGWindowID(args[3]), let display = CGDirectDisplayID(args[4]) {
+                send(String(try await enterPlayerFullscreen(pid, original: original, display: display, target: args[5])))
+                return
+            }
+            if args[1] == "fullscreen-leave", args.count == 5, let display = CGDirectDisplayID(args[3]) {
+                try await leavePlayerFullscreen(pid, display: display, target: args[4])
+                return
+            }
+            if args[1] == "window-scale", args.count == 4, let id = CGWindowID(args[3]) {
+                let window = try await shareableWindow(pid, id, fullscreen: true)
+                send(String(SCContentFilter(desktopIndependentWindow: window).pointPixelScale))
+                return
+            }
+            guard ["capture", "capture-fullscreen"].contains(args[1]), args.count == 6,
                 let width = Int(args[3]), let hz = Int32(args[4]), let id = CGWindowID(args[5])
             else { throw ProbeError("invalid capture arguments") }
             guard CGPreflightScreenCaptureAccess() else { throw ProbeError("Screen Recording permission is required") }
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid })
-            else { throw ProbeError("no shareable target window for PID \(pid)") }
+            let window = if args[1] == "capture-fullscreen" {
+                try await shareableFullscreenWindow(pid, id)
+            } else {
+                try await shareableWindow(pid, id, fullscreen: false)
+            }
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let scale = CGFloat(filter.pointPixelScale)
-            let bounds = try geometry(pid, id)
+            let bounds = try geometry(pid, window.windowID)
             let nativeWidth = Int((bounds.width * scale).rounded())
             let nativeHeight = Int((bounds.height * scale).rounded())
             guard nativeWidth > 0, nativeHeight > 0, scale > 0,

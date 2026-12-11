@@ -19,6 +19,12 @@ use std::{
 
 pub const WIDTH: usize = 960;
 
+#[derive(Clone, Copy)]
+pub enum Source {
+    Window(u32),
+    PlayerFullscreen { display: u32 },
+}
+
 pub enum Event {
     Window(Window),
     Frame(Frame),
@@ -31,11 +37,27 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(helper: &Path, root: i32, id: u32, hz: u32, stamped: bool, log: &Path) -> Result<Self> {
+    pub fn start(
+        helper: &Path,
+        root: i32,
+        source: Source,
+        hz: u32,
+        stamped: bool,
+        log: &Path,
+    ) -> Result<Self> {
+        let (command, selection) = match source {
+            Source::Window(id) => ("capture", id),
+            Source::PlayerFullscreen { display } => ("capture-fullscreen", display),
+        };
         let mut child = Managed(
             Command::new(helper)
-                .arg("capture")
-                .args([root.to_string(), WIDTH.to_string(), hz.to_string(), id.to_string()])
+                .arg(command)
+                .args([
+                    root.to_string(),
+                    WIDTH.to_string(),
+                    hz.to_string(),
+                    selection.to_string(),
+                ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(File::create_new(log)?)
@@ -44,7 +66,8 @@ impl Capture {
         let stdout = child.0.stdout.take().context("missing capture pipe")?;
         let (tx, events) = channel();
         let worker = thread::spawn(move || {
-            let result = read(BufReader::new(stdout), stamped, |event| tx.send(Ok(event)).is_ok());
+            let result =
+                read(BufReader::new(stdout), stamped, source, |event| tx.send(Ok(event)).is_ok());
             if let Err(error) = result {
                 let _ = tx.send(Err(error));
             }
@@ -90,9 +113,27 @@ pub fn chrome_open_tab(helper: &Path, pid: i32, url: &str) -> Result<u64> {
 }
 
 pub fn resize(helper: &Path, pid: i32, bounds: WindowBounds) -> Result<u32> {
+    resize_with(helper, "resize", pid, bounds)
+}
+
+pub fn place(helper: &Path, pid: i32, bounds: WindowBounds) -> Result<(u32, WindowBounds)> {
+    let id = resize_with(helper, "place", pid, bounds)?;
+    let actual = geometry(helper, pid, id)?;
+    ensure!(
+        actual == bounds,
+        "AX placement did not match requested window: {bounds:?} → {actual:?}"
+    );
+    Ok((id, actual))
+}
+
+pub fn window_scale(helper: &Path, pid: i32, id: u32) -> Result<f64> {
+    Ok(probe(helper, "window-scale", pid, [id.to_string()])?.trim().parse()?)
+}
+
+fn resize_with(helper: &Path, operation: &str, pid: i32, bounds: WindowBounds) -> Result<u32> {
     let output = probe(
         helper,
-        "resize",
+        operation,
         pid,
         [
             bounds.x_pt.to_string(),
@@ -253,7 +294,12 @@ impl Drop for Capture {
     }
 }
 
-fn read(mut stream: impl BufRead, stamped: bool, mut send: impl FnMut(Event) -> bool) -> Result<()> {
+fn read(
+    mut stream: impl BufRead,
+    stamped: bool,
+    source: Source,
+    mut send: impl FnMut(Event) -> bool,
+) -> Result<()> {
     let mut line = String::new();
     ensure!(
         stream.read_line(&mut line)? > 0,
@@ -307,6 +353,7 @@ fn read(mut stream: impl BufRead, stamped: bool, mut send: impl FnMut(Event) -> 
             status: fields[4].parse()?,
             vision_cpu_ns: 0,
             barcode: None,
+            fullscreen_video_fit: None,
             motion: false,
         };
         if fields[0] == "F" {
@@ -314,11 +361,16 @@ fn read(mut stream: impl BufRead, stamped: bool, mut send: impl FnMut(Event) -> 
             if stamped {
                 let image = Image { width, height, pixels: &pixels };
                 frame.barcode = stamp.and_then(|pos| image.decode(pos)).or_else(|| {
-                    let (pos, id) =
-                        image.locate(width as f64 * crate::fixtures::barcode::BLOCK as f64 / 3840.0)?;
+                    let (pos, id) = image.locate(
+                        width as f64 * crate::fixtures::barcode::BLOCK as f64
+                            / f64::from(crate::fixtures::WIDTH),
+                    )?;
                     stamp = Some(pos);
                     Some(id)
                 });
+                if matches!(source, Source::PlayerFullscreen { .. }) && frame.barcode.is_some() {
+                    frame.fullscreen_video_fit = stamp.map(|location| image.fits_fullscreen(location));
+                }
             } else {
                 for y in (height / 5..height * 4 / 5).step_by(8) {
                     for x in (width / 5..width * 4 / 5).step_by(8) {

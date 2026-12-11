@@ -6,6 +6,7 @@ mod online;
 mod platform;
 mod report;
 mod scenarios;
+mod viewport;
 
 use adapters::{ChromeStartupMode, TargetName};
 use anyhow::Result;
@@ -24,6 +25,8 @@ struct Cli {
 enum Commands {
     #[command(about = "Check macOS instrumentation and installed targets")]
     Doctor,
+    #[command(about = "List active macOS displays and their zero-based indices")]
+    Displays,
     #[command(subcommand)]
     Fixtures(FixtureCommands),
     #[command(about = "Measure targets in round-robin order")]
@@ -117,6 +120,16 @@ struct RunArgs {
         help = "Window size in logical points (default: 1280x800)"
     )]
     window_size: Option<local::WindowSize>,
+    #[arg(long, value_enum, default_value = "windowed")]
+    viewport: viewport::Mode,
+    #[arg(
+        long,
+        value_name = "MAIN|LARGEST|INDEX",
+        help = "Select a zero-based display index, the main display, or the largest physical display"
+    )]
+    display: Option<viewport::Selection>,
+    #[arg(long, help = "Allow a smaller backing size in native-4k mode")]
+    allow_display_clamp: bool,
     #[arg(long, value_enum, conflicts_with = "guided")]
     open_method: Option<local::OpenPreference>,
     #[arg(long, value_enum, default_value = "auto")]
@@ -182,6 +195,7 @@ fn nonempty_title(title: &str) -> Result<String, &'static str> {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Commands::Doctor => doctor(),
+        Commands::Displays => displays(),
         Commands::Fixtures(FixtureCommands::Prepare { source, codecs, duration, out }) => {
             let manifest = fixtures::prepare(&source, &codecs, duration, &out)?;
             println!("Manifest: {}", manifest.display());
@@ -232,6 +246,17 @@ fn doctor() -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+fn displays() -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(&platform::macos::active_displays()?)?);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn displays() -> Result<()> {
+    anyhow::bail!("bench displays requires macOS")
+}
+
+#[cfg(target_os = "macos")]
 fn run(args: RunArgs) -> Result<()> {
     use platform::{EnvironmentProbe, macos::Macos};
     let platform = Macos;
@@ -239,6 +264,31 @@ fn run(args: RunArgs) -> Result<()> {
     let is_local = args.scenario == Scenario::Local4kPlay;
     let is_online = args.scenario == Scenario::OnlinePlay;
     let is_startup = !is_local && !is_online;
+    let explicit_viewport = args.viewport != viewport::Mode::Windowed || args.display.is_some();
+    anyhow::ensure!(
+        !is_startup || !explicit_viewport,
+        "--viewport and --display are for playback scenarios"
+    );
+    anyhow::ensure!(
+        !args.allow_display_clamp || args.viewport == viewport::Mode::Native4k,
+        "--allow-display-clamp requires --viewport native-4k"
+    );
+    anyhow::ensure!(
+        args.viewport != viewport::Mode::Native4k || args.window_size.is_none(),
+        "--window-size cannot be used with --viewport native-4k"
+    );
+    let viewport = explicit_viewport
+        .then(|| {
+            viewport::Plan::resolve(
+                args.viewport,
+                args.display.unwrap_or_default(),
+                &platform::macos::active_displays()?,
+                args.window_size.unwrap_or(local::WindowSize::DEFAULT),
+                args.allow_display_clamp,
+            )
+        })
+        .transpose()?;
+
     anyhow::ensure!(
         !is_local
             || !args.targets.contains(&TargetName::Piliplus)
@@ -365,6 +415,7 @@ fn run(args: RunArgs) -> Result<()> {
     };
     let destination = report::PreparedOutput::prepare(args.out, args.scenario)?;
     let mut metadata = destination.metadata(args.scenario, parameters, platform.snapshot(), targets);
+    metadata.viewport = viewport;
     metadata.playback = config;
     metadata.online = online;
     if is_startup {
@@ -453,6 +504,28 @@ fn run(_args: RunArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_playback_viewport_and_display() -> Result<()> {
+        let base = ["bench", "run", "--scenario", "online-play", "--targets", "giligili"];
+        let parsed = |tail: &[&str]| -> Result<Box<RunArgs>> {
+            let Commands::Run(args) =
+                Cli::try_parse_from(base.into_iter().chain(tail.iter().copied()))?.command
+            else {
+                anyhow::bail!("expected run")
+            };
+            Ok(args)
+        };
+        let defaults = parsed(&[])?;
+        assert_eq!(defaults.viewport, viewport::Mode::Windowed);
+        assert!(defaults.display.is_none());
+        let native = parsed(&["--viewport", "native-4k", "--display", "1", "--allow-display-clamp"])?;
+        assert_eq!(native.viewport, viewport::Mode::Native4k);
+        assert_eq!(native.display, Some(viewport::Selection::Index(1)));
+        assert!(native.allow_display_clamp);
+        assert!(parsed(&["--display", "invalid"]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn parses_single_suite_and_comparison_output_options() -> Result<()> {

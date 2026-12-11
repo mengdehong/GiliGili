@@ -274,6 +274,39 @@ fn local_headline_uses_first_frame_only_with_stamped_media_and_matching_open_met
         .metrics
         .retain(|row| row.metric != Metric::Playback(CombinedPower));
     assert_eq!(labels(&result), ["稳态 Footprint", "稳态 CPU", "GPU 功耗"]);
+    let bounds = json!({"x_pt": 215.0, "y_pt": 159.0, "width_pt": 1280.0, "height_pt": 832.0});
+    result.metadata.viewport = Some(serde_json::from_value(json!({
+        "viewport_mode": "native-4k",
+        "display": {
+            "id": 1, "index": 0, "name": "Built-in Retina Display", "main": true,
+            "physical_px": {"width": 2560, "height": 1664},
+            "backing_px": {"width": 3420, "height": 2224},
+            "bounds_pt": bounds, "work_area_pt": bounds, "scale": 2.0, "refresh_hz": 60.0
+        },
+        "requested_backing_px": {"width": 3840, "height": 2160},
+        "planned_backing_px": {"width": 2560, "height": 1664},
+        "clamped": true, "player_fullscreen": false,
+        "preparation_bounds_pt": bounds, "sampling_bounds_pt": bounds
+    }))?);
+    for playback in result
+        .measurements
+        .runs
+        .iter_mut()
+        .filter_map(|run| run.playback.as_mut())
+    {
+        playback.viewport = Some(serde_json::from_value(json!({
+            "actual_backing_px": {"width": 2560, "height": 1664},
+            "window_id": 41, "sampling_bounds_pt": bounds, "backing_scale": 2.0, "layout": "outer_window"
+        }))?);
+    }
+    for format in [Format::Html, Format::Markdown] {
+        let rendered = render(input(&result, "play/result.json"), format);
+        assert!(rendered.contains("原生 4K 请求 3840×2160 px → 实测 2560×1664 px（夹紧）"));
+        assert!(rendered.contains("Built-in Retina Display"));
+        assert!(rendered.contains("实测视口"));
+        assert!(rendered.contains("不等于纯视频视口"));
+    }
+
     Ok(())
 }
 

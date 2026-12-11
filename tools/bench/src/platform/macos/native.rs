@@ -18,6 +18,7 @@ impl Helpers {
             &["-O", "-parse-as-library"],
             &[
                 &source.join("window.swift"),
+                &source.join("fullscreen.swift"),
                 &source.join("online.swift"),
                 &source.join("piliplus.swift"),
                 &source.join("chrome.swift"),
@@ -64,7 +65,7 @@ impl PowerProbe {
     }
 }
 
-fn compile(tool: &str, args: &[&str], sources: &[&Path], output: &Path) -> Result<()> {
+pub(super) fn compile(tool: &str, args: &[&str], sources: &[&Path], output: &Path) -> Result<()> {
     let result = Command::new("xcrun")
         .arg(tool)
         .args(args)

@@ -51,6 +51,8 @@ pub struct Frame {
     pub vision_cpu_ns: u64,
     pub status: i32,
     pub barcode: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fullscreen_video_fit: Option<bool>,
     pub motion: bool,
 }
 
@@ -258,6 +260,7 @@ mod tests {
                 vision_cpu_ns: index as u64 * 200_000,
                 status: i32::from(barcode.is_none()),
                 barcode,
+                fullscreen_video_fit: None,
                 motion: false,
             })
             .collect::<Vec<_>>();

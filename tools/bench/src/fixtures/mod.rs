@@ -13,7 +13,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const WIDTH: u32 = 3840;
+pub(crate) const WIDTH: u32 = 3840;
 const HEIGHT: u32 = 2160;
 const VERSION: u32 = 1;
 
