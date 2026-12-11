@@ -710,6 +710,14 @@ impl Text {
                     })
                 })
             };
+            let glyph_color = |position: Pixels| {
+                let color = if part.gradient {
+                    vip_color(position / line.width.max(px(1.)))
+                } else {
+                    part.color
+                };
+                color.opacity(opacity)
+            };
             if self.outline > 0. {
                 for (font, glyph, at) in glyphs().filter(|(_, glyph, _)| !glyph.is_emoji) {
                     let _ = window.paint_glyph_outline(
@@ -718,7 +726,7 @@ impl Text {
                         glyph.id,
                         line.font_size,
                         px(self.outline),
-                        opacity,
+                        glyph_color(glyph.position.x),
                     );
                 }
             }
@@ -727,12 +735,8 @@ impl Text {
                     let _ = window.paint_emoji(at, font, glyph.id, line.font_size);
                     continue;
                 }
-                let color = if part.gradient {
-                    vip_color(glyph.position.x / line.width.max(px(1.)))
-                } else {
-                    part.color
-                };
-                let _ = window.paint_glyph(at, font, glyph.id, line.font_size, color.opacity(opacity));
+                let color = glyph_color(glyph.position.x);
+                let _ = window.paint_glyph(at, font, glyph.id, line.font_size, color);
             }
         }
     }

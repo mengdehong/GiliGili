@@ -20,6 +20,7 @@ pub struct OutlinedGlyphParams {
     pub(crate) glyph: RenderGlyphParams,
     width: Pixels,
     opacity: u8,
+    fill_dilation: u8,
     samples: [Point<i16>; OUTLINE_DIRECTIONS.len()],
 }
 
@@ -30,6 +31,7 @@ impl OutlinedGlyphParams {
         integer_origin: Point<ScaledPixels>,
         width: Pixels,
         opacity: u8,
+        fill_dilation: u8,
     ) -> Result<Self> {
         let mut samples = [point(0, 0); OUTLINE_DIRECTIONS.len()];
         for (sample, (x, y)) in samples.iter_mut().zip(OUTLINE_DIRECTIONS) {
@@ -44,6 +46,7 @@ impl OutlinedGlyphParams {
             glyph,
             width,
             opacity,
+            fill_dilation,
             samples,
         })
     }
@@ -69,6 +72,60 @@ pub(crate) fn quantized_glyph_origin(
 struct GlyphMask {
     bounds: Bounds<DevicePixels>,
     bytes: Vec<u8>,
+}
+
+impl GlyphMask {
+    fn rasterize(
+        text_system: &TextSystem,
+        glyph: &RenderGlyphParams,
+        bytes_per_pixel: usize,
+    ) -> Result<Self> {
+        let mut bounds = text_system.raster_bounds(glyph)?;
+        if bounds.is_zero() {
+            return Ok(Self { bounds, bytes: Vec::new() });
+        }
+        let (size, bytes) = text_system.rasterize_glyph_with_bounds(glyph, bounds)?;
+        anyhow::ensure!(
+            bytes.len() == usize::from(size.width) * usize::from(size.height) * bytes_per_pixel,
+            "unexpected outline glyph raster size"
+        );
+        bounds.size = size;
+        Ok(Self { bounds, bytes })
+    }
+
+    fn exclude_fill(
+        &self,
+        outline_bounds: Bounds<DevicePixels>,
+        outline: &mut [f32],
+        bytes_per_pixel: usize,
+        opacity: f32,
+        coverage: &[f32; 256],
+    ) {
+        let overlap = self.bounds.intersect(&outline_bounds);
+        if overlap.is_empty() {
+            return;
+        }
+        let width = usize::from(overlap.size.width) * bytes_per_pixel;
+        let height = usize::from(overlap.size.height);
+        let fill_stride = usize::from(self.bounds.size.width) * bytes_per_pixel;
+        let outline_stride = usize::from(outline_bounds.size.width) * bytes_per_pixel;
+        let fill_origin = overlap.origin - self.bounds.origin;
+        let outline_origin = overlap.origin - outline_bounds.origin;
+        let fill_x = usize::from(fill_origin.x) * bytes_per_pixel;
+        let outline_x = usize::from(outline_origin.x) * bytes_per_pixel;
+        for row in 0..height {
+            let fill_start = (usize::from(fill_origin.y) + row) * fill_stride + fill_x;
+            let outline_start = (usize::from(outline_origin.y) + row) * outline_stride + outline_x;
+            let source = &self.bytes[fill_start..fill_start + width];
+            let target = &mut outline[outline_start..outline_start + width];
+            for (target, source) in target.iter_mut().zip(source) {
+                let fill = coverage[usize::from(*source)];
+                let uncovered_by_fill = 1. - fill;
+                let uncovered_by_faded_fill = 1. - opacity * fill;
+                *target *= uncovered_by_fill / uncovered_by_faded_fill;
+            }
+        }
+    }
 }
 
 impl TextSystem {
@@ -107,23 +164,7 @@ impl TextSystem {
                         subpixel_variant: phase,
                         ..params.glyph.clone()
                     };
-                    let mut bounds = self.raster_bounds(&glyph)?;
-                    let bytes = if bounds.is_zero() {
-                        Vec::new()
-                    } else {
-                        let (size, bytes) =
-                            self.platform_text_system.rasterize_glyph(&glyph, bounds)?;
-                        anyhow::ensure!(
-                            bytes.len()
-                                == usize::from(size.width)
-                                    * usize::from(size.height)
-                                    * bytes_per_pixel,
-                            "unexpected outline glyph raster size"
-                        );
-                        bounds.size = size;
-                        bytes
-                    };
-                    entry.insert(GlyphMask { bounds, bytes })
+                    entry.insert(GlyphMask::rasterize(self, &glyph, bytes_per_pixel)?)
                 }
             };
             if !bitmap.bytes.is_empty() {
@@ -140,11 +181,10 @@ impl TextSystem {
             return Ok(None);
         };
         let coverage = self.platform_text_system.glyph_outline_coverage(subpixel);
+        let linear_coverage = std::array::from_fn(|value| value as f32 / 255.);
+        let alpha_for_byte = coverage.unwrap_or(&linear_coverage);
+        let transmittance = alpha_for_byte.map(|alpha| 1. - alpha);
         let opacity = f32::from(params.opacity) / 255.;
-        let transmittance: [f32; 256] = std::array::from_fn(|value| {
-            let alpha = coverage.map_or(value as f32 / 255., |table| table[value]);
-            1. - opacity * alpha
-        });
         let stride = usize::from(bounds.size.width) * bytes_per_pixel;
         let mut remaining = vec![1.; stride * usize::from(bounds.size.height)];
         for (phase, origin) in samples {
@@ -161,10 +201,22 @@ impl TextSystem {
             }
         }
 
-        let bytes = remaining
+        let mut outline = remaining;
+        for alpha in &mut outline {
+            *alpha = 1. - *alpha;
+        }
+        if opacity < 1. {
+            let fill = RenderGlyphParams {
+                dilation: params.fill_dilation,
+                ..params.glyph.clone()
+            };
+            let fill = GlyphMask::rasterize(self, &fill, bytes_per_pixel)?;
+            fill.exclude_fill(bounds, &mut outline, bytes_per_pixel, opacity, alpha_for_byte);
+        }
+        let bytes = outline
             .into_iter()
-            .map(|remaining| {
-                let alpha = 1. - remaining;
+            .map(|alpha| {
+                let alpha = alpha * opacity;
                 match coverage {
                     Some(table) => {
                         let high = table

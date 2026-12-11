@@ -5897,12 +5897,12 @@ impl Window {
         glyph_id: GlyphId,
         font_size: Pixels,
         width: Pixels,
-        opacity: f32,
+        fill_color: Hsla,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let opacity =
-            (255. * opacity.clamp(0., 1.) * self.element_opacity().clamp(0., 1.)).round() as u8;
+            (255. * fill_color.a.clamp(0., 1.) * self.element_opacity().clamp(0., 1.)).round() as u8;
         if opacity == 0 || width <= px(0.) {
             return Ok(());
         }
@@ -5923,8 +5923,19 @@ impl Window {
             subpixel_rendering,
             dilation: text_system.glyph_dilation_for_color(color),
         };
-        let params =
-            crate::OutlinedGlyphParams::new(glyph, origin, integer_origin, width, opacity)?;
+        let fill_dilation = if opacity == u8::MAX {
+            glyph.dilation
+        } else {
+            text_system.glyph_dilation_for_color(fill_color)
+        };
+        let params = crate::OutlinedGlyphParams::new(
+            glyph,
+            origin,
+            integer_origin,
+            width,
+            opacity,
+            fill_dilation,
+        )?;
         let cached_origin = text_system.outlined_glyph_origin(&params);
         if cached_origin == Some(None) {
             return Ok(());
