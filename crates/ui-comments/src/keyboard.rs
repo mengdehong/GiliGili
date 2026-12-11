@@ -314,6 +314,15 @@ impl CommentsView {
         self.keyboard_focus.is_focused(window) && self.keyboard.row().is_some_and(|row| row.id == id)
     }
 
+    pub(super) fn keyboard_thread_focused(&self, window: &Window) -> bool {
+        self.keyboard_focus.is_focused(window)
+            && self.inline_thread().is_some_and(|thread| {
+                self.keyboard.row().is_some_and(|row| {
+                    row.id == thread.root || row.section == Section::Replies(thread.root)
+                })
+            })
+    }
+
     pub(super) fn keyboard_row_to_reveal(&self, window: &Window) -> Option<Id> {
         self.keyboard
             .cursor

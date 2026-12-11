@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     num::NonZeroU32,
+    rc::Rc,
 };
 
 use app_core::comments::{Comment, Replies, Sort};
@@ -45,6 +46,7 @@ pub(super) struct Thread {
     list_order: RefCell<Vec<Id>>,
     list_rem_size: Cell<Option<Pixels>>,
     pub(super) reveal: Cell<Option<Id>>,
+    pub(super) open_reveal: Option<Rc<super::scroll::OpenReveal>>,
 }
 
 pub(super) struct Row<'a> {
@@ -70,6 +72,7 @@ impl Thread {
             list_order: RefCell::new(Vec::new()),
             list_rem_size: Cell::new(None),
             reveal: Cell::new(None),
+            open_reveal: None,
         }
     }
 

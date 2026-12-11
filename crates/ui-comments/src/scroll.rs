@@ -1,13 +1,19 @@
-use std::{cell::Cell, rc::Rc};
-
-use gpui_kit::{
-    App, Bounds, Canvas, Div, ListOffset, ListState, Pixels, Point, ScrollAnchor, ScrollHandle,
-    Stateful, Window, base::ElementExt, canvas, prelude::*, px,
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use super::ScrollBinding;
+use gpui_kit::{
+    App, Bounds, Canvas, Context, Div, ListOffset, ListState, Pixels, Point, ScrollAnchor, ScrollHandle,
+    Stateful, Window, base::ElementExt, canvas, prelude::*, px,
+};
+use ui_core::snapshot::Load;
+
+use super::{CommentsView, Panel, ScrollBinding, Thread};
 
 const THREAD_VIEWPORT_FRACTION: f32 = 0.55;
+const THREAD_REVEAL_DURATION: Duration = Duration::from_millis(180);
 
 #[derive(Clone)]
 pub(super) enum Target {
@@ -89,6 +95,94 @@ fn thread_height(viewport_height: Pixels, window: &Window) -> Pixels {
         window.viewport_size().height
     };
     (height * THREAD_VIEWPORT_FRACTION).min(px(480.))
+}
+
+pub(super) struct OpenReveal {
+    position: Cell<Position>,
+    motion: Cell<Option<RevealMotion>>,
+}
+
+#[derive(Clone, Copy)]
+struct RevealMotion {
+    start: Instant,
+    distance: Pixels,
+    applied: Pixels,
+}
+
+impl OpenReveal {
+    pub(super) fn new(position: Position) -> Self {
+        Self {
+            position: Cell::new(position),
+            motion: Cell::new(None),
+        }
+    }
+
+    fn advance(&self, row: Bounds<Pixels>, target: &Target, window: &mut Window, cx: &mut App) -> bool {
+        if target.position() != self.position.get() {
+            return false;
+        }
+        let viewport = target.bounds();
+        if viewport.is_empty() {
+            return false;
+        }
+        let now = cx.background_executor().now();
+        let motion = self.motion.get().unwrap_or(RevealMotion {
+            start: now,
+            distance: (viewport.bottom() - row.bottom()).min(Pixels::ZERO),
+            applied: Pixels::ZERO,
+        });
+        if motion.distance == Pixels::ZERO {
+            return false;
+        }
+        let progress = if cx.reduce_motion() {
+            1.
+        } else {
+            (now.duration_since(motion.start).as_secs_f32() / THREAD_REVEAL_DURATION.as_secs_f32())
+                .min(1.)
+        };
+        let applied = motion.distance * (1. - (1. - progress).powi(3));
+        target.shift(applied - motion.applied);
+        self.position.set(target.position());
+        self.motion.set(Some(RevealMotion { applied, ..motion }));
+        window.refresh();
+        progress < 1.
+    }
+}
+
+impl CommentsView {
+    pub(super) fn thread_reveal_marker(
+        &self,
+        thread: &Thread,
+        cx: &Context<Self>,
+    ) -> Option<Canvas<()>> {
+        if matches!(thread.data, Load::Loading) {
+            return None;
+        }
+        let reveal = thread.open_reveal.clone()?;
+        let owner = cx.weak_entity();
+        let presentation = self.scroll.presentation;
+        Some(canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let _ = owner.update(cx, |view, cx| {
+                        let Panel::Thread(thread) = &mut view.panel else {
+                            return;
+                        };
+                        if thread
+                            .open_reveal
+                            .as_ref()
+                            .is_some_and(|active| Rc::ptr_eq(active, &reveal))
+                            && (view.scroll.presentation != presentation
+                                || !reveal.advance(bounds, &view.scroll.active().target, window, cx))
+                        {
+                            thread.open_reveal = None;
+                        }
+                    });
+                });
+            },
+        ))
+    }
 }
 
 #[derive(Clone)]

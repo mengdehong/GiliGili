@@ -173,14 +173,24 @@ pub fn nested_list(
     list: List,
     routing: Option<scroll_latch::NestedListRouting<'_>>,
 ) -> Div {
-    let viewport = div().w_full();
+    let viewport = div().w_full().min_h_0().flex().flex_col();
     let viewport = match routing {
         Some(routing) => {
             routing
                 .frame
                 .chain_list(routing.id, state, viewport, list, routing.on_near_end)
         }
-        None => viewport.on_scroll(stop_vertical_scroll_propagation).child(list),
+        None => {
+            let state = state.clone();
+            viewport.child(list.with_scroll_routing(move |event, hit, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height()).y;
+                let accepts = hit && scroll_latch::list_can_scroll(&state, delta);
+                if accepts {
+                    stop_vertical_scroll_propagation(event, window, cx);
+                }
+                accepts
+            }))
+        }
     };
     with_vertical_scrollbar(viewport, state, None)
 }

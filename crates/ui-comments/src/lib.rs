@@ -218,8 +218,9 @@ struct CommentScroll {
     page: ScrollBinding,
     sidebar: ScrollBinding,
     presentation: CommentsPresentation,
+    page_frame: Option<ScrollFrame<ElementId>>,
     frame: Option<ScrollFrame<ElementId>>,
-    sidebar_latch: ScrollLatch<ElementId>,
+    latch: ScrollLatch<ElementId>,
 }
 
 impl CommentScroll {
@@ -228,8 +229,9 @@ impl CommentScroll {
             page: ScrollBinding::new(Target::Area(page)),
             sidebar: ScrollBinding::new(Target::Area(ScrollHandle::new())),
             presentation: CommentsPresentation::Page,
+            page_frame: None,
             frame: None,
-            sidebar_latch: ScrollLatch::new(WheelLatch::KeepOuterUnderPointer),
+            latch: ScrollLatch::new(WheelLatch::KeepOuterUnderPointer),
         }
     }
 
@@ -446,7 +448,7 @@ impl CommentsView {
             history_truncated: false,
             thread_buttons: ThreadButtons {
                 opener: None,
-                open: cx.focus_handle(),
+                open: cx.focus_handle().tab_stop(true),
                 back: cx.focus_handle(),
             },
             composers: Composers::new(window, cx),
@@ -532,13 +534,14 @@ impl CommentsView {
     pub fn set_presentation(&mut self, presentation: CommentsPresentation, cx: &mut Context<Self>) {
         if self.scroll.presentation != presentation {
             self.scroll.presentation = presentation;
+            self.scroll.page_frame = None;
             self.scroll.frame = None;
             cx.notify();
         }
     }
 
     pub fn set_page_scroll_frame(&mut self, frame: ScrollFrame<ElementId>) {
-        self.scroll.frame = Some(frame);
+        self.scroll.page_frame = Some(frame);
     }
 
     pub fn scroll_to_top(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -782,12 +785,15 @@ impl CommentsView {
             return;
         }
         self.thread_buttons.opener = Some(root);
+        let offset = self.scroll.active().target.position();
         let mut thread = Thread::new(root, None);
         thread.return_to = Some(ReturnToComments {
             presentation: self.scroll.presentation,
-            offset: self.scroll.active().target.position(),
+            offset,
             selected: self.selected,
         });
+        thread.open_reveal = Some(Rc::new(scroll::OpenReveal::new(offset)));
+        self.keyboard.clear_reveal();
         self.open_thread(thread, cx);
         if !self.keyboard_focus.is_focused(window) {
             self.thread_buttons.open.focus(window, cx);
@@ -840,9 +846,15 @@ impl CommentsView {
         {
             self.selected = origin.selected;
             let scroll = self.scroll.binding(origin.presentation).target.clone();
-            window.on_next_frame(move |window, _| {
-                scroll.restore(origin.offset);
-                window.refresh();
+            let owner = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                if owner
+                    .upgrade()
+                    .is_some_and(|view| matches!(view.read(cx).panel, Panel::Comments))
+                {
+                    scroll.restore(origin.offset);
+                    window.refresh();
+                }
             });
             if !self.keyboard_focus.is_focused(window)
                 && self
@@ -860,6 +872,14 @@ impl CommentsView {
 
     pub fn has_panel(&self) -> bool {
         !matches!(self.panel, Panel::Comments)
+    }
+
+    fn dismiss_thread(&mut self, root: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_thread().is_some_and(|thread| thread.root == root) {
+            self.close_panel(window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     pub fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

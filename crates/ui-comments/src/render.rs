@@ -37,7 +37,7 @@ use super::{
     sent::Sent,
 };
 use ui_core::{
-    actions::{OpenContentLink, OpenSpace},
+    actions::{Dismiss, OpenContentLink, OpenSpace},
     browser,
     services::CurrentSettings,
     snapshot::Load,
@@ -51,6 +51,7 @@ use ui_kit::ui::{self, keycaps::shortcut_keycaps, rem, scroll_latch::NestedListR
 const AVATAR_SIZE: f32 = 32.;
 const REPLY_AVATAR_SIZE: f32 = 24.;
 const COMMENT_GAP: f32 = 12.;
+const COMMENT_PADDING: f32 = 14.;
 const REPLY_INDENT: Rems = rem(AVATAR_SIZE + COMMENT_GAP);
 const REPLY_TEXT_INDENT: Rems = rem(REPLY_AVATAR_SIZE + COMMENT_GAP);
 const TREE_INDENT: Rems = rem(60.);
@@ -58,7 +59,7 @@ const TREE_PADDING: Rems = rem(12.);
 const COMMENT_CARD: &str = "comment-card";
 const THREAD_PADDING: Rems = rems(0.75);
 const PAGE_PADDING: Rems = rems(1.);
-const PAGE_MAX_WIDTH: Rems = rem(940.);
+const COMMENTS_MAX_WIDTH: Pixels = px(900.);
 const BODY_MAX_WIDTH: Rems = rem(720.);
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
 const INLINE_REPLY_LIMIT: usize = 12;
@@ -72,7 +73,7 @@ impl Render for CommentsView {
             scroll_to(&self.scroll.active().selected, window, cx);
         }
         if self.scroll.presentation == super::CommentsPresentation::PlayerSidebar {
-            let frame = self.scroll.sidebar_latch.frame();
+            let frame = self.scroll.latch.frame();
             self.scroll.frame = Some(frame.clone());
             return frame
                 .observe(ui::scroll_area(
@@ -85,8 +86,13 @@ impl Render for CommentsView {
                 ))
                 .into_any_element();
         }
+        let local_frame = self.scroll.page_frame.is_none().then(|| self.scroll.latch.frame());
+        self.scroll.frame = self.scroll.page_frame.clone().or_else(|| local_frame.clone());
         if self.source.is_none() {
-            return self.section(can_toggle_replies, window, cx).into_any_element();
+            return self
+                .section(can_toggle_replies, window, cx)
+                .when_some(local_frame, |section, frame| frame.observe(section))
+                .into_any_element();
         }
 
         let shell = div()
@@ -240,19 +246,25 @@ impl Render for CommentsView {
                     .into_any_element()
             }
         };
-        shell
-            .child(
-                div()
-                    .w_full()
-                    .max_w(PAGE_MAX_WIDTH)
-                    .mx_auto()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(header)
-                    .children(self.download_panel.clone())
-                    .child(body),
-            )
+        let shell = shell.child(
+            div()
+                .w_full()
+                .max_w(COMMENTS_MAX_WIDTH)
+                .mx_auto()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(header)
+                .children(self.download_panel.clone())
+                .child(body),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(shell)
+            .when_some(local_frame, |viewport, frame| frame.observe(viewport))
             .into_any_element()
     }
 }
@@ -260,14 +272,12 @@ impl Render for CommentsView {
 impl CommentsView {
     pub(super) fn content_width(&self, window: &Window) -> Pixels {
         let width = px(self.width);
-        if self.source.is_none() {
+        let width = if self.source.is_none() {
             width
         } else {
-            let rem_size = window.rem_size();
-            (width - PAGE_PADDING.to_pixels(rem_size) * 2.)
-                .min(PAGE_MAX_WIDTH.to_pixels(rem_size))
-                .max(px(1.))
-        }
+            width - PAGE_PADDING.to_pixels(window.rem_size()) * 2.
+        };
+        width.clamp(px(1.), COMMENTS_MAX_WIDTH)
     }
 
     fn switch_episode(&mut self, episode: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -431,8 +441,17 @@ impl CommentsView {
             .on_action(cx.listener(|view, command: &CommentCommand, window, cx| {
                 view.keyboard_command(*command, window, cx);
             }))
+            .on_action(cx.listener(|view, _: &Dismiss, window, cx| {
+                if view.keyboard_thread_focused(window) {
+                    view.close_panel(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .map(|element| self.scroll.active().top.attach(element))
             .w_full()
+            .max_w(COMMENTS_MAX_WIDTH)
+            .mx_auto()
             .min_w_0()
             .flex()
             .flex_col()
@@ -518,7 +537,16 @@ impl CommentsView {
             .children(
                 thread
                     .filter(|thread| visible.iter().all(|row| row.id != thread.root))
-                    .map(|thread| self.thread_view(thread, self.content_width(window), window, cx)),
+                    .map(|thread| {
+                        self.thread_panel(
+                            thread.root,
+                            0,
+                            Some(thread),
+                            self.content_width(window),
+                            window,
+                            cx,
+                        )
+                    }),
             )
             .children(self.feed_elements(visible, window, cx))
             .children(status)
@@ -560,28 +588,33 @@ impl CommentsView {
     ) -> AnyElement {
         let active = self.inline_thread().filter(|thread| thread.root == row.id);
         let width = self.content_width(window);
-        div()
+        let has_replies = self.can_open_replies(row);
+        let content = div()
+            .id(("comment-row", row.id.get()))
             .w_full()
             .relative()
             .child(self.card(row, 0, false, width, window, cx))
-            .children(active.map(|thread| {
-                let rem_size = window.rem_size();
-                let width = width
-                    - REPLY_INDENT.to_pixels(rem_size)
-                    - (THREAD_PADDING.to_pixels(rem_size) + px(1.)) * 2.;
-                div()
-                    .id(("inline-replies", thread.root.get()))
-                    .ml(REPLY_INDENT)
-                    .mb_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(self.palette.border))
-                    .px(THREAD_PADDING)
-                    .py_2()
-                    .bg(rgb(self.palette.surface))
-                    .child(self.thread_view(thread, width, window, cx))
+            .when(has_replies, |item| {
+                let width = width - REPLY_INDENT.to_pixels(window.rem_size());
+                item.child(
+                    self.thread_panel(row.id, row.reply_count, active, width, window, cx)
+                        .ml(REPLY_INDENT)
+                        .mt_1(),
+                )
+            })
+            .children(active.and_then(|thread| {
+                self.thread_reveal_marker(thread, cx)
+                    .map(|marker| marker.absolute().inset_0())
             }))
-            .when(active.is_some(), |item| item.child(self.thread_guide(cx)))
+            .when_some(active.map(|thread| thread.root), |item, root| {
+                item.on_action(cx.listener(move |view, _: &Dismiss, window, cx| {
+                    view.dismiss_thread(root, window, cx);
+                }))
+            })
+            .when(active.is_some(), |item| item.child(self.thread_guide(cx)));
+        div()
+            .w_full()
+            .child(content.when(has_replies, |content| content.mb(rem(COMMENT_PADDING))))
             .when(separated, |item| {
                 item.child(div().ml(REPLY_INDENT).h(px(1.)).bg(rgb(self.palette.border)))
             })
@@ -589,48 +622,125 @@ impl CommentsView {
     }
 
     fn thread_guide(&self, cx: &Context<Self>) -> impl IntoElement {
-        let border = rgb(self.palette.border);
+        let border = rgb(self.palette.border).opacity(0.7);
         let accent = rgb(self.palette.accent);
         div()
             .id("collapse-thread-guide")
             .group("thread-guide")
             .absolute()
-            .left(rem(AVATAR_SIZE / 2. - 5.))
-            .top(rem(AVATAR_SIZE + 14.))
-            .bottom_3()
-            .w(rem(11.))
+            .left(rem((AVATAR_SIZE - COMMENT_GAP) / 2.))
+            .top(rem(AVATAR_SIZE + COMMENT_PADDING))
+            .bottom_0()
+            .w(rem(COMMENT_GAP))
             .flex()
             .justify_center()
+            .items_stretch()
             .cursor_pointer()
             .role(gpui_kit::accesskit::Role::Button)
             .aria_label("沿引导线收起回复")
-            .tooltip(|window, cx| Tooltip::new("收起回复").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new("点击收起回复").build(window, cx))
             .on_click(cx.listener(|view, _, window, cx| view.close_panel(window, cx)))
             .child(
                 div()
                     .w(px(1.))
-                    .h_full()
                     .bg(border)
                     .group_hover("thread-guide", move |line| line.bg(accent)),
             )
     }
 
-    fn thread_view(
+    fn thread_panel(
+        &self,
+        root: Id,
+        reply_count: u64,
+        thread: Option<&Thread>,
+        width: Pixels,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let expanded = thread.is_some();
+        let total = match thread.map(|thread| &thread.data) {
+            Some(Load::Ready(replies)) if reply_count == 0 => replies.root.reply_count,
+            _ => reply_count,
+        };
+        let label = match (expanded, total) {
+            (true, 0) => "收起回复".into(),
+            (true, total) => format!("收起 {} 条回复", ui::grouped_count(total)),
+            (false, total) => format!("查看 {} 条回复", ui::grouped_count(total)),
+        };
+        let header = flow().flex_none().pr_2().items_start().justify_between().child(
+            self.row_button("toggle-comment-thread")
+                .pl_0()
+                .text_xs()
+                .text_color(rgb(self.palette.accent))
+                .font_features(ui::tabular_numbers())
+                .child(label)
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .size(rem(12.)),
+                )
+                .aria_expanded(expanded)
+                .disabled(!expanded && self.work.is_some())
+                .when(self.thread_buttons.opener == Some(root), |button| {
+                    button.track_focus(&self.thread_buttons.open)
+                })
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_thread_from_list(root, window, cx);
+                })),
+        );
+        let border = rgb(self.palette.border);
+        div()
+            .id(("inline-replies", root.get()))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .map(|panel| match thread {
+                None => panel.child(header),
+                Some(thread) => {
+                    let (height, measurement) = self.scroll.active().thread_viewport(window);
+                    let width = width - THREAD_PADDING.to_pixels(window.rem_size()) * 2.;
+                    panel
+                        .max_h(height)
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .left(rems(-0.25))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(border)
+                                .bg(rgb(self.palette.surface)),
+                        )
+                        .child(measurement.absolute().inset_0())
+                        .on_action(cx.listener(move |view, _: &Dismiss, window, cx| {
+                            view.dismiss_thread(root, window, cx);
+                        }))
+                        .child(
+                            header
+                                .border_b_1()
+                                .border_color(border)
+                                .when(matches!(thread.data, Load::Ready(_)), |header| {
+                                    header.child(self.thread_sort(thread, cx))
+                                }),
+                        )
+                        .child(self.thread_body(thread, height, width, window, cx))
+                }
+            })
+    }
+
+    fn thread_body(
         &self,
         thread: &Thread,
+        height: Pixels,
         width: Pixels,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let total = match &thread.data {
-            Load::Ready(replies) => Some(replies.root.reply_count),
-            _ => None,
-        };
-        let body = div()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(self.thread_header(thread, total, cx));
+        let body = div().min_w_0().min_h_0().flex().flex_col().px(THREAD_PADDING).pb_2();
         let replies = match &thread.data {
             Load::Loading => {
                 return body
@@ -646,20 +756,20 @@ impl CommentsView {
         };
         let rows = self.displayed_replies(thread);
         let rem_size = window.rem_size();
+        thread.layout_rows(&rows, self.keyboard_row_to_reveal(window), rem_size);
         let footer_indent = REPLY_TEXT_INDENT.to_pixels(rem_size)
             + tree_text_indent(rows.first().is_some_and(|row| row.depth > 0), rem_size);
         let compact = rows.len() <= INLINE_REPLY_LIMIT;
         let frame = self.scroll.frame.as_ref();
-        let use_viewport = !compact || (frame.is_some() && thread.paginated && !rows.is_empty());
-        let automatic_page = if use_viewport && frame.is_some() {
+        let can_prefetch = self.scroll.page_frame.is_some()
+            || self.scroll.presentation == super::CommentsPresentation::PlayerSidebar;
+        let automatic_page = if !rows.is_empty() && can_prefetch && (!compact || thread.paginated) {
             thread.automatic_page()
         } else {
             None
         };
-        let show_more =
-            automatic_page.is_none() || (compact && thread.list.is_scrolled_to_end().is_none());
-        let rows = if use_viewport {
-            thread.layout_rows(&rows, self.keyboard_row_to_reveal(window), rem_size);
+        let show_more = automatic_page.is_none() || compact;
+        let rows = (!rows.is_empty()).then(|| {
             let indices: HashMap<_, _> = replies
                 .items
                 .iter()
@@ -686,7 +796,6 @@ impl CommentsView {
                     None
                 },
             });
-            let (height, measurement) = self.scroll.active().thread_viewport(window);
             let rows = list(thread.list.clone(), move |index, window, cx| {
                 owner
                     .update(cx, |view, cx| {
@@ -706,6 +815,7 @@ impl CommentsView {
                     .unwrap_or_else(|_| div().into_any_element())
             })
             .w_full()
+            .min_h_0()
             .max_h(height);
             let rows = if compact {
                 rows.with_sizing_behavior(ListSizingBehavior::Infer)
@@ -713,30 +823,29 @@ impl CommentsView {
                 rows.h(height)
             };
             ui::nested_list(&thread.list, rows, routing)
-                .relative()
-                .child(measurement.absolute().inset_0())
-        } else {
-            thread.reveal.take();
-            div().flex().flex_col().children(
-                rows.into_iter()
-                    .map(|row| self.card(row.comment, row.depth, row.branch, width, window, cx)),
-            )
-        };
+        });
         body.when(matches!(thread.mode, ThreadMode::Context(_)), |body| {
-            body.child(div().text_sm().text_color(rgb(self.palette.muted)).child("回复上下文"))
+            body.child(
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .text_color(rgb(self.palette.muted))
+                    .child("回复上下文"),
+            )
         })
         .when(
             replies.next.is_some() && self.thread_request.is_some() && thread.mode != ThreadMode::List,
             |body| {
                 body.child(
                     div()
+                        .flex_none()
                         .text_sm()
                         .text_color(rgb(self.palette.muted))
                         .child("正在加载全部回复…"),
                 )
             },
         )
-        .child(rows)
+        .children(rows)
         .when(replies.items.is_empty(), |body| {
             body.child(ui::notice(self.palette, "暂无回复", None))
         })
@@ -748,6 +857,7 @@ impl CommentsView {
                 let failed = thread.page_error.is_some();
                 body.child(
                     flow()
+                        .flex_none()
                         .pl(footer_indent)
                         .pt_1()
                         .when_some(thread.page_error.clone(), |footer, error| {
@@ -797,51 +907,15 @@ impl CommentsView {
         .into_any_element()
     }
 
-    fn thread_header(&self, thread: &Thread, total: Option<u64>, cx: &Context<Self>) -> Div {
+    fn thread_sort(&self, thread: &Thread, cx: &Context<Self>) -> impl IntoElement {
         let busy = self.thread_request.is_some() || self.work.is_some();
-        flow()
-            .justify_between()
-            .pb_2()
-            .border_b_1()
-            .border_color(rgb(self.palette.border))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .font_features(ui::tabular_numbers())
-                    .child(total.map_or_else(
-                        || "回复".to_owned(),
-                        |total| format!("{} 条回复", ui::grouped_count(total)),
-                    )),
-            )
-            .child(
-                flow()
-                    .ml_auto()
-                    .when(total.is_some(), |actions| {
-                        actions.child(
-                            ui::page::segmented_filter("thread-sort")
-                                .last_empty_space(div())
-                                .child(Tab::from("热度").disabled(busy))
-                                .child(Tab::from("时间").disabled(busy))
-                                .selected_index(usize::from(thread.sort == Sort::New))
-                                .on_click(cx.listener(|view, &index: &usize, _, cx| {
-                                    view.sort_thread(COMMENT_SORTS[index], cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        self.row_button("close-comment-thread")
-                            .text_xs()
-                            .text_color(rgb(self.palette.muted))
-                            .child("收起")
-                            .child(Icon::new(IconName::ChevronUp).size(rem(12.)))
-                            .accessibility_label("收起回复")
-                            .aria_expanded(true)
-                            .when(self.thread_buttons.opener == Some(thread.root), |button| {
-                                button.track_focus(&self.thread_buttons.open)
-                            })
-                            .on_click(cx.listener(|view, _, window, cx| view.close_panel(window, cx))),
-                    ),
+        ui::page::segmented_filter("thread-sort")
+            .last_empty_space(div())
+            .child(Tab::from("热度").disabled(busy))
+            .child(Tab::from("时间").disabled(busy))
+            .selected_index(usize::from(thread.sort == Sort::New))
+            .on_click(
+                cx.listener(|view, &index: &usize, _, cx| view.sort_thread(COMMENT_SORTS[index], cx)),
             )
     }
 
@@ -900,12 +974,10 @@ impl CommentsView {
                 card.child(
                     div()
                         .absolute()
-                        .left_0()
-                        .top_2()
-                        .bottom_2()
-                        .w(rem(2.))
-                        .rounded_full()
-                        .bg(rgb(palette.accent)),
+                        .inset_0()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.accent).opacity(0.45)),
                 )
             })
             .when(self.keyboard_row_to_reveal(window) == Some(id), |card| {
@@ -917,7 +989,8 @@ impl CommentsView {
             .min_w_0()
             .flex()
             .gap(gap)
-            .py(rem(if is_reply { 8. } else { 14. }))
+            .py(rem(if is_reply { 8. } else { COMMENT_PADDING }))
+            .when(self.can_open_replies(row), |card| card.pb_0())
             .border_color(rgb(palette.border))
             .when(depth > 0, |card| card.ml(TREE_INDENT).border_l_1().pl(TREE_PADDING))
             .child(
@@ -1039,7 +1112,7 @@ impl CommentsView {
             self.action_icon(key, icon, label, active)
                 .when(target == Vote::Dislike, |button| button.w_6().px_0())
                 .when(target == Vote::Like, |button| {
-                    button.child(
+                    button.pl_0().child(
                         div()
                             .font_features(ui::tabular_numbers())
                             .child(ui::grouped_count(row.likes)),
@@ -1051,9 +1124,6 @@ impl CommentsView {
                 )
         };
         let reply = row.clone();
-        let inline = self.inline_thread();
-        let expanded_thread = inline.is_some_and(|thread| thread.root == id);
-        let can_open = !expanded_thread && self.can_open_replies(row);
         let mut operations = flow()
             .gap_x_1()
             .child(vote(
@@ -1268,28 +1338,6 @@ impl CommentsView {
                 .child(operations)
                 .when(self.composers.replying_to(id), |body| {
                     body.child(self.editor(Destination::Reply(id), window, cx))
-                })
-                .when(can_open, |body| {
-                    let accent = rgb(palette.accent);
-                    body.child(
-                        div().flex().child(
-                            self.row_button("open-comment-thread")
-                                .px_1()
-                                .text_xs()
-                                .text_color(accent.opacity(0.9))
-                                .child(Icon::new(IconName::CornerDownRight).size(rem(13.)))
-                                .child(format!("查看 {} 条回复", ui::grouped_count(row.reply_count)))
-                                .child(Icon::new(IconName::ChevronRight).size(rem(12.)))
-                                .aria_expanded(false)
-                                .disabled(self.work.is_some())
-                                .when(self.thread_buttons.opener == Some(id), |button| {
-                                    button.track_focus(&self.thread_buttons.open)
-                                })
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.open_thread_from_list(id, window, cx);
-                                })),
-                        ),
-                    )
                 })
                 .children(self.row_notice.as_ref().filter(|(target, _)| *target == id).map(
                     |(_, notice)| div().text_sm().text_color(rgb(palette.accent)).child(notice.clone()),
