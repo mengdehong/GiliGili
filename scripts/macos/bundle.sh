@@ -1,8 +1,16 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 3 ]; then
-    printf 'Usage: %s <giligili executable> <DMG path> <Cargo build output directory>\n' "$0" >&2
+if [ "$#" -ne 3 ] && [ "$#" -ne 4 ]; then
+    printf 'Usage: %s <giligili executable> <DMG path> <Cargo build output directory> [app destination]\n' "$0" >&2
+    exit 2
+fi
+if [ "$2" = - ] && [ "$#" -ne 4 ]; then
+    printf 'An app destination is required without a DMG.\n' >&2
+    exit 2
+fi
+if [ "$#" -eq 4 ] && [ -e "$4" ]; then
+    printf 'App destination already exists.\n' >&2
     exit 2
 fi
 
@@ -21,6 +29,16 @@ cp "$script_dir/Info.plist" "$contents/Info.plist"
     -c "Add :CFBundleVersion string $bundle_version" \
     "$contents/Info.plist"
 iconutil -c icns "$3/GiliGili.iconset" -o "$contents/Resources/GiliGili.icns"
+if [ -n "${GILIGILI_PATCHED_LIBMPV:-}" ]; then
+    libmpv="$GILIGILI_PATCHED_LIBMPV"
+else
+    sh "$script_dir/build-libmpv.sh" "$staging/libmpv"
+    libmpv="$staging/libmpv/build/libmpv.2.dylib"
+fi
+nm -gU "$libmpv" | awk '$NF == "_mpv_giligili_render_videotoolbox_v1" { found = 1 } END { exit !found }'
+mpv_dependency=$(otool -L "$contents/MacOS/giligili" | awk '$1 ~ /\/libmpv\.2\.dylib$/ { print $1 }')
+test -n "$mpv_dependency"
+install_name_tool -change "$mpv_dependency" "$libmpv" "$contents/MacOS/giligili"
 dylibbundler -b -cd -ns -x "$contents/MacOS/giligili" \
     -d "$contents/Frameworks/" -p '@executable_path/../Frameworks/'
 for library in "$contents"/Frameworks/*.dylib; do
@@ -36,7 +54,14 @@ for library in "$contents"/Frameworks/*.dylib; do
     done
     codesign --force --sign - "$library"
 done
+nm -gU "$contents/Frameworks/libmpv.2.dylib" | awk '$NF == "_mpv_giligili_render_videotoolbox_v1" { found = 1 } END { exit !found }'
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-uvx dmgbuild@2.0.0 -s "$script_dir/installer.py" -D "staging=$staging" GiliGili "$2"
+if [ "$2" != - ]; then
+    uvx dmgbuild@2.0.0 -s "$script_dir/installer.py" -D "staging=$staging" GiliGili "$2"
+fi
+if [ "$#" -eq 4 ]; then
+    mv "$app" "$4"
+    codesign --verify --deep --strict "$4"
+fi

@@ -348,6 +348,13 @@ fn run(
         init.set_option("sub-auto", "no")?;
         init.set_option("sub-visibility", false)?;
         init.set_option("sid", "no")?;
+        #[cfg(target_os = "macos")]
+        for name in ["secondary-sub-visibility", "secondary-sid"] {
+            match init.set_option(name, "no") {
+                Ok(()) | Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
+                Err(error) => return Err(error),
+            }
+        }
         init.set_property("idle", "yes")?;
         init.set_property("keep-open", if live { "no" } else { "yes" })?;
         init.set_property("ytdl", "no")?;

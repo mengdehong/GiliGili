@@ -968,6 +968,38 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
   return ycbcrToRGBTransform * ycbcr;
 }
 
+template <typename T>
+vec<T, 3> video_yuv(float2 uv, texture2d<T> y_texture,
+                    texture2d<T> chroma_texture, constant float4 *color) {
+  constexpr sampler bilinear(filter::linear, address::clamp_to_edge);
+  vec<T, 4> sample = vec<T, 4>(
+      y_texture.sample(bilinear, uv).r,
+      chroma_texture.sample(bilinear, uv + color[3].xy).rg, T(1.0));
+  return vec<T, 3>(dot(vec<T, 4>(color[0]), sample),
+                   dot(vec<T, 4>(color[1]), sample),
+                   dot(vec<T, 4>(color[2]), sample));
+}
+
+fragment half4 video_yuv_fragment(
+    SurfaceFragmentInput input [[stage_in]],
+    texture2d<half> y_texture [[texture(SurfaceInputIndex_YTexture)]],
+    texture2d<half> cb_cr_texture [[texture(SurfaceInputIndex_CbCrTexture)]],
+    constant float4 *color [[buffer(SurfaceInputIndex_Color)]]) {
+  return half4(video_yuv(input.texture_position, y_texture, cb_cr_texture, color), 1.0h);
+}
+
+fragment half4 video_pq_fragment(
+    SurfaceFragmentInput input [[stage_in]],
+    texture2d<float> y_texture [[texture(SurfaceInputIndex_YTexture)]],
+    texture2d<float> cb_cr_texture [[texture(SurfaceInputIndex_CbCrTexture)]],
+    texture3d<half> tone_map [[texture(SurfaceInputIndex_ToneMap)]],
+    constant float4 *color [[buffer(SurfaceInputIndex_Color)]]) {
+  constexpr sampler trilinear(filter::linear, address::clamp_to_edge);
+  float3 rgb = video_yuv(input.texture_position, y_texture, cb_cr_texture, color);
+  float3 coordinate = (saturate(rgb) * color[3].z + 0.5f) / color[3].w;
+  return half4(tone_map.sample(trilinear, coordinate).rgb, 1.0h);
+}
+
 fragment float4 bgra_surface_fragment(
     SurfaceFragmentInput input [[stage_in]],
     texture2d<float> video_texture [[texture(SurfaceInputIndex_YTexture)]]) {

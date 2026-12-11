@@ -1,3 +1,5 @@
+mod videotoolbox;
+
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     ptr::{self, NonNull},
@@ -59,6 +61,8 @@ pub(super) struct CglRenderer<'mpv> {
     context: RenderContext<'mpv>,
     framebuffer: Framebuffer,
     shared: Option<SharedOutput>,
+    native: Option<videotoolbox::VideoToolbox>,
+    native_visible: bool,
     super_resolution: SuperResolutionState<'mpv>,
     layout: Option<FrameLayout>,
     redraw: bool,
@@ -113,6 +117,8 @@ impl<'mpv> CglRenderer<'mpv> {
             context,
             framebuffer,
             shared: shared.then(|| SharedOutput::new(gl)),
+            native: shared.then(videotoolbox::VideoToolbox::load).flatten(),
+            native_visible: false,
             super_resolution: SuperResolutionState::new(mpv, max_texture_size),
             layout: None,
             redraw: false,
@@ -149,9 +155,13 @@ impl<'mpv> CglRenderer<'mpv> {
     }
 
     pub(super) fn import_failed(&self) -> bool {
-        self.shared
+        self.native
             .as_ref()
-            .is_some_and(|shared| shared.feedback.failure().is_some())
+            .is_some_and(videotoolbox::VideoToolbox::import_failed)
+            || self
+                .shared
+                .as_ref()
+                .is_some_and(|shared| shared.feedback.failure().is_some())
     }
 
     pub(super) fn redraw(&mut self) {
@@ -160,6 +170,7 @@ impl<'mpv> CglRenderer<'mpv> {
 
     pub(super) fn trim(&mut self) {
         self.submission = Submission::Idle;
+        self.native_visible = false;
         if let Some(shared) = &mut self.shared {
             shared.trim();
         }
@@ -183,7 +194,16 @@ impl<'mpv> CglRenderer<'mpv> {
         if size[0].max(size[1]) > self.max_size {
             size = fit(size, [self.max_size; 2]);
         }
+        if self
+            .native
+            .as_ref()
+            .is_some_and(videotoolbox::VideoToolbox::import_failed)
+        {
+            self.native = None;
+            self.redraw = true;
+        }
         let layout = FrameLayout { size, rotation, mirrored };
+        let direct = self.super_resolution.allows_direct() && rotation.rem_euclid(360) == 0 && !mirrored;
         let redraw = self.layout.is_some_and(|previous| previous != layout || self.redraw);
         if let Some(shared) = &mut self.shared {
             let requested = std::mem::take(&mut self.submission) != Submission::Idle || redraw;
@@ -201,8 +221,20 @@ impl<'mpv> CglRenderer<'mpv> {
                     return Ok(None);
                 }
                 Ok(None) => {
-                    if !requested && !self.context.has_frame() {
+                    let updated = self.context.has_frame();
+                    if !updated && (!requested || self.native_visible && direct && !self.redraw) {
+                        self.layout = Some(layout);
                         return Ok(None);
+                    }
+                    if updated
+                        && direct
+                        && let Some(frame) =
+                            self.native.as_ref().and_then(|native| native.frame(&self.context))
+                    {
+                        self.layout = Some(layout);
+                        self.redraw = false;
+                        self.native_visible = true;
+                        return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(frame))));
                     }
                     let slot = match &mut shared.slots {
                         Some(slots) if slots.size == size => match slots.available() {
@@ -222,6 +254,7 @@ impl<'mpv> CglRenderer<'mpv> {
                         Ok(frame) => {
                             self.layout = Some(layout);
                             self.redraw = false;
+                            self.native_visible = false;
                             return Ok(frame);
                         }
                         Err(error) => self.fallback(&error),
@@ -241,6 +274,7 @@ impl<'mpv> CglRenderer<'mpv> {
 
     pub(super) fn discard_pending_frame(&mut self) {
         self.submission = Submission::Idle;
+        self.native_visible = false;
         if let Some(pending) = self.shared.as_mut().and_then(|shared| shared.pending.as_mut()) {
             pending.layout = None;
         }
@@ -249,6 +283,8 @@ impl<'mpv> CglRenderer<'mpv> {
     fn fallback(&mut self, error: &str) {
         eprintln!("视频共享失败（{error}），已切换到 OpenGL 像素输出");
         self.shared = None;
+        self.native = None;
+        self.native_visible = false;
         self.redraw = true;
     }
 }
