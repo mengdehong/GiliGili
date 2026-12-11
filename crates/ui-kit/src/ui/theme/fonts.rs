@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
-use gpui_kit::Global;
+use gpui_kit::{Global, TextSystem, component::Theme};
 use ui_core::preferences::Settings;
 
 pub struct InterfaceFonts {
@@ -13,21 +13,53 @@ pub struct InterfaceFonts {
 
 impl Global for InterfaceFonts {}
 
+pub struct PreparedInterfaceFonts {
+    custom_family: Option<String>,
+    installed: Vec<String>,
+    stored: Option<FontFile>,
+    result: Result<(), String>,
+}
+
 impl InterfaceFonts {
-    pub fn register(local: &dyn LocalData<Settings>, cx: &mut gpui_kit::App) -> Result<(), String> {
-        let mut default = super::font_family(cx);
+    pub fn prepare(local: &dyn LocalData<Settings>, text: &TextSystem) -> PreparedInterfaceFonts {
         let mut stored = None;
+        let mut custom_family = None;
         let result = local.load_font().and_then(|font| {
             if let Some(CustomFont { file, bytes, family }) = font {
                 stored = Some(file);
-                cx.text_system()
-                    .add_fonts(vec![Cow::Owned(bytes)])
+                text.add_fonts(vec![Cow::Owned(bytes)])
                     .map_err(|_| "无法加载自定义字体。".to_owned())?;
-                default = family;
+                custom_family = Some(family);
             }
             Ok(())
         });
-        cx.set_global(InterfaceFonts::new(default, stored, cx));
+        let installed = text.all_font_names();
+        PreparedInterfaceFonts { custom_family, installed, stored, result }
+    }
+
+    pub fn install(
+        PreparedInterfaceFonts { custom_family, installed, stored, result }: PreparedInterfaceFonts,
+        cx: &mut gpui_kit::App,
+    ) -> Result<(), String> {
+        let default = custom_family.unwrap_or_else(|| {
+            [
+                "Noto Sans CJK SC",
+                "Microsoft YaHei UI",
+                "PingFang SC",
+                "Noto Sans SC",
+                "WenQuanYi Micro Hei",
+            ]
+            .into_iter()
+            .find(|family| has_family(&installed, family))
+            .map(str::to_owned)
+            .unwrap_or_else(|| Theme::global(cx).font_family.to_string())
+        });
+        cx.set_global(Self {
+            default,
+            installed,
+            loaded: stored.as_ref().map(|file| file.content_id),
+            stored,
+        });
         result
     }
 
@@ -43,15 +75,6 @@ impl InterfaceFonts {
         self.stored.as_ref()
     }
 
-    fn new(default: String, stored: Option<FontFile>, cx: &gpui_kit::App) -> Self {
-        Self {
-            default,
-            installed: cx.text_system().all_font_names(),
-            loaded: stored.as_ref().map(|file| file.content_id),
-            stored,
-        }
-    }
-
     pub fn apply_change(change: FontChange, cx: &mut gpui_kit::App) {
         cx.global_mut::<Self>().stored = match change {
             FontChange::Installed(file) => Some(file),
@@ -64,14 +87,14 @@ impl InterfaceFonts {
     }
 
     pub fn selected<'a>(&'a self, settings: &'a Settings) -> Option<&'a str> {
-        settings.font_family.as_deref().filter(|name| {
-            self.installed
-                .binary_search_by(|family| family.as_str().cmp(name))
-                .is_ok()
-        })
+        settings.font_family.as_deref().filter(|name| has_family(&self.installed, name))
     }
 
     pub fn resolve<'a>(&'a self, settings: &'a Settings) -> &'a str {
         self.selected(settings).unwrap_or(&self.default)
     }
+}
+
+fn has_family(installed: &[String], name: &str) -> bool {
+    installed.binary_search_by(|family| family.as_str().cmp(name)).is_ok()
 }

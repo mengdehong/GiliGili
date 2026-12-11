@@ -1,6 +1,6 @@
 mod fonts;
 
-pub use fonts::InterfaceFonts;
+pub use fonts::{InterfaceFonts, PreparedInterfaceFonts};
 
 use std::time::Duration;
 
@@ -252,21 +252,6 @@ impl Palette {
             ThemeMode::Dark => Self::for_dark(theme.dark()),
         }
     }
-}
-
-pub fn font_family(cx: &App) -> String {
-    let installed = cx.text_system().all_font_names();
-    [
-        "Noto Sans CJK SC",
-        "Microsoft YaHei UI",
-        "PingFang SC",
-        "Noto Sans SC",
-        "WenQuanYi Micro Hei",
-    ]
-    .into_iter()
-    .find(|family| installed.iter().any(|installed| installed == family))
-    .map(str::to_owned)
-    .unwrap_or_else(|| Theme::global(cx).font_family.to_string())
 }
 
 pub fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mut App) {

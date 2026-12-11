@@ -2438,6 +2438,15 @@ impl Render for MainView {
     }
 }
 
+struct PreparedStartup {
+    settings: Settings,
+    settings_error: Option<String>,
+    api: Application,
+    history: LocalHistory,
+    #[cfg(target_os = "macos")]
+    fonts: ui::theme::PreparedInterfaceFonts,
+}
+
 pub fn run(
     local: impl LocalData<Settings> + 'static,
     playback_backend: impl Backend + 'static,
@@ -2456,13 +2465,13 @@ pub fn run(
     };
     let local: Arc<dyn LocalData<Settings>> = Arc::new(local);
     diagnostics::install_panic_hook(local.clone());
-    let reset_error = local.run_pending_reset().err().map(|error| {
-        local.record_error("应用数据重置未完成", &error);
-        format!("应用数据重置未完成。{error}")
-    });
     let prepare = {
         let local = local.clone();
-        move || {
+        move |#[cfg(target_os = "macos")] text: Arc<gpui_kit::TextSystem>| {
+            let reset_error = local.run_pending_reset().err().map(|error| {
+                local.record_error("应用数据重置未完成", &error);
+                format!("应用数据重置未完成。{error}")
+            });
             let (mut settings, settings_error) = match local.load_settings() {
                 Ok(mut settings) => {
                     settings.normalize();
@@ -2492,8 +2501,14 @@ pub fn run(
                     }
                 }
             }
-            let history = LocalHistory::open(&api, local.as_ref());
-            Ok((settings, settings_error, api, history))
+            Ok(PreparedStartup {
+                settings,
+                settings_error,
+                history: LocalHistory::open(&api, local.as_ref()),
+                api,
+                #[cfg(target_os = "macos")]
+                fonts: InterfaceFonts::prepare(local.as_ref(), &text),
+            })
         }
     };
     #[cfg(target_os = "linux")]
@@ -2502,8 +2517,17 @@ pub fn run(
             gpui_platform_linux::current_platform_with_startup(false, || std::thread::spawn(prepare));
         (gpui_kit::Application::with_platform(platform), prepare)
     };
-    #[cfg(not(target_os = "linux"))]
-    let (app, prepare) = (gpui_kit::application(), std::thread::spawn(prepare));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let (app, prepare) = {
+        let prepare = std::thread::spawn(prepare);
+        (gpui_kit::application(), prepare)
+    };
+    #[cfg(target_os = "macos")]
+    let (app, prepare) = {
+        let app = gpui_kit::application();
+        let text = app.text_system();
+        (app, std::thread::spawn(move || prepare(text)))
+    };
     let app = app.with_assets(ui::icons::Icons).with_quit_mode(QuitMode::Explicit);
     app.on_reopen(desktop::Desktop::show);
     #[cfg(target_os = "macos")]
@@ -2533,7 +2557,14 @@ pub fn run(
     app.run(move |cx| {
         gpui_kit::init(cx);
         ui::icons::install(cx);
-        let (settings, mut settings_error, api, history) = prepare
+        let PreparedStartup {
+            settings,
+            mut settings_error,
+            api,
+            history,
+            #[cfg(target_os = "macos")]
+            fonts,
+        } = prepare
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             .unwrap_or_else(|error: String| {
@@ -2541,7 +2572,9 @@ pub fn run(
                 eprintln!("无法初始化网络。{error}");
                 std::process::exit(1);
             });
-        if let Err(error) = InterfaceFonts::register(local.as_ref(), cx) {
+        #[cfg(not(target_os = "macos"))]
+        let fonts = InterfaceFonts::prepare(local.as_ref(), cx.text_system());
+        if let Err(error) = InterfaceFonts::install(fonts, cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
         }
@@ -2581,6 +2614,8 @@ pub fn run(
         desktop::app_menu::init(cx);
         let startup = MainView::prepare(cx);
         let opening = desktop::Desktop::open(cx, window_prefs, move |window, cx| {
+            #[cfg(target_os = "macos")]
+            ui::after_next_draw(window, |_, cx| desktop::app_menu::install(cx));
             cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
         });
         bind_application_keys(cx);

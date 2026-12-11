@@ -337,8 +337,6 @@ pub fn init(preferences: SystemMedia, cx: &mut App) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         output_monitor: None,
     });
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    sync_output_monitor(preferences.pause_on_disconnect, cx);
 }
 
 pub fn menu_changes(cx: &App) -> Receiver<()> {
@@ -369,7 +367,7 @@ fn sync_output_monitor(enabled: bool, cx: &mut App) {
     let session = cx.global_mut::<Session>();
     if !enabled {
         session.output_monitor = None;
-    } else if session.output_monitor.is_none() {
+    } else if session.backend.is_some() && session.output_monitor.is_none() {
         let shared = session.shared.clone();
         let task = platform::audio_output::watch(cx, move || shared.lock_tracks().output_disconnected());
         cx.global_mut::<Session>().output_monitor = Some(task);
@@ -385,6 +383,11 @@ fn ensure_backend(window: &Window, cx: &mut App) {
         let changes = session.changes.clone();
         let backend = media_session::start(shared, changes, window, cx);
         cx.global_mut::<Session>().backend = Some((scope, backend));
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let enabled = cx.global::<Session>().shared.lock_tracks().preferences.pause_on_disconnect;
+        sync_output_monitor(enabled, cx);
     }
 }
 

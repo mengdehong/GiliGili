@@ -40,13 +40,15 @@ struct Snapshot {
     playback: Option<MenuPlayback>,
 }
 
-#[derive(Default)]
-struct Installed(Option<Snapshot>);
+enum MenuState {
+    WaitingForWindow,
+    Ready(Option<Snapshot>),
+}
 
-impl gpui_kit::Global for Installed {}
+impl gpui_kit::Global for MenuState {}
 
 pub(crate) fn init(cx: &mut App) {
-    cx.set_global(Installed::default());
+    cx.set_global(MenuState::WaitingForWindow);
     cx.on_action(|command: &Command, cx| {
         let command = *command;
         cx.defer(move |cx| run_command(command, cx));
@@ -99,7 +101,15 @@ fn run_command(command: Command, cx: &mut App) {
     }
 }
 
+pub(crate) fn install(cx: &mut App) {
+    cx.set_global(MenuState::Ready(None));
+    refresh(cx);
+}
+
 pub(crate) fn refresh(cx: &mut App) {
+    let MenuState::Ready(previous) = cx.global::<MenuState>() else {
+        return;
+    };
     let settings = &cx.global::<CurrentSettings>().0;
     let state = Snapshot {
         keys: cx.key_bindings().borrow().version(),
@@ -112,11 +122,11 @@ pub(crate) fn refresh(cx: &mut App) {
         account: shell::accounts(cx),
         playback: media_session::menu_playback(cx),
     };
-    if cx.global::<Installed>().0.as_ref() == Some(&state) {
+    if previous.as_ref() == Some(&state) {
         return;
     }
     cx.set_menus(menus(&state));
-    cx.global_mut::<Installed>().0 = Some(state);
+    *cx.global_mut::<MenuState>() = MenuState::Ready(Some(state));
 }
 
 fn menus(state: &Snapshot) -> [Menu; 8] {

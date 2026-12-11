@@ -471,7 +471,7 @@ impl MainView {
             })
         };
         match &state.status {
-            Status::Loading { visible: true, .. } if !any => {
+            Status::Loading { .. } if !any => {
                 body = body.child(self.feed_skeleton(grid, palette, cx))
             }
             Status::Loading { visible: true, .. } => {
