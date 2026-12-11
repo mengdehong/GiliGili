@@ -4,15 +4,49 @@ use crate::{
     platform::{AppController, ProcessTree, ProcessTreeSampler},
 };
 use anyhow::{Result, ensure};
+use mach2::{
+    kern_return::KERN_SUCCESS,
+    mach_time::{mach_timebase_info, mach_timebase_info_data_t},
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::OsStr,
     mem::{MaybeUninit, size_of},
+    num::NonZeroU32,
     os::unix::ffi::OsStrExt,
     path::Path,
     process::Child,
     ptr,
+    sync::LazyLock,
 };
+
+#[derive(Clone, Copy)]
+struct MachTimebase {
+    numer: NonZeroU32,
+    denom: NonZeroU32,
+}
+
+impl MachTimebase {
+    fn new(numer: u32, denom: u32) -> Option<Self> {
+        Some(Self { numer: NonZeroU32::new(numer)?, denom: NonZeroU32::new(denom)? })
+    }
+
+    fn system() -> Option<Self> {
+        let mut info = MaybeUninit::<mach_timebase_info_data_t>::uninit();
+        if unsafe { mach_timebase_info(info.as_mut_ptr()) } != KERN_SUCCESS {
+            return None;
+        }
+        let info = unsafe { info.assume_init() };
+        Self::new(info.numer, info.denom)
+    }
+
+    fn nanoseconds(self, ticks: u64) -> Option<u64> {
+        let nanos = u128::from(ticks) * u128::from(self.numer.get()) / u128::from(self.denom.get());
+        u64::try_from(nanos).ok()
+    }
+}
+
+static CPU_TIMEBASE: LazyLock<Option<MachTimebase>> = LazyLock::new(MachTimebase::system);
 
 struct Process {
     identity: ProcessIdentity,
@@ -228,8 +262,10 @@ fn read_usage(process: ProcessIdentity) -> ProcessSample {
         let usage = unsafe { usage.assume_init() };
         result.footprint_bytes = Some(usage.ri_phys_footprint);
         result.rss_bytes = Some(usage.ri_resident_size);
-        result.user_cpu_ns = Some(usage.ri_user_time);
-        result.system_cpu_ns = Some(usage.ri_system_time);
+        if let Some(timebase) = *CPU_TIMEBASE {
+            result.user_cpu_ns = timebase.nanoseconds(usage.ri_user_time);
+            result.system_cpu_ns = timebase.nanoseconds(usage.ri_system_time);
+        }
     }
     if task_bytes == size {
         let task = unsafe { task.assume_init() };
@@ -242,6 +278,27 @@ fn read_usage(process: ProcessIdentity) -> ProcessSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
+
+    #[test]
+    fn converts_apple_silicon_cpu_ticks_without_intermediate_overflow() -> Result<()> {
+        let timebase = MachTimebase::new(125, 3).context("invalid Apple Silicon timebase")?;
+        assert_eq!(timebase.nanoseconds(24_000_000), Some(1_000_000_000));
+        assert_eq!(timebase.nanoseconds(1), Some(41));
+        let ticks = u64::MAX / 125;
+        assert_eq!(timebase.nanoseconds(ticks * 3), Some(ticks * 125));
+        assert_eq!(timebase.nanoseconds(u64::MAX), None);
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_intel_cpu_nanoseconds() -> Result<()> {
+        let timebase = MachTimebase::new(1, 1).context("invalid Intel timebase")?;
+        assert_eq!(timebase.nanoseconds(1_000_000_000), Some(1_000_000_000));
+        assert_eq!(timebase.nanoseconds(u64::MAX), Some(u64::MAX));
+        assert!(MachTimebase::new(125, 0).is_none());
+        Ok(())
+    }
 
     #[test]
     fn isolated_tree_excludes_other_chrome_roots_and_reused_groups() {

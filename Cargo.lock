@@ -729,6 +729,7 @@ dependencies = [
  "clap",
  "httparse",
  "libc",
+ "mach2",
  "objc2-app-kit 0.3.2",
  "quick-xml",
  "serde",
