@@ -45,6 +45,29 @@ impl Connections {
 }
 
 impl RelationsView {
+    pub fn can_refresh_connections(&self) -> bool {
+        !self.editing
+    }
+
+    pub fn refreshing_connections(&self) -> bool {
+        self.feed.as_ref().is_some_and(|feed| {
+            matches!(feed.load, FeedLoad::Loading { request: FeedRequest::Refresh(_), .. })
+        })
+    }
+
+    pub fn refresh_connections(&mut self, cx: &mut Context<Self>) {
+        if !self.can_refresh_connections()
+            || self.refreshing_connections()
+            || self.connections.confirmation.is_some()
+        {
+            return;
+        }
+        self.notice = None;
+        self.load_counts(cx);
+        self.load_groups(cx);
+        self.refresh_relation_feed(cx);
+    }
+
     pub fn set_connections_layout(
         &mut self,
         width: f32,

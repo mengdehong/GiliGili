@@ -115,6 +115,9 @@ impl MainView {
                 PageContent::Search { .. } | PageContent::Messages { .. } => true,
                 PageContent::Library { view, .. } => view.read(cx).can_refresh(),
                 PageContent::Favorites { view, .. } => view.read(cx).can_refresh(),
+                PageContent::MineAccount(account) => {
+                    account.borrow().as_ref().is_none_or(|page| page.can_refresh(cx))
+                }
                 _ => false,
             },
             Route::Favorites { view, .. } => view.read(cx).can_refresh(),
@@ -144,6 +147,7 @@ impl MainView {
                 PageContent::Messages { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 PageContent::Library { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 PageContent::Favorites { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
+                PageContent::MineAccount(_) => self.reload_mine_account(window, cx),
                 _ => cx.propagate(),
             },
             Route::Favorites { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),

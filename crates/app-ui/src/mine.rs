@@ -6,7 +6,7 @@ use blacklist::BlacklistTab;
 
 use app_core::{RequestError, accounts::Purpose, links::SpaceLink};
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FontWeight, MouseButton, Subscription, Window,
+    Anchor, AnyElement, App, Context, Div, Entity, FontWeight, MouseButton, Subscription, Window,
     assets::IconName,
     component::{
         Icon,
@@ -97,14 +97,36 @@ pub(crate) struct AccountPage {
     view: Result<Option<AccountPageView>, RequestError>,
 }
 
+impl AccountPage {
+    pub(crate) fn can_refresh(&self, cx: &App) -> bool {
+        match &self.view {
+            Ok(None) => false,
+            Ok(Some(AccountPageView::Connections { view, .. })) => {
+                view.read(cx).can_refresh_connections()
+            }
+            Ok(Some(AccountPageView::Profile { .. })) | Err(_) => true,
+        }
+    }
+
+    pub(crate) fn refreshing(&self, cx: &App) -> bool {
+        match &self.view {
+            Ok(Some(AccountPageView::Profile { view, .. })) => view.read(cx).refreshing(),
+            Ok(Some(AccountPageView::Connections { view, .. })) => {
+                view.read(cx).refreshing_connections()
+            }
+            _ => false,
+        }
+    }
+}
+
 enum AccountPageView {
     Profile {
         view: Entity<SpaceView>,
-        _events: Subscription,
+        _events: [Subscription; 2],
     },
     Connections {
         view: Entity<RelationsView>,
-        _events: [Subscription; 2],
+        _events: [Subscription; 3],
     },
 }
 
@@ -212,7 +234,12 @@ impl MainView {
                 client.uid().map(|uid| match tab {
                     MineTab::Profile => {
                         let (view, events) = Self::space_view(SpaceLink::home(uid), true, window, cx);
-                        AccountPageView::Profile { view, _events: events }
+                        let updates = cx.observe(&view, |view, sender, cx| {
+                            if view.mine_profile().as_ref() == Some(&sender) {
+                                cx.notify();
+                            }
+                        });
+                        AccountPageView::Profile { view, _events: [events, updates] }
                     }
                     _ => {
                         let view =
@@ -240,7 +267,12 @@ impl MainView {
                                 }
                             },
                         );
-                        AccountPageView::Connections { view, _events: [events, tabs] }
+                        let updates = cx.observe(&view, |view, sender, cx| {
+                            if view.mine_connections().as_ref() == Some(&sender) {
+                                cx.notify();
+                            }
+                        });
+                        AccountPageView::Connections { view, _events: [events, tabs, updates] }
                     }
                 })
             });
@@ -271,6 +303,18 @@ impl MainView {
         };
         std::cell::Ref::filter_map(account.borrow(), |page| page.as_ref()?.view.as_ref().ok()?.as_ref())
             .ok()
+    }
+
+    pub(crate) fn reload_mine_account(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mine_account().as_deref() {
+            Some(AccountPageView::Profile { view, .. }) => {
+                view.update(cx, |view, cx| view.refresh(window, cx))
+            }
+            Some(AccountPageView::Connections { view, .. }) => {
+                view.update(cx, |view, cx| view.refresh_connections(cx))
+            }
+            None => self.refresh_mine_account(true, window, cx),
+        }
     }
 
     pub(crate) fn mine_profile(&self) -> Option<Entity<SpaceView>> {

@@ -329,6 +329,24 @@ impl SpaceView {
         }
     }
 
+    pub fn refreshing(&self) -> bool {
+        self.profile_request.is_some()
+    }
+
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refreshing() {
+            return;
+        }
+        self.profile_notice = None;
+        let client = current_client(ui_core::services::application(cx), self.viewer);
+        self.fetch_profile(client, window, cx);
+        match self.panel {
+            Panel::Content(_) => self.load_content(cx),
+            Panel::Medals(_) => self.load_medals(cx),
+            Panel::Home | Panel::Account => {}
+        }
+    }
+
     pub fn deactivate(&mut self) {
         if let Panel::Content(content) = &mut self.panel {
             content.playlist = PlaylistPreparation::Idle;
