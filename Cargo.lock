@@ -103,6 +103,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures-util",
+ "gio",
  "hickory-resolver",
  "hmac 0.12.1",
  "html5ever",

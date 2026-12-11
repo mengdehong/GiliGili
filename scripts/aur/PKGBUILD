@@ -5,7 +5,7 @@ pkgdesc='A native Bilibili desktop client'
 arch=(x86_64)
 url='@url@'
 license=('MIT')
-depends=(gcc-libs glib2 glibc libglvnd libxcb libxkbcommon libxkbcommon-x11 mesa mpv openssl wayland)
+depends=(gcc-libs glib-networking glib2 glibc libglvnd libxcb libxkbcommon libxkbcommon-x11 mesa mpv openssl wayland)
 makedepends=(fontconfig git rust)
 options=(!debug !lto !strip)
 source=("$pkgname::git+$url.git#commit=@commit@")

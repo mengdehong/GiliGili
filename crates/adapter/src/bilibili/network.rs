@@ -1,7 +1,10 @@
+#[cfg(target_os = "linux")]
+mod desktop_proxy;
 mod dns;
 
 pub(crate) use app_core::network::*;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     error::Error as _,
     fmt,
@@ -13,7 +16,7 @@ use std::{
 
 use reqwest::{
     IntoUrl, Method, Proxy, StatusCode,
-    blocking::{Body, Client, RequestBuilder, Response, multipart::Form},
+    blocking::{Body, Client, ClientBuilder, RequestBuilder, Response, multipart::Form},
     header::{self, HeaderName, HeaderValue},
     redirect::Policy,
 };
@@ -113,6 +116,8 @@ pub(super) struct Transport {
     redirect: Client,
     direct: Client,
     grpc: Client,
+    manual_proxy: Option<Proxy>,
+    http2: bool,
     retry_count: u8,
     retry_delay: Duration,
     cooldowns: Arc<Mutex<Cooldowns>>,
@@ -172,25 +177,18 @@ impl Cooldown {
 
 impl Transport {
     pub(super) fn new(prefs: &NetworkPrefs) -> Result<Self, String> {
-        let build = |redirect, http2: bool| {
-            let mut builder = Client::builder()
-                .tls_backend_native()
-                .user_agent(USER_AGENT)
-                .https_only(true)
-                .timeout(REQUEST_TIMEOUT)
-                .redirect(redirect)
-                .referer(false)
-                .retry(reqwest::retry::never())
+        let manual_proxy = prefs
+            .proxy
+            .as_ref()
+            .map(|proxy| Proxy::all(proxy.as_url().clone()))
+            .transpose()
+            .map_err(|_| "无法设置 HTTP 代理。".to_owned())?;
+        let api_proxy = manual_proxy.clone().or_else(https_environment_proxy);
+        let build = |redirect, http2| {
+            let builder = client_builder(redirect, http2)
+                .no_proxy()
                 .dns_resolver(Arc::new(dns::BilibiliDns::new(prefs.proxy.is_none())));
-            if !http2 {
-                builder = builder.http1_only();
-            }
-            if let Some(proxy) = &prefs.proxy {
-                builder = builder.proxy(
-                    Proxy::all(proxy.as_url().clone()).map_err(|_| "无法设置 HTTP 代理。".to_owned())?,
-                );
-            }
-            builder.build().map_err(|_| "无法初始化网络客户端。".to_owned())
+            build_client(builder, api_proxy.clone())
         };
         let direct = build(Policy::none(), prefs.http2)?;
         let grpc = if prefs.http2 {
@@ -202,11 +200,26 @@ impl Transport {
             redirect: build(Policy::limited(10), prefs.http2)?,
             direct,
             grpc,
+            manual_proxy,
+            http2: prefs.http2,
             retry_count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
             retry_delay: Duration::from_millis(
                 prefs.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS),
             ),
             cooldowns: Arc::default(),
+        })
+    }
+
+    pub(super) fn update_requests(&self) -> Result<UpdateRequests, String> {
+        let proxy = self.manual_proxy.clone().or_else(https_environment_proxy);
+        let builder = client_builder(Policy::none(), self.http2);
+        #[cfg(target_os = "linux")]
+        let (builder, use_desktop_proxy) = (builder.no_proxy(), proxy.is_none());
+        Ok(UpdateRequests {
+            transport: self.clone(),
+            client: build_client(builder, proxy)?,
+            #[cfg(target_os = "linux")]
+            use_desktop_proxy,
         })
     }
 
@@ -276,42 +289,115 @@ impl Transport {
     }
 
     pub(super) fn post(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::POST, url, Route::Direct)
+        self.request(Method::POST, url, Route::Fixed(Cow::Borrowed(&self.direct)))
     }
 
     pub(super) fn grpc_post(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::POST, url, Route::Grpc)
+        self.request(Method::POST, url, Route::Fixed(Cow::Borrowed(&self.grpc)))
             .header(header::CONTENT_TYPE, "application/grpc")
     }
 
-    fn request(&self, method: Method, url: impl IntoUrl, route: Route) -> Request<'_> {
+    fn request<'a>(&'a self, method: Method, url: impl IntoUrl, route: Route<'a>) -> Request<'a> {
         let retry = matches!(method, Method::GET | Method::HEAD);
+        let client = match &route {
+            Route::FollowRedirects => &self.direct,
+            Route::Fixed(client) => client.as_ref(),
+        };
         Request {
             transport: self,
-            builder: self.direct.request(method, url).timeout(REQUEST_TIMEOUT),
+            builder: client.request(method, url).timeout(REQUEST_TIMEOUT),
             route,
             retry,
         }
     }
 }
 
-enum Route {
+#[derive(Clone)]
+pub(super) struct UpdateRequests {
+    transport: Transport,
+    client: Client,
+    #[cfg(target_os = "linux")]
+    use_desktop_proxy: bool,
+}
+
+impl UpdateRequests {
+    pub(super) fn get(&self, url: Url) -> Result<Request<'_>, String> {
+        let client = Cow::Borrowed(&self.client);
+        #[cfg(target_os = "linux")]
+        let client = if self.use_desktop_proxy
+            && let Some(proxy) = desktop_proxy::lookup(&url)?
+        {
+            Cow::Owned(build_client(
+                client_builder(Policy::none(), self.transport.http2),
+                Some(proxy),
+            )?)
+        } else {
+            client
+        };
+        Ok(self.transport.request(Method::GET, url, Route::Fixed(client)))
+    }
+}
+
+fn client_builder(redirect: Policy, http2: bool) -> ClientBuilder {
+    let builder = Client::builder()
+        .tls_backend_native()
+        .user_agent(USER_AGENT)
+        .https_only(true)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(redirect)
+        .referer(false)
+        .retry(reqwest::retry::never());
+    if http2 { builder } else { builder.http1_only() }
+}
+
+fn build_client(builder: ClientBuilder, proxy: Option<Proxy>) -> Result<Client, String> {
+    let builder = if let Some(proxy) = proxy {
+        builder.proxy(proxy)
+    } else {
+        builder
+    };
+    builder.build().map_err(|_| "无法初始化网络客户端。".to_owned())
+}
+
+fn https_environment_proxy() -> Option<Proxy> {
+    if std::env::var_os("REQUEST_METHOD").is_some() {
+        return None;
+    }
+    [("HTTPS_PROXY", "https_proxy"), ("ALL_PROXY", "all_proxy")]
+        .into_iter()
+        .filter_map(|(upper, lower)| std::env::var(upper).or_else(|_| std::env::var(lower)).ok())
+        .find_map(|value| https_proxy(&value))
+}
+
+fn https_proxy(value: &str) -> Option<Proxy> {
+    let uri: http::Uri = value.parse().ok()?;
+    uri.authority()?;
+    match uri.scheme_str() {
+        None | Some("http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h") => {
+            Proxy::https(value)
+                .ok()
+                .map(|proxy| proxy.no_proxy(reqwest::NoProxy::from_env()))
+        }
+        _ => None,
+    }
+}
+
+enum Route<'a> {
     FollowRedirects,
-    Direct,
-    Grpc,
+    Fixed(Cow<'a, Client>),
 }
 
 pub(super) struct Request<'a> {
     transport: &'a Transport,
     builder: RequestBuilder,
-    route: Route,
+    route: Route<'a>,
     retry: bool,
 }
 
 impl Request<'_> {
     pub(super) fn no_redirect(mut self) -> Self {
         if matches!(self.route, Route::FollowRedirects) {
-            self.route = Route::Direct;
+            self.route = Route::Fixed(Cow::Borrowed(&self.transport.direct));
         }
         self
     }
@@ -396,10 +482,10 @@ impl Request<'_> {
             || headers.contains_key(header::PROXY_AUTHORIZATION)
             || !request.url().username().is_empty()
             || request.url().password().is_some();
-        let client = match self.route {
+        let client = match &self.route {
             Route::FollowRedirects if !carries_credentials => &self.transport.redirect,
-            Route::FollowRedirects | Route::Direct => &self.transport.direct,
-            Route::Grpc => &self.transport.grpc,
+            Route::FollowRedirects => &self.transport.direct,
+            Route::Fixed(client) => client.as_ref(),
         };
         let attempts = if self.retry { self.transport.retry_count } else { 0 };
         let check_status = |response: Response| {

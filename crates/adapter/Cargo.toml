@@ -33,7 +33,7 @@ oxicast.workspace = true
 prost.workspace = true
 quick-xml.workspace = true
 regex.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["socks", "system-proxy"] }
 resvg.workspace = true
 roxmltree.workspace = true
 semver.workspace = true
@@ -46,3 +46,6 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio.workspace = true

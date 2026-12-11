@@ -15,7 +15,7 @@ use url::Url;
 
 use super::{
     Api,
-    network::{HttpError, ResponseRead, Transport, public_url},
+    network::{HttpError, ResponseRead, UpdateRequests, public_url},
 };
 
 const REPOSITORY: &str = "mengdehong/GiliGili";
@@ -96,10 +96,11 @@ impl Asset {
 
 impl Updates for Api {
     fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String> {
-        let response = self
-            .transport
-            .get(format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"))
-            .no_redirect()
+        let requests = self.transport.update_requests()?;
+        let url = Url::parse(&format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"))
+            .map_err(|_| "发布源地址无效。")?;
+        let response = requests
+            .get(url)?
             .header("Accept", "application/vnd.github+json")
             .call();
         let mut response = match response {
@@ -122,17 +123,18 @@ impl Updates for Api {
         output: &mut File,
         progress: &mut dyn FnMut(DownloadProgress),
     ) -> Result<(), String> {
+        let requests = self.transport.update_requests()?;
         let mut sources = [
             Some(Source::GitHub(package.url.clone())),
             package.mirror_url.clone().map(Source::Cloudflare),
         ];
         if let [Some(github), Some(mirror)] = &sources
-            && mirror_is_faster(&self.transport, github, mirror, package.size)
+            && mirror_is_faster(&requests, github, mirror, package.size)
         {
             sources.swap(0, 1);
         }
         download_from_sources(sources.iter().flatten(), package, output, progress, |source| {
-            let response = source.request(&self.transport, None, DOWNLOAD_TIMEOUT)?;
+            let response = source.request(&requests, None, DOWNLOAD_TIMEOUT)?;
             if response.status() != StatusCode::OK {
                 return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
             }
@@ -160,14 +162,13 @@ impl Source {
 
     fn request(
         &self,
-        transport: &Transport,
+        requests: &UpdateRequests,
         range: Option<&str>,
         timeout: Duration,
     ) -> Result<Response, String> {
         let request = |url: Url, timeout: Option<Duration>| {
-            let mut request = transport
-                .get(url)
-                .no_redirect()
+            let mut request = requests
+                .get(url)?
                 .no_retry()
                 .header(header::ACCEPT_ENCODING, "identity");
             if let Some(timeout) = timeout {
@@ -203,16 +204,16 @@ impl Source {
     }
 }
 
-fn mirror_is_faster(transport: &Transport, github: &Source, mirror: &Source, size: u64) -> bool {
+fn mirror_is_faster(requests: &UpdateRequests, github: &Source, mirror: &Source, size: u64) -> bool {
     let (tx, rx) = mpsc::channel();
     for source in [github, mirror] {
         let source = source.clone();
-        let transport = transport.clone();
+        let requests = requests.clone();
         let tx = tx.clone();
         let _ = thread::Builder::new().spawn(move || {
             let end = size.min(PROBE_SIZE) - 1;
             let range = format!("bytes=0-{end}");
-            if let Ok(response) = source.request(&transport, Some(&range), PROBE_TIMEOUT)
+            if let Ok(response) = source.request(&requests, Some(&range), PROBE_TIMEOUT)
                 && complete_sample(response, size, end)
             {
                 let _ = tx.send(source);
