@@ -2486,7 +2486,7 @@ impl DetailView {
     ) -> (Div, Size<Pixels>) {
         let (frame, picture) = render_frame(
             player,
-            layout.picture_fit(self.video_options().fit),
+            self.video_options().fit,
             status.display_size,
             &self.frame,
             layout.stage(),

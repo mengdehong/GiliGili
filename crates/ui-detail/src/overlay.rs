@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb, rgba, white,
 };
-use media_core::playback::{Phase, PictureFit, ProgressStyle};
+use media_core::playback::{Phase, ProgressStyle};
 
 use ui_core::preferences::media::PlayerSidebarWidth;
 use ui_kit::ui::player::{
@@ -60,13 +60,6 @@ impl PlayerLayout {
         match self {
             Self::Expanded(layout) => layout.sidebar.is_some_and(|sidebar| !sidebar.pushes_stage()),
             Self::Inline(_) => false,
-        }
-    }
-
-    pub(super) fn picture_fit(self, fit: PictureFit) -> PictureFit {
-        match (self.fullscreen(), fit) {
-            (Some(_), PictureFit::Auto) => PictureFit::Crop,
-            (_, fit) => fit,
         }
     }
 }
@@ -507,16 +500,6 @@ mod tests {
         let open = fullscreen(gpui_kit::size(px(640.), px(500.)), Some((520.into(), 1.)));
         assert_eq!(open.overlay_inset(), 320.);
         assert!(open.stage[0] - open.dock_width() >= 2. * DOCK_SIDE_INSET);
-    }
-
-    #[test]
-    fn fullscreen_auto_fills_the_viewport_without_overriding_explicit_fit() {
-        let viewport = gpui_kit::size(px(1280.), px(800.));
-        let inline = PlayerLayout::Inline([720., 405.]);
-        let fullscreen = PlayerLayout::Expanded(fullscreen(viewport, None));
-        assert_eq!(inline.picture_fit(PictureFit::Auto), PictureFit::Auto);
-        assert_eq!(fullscreen.picture_fit(PictureFit::Auto), PictureFit::Crop);
-        assert_eq!(fullscreen.picture_fit(PictureFit::Original), PictureFit::Original);
     }
 
     #[test]
