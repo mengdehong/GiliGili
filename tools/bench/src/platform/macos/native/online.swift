@@ -60,9 +60,22 @@ func click(_ element: AXUIElement, pid: pid_t) -> Bool {
     return true
 }
 
-func publicTitle(_ bvid: String) async throws -> String {
+struct PublicVideo: Codable {
+    let title: String
+    let duration: Double
+}
+
+func publicVideo(_ bvid: String, part: Int = 1) async throws -> PublicVideo {
     struct Reply: Decodable {
-        struct Video: Decodable { let title: String }
+        struct Video: Decodable {
+            struct Part: Decodable {
+                let page: Int
+                let duration: Double
+            }
+            let title: String
+            let duration: Double
+            let pages: [Part]?
+        }
         let data: Video?
     }
     guard bvid.range(of: "^BV[0-9A-Za-z]{10}$", options: .regularExpression) != nil,
@@ -75,15 +88,17 @@ func publicTitle(_ bvid: String) async throws -> String {
     defer { session.invalidateAndCancel() }
     do {
         let (data, _) = try await session.data(from: url)
-        guard let title = try JSONDecoder().decode(Reply.self, from: data).data?.title, !title.isEmpty else {
+        guard let video = try JSONDecoder().decode(Reply.self, from: data).data, !video.title.isEmpty,
+            let duration = video.pages?.first(where: { $0.page == part })?.duration ?? (part == 1 && video.pages?.isEmpty != false ? video.duration : nil),
+            duration.isFinite, duration > 0 else {
             throw ProbeError("public BV title is unavailable")
         }
-        return title
+        return PublicVideo(title: video.title, duration: duration)
     } catch { throw ProbeError("public BV title is unavailable") }
 }
 
 func openBvid(_ pid: pid_t, bvid: String) async throws {
-    let title = try await publicTitle(bvid)
+    let title = try await publicVideo(bvid).title
     let app = try focusApp(pid)
     guard let box = waitFor({
         guard let window = appWindow(app), let bounds = axBounds(window) else { return nil as AXUIElement? }
@@ -113,6 +128,7 @@ func openBvid(_ pid: pid_t, bvid: String) async throws {
         for character in bvid { key(0, to: pid, text: String(character)) }
     }
     guard waitFor({ accepted() ? true : nil }) == true else { throw ProbeError("Bilibili search field did not accept the requested BV") }
+    try await Task.sleep(for: .milliseconds(200))
     key(36, to: pid)
     guard let result = waitFor({
         let windows = (value(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
@@ -172,6 +188,19 @@ func playbackPosition(_ pid: pid_t, reveal: Bool) throws -> Double? {
         }) { return time }
     }
     return nil
+}
+
+func giligiliProgress(_ pid: pid_t) throws -> Double? {
+    let app = try focusApp(pid)
+    guard let window = appWindow(app), let bounds = axBounds(window) else { return nil }
+    movePointer(CGPoint(x: bounds.minX + bounds.width * 0.35, y: bounds.minY + bounds.height * 0.42), pid: pid)
+    Thread.sleep(forTimeInterval: 0.22)
+    guard let slider = find([window], depth: 25, { node in
+        attr(node, kAXRoleAttribute) == kAXSliderRole && axName(node).contains("播放进度")
+    }), let data = value(slider, kAXValueAttribute),
+        let number = (data as? NSNumber)?.doubleValue ?? (data as? String).flatMap(Double.init),
+        number.isFinite, 0...1 ~= number else { return nil }
+    return number
 }
 
 @MainActor
@@ -271,4 +300,98 @@ func startPlayback(_ pid: pid_t, giligili: Bool) throws -> Bool {
         return true
     }
     return false
+}
+
+func nativeSession(_ pid: pid_t, giligili: Bool) -> String? {
+    guard AXIsProcessTrusted() else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.3)
+    if giligili {
+        guard let menuBar = value(app, kAXMenuBarAttribute), CFGetTypeID(menuBar) == AXUIElementGetTypeID() else { return nil }
+        let menu = unsafeDowncast(menuBar, to: AXUIElement.self)
+        guard let account = find([menu], depth: 7, { axName($0).contains("账号与会话") }),
+            let label = find([account], depth: 4, { axName($0).contains { $0.hasPrefix("主账号 · ") } })
+                .flatMap({ node in axName(node).first { $0.hasPrefix("主账号 · ") } })
+        else { return nil }
+        return label == "主账号 · 匿名" ? "guest" : "account_selected"
+    }
+    let labels = ((value(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).flatMap {
+        visit([$0]).filter { attr($0, kAXRoleAttribute) == kAXButtonRole }.flatMap(axName)
+    }
+    if labels.contains(where: { ["退出登录", "登出", "Log out", "Sign out"].contains($0) }) { return "signed_in" }
+    if labels.contains(where: { ["立即登录", "登录后可发弹幕", "登录后可发送弹幕"].contains($0) }) { return "guest" }
+    return nil
+}
+
+struct NativeVideoSize {
+    let width: Int
+    let height: Int
+
+    init?(_ text: String) {
+        guard let match = text.range(of: "(?<![0-9])[0-9]{3,4}\\s*[×xX]\\s*[0-9]{3,4}(?![0-9])", options: .regularExpression)
+        else { return nil }
+        let dimensions = text[match].split(whereSeparator: { "×xX".contains($0) })
+        guard dimensions.count == 2,
+            let width = Int(dimensions[0].trimmingCharacters(in: .whitespaces)),
+            let height = Int(dimensions[1].trimmingCharacters(in: .whitespaces)),
+            (256...8192).contains(width), (144...8192).contains(height)
+        else { return nil }
+        self.width = width
+        self.height = height
+    }
+}
+
+func videoSize(_ rows: [(CGRect, String)], labels: [String]) -> NativeVideoSize? {
+    for (bounds, text) in rows where labels.contains(where: { text.contains($0) }) {
+        if let size = NativeVideoSize(text) { return size }
+        for (next, value) in rows where abs(bounds.midY - next.midY) <= max(bounds.height, next.height) * 0.55
+            && next.minX >= bounds.maxX - bounds.height * 0.3
+            && next.minX - bounds.maxX < bounds.height * 12
+        {
+            if let size = NativeVideoSize(value) { return size }
+        }
+    }
+    return nil
+}
+
+@MainActor
+func giligiliVideoSize(_ pid: pid_t, id: CGWindowID) async throws -> NativeVideoSize? {
+    let app = try focusApp(pid)
+    guard let window = appWindow(app), let bounds = axBounds(window) else { return nil }
+    movePointer(CGPoint(x: bounds.minX + bounds.width * 0.36, y: bounds.minY + bounds.height * 0.39), pid: pid)
+    try await Task.sleep(for: .milliseconds(180))
+    key(34, to: pid, flags: .maskShift)
+    defer { key(34, to: pid, flags: .maskShift) }
+    try await Task.sleep(for: .milliseconds(450))
+    let labels = ["视频流"]
+    let rows = visit([window]).flatMap { node -> [(CGRect, String)] in
+        guard let bounds = axBounds(node), bounds.height < 60 else { return [] }
+        return axName(node).map { (bounds, $0) }
+    }
+    if let result = videoSize(rows, labels: labels) { return result }
+    return await visualVideoSize(pid, id: id, labels: labels)
+}
+
+@MainActor
+func visualVideoSize(_ pid: pid_t, id: CGWindowID, labels: [String]) async -> NativeVideoSize? {
+    guard CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) else { return nil }
+    do {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }) else { return nil }
+        let config = SCStreamConfiguration()
+        config.width = Int(window.frame.width * 2)
+        config.height = Int(window.frame.height * 2)
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let rows = (request.results ?? []).compactMap { observation -> (CGRect, String)? in
+            observation.topCandidates(1).first.map { (observation.boundingBox, $0.string) }
+        }
+        return videoSize(rows, labels: labels)
+    } catch { return nil }
 }

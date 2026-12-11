@@ -28,7 +28,7 @@ pub struct Session {
     pub group: Option<i32>,
     tracked: HashSet<ProcessIdentity>,
     pub chrome_launch: Option<chrome::Launch>,
-    pub chrome_browser: Option<chrome::Browser>,
+    pub devtools: Option<chrome::Browser>,
 }
 
 impl Session {
@@ -40,7 +40,7 @@ impl Session {
             group: None,
             tracked: HashSet::new(),
             chrome_launch,
-            chrome_browser: None,
+            devtools: None,
         }
     }
 }

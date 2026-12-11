@@ -158,6 +158,15 @@ pub fn render(report: &ResultFile, format: Format) -> String {
         }
     }
     for run in &report.measurements.runs {
+        if let Some(session) = run.native_session {
+            let _ = writeln!(
+                output,
+                "{} round {} · native session {}",
+                run.target,
+                run.round.unwrap_or_default(),
+                session.label()
+            );
+        }
         if let Some(web) = &run.chrome_web {
             let login = web
                 .web_logged_in
@@ -309,6 +318,22 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                 }
                 if let Some((width, height)) = playback.video_width.zip(playback.video_height) {
                     let _ = writeln!(output, "    observed video {width}×{height}");
+                }
+                if let Some(quality) =
+                    playback.chrome_quality.as_ref().or(playback.desktop_quality.as_ref())
+                {
+                    let selected = quality.selected.map_or("unreported", crate::online::quality_label);
+                    let offered = quality
+                        .eligible
+                        .iter()
+                        .map(|code| crate::online::quality_label(*code))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(
+                        output,
+                        "    player quality {selected} · available HD {offered} · {} checks",
+                        quality.checked_samples
+                    );
                 }
                 if let Some(reason) = &playback.power.unavailable_reason {
                     let _ = writeln!(output, "  Power unavailable · {reason}");

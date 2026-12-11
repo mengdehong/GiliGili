@@ -283,6 +283,11 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
         do {
             let args = CommandLine.arguments
             guard args.count >= 3, let pid = pid_t(args[2]) else { throw ProbeError("invalid probe arguments") }
+            if args[1] == "public-video", args.count == 5, let part = Int(args[4]) {
+                let video = try await publicVideo(args[3], part: part)
+                send(String(decoding: try JSONEncoder().encode(video), as: UTF8.self))
+                return
+            }
             if args[1] == "open-bvid", args.count == 4 {
                 try await openBvid(pid, bvid: args[3])
                 return
@@ -294,6 +299,20 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
             }
             if args[1] == "giligili-motion", args.count == 4, let id = CGWindowID(args[3]) {
                 send(await giligiliMotion(pid, id: id) ? "true" : "false")
+                return
+            }
+            if args[1] == "giligili-progress", args.count == 3 {
+                if let progress = try giligiliProgress(pid) { send(String(progress)) }
+                return
+            }
+            if args[1] == "giligili-video-size", args.count == 4, let id = CGWindowID(args[3]) {
+                if let size = try await giligiliVideoSize(pid, id: id) {
+                    send("\(size.width) \(size.height)")
+                }
+                return
+            }
+            if args[1] == "native-session", args.count == 4 {
+                if let session = nativeSession(pid, giligili: args[3] == "giligili") { send(session) }
                 return
             }
             if args[1] == "start-playback", args.count == 4 {

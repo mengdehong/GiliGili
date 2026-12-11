@@ -2,7 +2,7 @@ mod cookies;
 mod devtools;
 mod profile;
 
-pub use devtools::{Browser, Page, VideoState};
+pub use devtools::{Browser, Page, VideoState, WebAccount};
 pub use profile::{Profile, Source};
 
 use anyhow::{Result, ensure};

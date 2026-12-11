@@ -136,7 +136,7 @@ impl<'a> BenchmarkRunner<'a> {
         ensure!(!cancelled(), "benchmark interrupted");
         let measured = self.platform.launch(&mut session).and_then(|t0| {
             let measurement = self.measure(&mut session, t0, cancelled)?;
-            let chrome_web = if let Some(browser) = session.chrome_browser.as_mut() {
+            let chrome_web = if let Some(browser) = session.devtools.as_mut() {
                 let page = browser.page(self.options.url)?;
                 let page_ready = browser.page_ready(&page)?;
                 ensure!(page_ready, "Chrome did not load the requested website");
@@ -145,6 +145,10 @@ impl<'a> BenchmarkRunner<'a> {
                     .options
                     .source
                     .map_or(ChromeLoginSource::Guest, chrome::Source::kind);
+                if login_source == ChromeLoginSource::CookieFile && self.options.url == chrome::HOME_PAGE
+                {
+                    ensure!(web_logged_in == Some(true), "Chrome official home login was not verified");
+                }
                 Some(ChromeWeb {
                     page_ready,
                     web_logged_in,
@@ -156,11 +160,25 @@ impl<'a> BenchmarkRunner<'a> {
             } else {
                 None
             };
-            Ok((measurement, chrome_web))
+            let native_session = if let Some(helper) = &self.window_probe
+                && target.name != TargetName::Chrome
+                && self
+                    .options
+                    .source
+                    .is_some_and(|source| source.kind() == ChromeLoginSource::CookieFile)
+                && let Some(root) = session.observe()?.roots.first()
+            {
+                capture::native_session(helper, root.pid, target.name)?
+            } else {
+                None
+            };
+            Ok((measurement, chrome_web, native_session))
         });
         let stopped = self.platform.ensure_stopped(&mut session).context("post-run cleanup");
-        let (measurement, chrome_web, after_run) = match (measured, stopped) {
-            (Ok((measurement, chrome_web)), Ok(after)) => (measurement, chrome_web, after),
+        let (measurement, chrome_web, native_session, after_run) = match (measured, stopped) {
+            (Ok((measurement, chrome_web, native_session)), Ok(after)) => {
+                (measurement, chrome_web, native_session, after)
+            }
             (Err(error), Ok(_)) | (Ok(_), Err(error)) => return Err(error),
             (Err(error), Err(cleanup)) => bail!("{error:#}; additionally {cleanup:#}"),
         };
@@ -186,6 +204,7 @@ impl<'a> BenchmarkRunner<'a> {
             playback: None,
             online: None,
             chrome_web,
+            native_session,
             startup_window,
         })
     }

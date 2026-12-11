@@ -135,6 +135,7 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 playback: Some(playback),
                 online: None,
                 chrome_web: None,
+                native_session: None,
                 startup_window: None,
             });
             if interrupted() {
@@ -370,7 +371,7 @@ impl RunContext<'_> {
             .server
             .map(|server| -> Result<_> {
                 session
-                    .chrome_browser
+                    .devtools
                     .as_mut()
                     .context("missing isolated Chrome connection")?
                     .page(&server.idle_url())
@@ -400,7 +401,7 @@ impl RunContext<'_> {
         state.playback.t0_host_ns = if let Some((server, page)) = self.server.zip(chrome_page) {
             Some(
                 session
-                    .chrome_browser
+                    .devtools
                     .as_mut()
                     .context("missing isolated Chrome connection")?
                     .navigate(&page, &server.player_url())?,

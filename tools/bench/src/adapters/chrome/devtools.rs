@@ -41,6 +41,21 @@ pub struct VideoState {
     pub paused: bool,
     pub width: u32,
     pub height: u32,
+    pub quality: Option<u16>,
+    pub buffered_ahead: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Default)]
+pub struct WebAccount {
+    pub logged_in: Option<bool>,
+    pub premium: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct QualityOption {
+    pub code: u16,
+    pub disabled: bool,
+    pub premium: bool,
 }
 
 impl Browser {
@@ -81,13 +96,117 @@ impl Browser {
         }
     }
 
+    pub fn active_player_page(&mut self) -> Result<Page> {
+        let deadline = Instant::now() + NAVIGATION_TIMEOUT;
+        let mut candidates = Vec::<(String, Page)>::new();
+        loop {
+            let response = self.request(None, "Target.getTargets", json!({}))?;
+            let targets: Vec<Target> = serde_json::from_value(response["targetInfos"].clone())
+                .map_err(|_| anyhow::anyhow!("invalid DevTools target list"))?;
+            candidates.retain(|(id, _)| targets.iter().any(|target| target.id == *id));
+            for target in targets
+                .into_iter()
+                .filter(|target| matches!(target.kind.as_str(), "page" | "webview"))
+            {
+                if !candidates.iter().any(|(id, _)| id == &target.id)
+                    && let Ok(page) = self.attach(&target.id)
+                {
+                    candidates.push((target.id, page));
+                }
+            }
+            for (_, page) in &candidates {
+                if self.evaluate(page, "Boolean(document.querySelector('.bpx-player-ctrl-quality') && [...document.querySelectorAll('video')].some(v => v.videoWidth && v.videoHeight))", false, false).ok().and_then(|value| value.as_bool()) == Some(true) {
+                    return Ok(Page(page.0.clone()));
+                }
+            }
+            ensure!(Instant::now() < deadline, "official client did not expose its video page");
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub fn desktop_logged_in(&mut self, page: &Page) -> Result<Option<bool>> {
+        let value = self.evaluate(page, r#"(() => {
+            for (const root of document.querySelectorAll('[data-v-app], #app')) {
+                const account = root.__vue_app__?.config.globalProperties.$pinia?.state.value.UserInfoStore?.userInfo;
+                if (typeof account?.isLogin === 'boolean') return account.isLogin;
+            }
+            return null;
+        })()"#, false, false)?;
+        Ok(value.as_bool())
+    }
+
+    pub fn open_desktop_video(&mut self, bvid: &str, title: &str) -> Result<()> {
+        let bvid = serde_json::to_string(bvid)?;
+        let title = serde_json::to_string(title)?;
+        let search = format!(
+            r#"(() => {{
+            const options = Array.from(document.querySelectorAll('input'));
+            const input = options.find(i => i.getClientRects().length && (i.closest('.header_search--input, .header_search--ipt, .page_searchbox--input') || /搜索|search/i.test(i.placeholder)));
+            if (!input) return false;
+            input.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, {bvid});
+            input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            return true;
+        }})()"#
+        );
+        let targets = self.request(None, "Target.getTargets", json!({}))?;
+        let targets: Vec<Target> = serde_json::from_value(targets["targetInfos"].clone())
+            .map_err(|_| anyhow::anyhow!("invalid DevTools target list"))?;
+        let mut search_page = None;
+        for target in targets.into_iter().filter(|t| t.kind == "page") {
+            if let Ok(page) = self.attach(&target.id)
+                && self.evaluate(&page, &search, true, false)?.as_bool() == Some(true)
+            {
+                search_page = Some(page);
+                break;
+            }
+        }
+        let page = search_page.context("official client search control did not appear")?;
+        thread::sleep(Duration::from_millis(220));
+        for kind in ["keyDown", "keyUp"] {
+            self.request(
+                Some(&page),
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13
+                }),
+            )?;
+        }
+        let pick = format!(
+            r#"(() => {{
+            const normalize = text => text?.replace(/\s+/g, ' ').trim();
+            const title = normalize({title});
+            const body = document.querySelector('.app_search--content, .search-page-wrapper') || document.body;
+            const all = Array.from(body.querySelectorAll('a[href], [title], h2, h3, h4, p, span'));
+            const visible = el => el.getClientRects().length && el.getBoundingClientRect().width > 0;
+            const exact = all.find(el => visible(el) && el.matches('a[href]') && el.getAttribute('href')?.includes({bvid}));
+            const titled = all.find(el => visible(el) && (normalize(el.title) === title || normalize(el.textContent) === title));
+            const node = exact || (titled && (titled.closest('a, button, [role=button], .app_video--rec-card') || titled));
+            if (!node) return false;
+            node.click();
+            return true;
+        }})()"#
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if self.evaluate(&page, &pick, true, false)?.as_bool() == Some(true) {
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "official client search did not expose the exact BV result"
+            );
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     fn attach(&mut self, target: &str) -> Result<Page> {
         let answer =
             self.request(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))?;
         Ok(Page(
             answer["sessionId"]
                 .as_str()
-                .context("missing Chrome page session")?
+                .context("missing DevTools page session")?
                 .into(),
         ))
     }
@@ -119,55 +238,115 @@ impl Browser {
             ""
         };
         let expression = format!(
-            "(() => {{ const v = document.querySelector('#bilibili-player video, .bpx-player-video-wrap video') || document.querySelector('video'); if (!v) return null; {action} if (!v.videoWidth || !v.videoHeight) return null; return {{ time: v.currentTime, paused: v.paused, width: v.videoWidth, height: v.videoHeight }}; }})()"
+            r#"(() => {{
+            const videos = Array.from(document.querySelectorAll('#bilibili-player video, .bpx-player-video-wrap video'));
+            const area = v => v.getClientRects().length ? v.clientWidth * v.clientHeight : 0;
+            const v = videos.sort((a, b) => area(b) - area(a) || Number(a.paused) - Number(b.paused))[0] || document.querySelector('video');
+            if (!v) return null;
+            {action}
+            if (!v.videoWidth || !v.videoHeight) return null;
+            const item = document.querySelector('.bpx-player-ctrl-quality-menu-item.bpx-state-active');
+            const value = Number(item?.dataset.value);
+            let ahead = 0;
+            for (let i = 0; i < v.buffered.length; i++) {{
+                if (v.buffered.start(i) <= v.currentTime && v.currentTime <= v.buffered.end(i)) {{
+                    ahead = v.buffered.end(i) - v.currentTime;
+                    break;
+                }}
+            }}
+            return {{ time: v.currentTime, paused: v.paused, width: v.videoWidth, height: v.videoHeight,
+                quality: Number.isInteger(value) && value > 0 && value < 256 ? value : null, buffered_ahead: ahead }};
+        }})()"#
         );
         let answer = self.evaluate(page, &expression, attempt_play, false)?;
         serde_json::from_value(answer)
             .map_err(|_| anyhow::anyhow!("invalid Chrome playback observation"))
     }
 
-    pub fn prefer_high_quality(&mut self, page: &Page) -> Result<()> {
+    fn reveal_quality_menu(&mut self, page: &Page) -> Result<bool> {
         let point = self.evaluate(
             page,
             r#"(() => {
-            if (location.origin !== 'https://www.bilibili.com') return null;
-            const control = document.querySelector('.bpx-player-ctrl-quality');
-            const r = control?.getBoundingClientRect();
-            if (!r || r.width < 1 || r.height < 1) return null;
-            return [r.x + r.width / 2, r.y + r.height / 2];
+            const rect = document.querySelector('.bpx-player-ctrl-quality')?.getBoundingClientRect();
+            if (!rect || rect.width < 1 || rect.height < 1) return null;
+            return [rect.x + rect.width / 2, rect.y + rect.height / 2];
         })()"#,
             false,
             false,
         )?;
         let Ok([x, y]) = serde_json::from_value::<[f64; 2]>(point) else {
-            return Ok(());
+            return Ok(false);
         };
         self.request(
             Some(page),
             "Input.dispatchMouseEvent",
             json!({ "type": "mouseMoved", "x": x, "y": y }),
         )?;
+        Ok(true)
+    }
+
+    pub fn quality_options(&mut self, page: &Page) -> Result<Vec<QualityOption>> {
+        self.reveal_quality_menu(page)?;
+        let options = self.evaluate(page, r#"(() => {
+            return Array.from(document.querySelectorAll('.bpx-player-ctrl-quality-menu-item[data-value]'), option => ({
+                code: Number(option.dataset.value),
+                disabled: option.matches('[aria-disabled=true], .bpx-state-disabled') ||
+                    Boolean(option.querySelector('.bpx-player-ctrl-quality-badge-needlogin')),
+                premium: Boolean(option.querySelector('.bpx-player-ctrl-quality-badge-bigvip')),
+            })).filter(option => Number.isInteger(option.code) && option.code > 0 && option.code < 256);
+        })()"#, false, false)?;
+        serde_json::from_value(options)
+            .map_err(|_| anyhow::anyhow!("invalid Chrome quality menu observation"))
+    }
+
+    pub fn select_quality(&mut self, page: &Page, code: u16) -> Result<bool> {
+        self.reveal_quality_menu(page)?;
+        let option = format!(".bpx-player-ctrl-quality-menu-item[data-value=\"{code}\"]");
+        let option = serde_json::to_string(&option)?;
+        let locate = format!(
+            r#"(() => {{
+            const option = document.querySelector({option});
+            if (!option || option.matches('[aria-disabled=true], .bpx-state-disabled') ||
+                option.querySelector('.bpx-player-ctrl-quality-badge-needlogin')) return null;
+            const r = option.getBoundingClientRect();
+            const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            return r.width > 0 && r.height > 0 && option.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
+        }})()"#
+        );
         for _ in 0..6 {
-            let selected = self.evaluate(page, r#"(() => {
-                const candidates = [...document.querySelectorAll('.bpx-player-ctrl-quality-menu-item')];
-                const score = option => /4K|2160/i.test(option.textContent) ? 2 : /1080/i.test(option.textContent) ? 1 : 0;
-                const match = candidates.filter(option => {
-                    const r = option.getBoundingClientRect();
-                    return score(option) > 0 && r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0
-                        && option.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
-                        && !option.matches('[aria-disabled=true], .bpx-state-disabled')
-                        && !option.querySelector('.bpx-player-ctrl-quality-badge-needlogin, .bpx-player-ctrl-quality-badge-bigvip');
-                }).sort((a, b) => score(b) - score(a))[0];
-                if (!match) return false;
-                if (!match.classList.contains('bpx-state-active')) match.click();
-                return true;
-            })()"#, true, false)?;
-            if selected.as_bool() == Some(true) {
-                break;
+            if let Ok([x, y]) =
+                serde_json::from_value::<[f64; 2]>(self.evaluate(page, &locate, false, false)?)
+            {
+                for kind in ["mousePressed", "mouseReleased"] {
+                    self.request(
+                        Some(page),
+                        "Input.dispatchMouseEvent",
+                        json!({
+                            "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1
+                        }),
+                    )?;
+                }
+                return Ok(true);
             }
             thread::sleep(Duration::from_millis(80));
         }
-        Ok(())
+        let expression = format!(
+            r#"(() => {{
+            const option = document.querySelector({option});
+            if (!option || option.matches('[aria-disabled=true], .bpx-state-disabled') ||
+                option.querySelector('.bpx-player-ctrl-quality-badge-needlogin')) return false;
+            if (option.classList.contains('bpx-state-active')) return true;
+            option.click();
+            return true;
+        }})()"#
+        );
+        for _ in 0..8 {
+            if self.evaluate(page, &expression, true, false)?.as_bool() == Some(true) {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(90));
+        }
+        Ok(false)
     }
 
     pub fn page_ready(&mut self, page: &Page) -> Result<bool> {
@@ -176,25 +355,27 @@ impl Browser {
     }
 
     pub fn web_logged_in(&mut self, page: &Page) -> Result<Option<bool>> {
-        let value = self.evaluate(
-            page,
-            r#"(async () => {
-            if (location.origin !== 'https://www.bilibili.com') return null;
+        Ok(self.web_account(page)?.logged_in)
+    }
+
+    pub fn web_account(&mut self, page: &Page) -> Result<WebAccount> {
+        let value = self.evaluate(page, r#"(async () => {
+            if (location.origin !== 'https://www.bilibili.com') return {};
             try {
                 const response = await fetch('https://api.bilibili.com/x/web-interface/nav', {
                     credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(2500)
                 });
                 const answer = await response.json();
-                if (typeof answer?.data?.isLogin === 'boolean') return answer.data.isLogin;
-                if (answer?.code === -101) return false;
+                if (typeof answer?.data?.isLogin === 'boolean') {
+                    const vip = answer.data.vip?.status ?? answer.data.vipStatus;
+                    return { logged_in: answer.data.isLogin, premium: typeof vip === 'number' ? vip === 1 : null };
+                }
+                if (answer?.code === -101) return { logged_in: false };
             } catch {}
-            if (document.querySelector('.header-login-entry, .login-entry')) return false;
-            return null;
-        })()"#,
-            false,
-            true,
-        )?;
-        Ok(value.as_bool())
+            if (document.querySelector('.header-login-entry, .login-entry')) return { logged_in: false };
+            return {};
+        })()"#, false, true)?;
+        serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid Chrome login observation"))
     }
 
     fn evaluate(

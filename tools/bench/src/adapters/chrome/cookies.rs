@@ -99,7 +99,13 @@ impl Cookies {
                         .map_err(|_| anyhow::anyhow!("invalid Bilibili cookie entry"))
                 })
                 .collect::<Result<Vec<_>>>()?
-        } else if text.contains('\t') || text.starts_with('#') {
+        } else if text.starts_with('#')
+            || text
+                .lines()
+                .next()
+                .and_then(|line| line.split('\t').nth(1))
+                .is_some_and(|flag| matches!(flag, "TRUE" | "FALSE"))
+        {
             text.lines()
                 .filter_map(|line| match line.strip_prefix("#HttpOnly_") {
                     Some(line) => Some(netscape(line, true)),
@@ -112,10 +118,13 @@ impl Cookies {
                 Some((key, value)) if key.eq_ignore_ascii_case("cookie") => value,
                 _ => text,
             };
-            ensure!(!text.contains(['\n', '\r']), "expected a single Cookie header line");
             text.split(';')
                 .filter(|entry| !entry.trim().is_empty())
                 .map(|entry| {
+                    ensure!(
+                        !entry.trim().contains(['\n', '\r']),
+                        "invalid line break in Cookie header pair"
+                    );
                     let (name, value) =
                         entry.trim().split_once('=').context("invalid Cookie header pair")?;
                     Ok(Entry {
@@ -287,6 +296,17 @@ mod tests {
             let error = Cookies::parse(input).err().context("invalid input was accepted")?;
             assert!(!format!("{error:#}").contains("synthetic-sensitive"));
         }
+        Ok(())
+    }
+    #[test]
+    fn header_without_prefix_accepts_blank_lines_and_whitespace_between_pairs() -> Result<()> {
+        let cookies =
+            Cookies::parse(" \r\n buvid3=synthetic;\r\n\tSESSDATA=test%3Bvalue; billi=trial \r\n")?;
+        let entries = cookies.entries();
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|entry| entry.secure
+            && entry.path == "/"
+            && entry.domain.as_deref() == Some(".bilibili.com")));
         Ok(())
     }
 }

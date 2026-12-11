@@ -101,6 +101,17 @@ pub fn open_bvid(helper: &Path, pid: i32, bvid: &str) -> Result<()> {
     probe(helper, "open-bvid", pid, [bvid.to_owned()]).map(|_| ())
 }
 
+#[derive(serde::Deserialize)]
+pub struct PublicVideo {
+    pub title: String,
+    pub duration: f64,
+}
+
+pub fn public_video(helper: &Path, bvid: &str, part: u32) -> Result<PublicVideo> {
+    let output = probe(helper, "public-video", 0, [bvid.to_owned(), part.to_string()])?;
+    serde_json::from_str(&output).map_err(|_| anyhow::anyhow!("invalid public Bilibili video metadata"))
+}
+
 pub fn playback_position(
     helper: &Path,
     pid: i32,
@@ -122,8 +133,41 @@ pub fn giligili_motion(helper: &Path, pid: i32, window: u32) -> Result<bool> {
     Ok(probe(helper, "giligili-motion", pid, [window.to_string()])?.trim() == "true")
 }
 
+pub fn giligili_progress(helper: &Path, pid: i32, duration: f64) -> Result<Option<f64>> {
+    let output = probe(helper, "giligili-progress", pid, [])?;
+    Ok(output
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| (0.0..=1.0).contains(value))
+        .map(|value| value * duration))
+}
+
 pub fn start_playback(helper: &Path, pid: i32, target: crate::adapters::TargetName) -> Result<bool> {
     Ok(probe(helper, "start-playback", pid, [target.to_string()])?.trim() == "true")
+}
+
+pub fn giligili_video_size(helper: &Path, pid: i32, window: u32) -> Result<Option<(u32, u32)>> {
+    let output = probe(helper, "giligili-video-size", pid, [window.to_string()])?;
+    let Some((width, height)) = output.trim().split_once(' ') else {
+        return Ok(None);
+    };
+    Ok(Some((width.parse()?, height.parse()?)))
+}
+
+pub fn native_session(
+    helper: &Path,
+    pid: i32,
+    target: crate::adapters::TargetName,
+) -> Result<Option<crate::report::NativeSession>> {
+    use crate::report::NativeSession;
+    let output = probe(helper, "native-session", pid, [target.to_string()])?;
+    Ok(match output.trim() {
+        "guest" => Some(NativeSession::Guest),
+        "account_selected" => Some(NativeSession::AccountSelected),
+        "signed_in" => Some(NativeSession::SignedIn),
+        _ => None,
+    })
 }
 
 fn probe(

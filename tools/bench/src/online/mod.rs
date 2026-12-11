@@ -63,6 +63,11 @@ impl Video {
         &self.bvid
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn part_number(&self) -> u32 {
+        self.part.map_or(1, NonZeroU32::get)
+    }
+
     pub fn web_url(&self) -> String {
         self.url(WEB_ORIGIN)
     }
@@ -108,6 +113,7 @@ pub enum OpenMethod {
     GiligiliBilibiliDeepLink,
     BilibiliGuided,
     BilibiliAxSearch,
+    BilibiliDesktopSearch,
 }
 
 impl OpenMethod {
@@ -117,6 +123,7 @@ impl OpenMethod {
             Self::GiligiliBilibiliDeepLink => "giligili_bilibili_deep_link",
             Self::BilibiliGuided => "bilibili_guided",
             Self::BilibiliAxSearch => "bilibili_ax_search",
+            Self::BilibiliDesktopSearch => "bilibili_desktop_search",
         }
     }
 }
@@ -129,6 +136,8 @@ pub struct Playback {
     pub steady_start_host_ns: Option<u64>,
     pub steady_end_host_ns: Option<u64>,
     pub confirmed_by_operator: bool,
+    #[serde(default)]
+    pub attempts: u32,
     pub video_advanced_secs: Option<f64>,
     #[serde(default)]
     pub initial_progress_confirmed: bool,
@@ -138,6 +147,10 @@ pub struct Playback {
     pub video_height: Option<u32>,
     #[serde(default)]
     pub player_paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome_quality: Option<PlayerQuality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_quality: Option<PlayerQuality>,
     #[serde(default)]
     pub progress_evidence: Option<ProgressEvidence>,
     #[serde(default)]
@@ -147,11 +160,49 @@ pub struct Playback {
     pub failure: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct PlayerQuality {
+    pub offered: Vec<u16>,
+    pub eligible: Vec<u16>,
+    pub attempted: Vec<u16>,
+    pub selected: Option<u16>,
+    pub checked_samples: u32,
+    pub minimum_width: Option<u32>,
+    pub minimum_height: Option<u32>,
+}
+
+#[cfg(target_os = "macos")]
+impl Playback {
+    pub fn quality_mut(&mut self) -> Option<&mut PlayerQuality> {
+        self.chrome_quality.as_mut().or(self.desktop_quality.as_mut())
+    }
+}
+
+pub fn quality_label(code: u16) -> &'static str {
+    match code {
+        6 => "240p",
+        16 => "360p",
+        32 => "480p",
+        64 => "720p",
+        74 => "720p60",
+        80 => "1080p",
+        112 => "1080p+",
+        116 => "1080p60",
+        120 => "4K",
+        125 => "HDR",
+        126 => "Dolby Vision",
+        127 => "8K",
+        _ => "unrecognized",
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProgressEvidence {
     #[serde(rename = "browser_media_clock")]
     Browser,
+    #[serde(rename = "desktop_media_clock")]
+    Desktop,
     #[serde(rename = "accessibility_media_clock")]
     Accessibility,
     #[serde(rename = "visual_media_clock")]

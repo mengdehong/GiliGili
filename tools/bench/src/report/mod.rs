@@ -73,7 +73,27 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome_web: Option<ChromeWeb>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_session: Option<NativeSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_window: Option<crate::local::WindowBounds>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeSession {
+    Guest,
+    AccountSelected,
+    SignedIn,
+}
+
+impl NativeSession {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Guest => "guest",
+            Self::AccountSelected => "saved account selected",
+            Self::SignedIn => "signed in",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]

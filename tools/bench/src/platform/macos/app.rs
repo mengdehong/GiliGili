@@ -92,8 +92,8 @@ impl AppController for Macos {
 
     fn ensure_stopped(&self, session: &mut Session) -> Result<Shutdown> {
         let started = Instant::now();
-        let chrome_quit = session
-            .chrome_browser
+        let devtools_quit = session
+            .devtools
             .as_mut()
             .is_some_and(|browser| browser.request_close().is_ok());
         let mut quiet_since = None;
@@ -107,12 +107,12 @@ impl AppController for Macos {
             let tree = session.observe()?;
             if tree.members.is_empty() && launcher_done {
                 if quiet_since.get_or_insert_with(Instant::now).elapsed() >= QUIET_PERIOD {
-                    session.chrome_browser = None;
+                    session.devtools = None;
                     session.launcher = None;
                     session.launched_root = None;
                     session.group = None;
                     return Ok(Shutdown {
-                        requested_gui_quit: chrome_quit || !gui_quit.is_empty(),
+                        requested_gui_quit: devtools_quit || !gui_quit.is_empty(),
                         signaled_pids: signaled.into_iter().map(|id| id.pid).collect(),
                         remaining_pids: Vec::new(),
                     });
@@ -132,7 +132,7 @@ impl AppController for Macos {
                 if gui_quit.contains(id) || signaled.contains(id) || identity(id.pid) != Some(*id) {
                     continue;
                 }
-                if chrome_quit && started.elapsed() < GUI_QUIT_GRACE {
+                if devtools_quit && started.elapsed() < GUI_QUIT_GRACE {
                     continue;
                 }
                 if NSRunningApplication::runningApplicationWithProcessIdentifier(id.pid)
@@ -144,7 +144,7 @@ impl AppController for Macos {
                     signaled.insert(*id);
                 }
             }
-            if (!chrome_quit && tree.roots.is_empty()) || started.elapsed() >= GUI_QUIT_GRACE {
+            if (!devtools_quit && tree.roots.is_empty()) || started.elapsed() >= GUI_QUIT_GRACE {
                 for id in tree.members {
                     if signaled.insert(id) {
                         signal(id)?;
@@ -158,9 +158,7 @@ impl AppController for Macos {
 
 impl Macos {
     pub fn finish_chrome_launch(&self, session: &mut Session) -> Result<()> {
-        if let Some((launch, browser)) =
-            session.chrome_launch.as_ref().zip(session.chrome_browser.as_mut())
-        {
+        if let Some((launch, browser)) = session.chrome_launch.as_ref().zip(session.devtools.as_mut()) {
             launch.open_initial_page(browser)?;
         }
         Ok(())
@@ -171,11 +169,19 @@ impl Macos {
             session.target.name == TargetName::Giligili && session.target.kind == TargetKind::Bundle,
             "GiliGili online launch requires an application bundle"
         );
-        self.launch_configured(session, None, Some(url))
+        self.launch_configured(session, None, Some(url), false)
+    }
+
+    pub fn launch_bilibili_player(&self, session: &mut Session) -> Result<Instant> {
+        ensure!(
+            session.target.name == TargetName::Bilibili && session.target.kind == TargetKind::Bundle,
+            "Bilibili player observation requires the official application bundle"
+        );
+        self.launch_configured(session, None, None, true)
     }
 
     pub fn launch_with_trace(&self, session: &mut Session, stderr: Option<&Path>) -> Result<Instant> {
-        self.launch_configured(session, stderr, None)
+        self.launch_configured(session, stderr, None, false)
     }
 
     fn launch_configured(
@@ -183,9 +189,10 @@ impl Macos {
         session: &mut Session,
         stderr: Option<&Path>,
         argument: Option<&str>,
+        observe_player: bool,
     ) -> Result<Instant> {
         let isolated = session.target.name == TargetName::Chrome;
-        let bundle = !isolated && session.target.kind == TargetKind::Bundle;
+        let bundle = !isolated && !observe_player && session.target.kind == TargetKind::Bundle;
         let mut browser = None;
         let mut command = if isolated {
             let (command, channel) = session
@@ -194,6 +201,11 @@ impl Macos {
                 .context("Chrome requires a private benchmark profile")?
                 .command(&session.target.executable)?;
             browser = Some(channel);
+            command
+        } else if observe_player {
+            let mut command = Command::new(&session.target.executable);
+            command.arg("--remote-debugging-pipe");
+            browser = Some(chrome::Browser::prepare(&mut command)?);
             command
         } else if bundle {
             let mut open = Command::new("/usr/bin/open");
@@ -228,7 +240,7 @@ impl Macos {
             session.launched_root = identity(pid);
         }
         session.launcher = Some(child);
-        session.chrome_browser = browser;
+        session.devtools = browser;
         Ok(t0)
     }
 }
