@@ -1,5 +1,6 @@
-use std::{num::NonZeroU64, path::Path};
+use std::{num::NonZeroU64, path::Path, time::Duration};
 
+use chrono::{DateTime, Utc};
 use http::HeaderValue;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -153,6 +154,9 @@ pub struct FavoriteResource {
     pub subtitle: String,
     pub cover: Option<String>,
     pub target: Option<LinkTarget>,
+    pub duration: Option<Duration>,
+    pub added_at: Option<DateTime<Utc>>,
+    pub views: Option<u64>,
 }
 
 impl FavoriteResource {
@@ -160,7 +164,12 @@ impl FavoriteResource {
         let LinkTarget::Video(link) = self.target? else {
             return None;
         };
-        Some(Episode { cid: None, link, title: self.title, duration: None })
+        Some(Episode {
+            cid: None,
+            link,
+            title: self.title,
+            duration: self.duration,
+        })
     }
 }
 

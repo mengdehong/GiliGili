@@ -1,7 +1,7 @@
 mod render;
 mod reorder;
 
-use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use app_core::{
     Application, RequestError, VideoCard,
@@ -11,7 +11,7 @@ use app_core::{
         FavoriteScope, Folder, FolderChange, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE,
         ResourceId, SubscriptionId, SubscriptionPage, Transfer,
     },
-    links::{LinkTarget, VideoLink},
+    links::{LinkTarget, VideoId, VideoLink},
     list::ListAction,
     pgc::FollowStatus,
     pgc_browse::{BrowseKind, FollowChange},
@@ -32,7 +32,9 @@ use ui_core::accounts::VideoIdentity;
 use ui_core::snapshot::{LoadMode, Read, publish_follow_change};
 use ui_core::accounts::AccountChanges;
 use ui_core::incognito::Incognito;
-use ui_kit::ui::Palette;
+use ui_kit::ui::{Palette, page::MediaLayout};
+
+const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Clone)]
 pub enum Location {
@@ -69,6 +71,7 @@ struct FavoriteOptions {
     order: FavoriteOrder,
     keyword: String,
     input: String,
+    layout: MediaLayout,
     revision: u64,
 }
 
@@ -139,8 +142,6 @@ impl FavoritesTab {
 
 struct Resources {
     items: Vec<FavoriteResource>,
-    info: Option<Folder>,
-    subscribed: Option<bool>,
     server_page: u64,
     has_more: bool,
 }
@@ -149,12 +150,16 @@ impl Resources {
     fn empty(page: u64) -> Self {
         Self {
             items: Vec::new(),
-            info: None,
-            subscribed: None,
             server_page: page,
             has_more: false,
         }
     }
+}
+
+#[derive(Default)]
+struct CollectionDetails {
+    info: Option<Folder>,
+    subscribed: Option<bool>,
 }
 
 enum Page {
@@ -363,6 +368,7 @@ impl Confirmation {
         match self {
             Self::Delete(_) => "删除这个收藏夹？",
             Self::Clean(_) => "清除收藏夹内的失效内容？",
+            Self::Remove { resources, .. } if resources.len() == 1 => "从收藏夹移除这项内容？",
             Self::Remove { .. } => "移除所选收藏？",
             Self::DeleteNotes { ids, .. } if ids.len() == 1 => "删除这条笔记？",
             Self::DeleteNotes { .. } => "删除所选笔记？",
@@ -382,9 +388,12 @@ pub struct FavoritesView {
     keyword: String,
     input: Entity<InputState>,
     _input_event: Subscription,
+    search_delay: Option<Task<()>>,
     folders: Vec<Folder>,
     folder_refresh: Option<Task<()>>,
-    selected: Vec<Selection>,
+    details: CollectionDetails,
+    layout: MediaLayout,
+    batch_selection: Option<Vec<Selection>>,
     selected_notes: BTreeSet<NonZeroU64>,
     uid: Option<NonZeroU64>,
     revision: u64,
@@ -394,7 +403,6 @@ pub struct FavoritesView {
     notice: Option<String>,
     palette: Palette,
     width: f32,
-    grid_width: Option<f32>,
     scroll: ScrollHandle,
 }
 
@@ -416,6 +424,7 @@ impl FavoritesView {
                     order: FavoriteOrder::Added,
                     keyword: String::new(),
                     input: String::new(),
+                    layout: MediaLayout::default(),
                     revision: AccountChanges::revision(cx, Purpose::Main),
                 },
             },
@@ -438,12 +447,12 @@ impl FavoritesView {
         });
         let input_event = cx.subscribe(&input, |view, _, event, cx| match event {
             InputEvent::PressEnter { .. } => view.search(cx),
-            InputEvent::Change
-                if matches!(view.location, Location::Favorites)
-                    && !view.keyword.is_empty()
-                    && view.input.read(cx).value().is_empty() =>
-            {
-                view.search(cx);
+            InputEvent::Change if view.searchable() => {
+                if view.input.read(cx).value().trim().is_empty() {
+                    view.search(cx);
+                } else if view.folder_id().is_some() {
+                    view.schedule_search(cx);
+                }
             }
             _ => {}
         });
@@ -459,9 +468,12 @@ impl FavoritesView {
             keyword: options.keyword,
             input,
             _input_event: input_event,
+            search_delay: None,
             folders: Vec::new(),
             folder_refresh: None,
-            selected: Vec::new(),
+            details: CollectionDetails::default(),
+            layout: options.layout,
+            batch_selection: None,
             selected_notes: BTreeSet::new(),
             uid: None,
             revision,
@@ -471,10 +483,13 @@ impl FavoritesView {
             notice: None,
             palette: Palette::LIGHT,
             width: 720.,
-            grid_width: None,
             scroll: ScrollHandle::new(),
         };
-        view.load(cx);
+        if view.folder_id().is_some() && view.input.read(cx).value().trim() != view.keyword {
+            view.search(cx);
+        } else {
+            view.load(cx);
+        }
         view
     }
 
@@ -491,22 +506,16 @@ impl FavoritesView {
                 order: self.order,
                 keyword: self.keyword.clone(),
                 input: self.input.read(cx).value().to_string(),
+                layout: self.layout,
                 revision: self.revision,
             },
         }
     }
 
-    pub fn set_layout(
-        &mut self,
-        width: f32,
-        grid_width: Option<f32>,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) {
-        if (self.palette, self.width, self.grid_width) != (palette, width, grid_width) {
+    pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
+        if (self.palette, self.width) != (palette, width) {
             self.palette = palette;
             self.width = width;
-            self.grid_width = grid_width;
             cx.notify();
         }
     }
@@ -516,16 +525,6 @@ impl FavoritesView {
             && self.keyword.is_empty()
             && self.page == 1
             && !self.folders.is_empty()
-    }
-
-    pub fn grid_scroll(&self) -> Option<&ScrollHandle> {
-        let grid = self.panel.is_none()
-            && match &self.data {
-                Read::Ready(Page::Resources(_)) => self.shows_folder_grid(),
-                Read::Ready(Page::Subscriptions(page)) => !page.items.is_empty(),
-                _ => false,
-            };
-        grid.then_some(&self.scroll)
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
@@ -554,6 +553,8 @@ impl FavoritesView {
         self.work = None;
         self.folder_refresh = None;
         self.folders.clear();
+        self.details = CollectionDetails::default();
+        self.batch_selection = None;
         self.panel = None;
         self.notice = None;
         if self.uid.is_some_and(|uid| {
@@ -576,11 +577,18 @@ impl FavoritesView {
 
     pub fn dismiss_panel(&mut self, cx: &mut Context<Self>) -> bool {
         if self.panel.is_none() {
-            return false;
+            let managing = self.batch_selection.is_some();
+            if managing && self.work.is_none() {
+                self.finish_batch(cx);
+            }
+            return managing;
         }
         if !self.busy() {
             self.panel = None;
             self.notice = None;
+            if self.search_delay.is_some() {
+                self.search(cx);
+            }
             cx.notify();
         }
         true
@@ -602,14 +610,29 @@ impl FavoritesView {
     fn first_with_folders(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
         self.page = 1;
         self.last_page = None;
-        self.selected.clear();
+        if let Some(selection) = &mut self.batch_selection {
+            selection.clear();
+        }
         self.selected_notes.clear();
         self.load_with_folders(mode, cx);
     }
 
+    fn schedule_search(&mut self, cx: &mut Context<Self>) {
+        self.search_delay = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            let _ = view.update(cx, Self::search);
+        }));
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
-        if self.work.is_none() && self.searchable() {
-            self.keyword = self.input.read(cx).value().trim().to_owned();
+        if self.work.is_some() || self.panel.is_some() || !self.searchable() {
+            return;
+        }
+        self.search_delay = None;
+        let keyword = self.input.read(cx).value().trim().to_owned();
+        if self.keyword != keyword {
+            self.keyword = keyword;
+            self.notice = None;
             self.first(cx);
         }
     }
@@ -624,6 +647,22 @@ impl FavoritesView {
             Location::Detail { id: SubscriptionId::Folder(id), .. } => Some(id),
             _ => None,
         }
+    }
+
+    fn owned_folder(&self) -> Option<&Folder> {
+        let uid = self.uid?;
+        self.details.info.as_ref().filter(|info| info.owner == Some(uid))
+    }
+
+    fn can_select_resources(&self) -> bool {
+        self.folder_id().is_some()
+            && self.uid.is_some()
+            && self.details.info.as_ref().is_some_and(|info| info.owner.is_some())
+    }
+
+    fn finish_batch(&mut self, cx: &mut Context<Self>) {
+        self.batch_selection = None;
+        cx.notify();
     }
 
     fn source(&self) -> Option<Source> {
@@ -648,6 +687,7 @@ impl FavoritesView {
             Err(error) => {
                 self.uid = None;
                 self.folders.clear();
+                self.details = CollectionDetails::default();
                 self.data = Read::Failed(error);
                 cx.notify();
                 return;
@@ -656,13 +696,14 @@ impl FavoritesView {
         let uid = identity.as_ref().map(VideoIdentity::mid);
         if self.uid != uid {
             self.folders.clear();
+            self.details = CollectionDetails::default();
             self.uid = uid;
         }
         match identity.map(Arc::new) {
             Some(identity) if self.owns_directory() => {
                 self.load_directory(mode, api, identity, snapshot_revision, cx);
             }
-            identity => self.load_page(api, identity, cx),
+            identity => self.load_page(mode, api, identity, cx),
         }
     }
 
@@ -689,11 +730,11 @@ impl FavoritesView {
             self.folders = folders;
         }
         if !fetch {
-            self.load_page(api, Some(identity), cx);
+            self.load_page(mode, api, Some(identity), cx);
             return;
         }
         if silent {
-            self.load_page(api.clone(), Some(identity.clone()), cx);
+            self.load_page(mode, api.clone(), Some(identity.clone()), cx);
         }
 
         let revision = self.revision;
@@ -724,7 +765,7 @@ impl FavoritesView {
                         let changed = view.folders != folders;
                         view.folders = folders;
                         if !silent || view.source() != source {
-                            view.load_page(api, Some(identity), cx);
+                            view.load_page(mode, api, Some(identity), cx);
                         } else if changed {
                             cx.notify();
                         }
@@ -747,6 +788,7 @@ impl FavoritesView {
 
     fn load_page(
         &mut self,
+        mode: LoadMode,
         api: Application,
         identity: Option<Arc<VideoIdentity>>,
         cx: &mut Context<Self>,
@@ -764,14 +806,17 @@ impl FavoritesView {
         let page = self.page;
         let last = self.last_page;
         let reverse = self.reverse;
+        let fetch_folders =
+            self.folder_id().is_some() && (self.folders.is_empty() || mode == LoadMode::Refresh);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let account = identity.as_deref().map(VideoIdentity::account);
                     let cookie = account.as_ref().map(|account| account.cookie);
-                    let mut folders = Vec::new();
+                    let mut folders = None;
                     let mut last = last;
+                    let mut details = CollectionDetails::default();
                     let loaded = match (&location, account.as_ref(), category) {
                         (_, None, _) if !location.public() => Page::Guest,
                         (Location::Subscriptions, Some(account), _) => Page::Subscriptions(
@@ -792,7 +837,17 @@ impl FavoritesView {
                             if let Some(source) = source {
                                 let (data, actual, end) =
                                     source.fetch_display(&api, page, reverse, last, cookie)?;
-                                last = reverse.then_some(end);
+                                last = if reverse {
+                                    Some(end)
+                                } else if !data.has_more && !data.items.is_empty() {
+                                    Some(actual)
+                                } else {
+                                    data.total
+                                        .filter(|_| !source.has_filtered_count())
+                                        .map(|total| total.div_ceil(PAGE_SIZE))
+                                        .filter(|&count| count > actual)
+                                        .or(last.filter(|&count| count > actual))
+                                };
                                 let subscribed = match (&location, account.as_ref()) {
                                     (Location::Detail { id, .. }, Some(account))
                                         if data.info.as_ref().and_then(|info| info.owner)
@@ -811,24 +866,19 @@ impl FavoritesView {
                                 };
                                 resources = Resources {
                                     items: data.items,
-                                    info: data.info,
-                                    subscribed,
                                     server_page: actual,
                                     has_more: data.has_more,
                                 };
+                                details = CollectionDetails { info: data.info, subscribed };
                             }
-                            if let (
-                                Location::Detail { id: SubscriptionId::Folder(_), .. },
-                                Some(account),
-                            ) = (&location, &account)
-                            {
+                            if fetch_folders && let Some(account) = &account {
                                 folders =
-                                    api.favorites().favorite_folders(account.mid, account.cookie)?;
+                                    Some(api.favorites().favorite_folders(account.mid, account.cookie)?);
                             }
                             Page::Resources(resources)
                         }
                     };
-                    Ok((folders, last, loaded))
+                    Ok((folders, details, last, loaded))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -837,12 +887,13 @@ impl FavoritesView {
                     return;
                 }
                 view.data = result
-                    .map(|(folders, last, data)| {
-                        if !owns_directory {
+                    .map(|(folders, details, last, data)| {
+                        if let Some(folders) = folders {
                             view.folders = folders;
                         }
+                        view.details = details;
                         view.last_page = last;
-                        if let Some(last) = last {
+                        if reverse && let Some(last) = last {
                             view.page = view.page.min(last);
                         }
                         data
@@ -892,6 +943,9 @@ impl FavoritesView {
                     Ok(value) => finish(view, value, window, cx),
                     Err(error) => view.notice = Some(error.to_string()),
                 }
+                if view.search_delay.is_some() {
+                    view.search(cx);
+                }
                 cx.notify();
             });
         }));
@@ -920,7 +974,11 @@ impl FavoritesView {
             },
             move |view, (), window, cx| {
                 if let Some(receipt) = receipt {
-                    window.push_notification(receipt, cx);
+                    if matches!(view.location, Location::Detail { .. }) {
+                        view.notice = Some(receipt);
+                    } else {
+                        window.push_notification(receipt, cx);
+                    }
                 }
                 if view.tab == tab {
                     view.panel = None;
@@ -1053,18 +1111,64 @@ impl FavoritesView {
         );
     }
 
-    fn toggle_resource(&mut self, index: usize, id: ResourceId, cx: &mut Context<Self>) {
-        if let Some(position) = self.selected.iter().position(|item| item.id == id) {
-            self.selected.remove(position);
+    fn set_resource_selection(
+        &mut self,
+        items: &[(usize, ResourceId)],
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selection) = &mut self.batch_selection else {
+            return;
+        };
+        if checked {
+            for &(index, id) in items {
+                if !selection.iter().any(|item| item.id == id) {
+                    selection.push(Selection { position: (self.page, index), id });
+                }
+            }
+            selection.sort_by_key(|item| item.position);
         } else {
-            self.selected.push(Selection { position: (self.page, index), id });
-            self.selected.sort_by_key(|item| item.position);
+            selection.retain(|item| !items.iter().any(|&(_, id)| id == item.id));
         }
         cx.notify();
     }
 
+    fn selection(&self) -> &[Selection] {
+        self.batch_selection.as_deref().unwrap_or_default()
+    }
+
     fn selected_resources(&self) -> Vec<ResourceId> {
-        self.selected.iter().map(|selection| selection.id).collect()
+        self.selection().iter().map(|selection| selection.id).collect()
+    }
+
+    fn add_watch_later(&mut self, video: VideoId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.uid.is_none() {
+            cx.emit(FavoritesEvent::SignIn);
+            return;
+        }
+        self.run(
+            window,
+            cx,
+            move |api, account| {
+                let account =
+                    account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
+                api.feed_actions().watch_later(account.cookie, account.csrf()?, &video)
+            },
+            |view, (), _, _| view.notice = Some("已加入稍后再看".into()),
+        );
+    }
+
+    fn confirm_resource_removal(
+        &mut self,
+        folder: NonZeroU64,
+        resources: Vec<ResourceId>,
+        cx: &mut Context<Self>,
+    ) {
+        if !resources.is_empty() {
+            self.panel = Some(Panel::Confirm(Confirmation::Remove { folder, resources }));
+            self.notice = None;
+            cx.notify();
+        }
     }
 
     fn toggle_note(&mut self, id: NonZeroU64, cx: &mut Context<Self>) {
@@ -1280,9 +1384,7 @@ impl FavoritesView {
         }
         let receipt = match &confirm {
             Confirmation::Clean(_) => Some("已清除收藏夹中的失效内容".into()),
-            Confirmation::Remove { resources, .. } if resources.len() > 1 => {
-                Some(format!("已移除 {} 项收藏", resources.len()))
-            }
+            Confirmation::Remove { resources, .. } => Some(format!("已移除 {} 项收藏", resources.len())),
             Confirmation::DeleteNotes { ids, .. } if ids.len() > 1 => {
                 Some(format!("已删除 {} 条笔记", ids.len()))
             }

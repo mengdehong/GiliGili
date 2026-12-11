@@ -231,6 +231,7 @@ impl SpaceClient {
             .into_iter()
             .map(|archive| {
                 let item = video(archive);
+                let metadata = item.video_metadata.as_ref();
                 let target = match item.target {
                     ItemTarget::Link(target) => Some(target),
                     _ => None,
@@ -242,6 +243,9 @@ impl SpaceClient {
                     subtitle: item.description,
                     cover: item.image,
                     target,
+                    duration: metadata.and_then(|metadata| metadata.duration),
+                    added_at: None,
+                    views: metadata.and_then(|metadata| metadata.views),
                 }
             })
             .collect();

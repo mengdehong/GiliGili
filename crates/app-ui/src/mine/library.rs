@@ -6,7 +6,7 @@ use ui_core::{
     actions::OpenSettings, content_links::LinkPlayback, incognito::Incognito,
     navigation::SettingsSection as Section, watch_sync,
 };
-use ui_kit::ui::{Palette, grid::CardGrid};
+use ui_kit::ui::Palette;
 use ui_library::{
     favorites_view::{FavoritesEvent, FavoritesView, FavoritesVisit, Location},
     library_view::{LibraryEvent, LibraryList, LibraryView, LibraryVisit},
@@ -24,22 +24,11 @@ impl MainView {
         view: Entity<FavoritesView>,
         width: f32,
         palette: Palette,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let scroll = view.read(cx).grid_scroll().cloned();
-        let pane = scroll.as_ref().map(|_| self.grid_pane(width, window, cx));
-        view.update(cx, |view, cx| {
-            view.set_layout(width, pane.map(|pane| pane.width()), palette, cx);
-        });
-        if let (Some(pane), Some(scroll)) = (pane, scroll) {
-            let grid = CardGrid::browse(pane.width(), &self.settings);
-            self.grid_surface(pane, grid, &scroll, view, palette, window, cx)
-                .into_any_element()
-        } else {
-            self.cancel_browse_resize();
-            view.into_any_element()
-        }
+        self.cancel_browse_resize();
+        view.update(cx, |view, cx| view.set_layout(width, palette, cx));
+        view.into_any_element()
     }
 
     pub(crate) fn open_favorites(

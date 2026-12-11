@@ -33,7 +33,7 @@ use crate::{
     space_view::SpaceView,
     ui::{
         self, AuthGateEmptyState, Palette,
-        page::{PageHeader, PageLayout},
+        page::{PageHeader, PageLayout, library_body_width},
         secondary_sidebar,
     },
 };
@@ -316,7 +316,7 @@ impl MainView {
                 return view.clone().into_any_element();
             }
             PageContent::Favorites { view, .. } => {
-                return self.favorites_surface(view.clone(), width, palette, window, cx);
+                return self.favorites_surface(view.clone(), width, palette, cx);
             }
             PageContent::MineAccount(account) => {
                 let account = account.borrow();
@@ -344,7 +344,9 @@ impl MainView {
                 }
                 .into_any_element()
             }
-            PageContent::Offline(_) => return self.offline_page(&page.scroll, palette, cx),
+            PageContent::Offline(_) => {
+                return self.offline_page(&page.scroll, library_body_width(width, window), palette, cx);
+            }
             PageContent::MineBlacklist => {
                 return self.blacklist_page(&page.scroll, palette, cx).into_any_element();
             }

@@ -3,13 +3,12 @@ use app_core::list::{
 };
 use chrono::Local;
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, WeakEntity, Window,
+    AnyElement, Context, Div, FontWeight, ObjectFit, Stateful, WeakEntity, Window,
     accesskit::Role,
     assets::IconName,
     component::{
-        Disableable, Selectable, Sizable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
-        checkbox::Checkbox,
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     },
     div,
@@ -18,6 +17,7 @@ use gpui_kit::{
 };
 
 use ui_core::snapshot::Read;
+use ui_core::services::CurrentSettings;
 use ui_core::watch_sync::{self, Status};
 
 use ui_kit::{
@@ -40,6 +40,7 @@ impl LibraryView {
             LibraryList::WatchLater => {
                 let filters = [WatchLaterFilter::All, WatchLaterFilter::Unfinished];
                 let filter = segmented_filter("watch-later-filter")
+                    .h(CONTROL_HEIGHT)
                     .children(["全部", "未看完"])
                     .selected_index(usize::from(self.watch_later.filter == WatchLaterFilter::Unfinished))
                     .on_click(cx.listener(move |view, &index, _, cx| {
@@ -58,6 +59,7 @@ impl LibraryView {
                     Button::new("watch-later-order")
                         .ghost()
                         .small()
+                        .h(CONTROL_HEIGHT)
                         .label(label)
                         .dropdown_caret(true)
                         .disabled(self.actions.working())
@@ -100,6 +102,7 @@ impl LibraryView {
             .unwrap_or(0);
         if categories.len() <= 4 {
             segmented_filter("history-filter")
+                .h(CONTROL_HEIGHT)
                 .children(labels)
                 .selected_index(selected)
                 .on_click(cx.listener(move |view, &index: &usize, _, cx| {
@@ -114,6 +117,7 @@ impl LibraryView {
             Button::new("history-filter")
                 .ghost()
                 .small()
+                .h(CONTROL_HEIGHT)
                 .label(labels[selected].clone())
                 .dropdown_caret(true)
                 .disabled(self.actions.working())
@@ -152,7 +156,7 @@ impl LibraryView {
             None => (Err("正在查询记录状态…"), false),
         };
         more_button("library-more")
-            .when(matches!(list, LibraryList::WatchLater), |button| button.h(CONTROL_HEIGHT))
+            .h(CONTROL_HEIGHT)
             .disabled(self.actions.working() || self.entries().is_none())
             .dropdown_menu(move |menu, _, _| match list {
                 LibraryList::History => {
@@ -220,103 +224,102 @@ impl LibraryView {
         };
         div()
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
-            .gap_2()
+            .gap_1()
             .child(
                 settings_switch(
                     "library-watch-sync",
-                    "同步观看进度",
+                    format!("同步进度：{label}"),
                     cx.global::<ui_core::services::CurrentSettings>().0.watch_sync_enabled(),
                     cx,
                 )
                 .disabled(disabled)
+                .tooltip(label)
                 .on_change(cx.listener(|_, enabled, _, cx| {
                     cx.emit(LibraryEvent::WatchSync(*enabled));
                 })),
             )
-            .child(div().text_sm().text_color(rgb(self.palette.muted)).child(label))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(self.palette.muted))
+                    .child("同步进度"),
+            )
     }
 
-    fn selection_bar(&self, cx: &Context<Self>) -> Option<Div> {
+    fn selection_bar(&self, cx: &Context<Self>) -> Option<BatchBar> {
         let selection = self.selection.as_ref()?;
         let has_entries = self.loaded_keys().next().is_some();
         let all = has_entries && self.loaded_keys().all(|key| selection.contains(key));
         let busy = self.actions.working() || self.entries().is_none();
-        let empty = selection.is_empty();
-        Some(
-            div()
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .border_t_1()
-                .border_color(rgb(self.palette.border))
-                .py_2()
-                .child(
-                    SelectionMark::from_selection(all, !empty)
-                        .checkbox("select-loaded-library", "全选已加载")
-                        .disabled(busy || !has_entries)
-                        .on_click(cx.listener(|view, _, _, cx| view.select_loaded(cx))),
-                )
-                .child(selection_count(selection.len()))
-                .child(
-                    Button::new("delete-selected-library")
-                        .ghost()
-                        .label("删除所选")
-                        .disabled(busy || empty)
-                        .on_click(cx.listener(|view, _, window, cx| view.delete_selected(window, cx))),
-                )
-                .when(matches!(self.list, LibraryList::WatchLater), |bar| {
-                    bar.children(
-                        [
-                            ("copy-later-to-favorites", "复制到收藏夹", WatchLaterTransfer::Copy),
-                            ("move-later-to-favorites", "移动到收藏夹", WatchLaterTransfer::Move),
-                        ]
-                        .map(|(id, label, operation)| {
-                            Button::new(id).ghost().label(label).disabled(busy || empty).on_click(
-                                cx.listener(move |view, _, window, cx| {
-                                    view.choose_transfer(operation, window, cx)
-                                }),
-                            )
-                        }),
-                    )
-                    .children(self.transfer_menu(cx))
-                }),
-        )
+        let disabled = busy || selection.is_empty();
+        let select_all = SelectionMark::from_selection(all, !selection.is_empty())
+            .checkbox("select-loaded-library", "全选已加载")
+            .disabled(busy || !has_entries)
+            .on_click(cx.listener(|view, _, _, cx| view.select_loaded(cx)));
+        let done = batch_done("finish-library-selection")
+            .disabled(self.actions.working())
+            .on_click(cx.listener(|view, _, _, cx| view.set_selection_mode(false, cx)));
+        let bar = BatchBar::new(self.palette, select_all, selection.len(), done).remove(
+            batch_remove("delete-selected-library", "删除", self.palette, cx)
+                .disabled(disabled)
+                .on_click(cx.listener(|view, _, window, cx| view.delete_selected(window, cx))),
+        );
+        Some(if matches!(self.list, LibraryList::WatchLater) {
+            bar.action(self.transfer_action(WatchLaterTransfer::Copy, disabled, cx))
+                .action(self.transfer_action(WatchLaterTransfer::Move, disabled, cx))
+        } else {
+            bar
+        })
     }
 
-    fn transfer_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let transfer = self.actions.transfer.as_ref()?;
-        let operation = transfer.operation;
+    fn transfer_action(
+        &self,
+        operation: WatchLaterTransfer,
+        disabled: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (id, icon, label) = match operation {
+            WatchLaterTransfer::Copy => ("copy-later-to-favorites", IconName::Copy, "复制到"),
+            WatchLaterTransfer::Move => ("move-later-to-favorites", IconName::ArrowRight, "移动到"),
+        };
+        let button = batch_action(id, icon, label).dropdown_caret(true).disabled(disabled);
+        let Some(transfer) = self.actions.transfer.as_ref().filter(|transfer| {
+            matches!(
+                (transfer.operation, operation),
+                (WatchLaterTransfer::Copy, WatchLaterTransfer::Copy)
+                    | (WatchLaterTransfer::Move, WatchLaterTransfer::Move)
+            )
+        }) else {
+            return button
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.choose_transfer(operation, window, cx);
+                }))
+                .into_any_element();
+        };
         let folders = transfer.folders.clone();
         let view = cx.weak_entity();
-        Some(
-            Button::new("watch-later-transfer-folder")
-                .label(match operation {
-                    WatchLaterTransfer::Copy => "选择收藏夹以复制",
-                    WatchLaterTransfer::Move => "选择收藏夹以移动",
-                })
-                .disabled(self.actions.working() || self.entries().is_none())
-                .dropdown_menu(move |mut menu, _, _| {
-                    for folder in &folders {
-                        let view = view.clone();
-                        let folder = folder.clone();
-                        menu = menu.item(PopupMenuItem::new(folder.title.clone()).on_click(
-                            move |_, window, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.transfer_to(folder.clone(), operation, window, cx)
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                }),
-        )
+        button
+            .dropdown_menu(move |mut menu, _, _| {
+                for folder in &folders {
+                    let view = view.clone();
+                    let folder = folder.clone();
+                    menu = menu.item(PopupMenuItem::new(folder.title.clone()).on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.transfer_to(folder.clone(), operation, window, cx)
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element()
     }
 
-    fn body(&self, metrics: ui::MediaRow, cx: &Context<Self>) -> Div {
+    fn body(&self, width: f32, cx: &Context<Self>) -> Div {
         let icon = match self.list {
             LibraryList::History => IconName::ListVideo,
             LibraryList::WatchLater => IconName::Clock,
@@ -358,19 +361,27 @@ impl LibraryView {
                 self.palette,
             ),
             Read::Ready(Contents::Entries(entries)) => {
+                let settings = &cx.global::<CurrentSettings>().0;
+                let scale = settings.scale();
+                let metrics = ui::MediaRow::new(width / scale, scale);
+                let items = || self.layout.items(width, settings);
                 let rows = div().flex().flex_col();
                 if matches!(self.list, LibraryList::WatchLater) {
-                    return rows.children(entries.items.iter().enumerate().map(|(index, item)| {
-                        self.entry(index, item, metrics, index + 1 < entries.items.len(), cx)
-                    }));
+                    return items().children(
+                        entries
+                            .items
+                            .iter()
+                            .enumerate()
+                            .map(|(index, item)| self.entry(index, item, metrics, false, cx)),
+                    );
                 }
                 let today = Local::now().date_naive();
                 let yesterday = today.pred_opt();
                 let mut groups = [
-                    ("今天", Vec::new()),
-                    ("昨天", Vec::new()),
-                    ("更早", Vec::new()),
-                    ("未注明日期", Vec::new()),
+                    ("今天", true, Vec::new()),
+                    ("昨天", true, Vec::new()),
+                    ("更早", false, Vec::new()),
+                    ("未注明日期", false, Vec::new()),
                 ];
                 for (index, item) in entries.items.iter().enumerate() {
                     let group = match item.viewed_at.map(|date| date.with_timezone(&Local).date_naive())
@@ -380,12 +391,11 @@ impl LibraryView {
                         Some(date) if date < today => 2,
                         _ => 3,
                     };
-                    groups[group].1.push((index, item));
+                    groups[group].2.push((index, item));
                 }
                 rows.gap_3()
-                    .children(groups.into_iter().filter(|(_, group)| !group.is_empty()).map(
-                        |(label, group)| {
-                            let count = group.len();
+                    .children(groups.into_iter().filter(|(_, _, group)| !group.is_empty()).map(
+                        |(label, time_only, group)| {
                             div()
                                 .flex()
                                 .flex_col()
@@ -398,11 +408,9 @@ impl LibraryView {
                                         .text_color(rgb(self.palette.muted))
                                         .child(label),
                                 )
-                                .children(group.into_iter().enumerate().map(
-                                    |(position, (index, item))| {
-                                        self.entry(index, item, metrics, position + 1 < count, cx)
-                                    },
-                                ))
+                                .child(items().children(group.into_iter().map(|(index, item)| {
+                                    self.entry(index, item, metrics, time_only, cx)
+                                })))
                         },
                     ))
             }
@@ -414,10 +422,9 @@ impl LibraryView {
         index: usize,
         item: &ListItem,
         metrics: ui::MediaRow,
-        divider: bool,
+        time_only: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let mut summary = item.subtitle.clone();
         let progress = match item.progress {
             Some(Progress::Completed) => Some("已看完".to_owned()),
             Some(Progress::Elapsed(elapsed)) if !elapsed.is_zero() => {
@@ -425,13 +432,46 @@ impl LibraryView {
             }
             _ => None,
         };
-        if let Some(progress) = progress {
-            if !summary.is_empty() {
-                summary.push_str(" · ");
-            }
-            summary.push_str(&progress);
-        }
+        let cover = thumbnail(
+            ui::cover(item.cover.as_ref(), ObjectFit::Cover),
+            item.duration,
+            item.progress,
+            self.palette,
+        );
+        let row = VideoRow::new(("library-entry", index), self.layout, metrics, self.palette);
+        let content = row.content(&item.title, &item.subtitle, Some(cover));
+        let content = if self.selection.is_some() {
+            content.into_any_element()
+        } else {
+            self.entry_link(content, item, cx)
+        };
+        let selection = self.selection.as_ref().zip(item.key.clone()).map(|(selection, key)| {
+            RowSelection::new(
+                format!("选择 {}", item.title),
+                selection.contains(&key),
+                self.actions.working(),
+                cx.listener(move |view, &checked: &bool, _, cx| view.set_selected(&key, checked, cx)),
+            )
+        });
+        row.metadata(
+            [
+                item.viewed_at.map(|date| {
+                    let format = if time_only { "%H:%M" } else { "%Y-%m-%d %H:%M" };
+                    date.with_timezone(&Local).format(format).to_string()
+                }),
+                progress,
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .selection(selection)
+        .actions(self.entry_actions(item, cx))
+        .render(content)
+    }
+
+    fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> AnyElement {
         let accent = rgb(self.palette.accent);
+        let hover = rgb(self.palette.hover);
         let action = item.target.clone().map(|target| LibraryEvent::Open {
             target,
             progress: item.progress,
@@ -447,57 +487,18 @@ impl LibraryView {
                 VideoCreator::known(item.owner_id, &item.subtitle),
             )
         });
-        let content = div()
-            .id(("library-entry-content", index))
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap_3()
-            .when_some(action.filter(|_| !busy), |content, action| {
-                content
-                    .role(Role::Link)
-                    .aria_label(item.title.clone())
-                    .cursor_pointer()
-                    .focusable()
-                    .tab_stop(true)
-                    .hover(move |content| content.text_color(accent))
-                    .focus(move |content| content.text_color(accent))
-                    .on_click(cx.listener(move |view, _, _, cx| view.open_item(action.clone(), cx)))
-            })
-            .when(item.cover.is_some() || item.duration.is_some(), |content| {
-                content.child(metrics.thumbnail(thumbnail(
-                    ui::cover(item.cover.as_ref(), ObjectFit::Cover),
-                    item.duration,
-                    item.progress,
-                    self.palette,
-                )))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_sm()
-                            .line_clamp(2)
-                            .child(item.title.clone()),
-                    )
-                    .when(!summary.is_empty(), |text| {
-                        text.child(
-                            div()
-                                .text_xs()
-                                .truncate()
-                                .text_color(rgb(self.palette.muted))
-                                .child(summary),
-                        )
-                    }),
-            );
-        let content = match (video, self.list) {
+        let content = content.when_some(action.filter(|_| !busy), |content, action| {
+            content
+                .role(Role::Link)
+                .aria_label(item.title.clone())
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .hover(move |content| content.text_color(accent))
+                .focus_visible(move |content| content.bg(hover).text_color(accent))
+                .on_click(cx.listener(move |view, _, _, cx| view.open_item(action.clone(), cx)))
+        });
+        match (video, self.list) {
             (Some(video), list) => {
                 let video = video.on_play(cx.listener(move |view, _, _, cx| {
                     if let Some(LibraryEvent::Open { target, progress, .. }) = &play
@@ -531,39 +532,26 @@ impl LibraryView {
                     .into_any_element()
             }
             (None, _) => content.into_any_element(),
+        }
+    }
+
+    fn entry_actions(&self, item: &ListItem, cx: &Context<Self>) -> Option<RowActions> {
+        if self.selection.is_some() {
+            return None;
+        }
+        let (label, change) = match item.key.clone()? {
+            ListKey::WatchLater(aid) => ("从稍后再看移除", Change::RemoveLater(vec![aid])),
+            ListKey::History(key) => ("删除此条观看记录", Change::RemoveHistory(vec![key])),
         };
-        interactive_row(("library-entry", index), self.palette)
-            .flex()
-            .items_center()
-            .gap_3()
-            .min_h(metrics.height)
-            .p_2()
-            .when(divider, |row| row.border_b_1().border_color(rgb(self.palette.border)))
-            .when_some(self.selection.as_ref(), |row, selection| {
-                row.child(div().w_6().flex_none().children(item.key.clone().map(|key| {
-                    Checkbox::new(("select-library-entry", index))
-                        .accessibility_label(format!("选择 {}", item.title))
-                        .checked(selection.contains(&key))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, _, cx| view.toggle_selected(&key, cx)))
-                })))
-            })
-            .child(content)
-            .when_some(item.key.clone(), |row, key| {
-                row.child(
-                    RowActions::default().child(
-                        icon_button(("delete-library-entry", index), IconName::Trash, "删除")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                let change = match &key {
-                                    ListKey::WatchLater(aid) => Change::RemoveLater(vec![*aid]),
-                                    ListKey::History(key) => Change::RemoveHistory(vec![key.clone()]),
-                                };
-                                view.change(change, window, cx);
-                            })),
+        Some(
+            RowActions::default().child(
+                icon_button("delete-library-entry", IconName::Trash, label)
+                    .disabled(self.actions.working())
+                    .on_click(
+                        cx.listener(move |view, _, window, cx| view.change(change.clone(), window, cx)),
                     ),
-                )
-            })
+            ),
+        )
     }
 
     fn remove_later_item(
@@ -636,56 +624,61 @@ impl Render for LibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.actions.working();
         let has_items = self.entries().is_some_and(|entries| !entries.items.is_empty());
-        let metrics = ui::MediaRow::new(
-            self.width - 2. * f32::from(window.rem_size()),
-            cx.global::<ui_core::services::CurrentSettings>().0.scale(),
-        );
-        let body = self.body(metrics, cx);
+        let body = self.body(library_body_width(self.width, window), cx);
         let history = matches!(self.list, LibraryList::History);
         if !history && matches!(self.contents, Read::Ready(Contents::Guest)) {
             return body;
         }
-        let mut header = PageHeader::new(self.list.label(), self.palette);
-        if history {
-            header = header.filter(self.watch_sync_control(cx));
-        }
+        let title = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(self.list.label())
+            .when(history, |title| title.child(self.watch_sync_control(cx)));
+        let mut toolbar = LibraryToolbar {
+            search: Some(search_input(&self.search, cx).disabled(busy)),
+            ..LibraryToolbar::default()
+        };
         if self.account.is_some() {
-            header = header.tool(self.filters(cx));
-        }
-        header = header.tool(
-            search_input(&self.search, cx)
-                .when(!history, |input| Styled::h(input, CONTROL_HEIGHT))
-                .disabled(busy),
-        );
-        if self.account.is_some() {
+            toolbar.filters = Some(self.filters(cx).into_any_element());
+            toolbar.view = Some(
+                self.layout
+                    .switch("library-view", self.palette, cx, |view, layout, cx| {
+                        if view.layout != layout {
+                            view.layout = layout;
+                            view.scroll.set_offset(Default::default());
+                            cx.notify();
+                        }
+                    })
+                    .into_any_element(),
+            );
             let selecting = self.selection.is_some();
-            if matches!(self.list, LibraryList::WatchLater) && self.selection.is_none() {
-                header = header.tool(list_playback_button(
-                    "watch-later-playback",
-                    !busy && has_items,
-                    "播放当前稍后再看列表",
-                    self.palette,
-                    cx,
-                    Self::play_list,
-                ));
-            }
-            header = header
-                .tool(
-                    icon_button(
-                        "library-selection-mode",
-                        IconName::SquareCheckBig,
-                        if selecting {
-                            "结束批量选择"
-                        } else {
-                            "批量选择"
-                        },
+            if matches!(self.list, LibraryList::WatchLater) {
+                toolbar.primary.push(
+                    list_playback_button(
+                        "watch-later-playback",
+                        !busy && has_items && !selecting,
+                        "播放当前稍后再看列表",
+                        self.palette,
+                        cx,
+                        Self::play_list,
                     )
-                    .when(!history, |button| button.h(CONTROL_HEIGHT))
-                    .selected(selecting)
+                    .into_any_element(),
+                );
+            }
+            toolbar.batch = Some(
+                batch_button("library-selection-mode", selecting, self.palette, cx)
                     .disabled(busy || (!has_items && !selecting))
-                    .on_click(cx.listener(|view, _, _, cx| view.toggle_selection_mode(cx))),
-                )
-                .tool(self.menu(cx));
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.set_selection_mode(view.selection.is_none(), cx)
+                    })),
+            );
+            toolbar.more = Some(self.menu(cx).into_any_element());
+        }
+        let mut header = PageHeader::new(title, self.palette).library_toolbar(toolbar);
+        if let Some(selection) = self.selection_bar(cx) {
+            header = header.batch(selection);
         }
         let can_append = !busy
             && self
@@ -720,8 +713,6 @@ impl Render for LibraryView {
             })
             .child(body)
             .children(self.append_status(cx));
-        PageLayout::new(&self.scroll, header, list)
-            .footer(self.selection_bar(cx))
-            .render()
+        PageLayout::library(&self.scroll, header, list).render()
     }
 }

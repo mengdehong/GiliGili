@@ -36,6 +36,19 @@ impl CardGrid {
         GridFit::new(settings.list_card_width, settings).layout(width, None)
     }
 
+    pub fn library(width: f32, settings: &Settings) -> Self {
+        let grid = Self::browse(width, settings);
+        Self::fit(width, grid.gap, grid.columns.min(4))
+    }
+
+    fn fit(width: f32, gap: f32, columns: u16) -> Self {
+        Self {
+            columns,
+            gap,
+            width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
+        }
+    }
+
     pub fn container(self) -> Div {
         div().grid().grid_cols(self.columns).w_full().gap_x(px(self.gap))
     }
@@ -116,11 +129,7 @@ impl GridFit {
         } else {
             1
         };
-        CardGrid {
-            columns,
-            gap,
-            width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
-        }
+        CardGrid::fit(width, gap, columns)
     }
 }
 

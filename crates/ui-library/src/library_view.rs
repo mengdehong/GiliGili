@@ -19,7 +19,7 @@ use http::HeaderValue;
 use ui_core::snapshot::Read;
 use ui_core::{accounts::AccountChanges, watch_sync};
 use ui_core::navigation::Library;
-use ui_kit::ui::Palette;
+use ui_kit::ui::{Palette, page::MediaLayout};
 
 #[derive(Clone, Copy)]
 pub enum LibraryList {
@@ -34,6 +34,7 @@ pub struct LibraryVisit {
     keyword: String,
     watch_later: WatchLaterQuery,
     history: Option<(NonZeroU64, HistoryCategory)>,
+    layout: MediaLayout,
 }
 
 impl LibraryVisit {
@@ -44,6 +45,7 @@ impl LibraryVisit {
             keyword: String::new(),
             watch_later: WatchLaterQuery::default(),
             history: None,
+            layout: MediaLayout::default(),
         }
     }
 
@@ -157,6 +159,7 @@ pub struct LibraryView {
     contents: Read<Contents>,
     actions: actions::Actions,
     selection: Option<BTreeSet<ListKey>>,
+    layout: MediaLayout,
     scroll: ScrollHandle,
     palette: Palette,
     width: f32,
@@ -166,7 +169,7 @@ impl EventEmitter<LibraryEvent> for LibraryView {}
 
 impl LibraryView {
     pub fn restore(visit: LibraryVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let LibraryVisit { list, input, keyword, watch_later, history } = visit;
+        let LibraryVisit { list, input, keyword, watch_later, history, layout } = visit;
         let (search, _search_events) = {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -205,6 +208,7 @@ impl LibraryView {
             contents: Read::Idle,
             actions: actions::Actions::default(),
             selection: None,
+            layout,
             scroll: ScrollHandle::new(),
             palette: Palette::LIGHT,
             width: 720.,
@@ -224,6 +228,7 @@ impl LibraryView {
             input: self.search.read(cx).value().to_string(),
             keyword: self.keyword.clone(),
             watch_later: self.watch_later,
+            layout: self.layout,
             history: self
                 .account
                 .as_ref()

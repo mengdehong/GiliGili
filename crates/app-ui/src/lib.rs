@@ -2173,7 +2173,7 @@ impl Render for MainView {
                 view.update(cx, |space, cx| space.set_layout(width, palette, &self.settings, cx));
                 view.into_any_element()
             }
-            Route::Favorites { view, .. } => self.favorites_surface(view, width, palette, window, cx),
+            Route::Favorites { view, .. } => self.favorites_surface(view, width, palette, cx),
             Route::Archived(_) => unreachable!(),
         };
         let content = match mine {

@@ -749,6 +749,7 @@ fn confirmation(
             .ok_text(action)
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
+            .cancel_variant(ButtonVariant::Ghost)
             .on_ok(move |_, _, _| {
                 let _ = confirmed.try_send(true);
                 true

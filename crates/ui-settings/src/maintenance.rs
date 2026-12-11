@@ -272,6 +272,7 @@ impl SettingsView {
                         .ok_text("清除")
                         .ok_variant(ButtonVariant::Danger)
                         .cancel_text("取消")
+                        .cancel_variant(ButtonVariant::Ghost)
                         .on_ok(|_, window, cx| {
                             if cx.global::<Incognito>().is_enabled() || DataWork::busy(cx) {
                                 return true;

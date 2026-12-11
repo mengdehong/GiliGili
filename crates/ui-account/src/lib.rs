@@ -20,7 +20,7 @@ use gpui_kit::{
     component::{
         Disableable, Icon, Sizable, WindowExt,
         alert::Alert,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
         searchable_list::SearchableListItem,
@@ -220,6 +220,7 @@ pub fn offer_login<T: 'static>(
             .description("登录后将继续刚才的操作。")
             .ok_text("重新登录")
             .cancel_text("取消")
+            .cancel_variant(ButtonVariant::Ghost)
             .on_ok(move |_, _, _| {
                 let _ = confirmed.try_send(true);
                 true

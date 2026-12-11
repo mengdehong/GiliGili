@@ -770,6 +770,7 @@ pub fn confirm(
                     DialogFooter::new()
                         .child(
                             button("confirm-cancel", "取消", false)
+                                .ghost()
                                 .track_focus(&cancel_focus)
                                 .on_click(move |_, window, cx| {
                                     let _ = cancel.try_send(false);

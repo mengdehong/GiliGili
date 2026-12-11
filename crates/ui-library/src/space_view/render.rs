@@ -6,7 +6,7 @@ use app_core::{
     messages::{ShareCard, ShareSource},
     space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab, VideoMetadata},
 };
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, FontWeight, ObjectFit, Stateful, Window,
     assets::IconName,
@@ -805,7 +805,7 @@ impl SpaceView {
                         .child(ui::abbreviated_count(views))
                 }))
                 .when(views.is_some() && published_at.is_some(), |row| row.child("·"))
-                .children(published_at.map(|date| published_label(date, now))),
+                .children(published_at.map(|date| crate::relative_date(date, now))),
         )
     }
 
@@ -892,23 +892,6 @@ impl SpaceView {
 
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
         div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
-    }
-}
-
-fn published_label(date: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let age = now.signed_duration_since(date);
-    if age.num_seconds() < 0 || age.num_weeks() >= 4 {
-        date.with_timezone(&Local).format("%Y-%m-%d").to_string()
-    } else if age.num_weeks() > 0 {
-        format!("{}周前", age.num_weeks())
-    } else if age.num_days() > 0 {
-        format!("{}天前", age.num_days())
-    } else if age.num_hours() > 0 {
-        format!("{}小时前", age.num_hours())
-    } else if age.num_minutes() > 0 {
-        format!("{}分钟前", age.num_minutes())
-    } else {
-        "刚刚".into()
     }
 }
 

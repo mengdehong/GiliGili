@@ -3,9 +3,10 @@ mod categories;
 use std::{
     num::NonZeroU64,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use chrono::DateTime;
 use reqwest::{
     blocking::multipart::Form,
     header::{self, HeaderValue},
@@ -223,6 +224,14 @@ struct WireResource {
     attr: Option<u32>,
     ogv: Option<WireOgv>,
     link: Option<String>,
+    duration: Option<u64>,
+    fav_time: Option<i64>,
+    cnt_info: Option<WireResourceCounts>,
+}
+
+#[derive(Deserialize)]
+struct WireResourceCounts {
+    play: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +279,15 @@ impl WireResource {
             subtitle,
             cover: image(self.cover.as_deref()),
             target,
+            duration: self
+                .duration
+                .and_then(NonZeroU64::new)
+                .map(|seconds| Duration::from_secs(seconds.get())),
+            added_at: self
+                .fav_time
+                .filter(|&seconds| seconds > 0)
+                .and_then(|seconds| DateTime::from_timestamp(seconds, 0)),
+            views: self.cnt_info.and_then(|counts| counts.play),
         }
     }
 }
@@ -717,7 +735,32 @@ fn resource_keys<'a>(resources: impl Iterator<Item = &'a ResourceId>) -> String 
 
 #[cfg(test)]
 mod tests {
-    use super::{NonZeroU64, ResourceId, ResourceMove};
+    use super::{Duration, NonZeroU64, ResourceId, ResourceMove, WireFavoritePage};
+
+    #[test]
+    fn favorite_rows_keep_metadata_optional_for_unavailable_items() {
+        let page: WireFavoritePage = serde_json::from_str(
+            r#"{"medias": [
+                {"id": 10, "type": 2, "duration": 495, "fav_time": 1700000000, "cnt_info": {"play": 0}},
+                {"id": 11, "type": 2, "attr": 9, "duration": 0, "fav_time": 0}
+            ]}"#,
+        )
+        .unwrap();
+        let page = page.into_page(false, 1);
+        let video = &page.items[0];
+        assert_eq!(video.duration, Some(Duration::from_secs(495)));
+        assert_eq!(video.added_at.unwrap().timestamp(), 1_700_000_000);
+        assert_eq!(video.views, Some(0));
+        assert_eq!(video.clone().episode().unwrap().duration, video.duration);
+
+        let unavailable = &page.items[1];
+        assert!(unavailable.id.is_some());
+        assert!(unavailable.target.is_none());
+        assert_eq!(
+            (unavailable.duration, unavailable.added_at, unavailable.views),
+            (None, None, None)
+        );
+    }
 
     #[test]
     fn resource_sort_converges_after_partial_save_even_if_the_order_changes() {

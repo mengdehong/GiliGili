@@ -1,10 +1,17 @@
+mod batch;
+mod video_row;
+
+pub use batch::{BatchBar, batch_action, batch_done, batch_remove};
+pub use video_row::{RowSelection, VideoRow};
+
 use std::{rc::Rc, time::Duration};
 
 use app_core::list::Progress;
+use ui_core::preferences::Settings;
 use ui_core::playback::ListAction;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Pixels, RenderOnce, Rgba,
-    ScrollHandle, SharedString, Stateful, Window,
+    Rems, ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::{LogicalStyledExt, Tab, Tabs, input::InputState},
     black,
@@ -24,6 +31,7 @@ use gpui_kit::{
 use super::{
     Palette,
     browse::{CONTROL_HEIGHT, ghost_colors},
+    grid::CardGrid,
     scroll_area,
 };
 
@@ -90,6 +98,18 @@ pub struct PageHeader {
     tools: Vec<AnyElement>,
     filters: Vec<AnyElement>,
     actions: Vec<AnyElement>,
+    batch: Option<BatchBar>,
+    show_divider: bool,
+}
+
+#[derive(Default)]
+pub struct LibraryToolbar {
+    pub filters: Option<AnyElement>,
+    pub view: Option<AnyElement>,
+    pub search: Option<Input>,
+    pub primary: Vec<AnyElement>,
+    pub batch: Option<Button>,
+    pub more: Option<AnyElement>,
 }
 
 impl PageHeader {
@@ -100,11 +120,28 @@ impl PageHeader {
             tools: Vec::new(),
             filters: Vec::new(),
             actions: Vec::new(),
+            batch: None,
+            show_divider: false,
         }
     }
 
     pub fn tool(mut self, tool: impl IntoElement) -> Self {
         self.tools.push(tool.into_any_element());
+        self
+    }
+
+    pub fn library_toolbar(mut self, toolbar: LibraryToolbar) -> Self {
+        self.show_divider = true;
+        self.tools.extend(toolbar.filters);
+        self.tools.extend(toolbar.view);
+        self.tools.extend(
+            toolbar
+                .search
+                .map(|input| Styled::h(input, CONTROL_HEIGHT).into_any_element()),
+        );
+        self.tools.extend(toolbar.primary);
+        self.tools.extend(toolbar.batch.map(IntoElement::into_any_element));
+        self.tools.extend(toolbar.more);
         self
     }
 
@@ -117,6 +154,11 @@ impl PageHeader {
         self.actions.push(action.into_any_element());
         self
     }
+
+    pub fn batch(mut self, batch: BatchBar) -> Self {
+        self.batch = Some(batch);
+        self
+    }
 }
 
 pub struct PageLayout {
@@ -125,6 +167,15 @@ pub struct PageLayout {
     body: Stateful<Div>,
     footer: Option<AnyElement>,
     content_width: Option<Pixels>,
+    library: bool,
+}
+
+const PAGE_PADDING: Rems = rems(1.);
+const LIBRARY_SCROLL_GUTTER: Rems = rems(0.75);
+
+pub fn library_body_width(width: f32, window: &Window) -> f32 {
+    let inset = (PAGE_PADDING * 2. + LIBRARY_SCROLL_GUTTER).to_pixels(window.rem_size());
+    (width - f32::from(inset)).max(1.)
 }
 
 impl PageLayout {
@@ -135,7 +186,12 @@ impl PageLayout {
             body,
             footer: None,
             content_width: None,
+            library: false,
         }
+    }
+
+    pub fn library(scroll: &ScrollHandle, header: impl IntoElement, body: Stateful<Div>) -> Self {
+        Self { library: true, ..Self::new(scroll, header, body) }
     }
 
     pub fn footer(mut self, footer: Option<impl IntoElement>) -> Self {
@@ -165,17 +221,23 @@ impl PageLayout {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(self.content_width.is_none(), |page| page.px_4())
+            .when(self.content_width.is_none(), |page| page.px(PAGE_PADDING))
             .pt_4()
             .gap_3()
             .child(header)
-            .child(scroll_area(&self.scroll, body.pb_4()))
+            .child(scroll_area(
+                &self.scroll,
+                body.pb_4().when(self.library, |body| body.pr(LIBRARY_SCROLL_GUTTER)),
+            ))
             .children(self.footer)
     }
 }
 
 impl RenderOnce for PageHeader {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let secondary = !self.filters.is_empty() || !self.actions.is_empty();
+        let has_batch = self.batch.is_some();
+        let border = rgb(self.palette.border);
         let first = toolbar()
             .min_h_9()
             .justify_between()
@@ -189,14 +251,20 @@ impl RenderOnce for PageHeader {
             .when(!self.tools.is_empty(), |line| {
                 line.child(toolbar().min_w_0().ml_auto().justify_end().children(self.tools))
             });
-        div().flex_none().flex().flex_col().gap_2().child(first).when(
-            !self.filters.is_empty() || !self.actions.is_empty(),
-            |header| {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(first)
+            .when(self.show_divider && !secondary && !has_batch, |header| {
+                header.pb_2().border_b_1().border_color(border)
+            })
+            .when(secondary, |header| {
                 header.child(
                     toolbar()
                         .min_h_9()
-                        .border_b_1()
-                        .border_color(rgb(self.palette.border))
+                        .when(!has_batch, |line| line.border_b_1().border_color(border))
                         .when(!self.filters.is_empty(), |line| {
                             line.child(toolbar().min_w_0().children(self.filters))
                         })
@@ -206,8 +274,8 @@ impl RenderOnce for PageHeader {
                             )
                         }),
                 )
-            },
-        )
+            })
+            .children(self.batch)
     }
 }
 
@@ -238,6 +306,72 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str
         .icon(icon)
         .tooltip(label)
         .accessibility_label(label)
+}
+
+pub fn batch_button(id: &'static str, selecting: bool, palette: Palette, cx: &App) -> Button {
+    icon_button(id, IconName::SquareCheckBig, "批量管理")
+        .selected(selecting)
+        .when(selecting, |button| button.custom(soft_accent_colors(palette, cx)))
+        .h(CONTROL_HEIGHT)
+}
+
+pub fn primary_cta(id: &'static str, palette: Palette, cx: &App) -> Button {
+    Button::new(id)
+        .small()
+        .h(CONTROL_HEIGHT)
+        .rounded_md()
+        .custom(soft_accent_colors(palette, cx))
+        .border_1()
+        .border_color(accent_border(palette))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum MediaLayout {
+    #[default]
+    List,
+    Grid,
+}
+
+impl MediaLayout {
+    pub fn switch<V: 'static>(
+        self,
+        id: &'static str,
+        palette: Palette,
+        cx: &Context<V>,
+        set: impl Fn(&mut V, Self, &mut Context<V>) + Copy + 'static,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(CONTROL_HEIGHT)
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(palette.border))
+            .children(
+                [
+                    (Self::Grid, "grid", IconName::LayoutDashboard, "网格视图"),
+                    (Self::List, "list", IconName::Menu, "列表视图"),
+                ]
+                .map(|(layout, id, icon, label)| {
+                    icon_button(id, icon, label)
+                        .h_full()
+                        .selected(self == layout)
+                        .on_click(cx.listener(move |view, _, _, cx| set(view, layout, cx)))
+                }),
+            )
+    }
+
+    pub fn items(self, width: f32, settings: &Settings) -> Div {
+        match self {
+            Self::List => div().flex().flex_col(),
+            Self::Grid => {
+                let grid = CardGrid::library(width, settings);
+                grid.container().gap_y(px(grid.gap))
+            }
+        }
+    }
 }
 
 const SOFT_ACCENT_RESTING_OPACITY: f32 = 0.14;
@@ -302,10 +436,14 @@ fn soft_accent_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
     let accent = rgb(palette.accent);
     CapsuleStyle {
         fill: accent.opacity(SOFT_ACCENT_RESTING_OPACITY),
-        border: None,
+        border: Some(accent_border(palette)),
         divider: accent.opacity(0.25),
         colors: soft_accent_variant(accent, SOFT_ACCENT_RESTING_OPACITY, cx),
     }
+}
+
+fn accent_border(palette: Palette) -> Rgba {
+    rgb(palette.accent).opacity(0.30)
 }
 
 pub fn section_more_link(
@@ -332,7 +470,7 @@ pub const PAGE_INSET: f32 = 24.;
 type ListPlaybackHandler = dyn Fn(ListAction, &mut Window, &mut App);
 
 #[derive(IntoElement)]
-struct ListPlaybackButton {
+pub struct ListPlaybackButton {
     id: ElementId,
     enabled: bool,
     tooltip: &'static str,
@@ -348,7 +486,6 @@ impl RenderOnce for ListPlaybackButton {
         let primary = self
             .capsule
             .button("play-all")
-            .h(CONTROL_HEIGHT)
             .icon(Icon::empty().path("iconoir/play-outline.svg"))
             .label("播放全部")
             .tooltip(self.tooltip)
@@ -359,7 +496,6 @@ impl RenderOnce for ListPlaybackButton {
         let options = self
             .capsule
             .button("popup")
-            .h(CONTROL_HEIGHT)
             .dropdown_caret(true)
             .tooltip(OPTIONS_LABEL)
             .track_focus(focus.read(cx))
@@ -408,7 +544,7 @@ pub fn list_playback_button<V: 'static>(
     palette: Palette,
     cx: &Context<V>,
     play: impl Fn(&mut V, ListAction, &mut Window, &mut Context<V>) + 'static,
-) -> impl IntoElement {
+) -> ListPlaybackButton {
     let view = cx.weak_entity();
     ListPlaybackButton {
         id: id.into(),
@@ -523,22 +659,23 @@ pub fn selection_count(count: usize) -> Div {
 const ROW: &str = "page-row";
 
 pub fn interactive_row(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(ROW)
-        .rounded_md()
-        .hover(move |row| row.bg(rgb(palette.hover)))
+    interactive_row_with_hover(id, rgb(palette.hover))
+}
+
+fn interactive_row_with_hover(id: impl Into<ElementId>, hover: Rgba) -> Stateful<Div> {
+    div().id(id).group(ROW).rounded_md().hover(move |row| row.bg(hover))
 }
 
 #[derive(IntoElement)]
 pub struct RowActions {
     group: &'static str,
     children: Vec<AnyElement>,
+    surface: Option<Rgba>,
 }
 
 impl RowActions {
     pub fn in_group(group: &'static str) -> Self {
-        Self { group, children: Vec::new() }
+        Self { group, children: Vec::new(), surface: None }
     }
 }
 
@@ -565,6 +702,7 @@ impl RenderOnce for RowActions {
             .flex_none()
             .items_center()
             .gap_1()
+            .when_some(self.surface, |actions, surface| actions.rounded_md().bg(surface))
             .opacity(if focus.contains_focused(window, cx) {
                 1.
             } else {
@@ -595,7 +733,11 @@ pub fn thumbnail(
         .overflow_hidden()
         .child(image)
         .child(super::CoverOutline(super::COVER_RADIUS))
-        .children(duration.filter(|time| !time.is_zero()).map(DurationBadge))
+        .children(
+            duration
+                .filter(|time| !time.is_zero())
+                .map(|time| cover_badge(duration_label(time))),
+        )
         .children(played.filter(|&played| played > 0.).map(|played| {
             div()
                 .absolute()
@@ -609,9 +751,13 @@ pub fn thumbnail(
 }
 
 #[derive(IntoElement)]
-struct DurationBadge(Duration);
+pub struct CoverBadge(String);
 
-impl RenderOnce for DurationBadge {
+pub fn cover_badge(label: String) -> CoverBadge {
+    CoverBadge(label)
+}
+
+impl RenderOnce for CoverBadge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .absolute()
@@ -623,7 +769,7 @@ impl RenderOnce for DurationBadge {
             .font_family(cx.theme().mono_font_family.clone())
             .bg(black().opacity(0.72))
             .text_color(white())
-            .child(duration_label(self.0))
+            .child(self.0)
     }
 }
 

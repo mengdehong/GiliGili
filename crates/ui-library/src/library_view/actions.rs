@@ -182,23 +182,25 @@ impl LibraryView {
         }
     }
 
-    pub(super) fn toggle_selected(&mut self, key: &ListKey, cx: &mut Context<Self>) {
+    pub(super) fn set_selected(&mut self, key: &ListKey, checked: bool, cx: &mut Context<Self>) {
         if self.action_account(cx).is_none() {
             return;
         }
         let Some(selection) = &mut self.selection else {
             return;
         };
-        if !selection.remove(key) {
+        if checked {
             selection.insert(key.clone());
+        } else {
+            selection.remove(key);
         }
         self.actions.transfer = None;
         cx.notify();
     }
 
-    pub(super) fn toggle_selection_mode(&mut self, cx: &mut Context<Self>) {
-        if self.action_account(cx).is_some() {
-            self.selection = self.selection.is_none().then(BTreeSet::new);
+    pub(super) fn set_selection_mode(&mut self, selecting: bool, cx: &mut Context<Self>) {
+        if self.selection.is_some() != selecting && self.action_account(cx).is_some() {
+            self.selection = selecting.then(BTreeSet::new);
             self.actions.transfer = None;
             cx.notify();
         }
@@ -446,7 +448,7 @@ impl LibraryView {
     }
 
     pub(super) fn open_item(&mut self, action: LibraryEvent, cx: &mut Context<Self>) {
-        if self.action_account(cx).is_some() {
+        if self.selection.is_none() && self.action_account(cx).is_some() {
             cx.emit(action);
         }
     }

@@ -25,8 +25,7 @@ gpui_kit::assets::icon_assets!(
         Pin,
         PinOff,
         Repeat2,
-        RotateCcw,
-        SquareCheckBig
+        RotateCcw
     ]
 );
 
@@ -180,6 +179,7 @@ icons! {
     "sound-high" => "sound-high",
     "sound-off" => "sound-off",
     "square" => "square",
+    "square-check-big" => "check-square",
     "square-pen" => "edit-pencil",
     "square-terminal" => "terminal",
     "star" => "star",
