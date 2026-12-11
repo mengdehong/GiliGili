@@ -25,6 +25,9 @@ struct RawUser {
     uname: Option<String>,
     face: Option<String>,
     sign: Option<String>,
+    live: Option<u8>,
+    #[serde(flatten)]
+    relationship: WireRelationship,
 }
 
 #[derive(Default, Deserialize)]
@@ -34,7 +37,22 @@ struct RawPage {
 }
 
 impl RawPage {
-    fn into_page(self, page: NonZeroU64, limit: Option<u64>) -> RelationPage {
+    fn paginate(mut self, page: NonZeroU64) -> Self {
+        if let Some(users) = self.list.take() {
+            self.total = Some(users.len() as u64);
+            let start = (page.get() - 1).saturating_mul(u64::from(PAGE_SIZE));
+            self.list = Some(
+                users
+                    .into_iter()
+                    .skip(usize::try_from(start).unwrap_or(usize::MAX))
+                    .take(PAGE_SIZE as usize)
+                    .collect(),
+            );
+        }
+        self
+    }
+
+    fn into_page(self, page: NonZeroU64, limit: Option<u64>, target: &RelationList) -> RelationPage {
         let raw = self.list.unwrap_or_default();
         let read = page.get().saturating_mul(u64::from(PAGE_SIZE));
         let has_more = !raw.is_empty()
@@ -44,6 +62,28 @@ impl RawPage {
             .into_iter()
             .filter_map(|user| {
                 let uid = NonZeroU64::new(user.mid?)?;
+                let mut relationship = Relationship::from(user.relationship);
+                match target {
+                    RelationList::MutualFans(_) => relationship.state = FollowState::Mutual,
+                    RelationList::Fans(_) if relationship.state == FollowState::Following => {
+                        relationship.state = FollowState::Mutual;
+                    }
+                    RelationList::QuietFollowing(_) => relationship.state = FollowState::Quiet,
+                    RelationList::Group { group, .. } if *group == GroupId::SPECIAL => {
+                        relationship.special = true;
+                    }
+                    _ => {}
+                }
+                if relationship.state == FollowState::None
+                    && matches!(
+                        target,
+                        RelationList::Following { .. }
+                            | RelationList::Group { .. }
+                            | RelationList::SearchFollowing { .. }
+                    )
+                {
+                    relationship.state = FollowState::Following;
+                }
                 Some(RelationUser {
                     uid,
                     name: user
@@ -52,6 +92,8 @@ impl RawPage {
                         .unwrap_or_else(|| format!("UID {uid}")),
                     avatar: user.face.as_deref().and_then(cover_url).map(Into::into),
                     signature: user.sign.filter(|signature| !signature.trim().is_empty()),
+                    relationship,
+                    live: user.live == Some(1),
                 })
             })
             .collect();
@@ -126,6 +168,16 @@ impl SpaceClient {
                     ("web_location", SPACE_LOCATION),
                 ],
             )?,
+            RelationList::MutualFans(owner) | RelationList::QuietFollowing(owner) => {
+                self.require_owner(*owner)?;
+                let endpoint = if matches!(target, RelationList::MutualFans(_)) {
+                    "/x/relation/friends"
+                } else {
+                    "/x/relation/whispers"
+                };
+                self.get_for::<RawPage>(endpoint, LinkTarget::user_home(*owner).as_str(), &[])?
+                    .paginate(page)
+            }
             RelationList::Mutual(uid) => {
                 let owner = self.auth()?.account().mid;
                 self.require_other(owner, *uid)?;
@@ -184,7 +236,7 @@ impl SpaceClient {
             RelationList::Fans(_) => Some(100),
             _ => None,
         };
-        Ok(raw.into_page(page, limit))
+        Ok(raw.into_page(page, limit, target))
     }
 
     pub fn relationship_counts(&self, uid: NonZeroU64) -> Result<(u64, u64), RequestError> {
@@ -273,10 +325,13 @@ impl SpaceClient {
                 }
                 self.post_relation("/x/relation/tags/update_sort", owner, &[("tagids", &group_ids(ids))])
             }
-            RelationEdit::AssignGroups(target, ids) => {
+            RelationEdit::AssignGroups(target, mut ids) => {
                 self.require_other(owner, target)?;
                 for &id in &ids {
                     require_custom(id)?;
+                }
+                if self.relationship(owner, target)?.special() {
+                    ids.insert(GroupId::SPECIAL);
                 }
                 let tags = if ids.is_empty() {
                     "0".into()
@@ -449,9 +504,18 @@ struct WireRelationship {
 impl From<WireRelationship> for Relationship {
     fn from(value: WireRelationship) -> Self {
         Self {
-            follows: matches!(value.attribute, 1 | 2 | 6),
-            blocked: value.attribute == 128,
-            special: value.special == 1,
+            state: match value.attribute {
+                1 => FollowState::Quiet,
+                2 => FollowState::Following,
+                6 => FollowState::Mutual,
+                128 => FollowState::Blocked,
+                _ => FollowState::None,
+            },
+            special: value.special == 1
+                || value
+                    .groups
+                    .as_ref()
+                    .is_some_and(|groups| groups.contains(&GroupId::SPECIAL.0)),
             followed_at: value.followed_at,
             groups: value.groups.unwrap_or_default().into_iter().map(GroupId).collect(),
         }
@@ -474,5 +538,48 @@ fn report_reason_code(reason: ReportReason) -> &'static str {
         ReportReason::Harassment => "4",
         ReportReason::Fraud => "5",
         ReportReason::UnauthorizedLinks => "6",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fan_rows_distinguish_follow_back_and_mutual_status() -> Result<(), serde_json::Error> {
+        let raw: RawPage = serde_json::from_value(json!({
+            "list": [
+                { "mid": 2, "attribute": 0, "tag": null },
+                { "mid": 3, "attribute": 6, "special": 1, "tag": [-10, 45], "live": 1 }
+            ],
+            "total": 2
+        }))?;
+        let page = raw.into_page(NonZeroU64::MIN, None, &RelationList::Fans(NonZeroU64::MIN));
+        assert_eq!(page.users.len(), 2);
+        assert!(!page.users[0].relationship.follows());
+        let mutual = &page.users[1];
+        assert_eq!(mutual.relationship.state, FollowState::Mutual);
+        assert!(mutual.relationship.special());
+        assert!(mutual.relationship.groups().contains(&GroupId(45)));
+        assert!(mutual.live);
+        Ok(())
+    }
+
+    #[test]
+    fn mutual_fans_endpoint_is_sliced_without_repeating_the_first_page() -> Result<(), serde_json::Error>
+    {
+        let users: Vec<_> = (2..=u64::from(PAGE_SIZE) + 2)
+            .map(|mid| json!({ "mid": mid }))
+            .collect();
+        let raw: RawPage = serde_json::from_value(json!({ "list": users }))?;
+        let page = NonZeroU64::MIN.saturating_add(1);
+        let result =
+            raw.paginate(page)
+                .into_page(page, None, &RelationList::MutualFans(NonZeroU64::MIN));
+        assert_eq!(result.users.len(), 1);
+        assert_eq!(result.users[0].uid.get(), u64::from(PAGE_SIZE) + 2);
+        assert_eq!(result.users[0].relationship.state, FollowState::Mutual);
+        assert!(!result.has_more);
+        Ok(())
     }
 }

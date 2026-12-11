@@ -1,5 +1,7 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
+use crate::{RequestError, space::SpaceSession};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FollowOrder {
     #[default]
@@ -11,6 +13,9 @@ pub enum FollowOrder {
 pub struct GroupId(pub i64);
 
 impl GroupId {
+    pub const DEFAULT: Self = Self(0);
+    pub const SPECIAL: Self = Self(-10);
+
     pub fn is_custom(self) -> bool {
         !matches!(self.0, 0 | -10 | -2)
     }
@@ -23,10 +28,19 @@ pub struct FollowGroup {
     pub count: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FollowState {
+    #[default]
+    None,
+    Quiet,
+    Following,
+    Mutual,
+    Blocked,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Relationship {
-    pub follows: bool,
-    pub blocked: bool,
+    pub state: FollowState,
     pub special: bool,
     pub followed_at: Option<i64>,
     pub groups: Vec<GroupId>,
@@ -34,11 +48,11 @@ pub struct Relationship {
 
 impl Relationship {
     pub fn follows(&self) -> bool {
-        self.follows
+        matches!(self.state, FollowState::Quiet | FollowState::Following | FollowState::Mutual)
     }
 
     pub fn blocked(&self) -> bool {
-        self.blocked
+        self.state == FollowState::Blocked
     }
 
     pub fn special(&self) -> bool {
@@ -57,6 +71,8 @@ pub enum RelationList {
         order: FollowOrder,
     },
     Fans(NonZeroU64),
+    MutualFans(NonZeroU64),
+    QuietFollowing(NonZeroU64),
     Mutual(NonZeroU64),
     Blacklist,
     Group {
@@ -70,12 +86,14 @@ pub enum RelationList {
     },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RelationUser {
     pub uid: NonZeroU64,
     pub name: String,
     pub avatar: Option<String>,
     pub signature: Option<String>,
+    pub relationship: Relationship,
+    pub live: bool,
 }
 
 #[derive(Debug)]
@@ -84,13 +102,41 @@ pub struct RelationPage {
     pub has_more: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelationshipChange {
     Follow,
     Unfollow,
     Block,
     Unblock,
     RemoveFan,
+}
+
+#[derive(Clone, Debug)]
+pub enum ConnectionEdit {
+    Relationship(RelationshipChange),
+    Special(bool),
+    AssignGroups(BTreeSet<GroupId>),
+}
+
+impl ConnectionEdit {
+    pub fn apply(
+        &self,
+        session: &dyn SpaceSession,
+        owner: NonZeroU64,
+        targets: BTreeSet<NonZeroU64>,
+    ) -> Vec<(NonZeroU64, Result<(), RequestError>)> {
+        targets
+            .into_iter()
+            .map(|uid| {
+                let edit = match self {
+                    Self::Relationship(change) => RelationEdit::Relationship(uid, *change),
+                    Self::Special(enable) => RelationEdit::Special(uid, *enable),
+                    Self::AssignGroups(groups) => RelationEdit::AssignGroups(uid, groups.clone()),
+                };
+                (uid, session.edit_relations(owner, edit))
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
