@@ -4,16 +4,27 @@ use super::{
 };
 use crate::metrics::{FootprintReading, ProcessIdentity};
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeMap, process::Command, time::Duration};
+use std::{collections::BTreeMap, fmt, process::Command, time::Duration};
+
+#[derive(Debug)]
+pub(super) struct ProcessSetChanged;
+
+impl fmt::Display for ProcessSetChanged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("selected process identities changed during footprint capture")
+    }
+}
+
+impl std::error::Error for ProcessSetChanged {}
 
 pub fn capture(processes: &[ProcessIdentity]) -> Result<FootprintReading> {
     ensure!(!processes.is_empty(), "no PIDs available for footprint");
     let verify = || {
-        ensure!(
-            processes.iter().all(|p| identity(p.pid) == Some(*p)),
-            "selected process identities changed during footprint capture"
-        );
-        Ok(())
+        if processes.iter().all(|p| identity(p.pid) == Some(*p)) {
+            Ok(())
+        } else {
+            Err(ProcessSetChanged)
+        }
     };
     verify()?;
     let pids = processes.iter().map(|p| p.pid).collect::<Vec<_>>();
@@ -23,8 +34,8 @@ pub fn capture(processes: &[ProcessIdentity]) -> Result<FootprintReading> {
             .args(pids.iter().map(i32::to_string)),
         Duration::from_secs(5),
     )?;
-    ensure!(output.status.success(), "footprint failed: {}", status_detail(&output));
     verify()?;
+    ensure!(output.status.success(), "footprint failed: {}", status_detail(&output));
     parse(&String::from_utf8_lossy(&output.stdout), &pids)
 }
 

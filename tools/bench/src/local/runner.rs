@@ -1,27 +1,28 @@
 use super::{
     Config, Greybox, OpenMethod, OpenPreference, Playback, Power, PowerBackend, Resources, WindowBounds,
-    vision,
+    http, vision,
 };
 use crate::{
-    adapters::{AppTarget, TargetKind, TargetName},
+    adapters::{AppTarget, TargetKind, TargetName, chrome},
     fixtures::MediaMode,
     metrics::{self, FootprintCheck, Phase, Sample, Summary},
     platform::{
-        AppController, EnvironmentProbe, ProcessTree, ProcessTreeSampler, WindowObserver,
+        AppController, ProcessTreeSampler, WindowObserver,
         macos::{
             Macos,
             capture::{self, Capture, Event},
             commands::bounded,
             interrupted,
             native::{Helpers, host_clock_ns},
-            power::Sampler,
+            observation::{FootprintProbe, check_interrupted, resources, take_sample, wait_until},
+            power::{self, Sampler},
             trace,
         },
     },
     report::{Metadata, RunRecord, RunSet},
     scenarios::Parameters,
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, File},
     io::{BufWriter, Write},
@@ -47,13 +48,11 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
         );
     }
     ensure!(
-        metadata
-            .targets
-            .iter()
-            .all(|t| matches!(t.name, TargetName::Giligili | TargetName::Bilibili)
+        metadata.targets.iter().all(|t| t.name == TargetName::Chrome
+            || (matches!(t.name, TargetName::Giligili | TargetName::Bilibili)
                 && t.kind == TargetKind::Bundle
-                && t.bundle_id.is_some()),
-        "local-4k-play requires installed GiliGili and/or Bilibili bundles"
+                && t.bundle_id.is_some())),
+        "local-4k-play requires Chrome, GiliGili or Bilibili targets"
     );
     let targets = metadata
         .targets
@@ -83,7 +82,15 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
             eprintln!("Round {round}/{} · {}", parameters.runs, target.name);
             let path = directory.join(format!("{ordinal:03}-{}", target.name));
             fs::create_dir(&path)?;
-            let mut session = platform.session(target);
+            let chrome = *open_method == OpenMethod::ChromeLocalHttpVideo;
+            let server = chrome.then(|| http::Server::bind(&config.media.path)).transpose()?;
+            let profile = chrome.then(|| chrome::Profile::new(directory, None)).transpose()?;
+            let mut session = platform.session(
+                target,
+                profile.as_ref().map(|profile| {
+                    chrome::Launch::new(profile, server.as_ref().map(http::Server::idle_url).as_deref())
+                }),
+            );
             let before_launch = platform.ensure_stopped(&mut session).context("pre-launch cleanup")?;
             let execution = RunContext {
                 platform: &platform,
@@ -92,6 +99,7 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 helpers: &helpers,
                 directory: &path,
                 capture_hz,
+                server: server.as_ref(),
             };
             let MeasuredRun {
                 mut playback,
@@ -105,6 +113,9 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 recorder.save()
             });
             let after_run = platform.ensure_stopped(&mut session).context("post-playback cleanup")?;
+            if let Some(profile) = profile {
+                profile.close()?;
+            }
             if let Some((recorder, saved)) = recorder.zip(saved) {
                 playback.xctrace = Some(recorder.finish(saved, &playback, &samples));
             }
@@ -125,6 +136,7 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 footprint,
                 summary,
                 playback: Some(playback),
+                online: None,
             });
             if interrupted() {
                 break;
@@ -144,6 +156,7 @@ struct RunContext<'a> {
     helpers: &'a Helpers,
     directory: &'a Path,
     capture_hz: u32,
+    server: Option<&'a http::Server>,
 }
 
 struct Observation {
@@ -352,26 +365,23 @@ impl RunContext<'_> {
         );
         *recorder = hardware_trace;
         state.playback.xctrace = trace_result;
-        match self.config.power_backend {
-            PowerBackend::Auto | PowerBackend::Ioreport => {
-                match self
-                    .helpers
-                    .power
-                    .as_ref()
-                    .map(|p| Sampler::start(p, self.parameters.sample_ms, self.directory))
-                {
-                    Some(Ok(sampler)) => *power = Some(sampler),
-                    Some(Err(error)) => {
-                        state.playback.power.unavailable_reason = Some(format!("{error:#}"))
-                    }
-                    None => state.playback.power.unavailable_reason = self.helpers.power_error.clone(),
-                }
-            }
-            PowerBackend::Powermetrics => {
-                state.playback.power.unavailable_reason = Some("powermetrics is not a verified backend on this host; privileged sampling was unavailable".into());
-            }
-            PowerBackend::None => {}
-        }
+        *power = power::start(
+            &self.helpers.power,
+            self.config.power_backend,
+            self.parameters.sample_ms,
+            self.directory,
+            &mut state.playback.power,
+        );
+        let chrome_page = self
+            .server
+            .map(|server| -> Result<_> {
+                session
+                    .chrome_browser
+                    .as_mut()
+                    .context("missing isolated Chrome connection")?
+                    .page(&server.idle_url())
+            })
+            .transpose()?;
         let baseline_start = host_clock_ns();
         let baseline_end = baseline_start + self.config.baseline_secs * vision::NS_PER_SEC;
         state.playback.baseline_start_host_ns = Some(baseline_start);
@@ -393,15 +403,24 @@ impl RunContext<'_> {
             "window geometry changed during the idle baseline: {actual:?} → {pre_open:?}"
         );
         let armed = host_clock_ns();
-        state.playback.t0_host_ns =
+        state.playback.t0_host_ns = if let Some((server, page)) = self.server.zip(chrome_page) {
+            Some(
+                session
+                    .chrome_browser
+                    .as_mut()
+                    .context("missing isolated Chrome connection")?
+                    .navigate(&page, &server.player_url())?,
+            )
+        } else {
             submit(self.helpers, target, pid, state.playback.open_method, &self.config.media.path)
-                .context("submit media open request")?;
+                .context("submit media open request")?
+        };
         let gate = state.playback.t0_host_ns.unwrap_or(armed);
         let startup_deadline =
             host_clock_ns() + self.parameters.startup_timeout_secs * vision::NS_PER_SEC;
         next = host_clock_ns();
         let measured = thread::scope(|scope| -> Result<()> {
-            let mut footprint_worker = None;
+            let mut footprint = FootprintProbe::default();
             loop {
                 check_interrupted()?;
                 drain(&capture, state)
@@ -438,9 +457,9 @@ impl RunContext<'_> {
                 if now >= steady.end + 70_000_000 {
                     break;
                 }
-                let check_due = footprint_worker.is_none()
-                    && now >= steady.start.midpoint(steady.end)
-                    && steady.contains(&now);
+                let check_due = now >= steady.start.midpoint(steady.end)
+                    && steady.contains(&now)
+                    && footprint.ready()?;
                 let sample_due = now >= next && steady.contains(&now);
                 if sample_due || check_due {
                     let tree = take_sample(session, &mut state.samples, state.start_ns, Phase::Steady)?;
@@ -455,18 +474,15 @@ impl RunContext<'_> {
                     };
                     if check_due {
                         let reference = state.samples.last().context("missing footprint reference")?;
-                        let (stamp, bytes) = (reference.elapsed_ms, reference.tree_footprint_bytes);
                         let start = state.start_ns;
-                        footprint_worker = Some(scope.spawn(move || {
-                            check_footprint(self.platform, tree.members, stamp, bytes, start)
-                        }));
+                        footprint.start(scope, tree, reference, self.platform, move || {
+                            ms(host_clock_ns() - start)
+                        });
                     }
                 }
                 thread::sleep(POLL);
             }
-            if let Some(worker) = footprint_worker.take() {
-                state.footprint = Some(worker.join().map_err(|_| anyhow!("footprint worker panicked"))?);
-            }
+            state.footprint = footprint.finish()?;
             Ok(())
         });
         measured?;
@@ -516,6 +532,9 @@ fn warn_geometry(playback: &mut Playback, warning: String) {
 }
 
 fn opening_method(config: &Config, target: &AppTarget) -> Result<(OpenMethod, Option<String>)> {
+    if target.name == TargetName::Chrome {
+        return Ok((OpenMethod::ChromeLocalHttpVideo, None));
+    }
     if config.guided {
         return Ok((OpenMethod::Guided, None));
     }
@@ -557,6 +576,9 @@ fn submit(
     media: &Path,
 ) -> Result<Option<u64>> {
     match method {
+        OpenMethod::ChromeLocalHttpVideo => {
+            bail!("Chrome local playback requires its private HTTP server")
+        }
         OpenMethod::Guided => {
             guide(media);
             Ok(None)
@@ -588,65 +610,6 @@ fn drain(capture: &Capture, state: &mut Observation) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn take_sample(
-    session: &mut Session,
-    samples: &mut Vec<Sample>,
-    start_ns: u64,
-    phase: Phase,
-) -> Result<ProcessTree> {
-    let tree = session.observe()?;
-    ensure!(!tree.members.is_empty(), "target exited during sampling");
-    samples.push(metrics::sample(
-        Duration::from_nanos(host_clock_ns() - start_ns),
-        metrics::unix_micros(),
-        phase,
-        session.sample(&tree),
-        samples.last(),
-    ));
-    Ok(tree)
-}
-
-fn check_footprint(
-    platform: &Macos,
-    processes: Vec<metrics::ProcessIdentity>,
-    sample_elapsed_ms: f64,
-    sampled_footprint_bytes: Option<u64>,
-    start: u64,
-) -> FootprintCheck {
-    let result = platform.footprint(&processes);
-    let measured_elapsed_ms = ms(host_clock_ns() - start);
-    let (reading, unavailable_reason) = match result {
-        Ok(value) => (Some(value), None),
-        Err(error) => (None, Some(format!("{error:#}"))),
-    };
-    let difference_percent = sampled_footprint_bytes
-        .filter(|&v| v > 0)
-        .zip(reading.as_ref())
-        .map(|(v, reading)| (reading.dedup_bytes as f64 / v as f64 - 1.0) * 100.0);
-    FootprintCheck {
-        sample_elapsed_ms,
-        measured_elapsed_ms,
-        processes,
-        sampled_footprint_bytes,
-        difference_percent,
-        reading,
-        unavailable_reason,
-    }
-}
-
-fn resources(summary: &Summary, samples: &[Sample]) -> Resources {
-    Resources {
-        steady_footprint_mb: summary.idle_steady_footprint_mb,
-        peak_footprint_mb: summary.peak_footprint_mb,
-        dedup_footprint_mb: summary.footprint_dedup_mb,
-        steady_rss_mb: summary.idle_steady_rss_mb,
-        steady_cpu_pct: summary.idle_cpu_median_percent,
-        peak_cpu_pct: samples.iter().filter_map(|s| s.cpu_percent).max_by(f64::total_cmp),
-        peak_processes: (!samples.is_empty()).then_some(summary.peak_process_count),
-        peak_threads: summary.peak_thread_count,
-    }
 }
 
 fn write_frames(path: &Path, frames: &[vision::Frame]) -> Result<()> {
@@ -694,23 +657,6 @@ fn read_greybox(log: &Path) -> Greybox {
         result.attempt = attempt;
     }
     result
-}
-
-fn check_interrupted() -> Result<()> {
-    ensure!(!interrupted(), "benchmark interrupted");
-    Ok(())
-}
-
-fn wait_until(deadline: Instant) -> Result<()> {
-    while Instant::now() < deadline {
-        check_interrupted()?;
-        thread::sleep(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(50)),
-        );
-    }
-    Ok(())
 }
 
 fn next_tick(previous: u64, period: u64) -> u64 {

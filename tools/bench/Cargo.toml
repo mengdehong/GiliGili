@@ -15,9 +15,11 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 chrono.workspace = true
 libc = "0.2"
+httparse = "1"
 objc2-app-kit = { workspace = true, features = ["NSRunningApplication", "libc"] }
 quick-xml.workspace = true

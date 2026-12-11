@@ -1,7 +1,7 @@
 use crate::{
-    adapters::{AppTarget, TargetKind},
+    adapters::{AppTarget, TargetKind, TargetName, chrome},
     metrics::{ProcessIdentity, ProcessSample},
-    platform::{ProcessTree, ProcessTreeSampler},
+    platform::{AppController, ProcessTree, ProcessTreeSampler},
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -27,37 +27,61 @@ pub struct Session {
     pub launched_root: Option<ProcessIdentity>,
     pub group: Option<i32>,
     tracked: HashSet<ProcessIdentity>,
+    pub chrome_launch: Option<chrome::Launch>,
+    pub chrome_browser: Option<chrome::Browser>,
 }
 
 impl Session {
-    pub fn new(target: AppTarget) -> Self {
+    pub fn new(target: AppTarget, chrome_launch: Option<chrome::Launch>) -> Self {
         Self {
             target,
             launcher: None,
             launched_root: None,
             group: None,
             tracked: HashSet::new(),
+            chrome_launch,
+            chrome_browser: None,
         }
     }
 }
 
-impl ProcessTreeSampler for Session {
-    fn observe(&mut self) -> Result<ProcessTree> {
-        let entries = process_table()?;
-        let uid = unsafe { libc::geteuid() };
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.target.name == TargetName::Chrome && self.launcher.is_some() {
+            let _ = super::Macos.ensure_stopped(self);
+        }
+    }
+}
+
+impl Session {
+    fn observe_entries(&mut self, entries: &[Process], uid: u32) -> ProcessTree {
         let mut roots = Vec::new();
         let mut seeds = Vec::new();
         let mut children = HashMap::<i32, Vec<ProcessIdentity>>::new();
-        for proc in &entries {
+        let isolated = self.target.name == TargetName::Chrome;
+        let group = self.group.filter(|&group| {
+            !isolated
+                || (self.launched_root.is_some()
+                    && entries.iter().all(|proc| {
+                        proc.identity.pid != group || Some(proc.identity) == self.launched_root
+                    }))
+        });
+        for proc in entries {
             let id = proc.identity;
             children.entry(proc.parent).or_default().push(id);
-            if self.tracked.contains(&id) || self.group == Some(proc.group) {
+            let same_group = group == Some(proc.group)
+                && (!isolated
+                    || (proc.owner == uid
+                        && self.launched_root.is_some_and(|root| {
+                            id.started_at_unix_micros >= root.started_at_unix_micros
+                        })));
+            if self.tracked.contains(&id) || same_group {
                 seeds.push(id);
             }
             if self.launched_root == Some(id) {
                 roots.push(id);
             }
-            if proc.owner != uid {
+            if isolated || proc.owner != uid {
                 continue;
             }
             let mut buffer = [0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -76,7 +100,20 @@ impl ProcessTreeSampler for Session {
         self.tracked = descendants(&children, seeds);
         let mut members = self.tracked.iter().copied().collect::<Vec<_>>();
         members.sort_unstable();
-        Ok(ProcessTree { roots, members })
+        ProcessTree { roots, members }
+    }
+}
+
+impl ProcessTreeSampler for Session {
+    fn observe(&mut self) -> Result<ProcessTree> {
+        if self.target.name == TargetName::Chrome
+            && self.launched_root.is_none()
+            && let Some(child) = &mut self.launcher
+            && child.try_wait()?.is_none()
+        {
+            self.launched_root = identity(i32::try_from(child.id())?);
+        }
+        Ok(self.observe_entries(&process_table()?, unsafe { libc::geteuid() }))
     }
 
     fn sample(&self, tree: &ProcessTree) -> Vec<ProcessSample> {
@@ -202,6 +239,48 @@ fn read_usage(process: ProcessIdentity) -> ProcessSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_tree_excludes_other_chrome_roots_and_reused_groups() {
+        let mut session = Session::new(
+            AppTarget {
+                name: TargetName::Chrome,
+                path: "/Applications/Google Chrome.app".into(),
+                executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
+                bundle_id: Some("com.google.Chrome".into()),
+                version: None,
+                build: None,
+                architectures: Vec::new(),
+                kind: TargetKind::Bundle,
+            },
+            None,
+        );
+        let proc = |pid, parent, group, started_at_unix_micros| Process {
+            identity: ProcessIdentity { pid, started_at_unix_micros },
+            parent,
+            group,
+            owner: 501,
+        };
+        let root = proc(10, 1, 10, 50);
+        let child = proc(11, 10, 10, 51);
+        let escaped = proc(12, 11, 12, 52);
+        let daily = proc(20, 1, 20, 20);
+        let daily_child = proc(21, 20, 20, 60);
+        let expected = [root.identity, child.identity, escaped.identity];
+        let entries = [root, child, escaped, daily, daily_child];
+        assert!(session.observe_entries(&entries, 501).members.is_empty());
+        session.group = Some(10);
+        session.launched_root = Some(expected[0]);
+        let isolated = session.observe_entries(&entries, 501);
+        assert_eq!(isolated.roots, expected[..1]);
+        assert_eq!(isolated.members, expected);
+        let orphan = proc(12, 1, 12, 52);
+        let reused = proc(10, 1, 10, 100);
+        let reused_child = proc(14, 10, 10, 101);
+        let later = session.observe_entries(&[orphan, reused, reused_child], 501);
+        assert!(later.roots.is_empty());
+        assert_eq!(later.members, expected[2..]);
+    }
 
     #[test]
     fn descendants_include_late_grandchildren_without_pid_reuse() {

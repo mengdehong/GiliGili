@@ -3,7 +3,7 @@ use super::{
     processes::{Session, identity},
 };
 use crate::{
-    adapters::{AppTarget, TargetKind, TargetName},
+    adapters::{AppTarget, TargetKind, TargetName, chrome},
     metrics::ProcessIdentity,
     platform::{AppController, ProcessTreeSampler, Shutdown},
 };
@@ -82,8 +82,8 @@ impl AppController for Macos {
         })
     }
 
-    fn session(&self, target: &AppTarget) -> Session {
-        Session::new(target.clone())
+    fn session(&self, target: &AppTarget, chrome: Option<chrome::Launch>) -> Session {
+        Session::new(target.clone(), chrome)
     }
 
     fn launch(&self, session: &mut Self::Session) -> Result<Instant> {
@@ -92,6 +92,10 @@ impl AppController for Macos {
 
     fn ensure_stopped(&self, session: &mut Session) -> Result<Shutdown> {
         let started = Instant::now();
+        let chrome_quit = session
+            .chrome_browser
+            .as_mut()
+            .is_some_and(|browser| browser.request_close().is_ok());
         let mut quiet_since = None;
         let mut gui_quit = BTreeSet::new();
         let mut signaled = BTreeSet::<ProcessIdentity>::new();
@@ -103,11 +107,12 @@ impl AppController for Macos {
             let tree = session.observe()?;
             if tree.members.is_empty() && launcher_done {
                 if quiet_since.get_or_insert_with(Instant::now).elapsed() >= QUIET_PERIOD {
+                    session.chrome_browser = None;
                     session.launcher = None;
                     session.launched_root = None;
                     session.group = None;
                     return Ok(Shutdown {
-                        requested_gui_quit: !gui_quit.is_empty(),
+                        requested_gui_quit: chrome_quit || !gui_quit.is_empty(),
                         signaled_pids: signaled.into_iter().map(|id| id.pid).collect(),
                         remaining_pids: Vec::new(),
                     });
@@ -127,6 +132,9 @@ impl AppController for Macos {
                 if gui_quit.contains(id) || signaled.contains(id) || identity(id.pid) != Some(*id) {
                     continue;
                 }
+                if chrome_quit && started.elapsed() < GUI_QUIT_GRACE {
+                    continue;
+                }
                 if NSRunningApplication::runningApplicationWithProcessIdentifier(id.pid)
                     .is_some_and(|app| app.terminate())
                 {
@@ -136,7 +144,7 @@ impl AppController for Macos {
                     signaled.insert(*id);
                 }
             }
-            if tree.roots.is_empty() || started.elapsed() >= GUI_QUIT_GRACE {
+            if (!chrome_quit && tree.roots.is_empty()) || started.elapsed() >= GUI_QUIT_GRACE {
                 for id in tree.members {
                     if signaled.insert(id) {
                         signal(id)?;
@@ -150,8 +158,18 @@ impl AppController for Macos {
 
 impl Macos {
     pub fn launch_with_trace(&self, session: &mut Session, stderr: Option<&Path>) -> Result<Instant> {
-        let bundle = session.target.kind == TargetKind::Bundle;
-        let mut command = if bundle {
+        let isolated = session.target.name == TargetName::Chrome;
+        let bundle = !isolated && session.target.kind == TargetKind::Bundle;
+        let mut browser = None;
+        let mut command = if isolated {
+            let (command, channel) = session
+                .chrome_launch
+                .as_ref()
+                .context("Chrome requires a private benchmark profile")?
+                .command(&session.target.executable)?;
+            browser = Some(channel);
+            command
+        } else if bundle {
             let mut open = Command::new("/usr/bin/open");
             open.args(["-n", "-a"]).arg(&session.target.path);
             if let Some(stderr) = stderr {
@@ -181,6 +199,7 @@ impl Macos {
             session.launched_root = identity(pid);
         }
         session.launcher = Some(child);
+        session.chrome_browser = browser;
         Ok(t0)
     }
 }

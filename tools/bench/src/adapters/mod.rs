@@ -47,3 +47,6 @@ pub enum TargetKind {
 
 #[cfg(target_os = "macos")]
 pub mod presets;
+
+#[cfg(target_os = "macos")]
+pub mod chrome;

@@ -1,5 +1,6 @@
 mod compare;
 mod local;
+mod online;
 mod table;
 
 use crate::{
@@ -42,6 +43,8 @@ pub struct Metadata {
     pub targets: Vec<AppTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback: Option<crate::local::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online: Option<crate::online::Config>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -61,6 +64,8 @@ pub struct RunRecord {
     pub summary: Summary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback: Option<crate::local::Playback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online: Option<crate::online::Playback>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -85,6 +90,7 @@ pub enum Metric {
     PeakProcessCount,
     PeakThreadCount,
     Playback(local::PlaybackMetric),
+    Online(online::OnlineMetric),
 }
 
 #[derive(Debug, Deserialize, Serialize)]

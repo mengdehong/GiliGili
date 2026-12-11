@@ -1,0 +1,188 @@
+#[cfg(target_os = "macos")]
+mod runner;
+#[cfg(target_os = "macos")]
+pub use runner::run;
+
+use crate::local::{Power, PowerBackend, Resources};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+use url::Url;
+
+const WEB_ORIGIN: &str = "https://www.bilibili.com";
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Video {
+    bvid: String,
+    part: Option<NonZeroU32>,
+}
+
+impl Video {
+    pub fn from_args(url: Option<&str>, bvid: Option<&str>) -> Result<Self> {
+        match (url, bvid) {
+            (None, Some(bvid)) => Self::from_bvid(bvid, None),
+            (Some(value), None) => {
+                let url =
+                    Url::parse(value).map_err(|_| anyhow::anyhow!("invalid Bilibili video URL"))?;
+                ensure!(
+                    url.scheme() == "https"
+                        && matches!(
+                            url.host_str(),
+                            Some("www.bilibili.com" | "m.bilibili.com" | "bilibili.com")
+                        )
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.port().is_none(),
+                    "--url must be an HTTPS Bilibili video URL"
+                );
+                let path = url.path().strip_suffix('/').unwrap_or(url.path());
+                let bvid = path.strip_prefix("/video/").context("expected /video/BV… in --url")?;
+                let mut part = None;
+                for (_, value) in url.query_pairs().filter(|(key, _)| key == "p") {
+                    ensure!(part.is_none(), "the Bilibili video URL has repeated p parameters");
+                    part = Some(value.parse().context("expected a positive Bilibili video part")?);
+                }
+                Self::from_bvid(bvid, part)
+            }
+            _ => anyhow::bail!("online-play requires exactly one of --url and --bvid"),
+        }
+    }
+
+    fn from_bvid(value: &str, part: Option<NonZeroU32>) -> Result<Self> {
+        let (prefix, suffix) = value.split_at_checked(2).context("invalid Bilibili BV ID")?;
+        ensure!(
+            prefix.eq_ignore_ascii_case("BV")
+                && suffix.len() == 10
+                && suffix.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "invalid Bilibili BV ID"
+        );
+        Ok(Self { bvid: format!("BV{suffix}"), part })
+    }
+
+    pub fn web_url(&self) -> String {
+        self.url(WEB_ORIGIN)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_url(&self) -> String {
+        let mut url = format!("bilibili://video/{}", self.bvid);
+        if let Some(part) = self.part {
+            url.push_str(&format!("?p={part}"));
+        }
+        url
+    }
+
+    fn url(&self, origin: &str) -> String {
+        let mut url = format!("{origin}/video/{}", self.bvid);
+        if let Some(part) = self.part {
+            url.push_str(&format!("?p={part}"));
+        }
+        url
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Config {
+    pub video: Video,
+    pub play_secs: u64,
+    pub guided: bool,
+    pub copied_chrome_test_profile: bool,
+    pub power_backend: PowerBackend,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenMethod {
+    ChromeBilibiliNavigation,
+    GiligiliBilibiliDeepLink,
+    BilibiliGuided,
+}
+
+impl OpenMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ChromeBilibiliNavigation => "chrome_bilibili_navigation",
+            Self::GiligiliBilibiliDeepLink => "giligili_bilibili_deep_link",
+            Self::BilibiliGuided => "bilibili_guided",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Playback {
+    pub open_method: OpenMethod,
+    pub target_pid: Option<i32>,
+    pub t0_host_ns: Option<u64>,
+    pub steady_start_host_ns: Option<u64>,
+    pub steady_end_host_ns: Option<u64>,
+    pub confirmed_by_operator: bool,
+    pub video_advanced_secs: Option<f64>,
+    pub resources: Resources,
+    pub power: Power,
+    pub failure: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+pub fn validate_options(
+    targets: &[crate::adapters::TargetName],
+    guided: bool,
+    seed: Option<&std::path::Path>,
+) -> Result<()> {
+    use crate::adapters::TargetName::*;
+    ensure!(
+        targets.iter().all(|name| matches!(name, Chrome | Giligili | Bilibili)),
+        "online-play supports Chrome, GiliGili and Bilibili"
+    );
+    ensure!(
+        guided || targets.iter().all(|name| *name == Chrome),
+        "online-play with GiliGili or Bilibili requires --guided to confirm native playback"
+    );
+    ensure!(
+        seed.is_none() || targets.contains(&Chrome),
+        "--chrome-profile requires the Chrome target"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_bilibili_url_and_bvid() -> Result<()> {
+        let video = Video::from_args(
+            Some("https://m.bilibili.com/video/BV1GJ411x7h7/?p=2&share_source=copy#tag"),
+            None,
+        )?;
+        assert_eq!(video.web_url(), "https://www.bilibili.com/video/BV1GJ411x7h7?p=2");
+        #[cfg(target_os = "macos")]
+        assert_eq!(video.native_url(), "bilibili://video/BV1GJ411x7h7?p=2");
+        assert_eq!(
+            Video::from_args(None, Some("bv1GJ411x7h7"))?.web_url(),
+            "https://www.bilibili.com/video/BV1GJ411x7h7"
+        );
+        for url in [
+            "http://www.bilibili.com/video/BV1GJ411x7h7",
+            "https://evil.test/video/BV1GJ411x7h7",
+            "https://bilibili.com.evil.test/video/BV1GJ411x7h7",
+            "https://name@bilibili.com/video/BV1GJ411x7h7",
+            "https://www.bilibili.com:8888/video/BV1GJ411x7h7",
+            "https://www.bilibili.com/video/BV1GJ411x7h7/other",
+            "https://www.bilibili.com/video/BV1GJ411x7h7?p=0",
+            "https://www.bilibili.com/video/BV1GJ411x7h7?p=1&p=2",
+            "https://www.bilibili.com/video/AV1234",
+            "https://b23.tv/example",
+        ] {
+            assert!(Video::from_args(Some(url), None).is_err(), "{url}");
+        }
+        for bvid in ["BV123", "BV1GJ411x7h!", "BV1GJ411x7好", " BV1GJ411x7h7", "AA1GJ411x7h7"] {
+            assert!(Video::from_args(None, Some(bvid)).is_err());
+        }
+        assert!(Video::from_args(None, None).is_err());
+        assert!(
+            Video::from_args(Some("https://bilibili.com/video/BV1GJ411x7h7"), Some("BV1GJ411x7h7"))
+                .is_err()
+        );
+        Ok(())
+    }
+}

@@ -727,6 +727,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "httparse",
  "libc",
  "objc2-app-kit 0.3.2",
  "quick-xml",
@@ -734,6 +735,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "url",
 ]
 
 [[package]]

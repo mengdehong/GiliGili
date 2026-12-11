@@ -1,12 +1,16 @@
 use super::{Parameters, Scenario};
 use crate::{
-    adapters::AppTarget,
+    adapters::{AppTarget, TargetName, chrome},
     metrics::{self, FootprintCheck, Phase, Sample},
-    platform::{AppController, EnvironmentProbe, ProcessTreeSampler, WindowObserver},
+    platform::{
+        AppController, EnvironmentProbe, ProcessTreeSampler, WindowObserver,
+        macos::observation::FootprintProbe,
+    },
     report::{RunRecord, RunSet},
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -25,9 +29,18 @@ where
         Self { platform, parameters, scenario }
     }
 
-    pub fn run(&self, targets: &[AppTarget], cancelled: impl Fn() -> bool) -> Result<RunSet> {
+    pub fn run(
+        &self,
+        targets: &[AppTarget],
+        directory: &Path,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<RunSet> {
         self.platform.verify_window_session()?;
         let mut results = RunSet::default();
+        let warm_chrome = (self.scenario == Scenario::WarmStart
+            && targets.iter().any(|target| target.name == TargetName::Chrome))
+        .then(|| chrome::Profile::new(directory, None))
+        .transpose()?;
         for round in 1..=self.parameters.runs {
             if round > 1 {
                 let deadline = Instant::now() + Duration::from_secs(self.parameters.cooldown_secs);
@@ -41,19 +54,33 @@ where
                 }
             }
             for target in targets {
+                let cold_chrome = (target.name == TargetName::Chrome && warm_chrome.is_none())
+                    .then(|| chrome::Profile::new(directory, None))
+                    .transpose()?;
+                let chrome = if target.name == TargetName::Chrome {
+                    cold_chrome.as_ref().or(warm_chrome.as_ref())
+                } else {
+                    None
+                };
                 if round == 1 && self.scenario == Scenario::WarmStart {
                     eprintln!("Warm-up · {}", target.name);
                     results.warmups.push(
-                        self.run_one(target, None, &cancelled)
+                        self.run_one(target, None, chrome, &cancelled)
                             .with_context(|| format!("warm-up for {}", target.name))?,
                     );
                 }
                 eprintln!("Round {round}/{} · {}", self.parameters.runs, target.name);
                 results.runs.push(
-                    self.run_one(target, Some(round), &cancelled)
+                    self.run_one(target, Some(round), chrome, &cancelled)
                         .with_context(|| format!("round {round} for {}", target.name))?,
                 );
+                if let Some(profile) = cold_chrome {
+                    profile.close()?;
+                }
             }
+        }
+        if let Some(profile) = warm_chrome {
+            profile.close()?;
         }
         Ok(results)
     }
@@ -62,10 +89,13 @@ where
         &self,
         target: &AppTarget,
         round: Option<u32>,
+        chrome: Option<&chrome::Profile>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<RunRecord> {
         ensure!(!cancelled(), "benchmark interrupted");
-        let mut session = self.platform.session(target);
+        let mut session = self
+            .platform
+            .session(target, chrome.map(|profile| chrome::Launch::new(profile, None)));
         let before_launch = self
             .platform
             .ensure_stopped(&mut session)
@@ -99,6 +129,7 @@ where
             footprint,
             summary,
             playback: None,
+            online: None,
         })
     }
 
@@ -147,22 +178,23 @@ where
         let footprint_at = first_window + settle / 2;
         next_sample = first_window + cadence;
         let footprint = thread::scope(|scope| -> Result<Option<FootprintCheck>> {
-            let mut check = None;
+            let mut footprint = FootprintProbe::default();
             loop {
                 ensure!(!cancelled(), "benchmark interrupted");
-                sleep_until(if check.is_none() {
-                    next_sample.min(footprint_at).min(steady_end)
+                let due = if footprint.ready()? {
+                    next_sample.min(footprint_at.max(Instant::now()))
                 } else {
-                    next_sample.min(steady_end)
-                });
+                    next_sample
+                };
+                sleep_until(due.min(steady_end));
                 ensure!(!cancelled(), "benchmark interrupted");
                 let now = Instant::now();
-                if now >= steady_end && check.is_some() {
+                if now >= steady_end {
                     break;
                 }
                 let tree = session.observe()?;
                 ensure!(!tree.members.is_empty(), "target exited during steady observation");
-                let due = check.is_none() && now >= footprint_at;
+                let due = now >= footprint_at && footprint.ready()?;
                 if due || now >= next_sample {
                     take_sample(session, &tree, t0, Phase::Steady, &mut samples);
                     if now >= next_sample {
@@ -171,37 +203,12 @@ where
                 }
                 if due {
                     let reference = samples.last().context("missing steady footprint reference")?;
-                    let sampled_footprint_bytes = reference.tree_footprint_bytes;
-                    let sample_elapsed_ms = reference.elapsed_ms;
-                    let processes = tree.members;
-                    check = Some(scope.spawn(move || {
-                        let reading = self.platform.footprint(&processes);
-                        let measured_elapsed_ms = metrics::millis(t0.elapsed());
-                        let (reading, unavailable_reason) = match reading {
-                            Ok(reading) => (Some(reading), None),
-                            Err(error) => (None, Some(format!("{error:#}"))),
-                        };
-                        let difference_percent = match (sampled_footprint_bytes, &reading) {
-                            (Some(raw), Some(reading)) if raw > 0 => {
-                                Some((reading.dedup_bytes as f64 / raw as f64 - 1.0) * 100.0)
-                            }
-                            _ => None,
-                        };
-                        FootprintCheck {
-                            sample_elapsed_ms,
-                            measured_elapsed_ms,
-                            processes,
-                            sampled_footprint_bytes,
-                            difference_percent,
-                            reading,
-                            unavailable_reason,
-                        }
-                    }));
+                    footprint.start(scope, tree, reference, self.platform, move || {
+                        metrics::millis(t0.elapsed())
+                    });
                 }
             }
-            check
-                .map(|handle| handle.join().map_err(|_| anyhow!("footprint worker panicked")))
-                .transpose()
+            footprint.finish()
         })?;
         ensure!(!cancelled(), "benchmark interrupted");
         Ok((

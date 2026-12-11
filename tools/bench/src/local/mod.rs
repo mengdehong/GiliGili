@@ -1,6 +1,9 @@
 pub mod vision;
 
 #[cfg(target_os = "macos")]
+mod http;
+
+#[cfg(target_os = "macos")]
 mod runner;
 #[cfg(target_os = "macos")]
 pub use runner::run;
@@ -101,6 +104,7 @@ pub struct WindowBounds {
 pub enum OpenMethod {
     OsOpenFile,
     AxFileDialog,
+    ChromeLocalHttpVideo,
     Guided,
 }
 

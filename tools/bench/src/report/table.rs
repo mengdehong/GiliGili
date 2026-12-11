@@ -95,18 +95,17 @@ const ROWS: [Row; 11] = [
 ];
 
 impl Row {
+    pub const fn new(metric: Metric, label: &'static str, max: bool, precision: usize) -> Self {
+        Self { metric, label, max, precision }
+    }
+
     pub const fn playback(
         metric: PlaybackMetric,
         label: &'static str,
         max: bool,
         precision: usize,
     ) -> Self {
-        Self {
-            metric: Metric::Playback(metric),
-            label,
-            max,
-            precision,
-        }
+        Self::new(Metric::Playback(metric), label, max, precision)
     }
 
     pub fn lookup(&self, target: &TargetAggregate) -> Option<f64> {
@@ -124,10 +123,10 @@ impl Row {
 }
 
 pub fn groups(scenario: Scenario) -> &'static [(&'static str, &'static [Row])] {
-    if scenario == Scenario::Local4kPlay {
-        GROUPS
-    } else {
-        &[("", &ROWS)]
+    match scenario {
+        Scenario::Local4kPlay => GROUPS,
+        Scenario::OnlinePlay => super::online::GROUPS,
+        _ => &[("", &ROWS)],
     }
 }
 
@@ -219,6 +218,54 @@ pub fn render(report: &ResultFile, format: Format) -> String {
         }
         output.push('\n');
     }
+    if let Some(config) = &report.metadata.online {
+        let _ = writeln!(
+            output,
+            "{} · {}s steady observation · {}.",
+            config.video.web_url(),
+            config.play_secs,
+            if config.guided {
+                "guided playback"
+            } else {
+                "automatic playback detection"
+            }
+        );
+        if matches!(format, Format::Table) {
+            let _ = writeln!(output, "{}", report.metadata.cache_semantics);
+        }
+        if report
+            .metadata
+            .targets
+            .iter()
+            .any(|target| target.name == TargetName::Chrome)
+        {
+            let profile = if config.copied_chrome_test_profile {
+                "copied test profile"
+            } else {
+                "fresh test profile"
+            };
+            let _ = writeln!(output, "Chrome used a {profile}.");
+        }
+        for run in &report.measurements.runs {
+            if let Some(playback) = &run.online {
+                let _ = writeln!(
+                    output,
+                    "  Round {} · {} · {}{}",
+                    run.round.unwrap_or_default(),
+                    run.target,
+                    playback.open_method.label(),
+                    playback
+                        .failure
+                        .as_ref()
+                        .map_or_else(String::new, |error| format!(" · unavailable ({error})"))
+                );
+                if let Some(reason) = &playback.power.unavailable_reason {
+                    let _ = writeln!(output, "  Power unavailable · {reason}");
+                }
+            }
+        }
+        output.push('\n');
+    }
     for &(title, metrics) in groups(report.metadata.scenario) {
         if !metrics
             .iter()
@@ -280,14 +327,18 @@ pub fn render(report: &ResultFile, format: Format) -> String {
 }
 
 fn column(report: &ResultFile, target: TargetName, count: usize) -> String {
-    if report.metadata.playback.is_none() {
+    if report.metadata.playback.is_none() && report.metadata.online.is_none() {
         return format!("{target} (n={count})");
     }
     let valid = report
         .measurements
         .runs
         .iter()
-        .filter(|r| r.target == target && r.playback.as_ref().is_some_and(|p| p.failure.is_none()))
+        .filter(|r| {
+            r.target == target
+                && (r.playback.as_ref().is_some_and(|p| p.failure.is_none())
+                    || r.online.as_ref().is_some_and(|p| p.failure.is_none()))
+        })
         .count();
     format!("{target} (n={valid}/{count})")
 }
@@ -297,6 +348,7 @@ pub fn method(method: crate::local::OpenMethod) -> &'static str {
     match method {
         OsOpenFile => "os_open_file",
         AxFileDialog => "ax_file_dialog",
+        ChromeLocalHttpVideo => "chrome_local_http_video",
         Guided => "guided",
     }
 }

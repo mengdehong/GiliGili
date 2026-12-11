@@ -2,6 +2,7 @@ mod adapters;
 mod fixtures;
 mod local;
 mod metrics;
+mod online;
 mod platform;
 mod report;
 mod scenarios;
@@ -25,7 +26,7 @@ enum Commands {
     Doctor,
     #[command(subcommand)]
     Fixtures(FixtureCommands),
-    #[command(about = "Measure targets in round-robin order; running targets are quit before launch")]
+    #[command(about = "Measure targets in round-robin order; Chrome uses a private instance")]
     Run(RunArgs),
     #[command(about = "Compare two saved results for the same scenario")]
     Compare {
@@ -62,6 +63,16 @@ struct RunArgs {
     scenario: Scenario,
     #[arg(long)]
     media: Option<PathBuf>,
+    #[arg(long, conflicts_with = "bvid")]
+    url: Option<String>,
+    #[arg(long)]
+    bvid: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Copy a closed, independent Chrome test user data directory"
+    )]
+    chrome_profile: Option<PathBuf>,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=600))]
     play_secs: u64,
     #[arg(long, value_parser = clap::value_parser!(u64).range(0..=120))]
@@ -158,6 +169,26 @@ fn doctor() -> Result<()> {
 fn run(args: RunArgs) -> Result<()> {
     use platform::{EnvironmentProbe, macos::Macos};
     let platform = Macos;
+    let is_local = args.scenario == Scenario::Local4kPlay;
+    let is_online = args.scenario == Scenario::OnlinePlay;
+    if !is_online {
+        anyhow::ensure!(
+            args.url.is_none() && args.bvid.is_none() && args.chrome_profile.is_none(),
+            "--url, --bvid and --chrome-profile require --scenario online-play"
+        );
+    }
+    let online = if is_online {
+        online::validate_options(&args.targets, args.guided, args.chrome_profile.as_deref())?;
+        Some(online::Config {
+            video: online::Video::from_args(args.url.as_deref(), args.bvid.as_deref())?,
+            play_secs: args.play_secs,
+            guided: args.guided,
+            copied_chrome_test_profile: args.chrome_profile.is_some(),
+            power_backend: args.power_backend,
+        })
+    } else {
+        None
+    };
     let targets = adapters::presets::resolve_targets(
         &platform,
         &args.targets,
@@ -174,7 +205,6 @@ fn run(args: RunArgs) -> Result<()> {
         min_window_width_pt: platform::macos::MIN_WINDOW_WIDTH,
         min_window_height_pt: platform::macos::MIN_WINDOW_HEIGHT,
     };
-    let is_local = args.scenario == Scenario::Local4kPlay;
     let config = if is_local {
         Some(local::Config {
             media: fixtures::Media::open(
@@ -196,37 +226,44 @@ fn run(args: RunArgs) -> Result<()> {
         anyhow::ensure!(
             args.media.is_none()
                 && !args.greybox
-                && !args.guided
                 && args.play_warmup_secs.is_none()
                 && args.window_size.is_none()
                 && args.open_method.is_none()
-                && args.play_secs == 15
-                && args.power_backend == local::PowerBackend::Auto
+                && (is_online
+                    || (!args.guided
+                        && args.play_secs == 15
+                        && args.power_backend == local::PowerBackend::Auto))
                 && args.xctrace == local::TraceMode::None,
-            "playback options require --scenario local-4k-play"
+            "local-only playback options require --scenario local-4k-play; sampling duration, guided and power also support online-play"
         );
         None
     };
     let destination = report::PreparedOutput::prepare(args.out, args.scenario)?;
     let mut metadata = destination.metadata(args.scenario, parameters, platform.snapshot(), targets);
     metadata.playback = config;
+    metadata.online = online;
     platform::macos::install_interrupt_handler()?;
     let measurements = if metadata.playback.is_some() {
         local::run(&metadata, destination.directory())?
+    } else if metadata.online.is_some() {
+        online::run(&metadata, destination.directory(), args.chrome_profile.as_deref())?
     } else {
-        scenarios::BenchmarkRunner::new(&platform, args.scenario, &metadata.parameters)
-            .run(&metadata.targets, platform::macos::interrupted)?
+        scenarios::BenchmarkRunner::new(&platform, args.scenario, &metadata.parameters).run(
+            &metadata.targets,
+            destination.directory(),
+            platform::macos::interrupted,
+        )?
     };
     let report = report::ResultFile::from_runs(metadata, measurements);
     let path = destination.write(&report)?;
     print!("{}", report::render(&report, report::Format::Table));
     println!("JSON: {}", path.display());
     anyhow::ensure!(
-        !report
-            .measurements
-            .runs
-            .iter()
-            .any(|r| r.playback.as_ref().is_some_and(|p| p.failure.is_some())),
+        !report.measurements.runs.iter().any(|r| r
+            .playback
+            .as_ref()
+            .is_some_and(|p| p.failure.is_some())
+            || r.online.as_ref().is_some_and(|p| p.failure.is_some())),
         "one or more playback runs could not be measured; see the saved result"
     );
     anyhow::ensure!(
@@ -278,6 +315,42 @@ mod tests {
         assert_eq!(args.target_bundle_id[0].1, "io.example.test");
         assert_eq!(args.runs, 3);
         assert_eq!(args.sample_ms, 200);
+        Ok(())
+    }
+
+    #[test]
+    fn parses_online_playback_and_rejects_duplicate_video_selectors() -> Result<()> {
+        let args = [
+            "bench",
+            "run",
+            "--scenario",
+            "online-play",
+            "--targets",
+            "chrome,giligili,bilibili",
+            "--bvid",
+            "BV1GJ411x7h7",
+            "--play-secs",
+            "12",
+            "--guided",
+            "--chrome-profile",
+            "/tmp/bench-seed",
+        ];
+        let Commands::Run(run) = Cli::try_parse_from(args)?.command else {
+            anyhow::bail!("expected run")
+        };
+        assert_eq!(run.scenario, Scenario::OnlinePlay);
+        assert_eq!(run.targets, [TargetName::Chrome, TargetName::Giligili, TargetName::Bilibili]);
+        assert!(run.guided);
+        assert_eq!(run.play_secs, 12);
+        assert_eq!(run.bvid.as_deref(), Some("BV1GJ411x7h7"));
+        assert_eq!(run.chrome_profile, Some(PathBuf::from("/tmp/bench-seed")));
+        assert!(
+            Cli::try_parse_from(
+                args.into_iter()
+                    .chain(["--url", "https://www.bilibili.com/video/BV1GJ411x7h7"])
+            )
+            .is_err()
+        );
         Ok(())
     }
 

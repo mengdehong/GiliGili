@@ -7,6 +7,7 @@ use std::fmt;
 pub enum Scenario {
     ColdStart,
     WarmStart,
+    OnlinePlay,
     #[value(name = "local-4k-play")]
     #[serde(rename = "local-4k-play")]
     Local4kPlay,
@@ -16,14 +17,17 @@ pub enum Scenario {
 impl Scenario {
     pub fn cache_semantics(self) -> &'static str {
         match self {
+            Self::OnlinePlay => {
+                "Online playback. Network, server/CDN, login, selected quality and codec are uncontrolled; not comparable with local-4k-play."
+            }
             Self::ColdStart => {
-                "Process-cold: no deliberate priming or cache purge; OS file pages and app caches may already be warm."
+                "Process-cold: no deliberate priming or cache purge; OS file pages and native app caches may already be warm; Chrome starts each round with a fresh isolated profile."
             }
             Self::Local4kPlay => {
                 "Target restarted, then window ready and idle before local open. OS/media caches not purged."
             }
             Self::WarmStart => {
-                "Process restart with warm caches: one launch and steady observation per target before its first timed restart; caches are preserved and the process fully exits."
+                "Process restart with warm caches: one launch and steady observation per target before its first timed restart; caches are preserved and the process fully exits; Chrome reuses only the profile created for this benchmark."
             }
         }
     }
@@ -34,6 +38,7 @@ impl fmt::Display for Scenario {
         f.write_str(match self {
             Self::ColdStart => "cold-start",
             Self::WarmStart => "warm-start",
+            Self::OnlinePlay => "online-play",
             Self::Local4kPlay => "local-4k-play",
         })
     }

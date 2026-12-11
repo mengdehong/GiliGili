@@ -61,6 +61,12 @@ pub fn compare(baseline: &ResultFile, candidate: &ResultFile, format: Format) ->
             );
         }
     }
+    if scenario == crate::scenarios::Scenario::OnlinePlay {
+        let _ = writeln!(
+            output,
+            "Network, login, selected quality and codec are uncontrolled. Deltas are observational.\n"
+        );
+    }
     let mut common = 0;
     for a in &baseline.aggregates {
         let Some(b) = candidate.aggregates.iter().find(|b| b.target == a.target) else {

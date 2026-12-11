@@ -1,5 +1,6 @@
 mod app;
 pub mod native;
+pub mod observation;
 pub mod commands;
 pub mod capture;
 pub mod power;

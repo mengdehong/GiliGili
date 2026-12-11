@@ -58,6 +58,7 @@ impl PreparedOutput {
             environment,
             targets,
             playback: None,
+            online: None,
         }
     }
 
@@ -98,6 +99,7 @@ impl ResultFile {
                         metric: row.metric,
                         stats: statistics(runs.iter().filter_map(|run| match row.metric {
                             Metric::Playback(metric) => metric.value(run.playback.as_ref()?),
+                            Metric::Online(metric) => metric.value(run.online.as_ref()?),
                             metric => value(metric, &run.summary),
                         })),
                     })
@@ -147,7 +149,7 @@ fn value(metric: Metric, summary: &Summary) -> Option<f64> {
         Metric::IdleCpuPeakPercent => summary.idle_cpu_peak_percent,
         Metric::PeakProcessCount => Some(summary.peak_process_count as f64),
         Metric::PeakThreadCount => summary.peak_thread_count.map(|count| count as f64),
-        Metric::Playback(_) => None,
+        Metric::Playback(_) | Metric::Online(_) => None,
     }
 }
 

@@ -6,8 +6,7 @@ use std::{
 
 pub struct Helpers {
     pub window: PathBuf,
-    pub power: Option<PathBuf>,
-    pub power_error: Option<String>,
+    pub power: PowerProbe,
 }
 
 impl Helpers {
@@ -15,6 +14,18 @@ impl Helpers {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/macos/native");
         let window = out.join("window-probe");
         compile("swiftc", &["-O", "-parse-as-library"], &source.join("window.swift"), &window)?;
+        Ok(Self { window, power: PowerProbe::build(out, power) })
+    }
+}
+
+pub struct PowerProbe {
+    pub path: Option<PathBuf>,
+    pub error: Option<String>,
+}
+
+impl PowerProbe {
+    pub fn build(out: &Path, power: bool) -> Self {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/macos/native");
         let power_path = out.join("ioreport-probe");
         let result = power
             .then(|| {
@@ -39,7 +50,7 @@ impl Helpers {
             Ok(path) => (path.map(|_| power_path), None),
             Err(error) => (None, Some(format!("{error:#}"))),
         };
-        Ok(Self { window, power, power_error })
+        Self { path: power, error: power_error }
     }
 }
 

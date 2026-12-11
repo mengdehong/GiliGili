@@ -1,4 +1,4 @@
-use super::native::Managed;
+use super::native::{Managed, PowerProbe};
 use crate::local::{Power, PowerBackend, Rails};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -13,6 +13,33 @@ use std::{
 pub struct Sampler {
     child: Managed,
     path: PathBuf,
+}
+
+pub fn start(
+    probe: &PowerProbe,
+    backend: PowerBackend,
+    cadence: u64,
+    directory: &Path,
+    result: &mut Power,
+) -> Option<Sampler> {
+    match backend {
+        PowerBackend::Auto | PowerBackend::Ioreport => {
+            if let Some(path) = &probe.path {
+                match Sampler::start(path, cadence, directory) {
+                    Ok(sampler) => return Some(sampler),
+                    Err(error) => result.unavailable_reason = Some(format!("{error:#}")),
+                }
+            } else {
+                result.unavailable_reason = probe.error.clone();
+            }
+        }
+        PowerBackend::Powermetrics => result.unavailable_reason = Some(
+            "powermetrics is not a verified backend on this host; privileged sampling was unavailable"
+                .into(),
+        ),
+        PowerBackend::None => {}
+    }
+    None
 }
 
 impl Sampler {

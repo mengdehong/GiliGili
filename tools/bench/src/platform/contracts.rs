@@ -1,6 +1,6 @@
 use super::{Environment, Shutdown};
 use crate::{
-    adapters::{AppTarget, TargetName},
+    adapters::{AppTarget, TargetName, chrome},
     metrics::{FootprintReading, ProcessIdentity, ProcessSample},
 };
 use anyhow::Result;
@@ -31,7 +31,7 @@ pub trait AppController {
         path: &Path,
         bundle_id: Option<&str>,
     ) -> Result<AppTarget>;
-    fn session(&self, target: &AppTarget) -> Self::Session;
+    fn session(&self, target: &AppTarget, chrome: Option<chrome::Launch>) -> Self::Session;
     fn launch(&self, session: &mut Self::Session) -> Result<Instant>;
     fn ensure_stopped(&self, session: &mut Self::Session) -> Result<Shutdown>;
 }
