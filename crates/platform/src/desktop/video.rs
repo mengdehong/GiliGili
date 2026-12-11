@@ -19,14 +19,25 @@ const FORMATS: &[(&str, &[&str])] = &[
 ];
 
 pub fn validate_path(path: &Path) -> io::Result<()> {
-    if path.to_str().is_none() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "播放器无法识别此本地路径"));
-    }
-    if !path.is_absolute() || !fs::metadata(path)?.is_file() {
+    validate_path_syntax(path)?;
+    if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "请选择一个本地视频文件"));
     }
     Ok(())
 }
+
+pub(super) fn validate_path_syntax(path: &Path) -> io::Result<()> {
+    if !path.is_absolute()
+        || !path
+            .to_str()
+            .is_some_and(|s| s.len() <= MAX_PATH_BYTES && !s.contains('\0'))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "播放器无法识别此本地路径"));
+    }
+    Ok(())
+}
+
+pub(super) const MAX_PATH_BYTES: usize = 128 * 1024;
 
 #[cfg(any(target_os = "linux", windows))]
 pub use association::{enabled, set_enabled};

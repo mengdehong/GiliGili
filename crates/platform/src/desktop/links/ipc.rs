@@ -12,14 +12,13 @@ use tokio::{
     time::timeout,
 };
 
-use super::{Activation, ROOT_URI, Target, invalid_link, link_target};
+use super::{Activation, OPEN_FILE, ROOT_URI, Target, invalid_link, link_target, open_file_argument};
+use crate::desktop::video::{MAX_PATH_BYTES, validate_path_syntax};
 
-const MAX_PATH_BYTES: usize = 128 * 1024;
 const MAX_TOKEN_BYTES: usize = 4096;
 const MAX_FRAME_BYTES: usize = 6 * (MAX_PATH_BYTES + MAX_TOKEN_BYTES) + 128;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPTED: u8 = 1;
-pub(in crate::desktop) const OPEN_FILE: &str = "--open-file";
 
 pub enum Startup {
     Primary(Receiver<Activation>),
@@ -48,13 +47,7 @@ impl TryFrom<Handoff> for Activation {
             HandoffTarget::Raise => None,
             HandoffTarget::Link(uri) => Some(link_target(&uri).ok_or_else(invalid_link)?),
             HandoffTarget::LocalVideo(path) => {
-                if !path.is_absolute()
-                    || !path
-                        .to_str()
-                        .is_some_and(|text| text.len() <= MAX_PATH_BYTES && !text.contains('\0'))
-                {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "无法识别本地视频路径"));
-                }
+                validate_path_syntax(&path)?;
                 Some(Target::LocalVideo(path))
             }
         };
@@ -72,11 +65,7 @@ fn startup_target() -> io::Result<HandoffTarget> {
         return Ok(HandoffTarget::Raise);
     };
     if first == OPEN_FILE {
-        let path = args
-            .next()
-            .filter(|path| !path.is_empty() && args.next().is_none())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "请指定一个本地视频文件"))?;
-        return Ok(HandoffTarget::LocalVideo(std::path::absolute(path)?));
+        return open_file_argument(args).map(HandoffTarget::LocalVideo);
     }
     let uri = first.into_string().map_err(|_| invalid_link())?;
     if args.next().is_some() {

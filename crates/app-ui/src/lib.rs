@@ -2511,15 +2511,21 @@ pub fn run(
         use platform::desktop::links::Activation;
 
         let (sender, receiver) = async_channel::unbounded();
-        if let Some(activation) = std::env::args_os()
-            .nth(1)
-            .and_then(|arg| Activation::from_url(arg.to_str()?))
-        {
-            let _ = sender.try_send(activation);
+        match Activation::from_args(std::env::args_os().skip(1)) {
+            Ok(Some(activation)) => {
+                let _ = sender.try_send(activation);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("无法处理启动参数：{error}"),
         }
         app.on_open_urls(move |urls| {
-            for activation in urls.iter().filter_map(|url| Activation::from_url(url)) {
-                let _ = sender.try_send(activation);
+            for url in urls {
+                match Activation::from_url(&url) {
+                    Ok(activation) => {
+                        let _ = sender.try_send(activation);
+                    }
+                    Err(error) => eprintln!("无法处理系统打开请求：{error}"),
+                }
             }
         });
         receiver

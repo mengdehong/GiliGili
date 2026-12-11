@@ -20,6 +20,48 @@
     <string>GiliGili.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Video File</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>GiliGili.icns</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>mp4</string>
+                <string>m4v</string>
+                <string>f4v</string>
+                <string>mkv</string>
+                <string>mk3d</string>
+                <string>mov</string>
+                <string>qt</string>
+                <string>webm</string>
+                <string>avi</string>
+                <string>mpeg</string>
+                <string>mpg</string>
+                <string>mpe</string>
+                <string>vob</string>
+                <string>ts</string>
+                <string>m2ts</string>
+                <string>mts</string>
+                <string>wmv</string>
+                <string>flv</string>
+                <string>ogv</string>
+                <string>3gp</string>
+                <string>3gpp</string>
+                <string>3g2</string>
+                <string>3gpp2</string>
+                <string>rm</string>
+                <string>rmvb</string>
+                <string>m3u8</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
