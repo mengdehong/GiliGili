@@ -742,6 +742,9 @@ impl Panel<'_> {
     }
 
     fn round_table(&self, rounds: &[Round<'_>]) -> Table {
+        let viewport = rounds
+            .iter()
+            .any(|round| round.column.input.result.metadata.viewport.is_some());
         let metrics: Vec<_> = self
             .primary
             .iter()
@@ -749,18 +752,20 @@ impl Panel<'_> {
             .collect();
         Table {
             headers: std::iter::once("轮次 / 目标".into())
+                .chain(viewport.then(|| "实测视口".into()))
                 .chain(metrics.iter().map(|spec| spec.label.into()))
                 .collect(),
             rows: rounds
                 .iter()
                 .map(|round| TableRow {
                     label: round.label(),
-                    values: metrics
-                        .iter()
-                        .map(|spec| {
+                    values: viewport
+                        .then(|| round.viewport_cell())
+                        .into_iter()
+                        .chain(metrics.iter().map(|spec| {
                             spec.per_run(round.run)
                                 .map_or_else(Cell::missing, |value| Cell::new(spec.format(value)))
-                        })
+                        }))
                         .collect(),
                 })
                 .collect(),
@@ -799,6 +804,23 @@ impl Round<'_> {
         format!("{name} · {}{status}", self.column.label())
     }
 
+    fn viewport_cell(&self) -> Cell {
+        let Some(plan) = &self.column.input.result.metadata.viewport else {
+            return Cell::missing();
+        };
+        let observed = scope::viewport_evidence(self.run).map(|e| e.actual_backing_px.to_string());
+        Cell::new(format!(
+            "{} · #{}{}",
+            scope::viewport_label_for(plan, observed.as_deref()),
+            plan.display.index,
+            if scope::viewport_evidence(self.run).is_some_and(|e| e.fullscreen_exited == Some(false)) {
+                " · 退出全屏未确认"
+            } else {
+                ""
+            },
+        ))
+    }
+
     fn evidence(&self) -> String {
         let run = self.run;
         let mut details = serde_json::Map::new();
@@ -811,6 +833,12 @@ impl Round<'_> {
                 details.insert(label.into(), value);
             }
         }
+        add(
+            &mut details,
+            "viewport_plan",
+            self.column.input.result.metadata.viewport.as_ref(),
+        );
+        add(&mut details, "viewport_observed", scope::viewport_evidence(run));
         add(&mut details, "summary", Some(&run.summary));
         add(&mut details, "footprint", run.footprint.as_ref());
         add(&mut details, "startup_window", run.startup_window.as_ref());

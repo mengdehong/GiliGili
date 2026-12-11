@@ -104,6 +104,21 @@ impl Image<'_> {
         (row(4) == crc(data)).then(|| u16::from_be_bytes(data))
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    pub fn fits_fullscreen(&self, loc: Location) -> bool {
+        let stamp = Geometry::default();
+        let w = self.width as f64;
+        let h = self.height as f64;
+        let (source_w, source_h) = (f64::from(super::WIDTH), f64::from(super::HEIGHT));
+        let scale = (w / source_w).min(h / source_h);
+        let expected_cell = scale * stamp.block as f64;
+        let stamp_x = (w - source_w * scale) / 2.0 + (stamp.x as f64 + stamp.block as f64 / 2.0) * scale;
+        let stamp_y = (h - source_h * scale) / 2.0 + (stamp.y as f64 + stamp.block as f64 / 2.0) * scale;
+        (loc.cell - expected_cell).abs() <= (expected_cell * 0.035).max(0.5)
+            && (loc.x - stamp_x).abs() <= expected_cell * 0.75
+            && (loc.y - stamp_y).abs() <= expected_cell * 0.85
+    }
+
     pub fn locate(&self, expected_cell: f64) -> Option<(Location, u16)> {
         let limit_x = self.width * 2 / 3;
         let limit_y = self.height * 2 / 3;
@@ -155,6 +170,15 @@ impl Image<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_fit_accepts_centered_letterboxing_and_rejects_sidebar_or_offset() {
+        let image = Image { width: 960, height: 624, pixels: &[] };
+        let centered = Location { x: 18.0, y: 60.0, cell: 12.0 };
+        assert!(image.fits_fullscreen(centered));
+        assert!(!image.fits_fullscreen(Location { cell: 9.0, ..centered }));
+        assert!(!image.fits_fullscreen(Location { y: 85.0, ..centered }));
+    }
 
     #[test]
     fn locates_scaled_barcode_and_rejects_bad_crc() -> anyhow::Result<()> {

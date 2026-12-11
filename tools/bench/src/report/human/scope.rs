@@ -4,6 +4,7 @@ use crate::{
     local::{OpenMethod, PowerBackend, TraceMode},
     online::ProgressEvidence,
     report::{NativeSession, ResultFile, RunRecord},
+    viewport::{Evidence, Plan},
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -14,6 +15,47 @@ enum Fact {
     Window,
     Rounds,
     Git,
+}
+
+pub(super) fn viewport_evidence(run: &RunRecord) -> Option<&Evidence> {
+    run.playback
+        .as_ref()
+        .and_then(|p| p.viewport.as_ref())
+        .or_else(|| run.online.as_ref().and_then(|p| p.viewport.as_ref()))
+}
+
+fn viewport_label(plan: &Plan, result: &ResultFile) -> String {
+    let mut sizes = Vec::new();
+    for size in result
+        .measurements
+        .runs
+        .iter()
+        .filter(|r| failure(r).is_none())
+        .filter_map(viewport_evidence)
+        .map(|e| e.actual_backing_px)
+    {
+        if !sizes.contains(&size) {
+            sizes.push(size);
+        }
+    }
+    let observed = (!sizes.is_empty())
+        .then(|| sizes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" / "));
+    viewport_label_for(plan, observed.as_deref())
+}
+
+pub(super) fn viewport_label_for(plan: &Plan, observed: Option<&str>) -> String {
+    let mode = plan.viewport_mode.label();
+    match (plan.clamped, observed) {
+        (true, Some(actual)) => {
+            format!("{mode} 请求 {} → 实测 {actual}（夹紧）", plan.requested_backing_px)
+        }
+        (false, Some(actual)) => format!("{mode} {actual}"),
+        (true, None) => format!(
+            "{mode} 请求 {} → 计划 {}（夹紧，未核验）",
+            plan.requested_backing_px, plan.planned_backing_px
+        ),
+        (false, None) => format!("{mode}计划 {}（未核验）", plan.planned_backing_px),
+    }
 }
 
 #[derive(PartialEq)]
@@ -28,6 +70,9 @@ impl EnvironmentLine {
             .as_ref()
             .map_or_else(|| env.os.clone(), |version| format!("{} {version}", env.os));
         let window = || {
+            if let Some(plan) = &meta.viewport {
+                return Some(viewport_label(plan, result));
+            }
             let mut values = result
                 .measurements
                 .runs
@@ -58,9 +103,22 @@ impl EnvironmentLine {
                 (Fact::System, Some(os)),
                 (
                     Fact::Display,
-                    env.primary_display
-                        .as_ref()
-                        .map(|d| format!("显示 {}×{} px", d.width_px, d.height_px)),
+                    if let Some(plan) = &meta.viewport {
+                        let d = &plan.display;
+                        Some(format!(
+                            "显示器 #{} {} · 背板 {} · {}× · {}",
+                            d.index,
+                            d.name,
+                            d.backing_px,
+                            d.scale,
+                            d.refresh_hz
+                                .map_or_else(|| "刷新率未知".into(), |hz| format!("{hz} Hz"))
+                        ))
+                    } else {
+                        env.primary_display
+                            .as_ref()
+                            .map(|d| format!("显示 {}×{} px", d.width_px, d.height_px))
+                    },
                 ),
                 (Fact::Window, window()),
                 (Fact::Rounds, Some(format!("{} 轮", meta.parameters.runs))),
@@ -225,6 +283,30 @@ pub(super) fn notes(scene: Scene, baseline: Option<Scene>, columns: &[Column<'_>
     let before = columns[0].input.result;
     let after = columns[columns.len() - 1].input.result;
     let mut notes = Vec::new();
+    if let Some(plan) = &after.metadata.viewport {
+        let d = &plan.display;
+        let physical = d.physical_px.map_or_else(|| "未报告".into(), |p| p.to_string());
+        let used_safe_area = plan.player_fullscreen
+            && after
+                .measurements
+                .runs
+                .iter()
+                .filter_map(viewport_evidence)
+                .any(|e| e.sampling_bounds_pt != d.bounds_pt);
+        let boundary = if used_safe_area {
+            "播放器进入系统全屏后重锁窗口，等待控件淡出再采样。实测窗口避开刘海安全区，视频按比例留黑边。"
+        } else if plan.player_fullscreen {
+            "确认出画后触发播放器全屏，重锁目标窗口，等待动画和控件淡出再采样。视频保留源比例，可能有黑边。"
+        } else if plan.clamped {
+            "背板按物理面板和可用桌面较小的容量夹紧。实测尺寸为外窗背板，不等于纯视频视口。"
+        } else {
+            "采样尺寸是实测外窗背板，不等于去除应用界面后的内容视口。"
+        };
+        notes.push(format!(
+            "显示器 #{} {} 的面板为 {physical}，当前背板为 {}（{}×）。{boundary}",
+            d.index, d.name, d.backing_px, d.scale
+        ));
+    }
     if let Some(baseline) = baseline {
         compare_notes(&mut notes, baseline, scene, before, after, columns);
     }
@@ -337,6 +419,7 @@ pub(super) fn notes(scene: Scene, baseline: Option<Scene>, columns: &[Column<'_>
         }
     }
     if notes.len() < 4
+        && after.metadata.viewport.is_none()
         && columns
             .iter()
             .flat_map(|column| column.runs())
@@ -401,6 +484,10 @@ fn compare_notes(
     }
     let a = &before.metadata;
     let b = &after.metadata;
+    if a.viewport != b.viewport {
+        notes.push("视口模式、背板尺寸或目标显示器的设置有变化。".into());
+    }
+
     if let Some((a, b)) = a.playback.as_ref().zip(b.playback.as_ref()) {
         if a.media.sha256 != b.media.sha256 {
             notes.push("媒体 SHA-256 不同，差值包含媒体或编码变化。".into());

@@ -18,10 +18,12 @@ use crate::{
             observation::{FootprintProbe, check_interrupted, resources, take_sample, wait_until},
             power::{self, Sampler},
             trace,
+            viewport::{Fullscreen, PLAYER_FADE},
         },
     },
     report::{Metadata, RunRecord, RunSet},
     scenarios::Parameters,
+    viewport::{Layout, Plan},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -64,10 +66,12 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
     let helpers = Helpers::build(directory, use_ioreport)?;
     let parameters = &metadata.parameters;
     let capture_hz = metadata
-        .environment
-        .primary_display
+        .viewport
         .as_ref()
-        .and_then(|d| d.refresh_hz)
+        .map_or_else(
+            || metadata.environment.primary_display.as_ref().and_then(|d| d.refresh_hz),
+            |plan| plan.display.refresh_hz.or(plan.display.max_refresh_hz),
+        )
         .unwrap_or(60.0)
         .round()
         .clamp(60.0, 120.0) as u32;
@@ -94,6 +98,7 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
             let execution = RunContext {
                 platform: &platform,
                 config,
+                viewport: metadata.viewport.as_ref(),
                 parameters,
                 helpers: &helpers,
                 directory: &path,
@@ -106,11 +111,9 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 footprint,
                 summary,
                 mut recorder,
+                fullscreen,
             } = execution.measure(target, &mut session, *open_method, open_method_reason.clone());
-            let saved = recorder.as_mut().map(|recorder| {
-                eprintln!("  saving xctrace recording");
-                recorder.save()
-            });
+            let mut saved = fullscreen.is_none().then(|| save_trace(recorder.as_mut())).flatten();
             if playback.failure.is_none()
                 && let Some((pid, window)) = playback.target_pid.zip(playback.window)
             {
@@ -135,9 +138,19 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                     Err(error) => eprintln!("  decoder evidence unavailable · {error:#}"),
                 }
             }
+            if let Some(fullscreen) = fullscreen
+                && let Err(error) = fullscreen.leave(playback.viewport.as_mut())
+            {
+                let message = format!("fullscreen cleanup: {error:#}");
+                warn_geometry(&mut playback, message.clone());
+                playback.failure.get_or_insert(message);
+            }
             let after_run = platform.ensure_stopped(&mut session).context("post-playback cleanup")?;
             if let Some(profile) = profile {
                 profile.close()?;
+            }
+            if saved.is_none() {
+                saved = save_trace(recorder.as_mut());
             }
             if let Some((recorder, saved)) = recorder.zip(saved) {
                 playback.xctrace = Some(recorder.finish(saved, &playback, &samples));
@@ -176,9 +189,17 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
     Ok(result)
 }
 
+fn save_trace(recorder: Option<&mut trace::Recorder>) -> Option<Result<()>> {
+    recorder.map(|recorder| {
+        eprintln!("  saving xctrace recording");
+        recorder.save()
+    })
+}
+
 struct RunContext<'a> {
     platform: &'a Macos,
     config: &'a Config,
+    viewport: Option<&'a Plan>,
     parameters: &'a Parameters,
     helpers: &'a Helpers,
     directory: &'a Path,
@@ -186,7 +207,7 @@ struct RunContext<'a> {
     server: Option<&'a http::Server>,
 }
 
-struct Observation {
+struct Observation<'a> {
     playback: Playback,
     samples: Vec<Sample>,
     idle_samples: Vec<Sample>,
@@ -195,20 +216,22 @@ struct Observation {
     start_ns: u64,
     process_ms: f64,
     ready_ms: f64,
-    first: Option<u64>,
+    steady: Option<Range<u64>>,
+    fullscreen: Option<Fullscreen<'a>>,
 }
 
-struct MeasuredRun {
+struct MeasuredRun<'a> {
     playback: Playback,
     samples: Vec<Sample>,
     footprint: Option<FootprintCheck>,
     summary: Summary,
     recorder: Option<trace::Recorder>,
+    fullscreen: Option<Fullscreen<'a>>,
 }
 
-impl RunContext<'_> {
-    fn steady(&self, first: u64) -> Range<u64> {
-        let start = first + self.config.play_warmup_secs * vision::NS_PER_SEC;
+impl<'a> RunContext<'a> {
+    fn steady(&self, first: u64, warmup_secs: u64) -> Range<u64> {
+        let start = first + warmup_secs * vision::NS_PER_SEC;
         start..start + self.config.play_secs * vision::NS_PER_SEC
     }
 
@@ -218,11 +241,12 @@ impl RunContext<'_> {
         session: &mut Session,
         open_method: OpenMethod,
         open_method_reason: Option<String>,
-    ) -> MeasuredRun {
+    ) -> MeasuredRun<'a> {
         let trace_log = (self.config.greybox && target.name == TargetName::Giligili)
             .then(|| self.directory.join("giligili.stderr"));
         let mut state = Observation {
             playback: Playback {
+                viewport: None,
                 open_method,
                 open_method_reason,
                 target_pid: None,
@@ -257,7 +281,8 @@ impl RunContext<'_> {
             start_ns: host_clock_ns(),
             process_ms: 0.0,
             ready_ms: 0.0,
-            first: None,
+            steady: None,
+            fullscreen: None,
         };
         let mut power = None;
         let mut recorder = None;
@@ -271,10 +296,7 @@ impl RunContext<'_> {
                 .playback
                 .baseline_start_host_ns
                 .zip(state.playback.baseline_end_host_ns);
-            let steady = state.first.map(|first| {
-                let steady = self.steady(first);
-                (steady.start, steady.end)
-            });
+            let steady = state.steady.as_ref().map(|steady| (steady.start, steady.end));
             state.playback.power = match power.finish(baseline, steady) {
                 Ok(power) => power,
                 Err(error) => Power {
@@ -308,6 +330,7 @@ impl RunContext<'_> {
             footprint: state.footprint,
             summary,
             recorder,
+            fullscreen: state.fullscreen,
         }
     }
 
@@ -315,7 +338,7 @@ impl RunContext<'_> {
         &self,
         target: &AppTarget,
         session: &mut Session,
-        state: &mut Observation,
+        state: &mut Observation<'a>,
         log: Option<&Path>,
         power: &mut Option<Sampler>,
         recorder: &mut Option<trace::Recorder>,
@@ -346,16 +369,28 @@ impl RunContext<'_> {
         state.playback.target_pid = Some(pid);
         wait_until(Instant::now() + Duration::from_secs(self.parameters.settle_secs))?;
         let size = self.config.window_size.context("missing requested window size")?;
-        let requested = size.bounds();
+        let requested = self
+            .viewport
+            .map_or_else(|| size.bounds(), |plan| plan.preparation_bounds_pt);
         state.playback.requested_window_bounds = Some(requested);
-        let id = capture::resize(&self.helpers.window, pid, requested)?;
+        let mut id = if self.viewport.is_some() {
+            capture::place(&self.helpers.window, pid, requested)?.0
+        } else {
+            capture::resize(&self.helpers.window, pid, requested)?
+        };
         let frame_count = match self.config.media.mode {
             MediaMode::Stamped { frame_count, .. } => Some(frame_count),
             MediaMode::Unstamped => None,
         };
         let log = self.directory.join("capture.stderr");
-        let capture =
-            Capture::start(&self.helpers.window, pid, id, self.capture_hz, frame_count.is_some(), &log)?;
+        let mut capture = Capture::start(
+            &self.helpers.window,
+            pid,
+            capture::Source::Window(id),
+            self.capture_hz,
+            frame_count.is_some(),
+            &log,
+        )?;
         let deadline = Instant::now() + Duration::from_secs(8);
         while state.playback.window.is_none() || !state.frames.iter().any(|f| f.status == 0) {
             check_interrupted()?;
@@ -367,7 +402,7 @@ impl RunContext<'_> {
             );
             thread::sleep(POLL);
         }
-        let actual = state
+        let mut actual = state
             .playback
             .window
             .and_then(|window| window.bounds)
@@ -381,6 +416,11 @@ impl RunContext<'_> {
                 &mut state.playback,
                 format!("requested {requested:?}, CGWindowList measured {actual:?} before playback"),
             );
+        }
+        if let Some(plan) = self.viewport.filter(|plan| !plan.player_fullscreen) {
+            let window = state.playback.window.context("missing capture window")?;
+            state.playback.viewport =
+                Some(plan.verify(id, actual, window.backing_scale.context("missing capture scale")?)?);
         }
         let offline = (state.playback.open_method == OpenMethod::PiliplusOfflineCache)
             .then_some(self.config.piliplus_offline.as_ref())
@@ -408,7 +448,7 @@ impl RunContext<'_> {
             self.directory,
             &mut state.playback.power,
         );
-        let chrome_page = self
+        let mut chrome_page = self
             .server
             .map(|server| -> Result<_> {
                 session
@@ -440,7 +480,7 @@ impl RunContext<'_> {
         );
         let mut network = None;
         let armed = host_clock_ns();
-        state.playback.t0_host_ns = if let Some((server, page)) = self.server.zip(chrome_page) {
+        state.playback.t0_host_ns = if let Some((server, page)) = self.server.zip(chrome_page.take()) {
             Some(
                 session
                     .devtools
@@ -489,7 +529,99 @@ impl RunContext<'_> {
         } else {
             gate
         };
-        next = host_clock_ns();
+        let first = loop {
+            check_interrupted()?;
+            drain(&capture, state).with_context(|| format!("capture window (see {})", log.display()))?;
+            if let Some(first) = vision::onset(&state.frames, gate, frame_count) {
+                break first;
+            }
+            ensure!(
+                host_clock_ns() < startup_deadline,
+                "no {} onset within {}s ({} complete frames captured after open)",
+                if frame_count.is_some() {
+                    "validated barcode"
+                } else {
+                    "sustained window-motion"
+                },
+                self.parameters.startup_timeout_secs,
+                state.frames.iter().filter(|f| f.pts >= gate && f.status == 0).count()
+            );
+            thread::sleep(POLL);
+        };
+        if let Some((cache, evidence)) = offline.zip(state.playback.offline.as_mut()) {
+            evidence.start_position_secs = piliplus::position(&self.helpers.window, pid, id)?;
+            evidence.matched_file_handles = piliplus::owns_cache_files(pid, cache)?;
+            ensure!(
+                evidence.matched_file_handles,
+                "PiliPlus did not open the verified local cache files before steady sampling"
+            );
+        }
+        eprintln!(
+            "  first visual evidence · {} ms",
+            state
+                .playback
+                .t0_host_ns
+                .map_or_else(|| "guided".to_owned(), |t| format!("{:.1}", ms(first.saturating_sub(t))))
+        );
+        let mut log = log;
+        let steady = if let Some(plan) = self.viewport.filter(|plan| plan.player_fullscreen) {
+            drop(capture);
+            let fullscreen =
+                state
+                    .fullscreen
+                    .insert(Fullscreen::new(&self.helpers.window, pid, target.name, plan));
+            if let Some(server) = self.server {
+                let browser = session
+                    .devtools
+                    .as_mut()
+                    .context("missing isolated Chrome connection")?;
+                let page = browser.page(&server.player_url())?;
+                browser.fullscreen_video(&page)?;
+            }
+            let initial_id = id;
+            fullscreen.enter(id)?;
+            state.playback.window = None;
+            let rebound = state.frames.len();
+            log = self.directory.join("capture-fullscreen.stderr");
+            capture = Capture::start(
+                &self.helpers.window,
+                pid,
+                capture::Source::PlayerFullscreen { display: plan.display.id },
+                self.capture_hz,
+                frame_count.is_some(),
+                &log,
+            )?;
+            let gate = host_clock_ns();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let fullscreen_first = loop {
+                check_interrupted()?;
+                drain(&capture, state)
+                    .with_context(|| format!("capture fullscreen window (see {})", log.display()))?;
+                if let Some(at) = vision::onset(&state.frames[rebound..], gate, frame_count) {
+                    break at;
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "no advancing video frames in the rebound fullscreen window"
+                );
+                thread::sleep(POLL);
+            };
+            let window = state.playback.window.context("missing fullscreen capture window")?;
+            id = window.id;
+            actual = window.bounds.context("missing fullscreen bounds")?;
+            let scale = window.backing_scale.context("missing fullscreen backing scale")?;
+            let evidence = state.playback.viewport.insert(plan.verify(id, actual, scale)?);
+            evidence.initial_window_id = Some(initial_id);
+            eprintln!(
+                "  fullscreen player · window {initial_id} → {id} · {}",
+                evidence.actual_backing_px
+            );
+            self.steady(fullscreen_first, self.config.play_warmup_secs.max(PLAYER_FADE.as_secs()))
+        } else {
+            self.steady(first, self.config.play_warmup_secs)
+        };
+        state.steady = Some(steady.clone());
+        next = steady.start;
         let measured = thread::scope(|scope| -> Result<()> {
             let mut footprint = FootprintProbe::default();
             loop {
@@ -497,43 +629,6 @@ impl RunContext<'_> {
                 drain(&capture, state)
                     .with_context(|| format!("capture window (see {})", log.display()))?;
                 let now = host_clock_ns();
-                if state.first.is_none() {
-                    state.first = vision::onset(&state.frames, gate, frame_count);
-                    if let Some(first) = state.first {
-                        next = self.steady(first).start;
-                        if let Some((cache, evidence)) = offline.zip(state.playback.offline.as_mut()) {
-                            evidence.start_position_secs =
-                                piliplus::position(&self.helpers.window, pid, id)?;
-                            evidence.matched_file_handles = piliplus::owns_cache_files(pid, cache)?;
-                            ensure!(
-                                evidence.matched_file_handles,
-                                "PiliPlus did not open the verified local cache files before steady sampling"
-                            );
-                        }
-                        eprintln!(
-                            "  first visual evidence · {} ms",
-                            state.playback.t0_host_ns.map_or_else(
-                                || "guided".to_owned(),
-                                |t| format!("{:.1}", ms(first.saturating_sub(t)))
-                            )
-                        );
-                    } else if now >= startup_deadline {
-                        bail!(
-                            "no {} onset within {}s ({} complete frames captured after open)",
-                            if frame_count.is_some() {
-                                "validated barcode"
-                            } else {
-                                "sustained window-motion"
-                            },
-                            self.parameters.startup_timeout_secs,
-                            state.frames.iter().filter(|f| f.pts >= gate && f.status == 0).count()
-                        );
-                    }
-                }
-                let Some(steady) = state.first.map(|first| self.steady(first)) else {
-                    thread::sleep(POLL);
-                    continue;
-                };
                 if now >= steady.end + 70_000_000 {
                     break;
                 }
@@ -576,8 +671,6 @@ impl RunContext<'_> {
             final_bounds == actual,
             "main window geometry changed during playback: {actual:?} → {final_bounds:?}"
         );
-        let first = state.first.context("missing first presentation")?;
-        let steady = self.steady(first);
         state.samples.retain(|sample| {
             steady.contains(&(state.start_ns + (sample.elapsed_ms * vision::NS_PER_MS).round() as u64))
         });
@@ -604,8 +697,34 @@ impl RunContext<'_> {
                 "fixture stopped before the end of the requested playback window"
             );
         }
+        let verified_crc = capture_quality.valid_barcode_frames == Some(capture_quality.complete_frames)
+            && capture_quality.complete_frames > 0;
+        let coverage = capture_quality.capture_window_coverage_pct;
         state.playback.visual = Some(visual);
         state.playback.capture = Some(capture_quality);
+        if state.fullscreen.is_some() {
+            ensure!(
+                coverage >= 98.0,
+                "fullscreen capture covers only {coverage:.2}% of the steady interval"
+            );
+            if frame_count.is_some() {
+                ensure!(
+                    verified_crc,
+                    "fullscreen capture did not decode a valid CRC on every complete frame"
+                );
+                ensure!(
+                    state
+                        .frames
+                        .iter()
+                        .filter(|f| steady.contains(&f.pts) && f.status == 0)
+                        .all(|f| f.fullscreen_video_fit == Some(true)),
+                    "fullscreen barcode geometry did not match an edge-to-edge, aspect-fit video"
+                );
+                if let Some(viewport) = &mut state.playback.viewport {
+                    viewport.layout = Layout::BarcodeVerifiedPlayerFullscreen;
+                }
+            }
+        }
         if let Some((cache, evidence)) = offline.zip(state.playback.offline.as_mut()) {
             evidence.end_position_secs = piliplus::position(&self.helpers.window, pid, id)?;
             evidence.matched_file_handles &= piliplus::owns_cache_files(pid, cache)?;
@@ -729,7 +848,7 @@ fn submit(
     }
 }
 
-fn drain(capture: &Capture, state: &mut Observation) -> Result<()> {
+fn drain(capture: &Capture, state: &mut Observation<'_>) -> Result<()> {
     while let Some(event) = capture.poll()? {
         match event {
             Event::Window(window) => state.playback.window = Some(window),

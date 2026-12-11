@@ -378,6 +378,23 @@ impl Browser {
         serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid Chrome login observation"))
     }
 
+    pub fn fullscreen_video(&mut self, page: &Page) -> Result<()> {
+        let activated = self.evaluate(
+            page,
+            r#"async (() => {
+                const video = [...document.querySelectorAll('video')]
+                    .find(video => !video.paused && video.videoWidth > 0);
+                if (!video) return false;
+                await video.requestFullscreen();
+                return document.fullscreenElement === video;
+            })()"#,
+            true,
+            true,
+        )?;
+        ensure!(activated.as_bool() == Some(true), "Chrome did not enter video fullscreen");
+        Ok(())
+    }
+
     fn evaluate(
         &mut self,
         page: &Page,

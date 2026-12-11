@@ -80,6 +80,7 @@ impl PreparedOutput {
             parameters,
             environment,
             targets,
+            viewport: None,
             playback: None,
             online: None,
             chrome_startup: None,

@@ -120,6 +120,8 @@ pub enum OpenMethod {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Playback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<crate::viewport::Evidence>,
     pub open_method: OpenMethod,
     pub target_pid: Option<i32>,
     pub t0_host_ns: Option<u64>,
@@ -129,6 +131,8 @@ pub struct Playback {
     #[serde(default)]
     pub attempts: u32,
     pub video_advanced_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fullscreen_clock_observation_secs: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_start_secs: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

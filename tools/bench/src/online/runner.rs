@@ -10,6 +10,7 @@ use crate::{
             native::{Helpers, host_clock_ns},
             observation::{FootprintProbe, check_interrupted, resources, take_sample, wait_until},
             power,
+            viewport::{self, Fullscreen, PLAYER_FADE},
         },
     },
     report::{ChromeWeb, Metadata, RunRecord, RunSet},
@@ -82,9 +83,20 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
                     public_video: public_video.as_ref(),
                     directory: &run_dir,
                 };
-                if let Err(error) = execution.observe(&mut session, target, &mut state) {
+                let mut fullscreen = None;
+                if let Err(error) = execution.observe(&mut session, target, &mut state, &mut fullscreen)
+                {
                     eprintln!("  not measured · {error:#}");
                     state.playback.failure = Some(format!("{error:#}"));
+                }
+                if let Some(fullscreen) = fullscreen
+                    && let Err(error) = fullscreen.leave(state.playback.viewport.as_mut())
+                {
+                    eprintln!("  fullscreen cleanup · {error:#}");
+                    state
+                        .playback
+                        .failure
+                        .get_or_insert_with(|| format!("fullscreen cleanup: {error:#}"));
                 }
                 let after_run =
                     platform.ensure_stopped(&mut session).context("post-playback cleanup")?;
@@ -170,6 +182,7 @@ impl Observation {
         Self {
             playback: Playback {
                 open_method,
+                viewport: None,
                 target_pid: None,
                 t0_host_ns: None,
                 steady_start_host_ns: None,
@@ -177,6 +190,7 @@ impl Observation {
                 confirmed_by_operator: false,
                 attempts: 1,
                 video_advanced_secs: None,
+                fullscreen_clock_observation_secs: None,
                 video_start_secs: None,
                 video_end_secs: None,
                 initial_progress_confirmed: false,
@@ -226,8 +240,22 @@ struct RunContext<'a> {
     directory: &'a Path,
 }
 
-impl RunContext<'_> {
-    fn observe(&self, session: &mut Session, target: &AppTarget, state: &mut Observation) -> Result<()> {
+impl<'a> RunContext<'a> {
+    fn align(&self, pid: i32) -> Result<(u32, crate::local::WindowBounds)> {
+        if let Some(plan) = self.metadata.viewport.as_ref() {
+            capture::place(&self.helpers.window, pid, plan.preparation_bounds_pt)
+        } else {
+            capture::align(&self.helpers.window, pid, self.config.window_size.bounds())
+        }
+    }
+
+    fn observe(
+        &self,
+        session: &mut Session,
+        target: &AppTarget,
+        state: &mut Observation,
+        fullscreen: &mut Option<Fullscreen<'a>>,
+    ) -> Result<()> {
         let parameters = &self.metadata.parameters;
         let timeout = Duration::from_secs(parameters.startup_timeout_secs);
         let verify_quality = self.config.chrome_login_source == ChromeLoginSource::CookieFile;
@@ -307,8 +335,7 @@ impl RunContext<'_> {
                 None
             }
             OpenMethod::PiliplusAxSearch => {
-                let requested = self.config.window_size.bounds();
-                capture::align(&self.helpers.window, root.pid, requested)?;
+                self.align(root.pid)?;
                 let t0 = host_clock_ns();
                 piliplus::open(&self.helpers.window, root.pid, &self.config.video)?;
                 state.playback.t0_host_ns = Some(t0);
@@ -332,8 +359,7 @@ impl RunContext<'_> {
         ) {
             wait_until(Instant::now() + Duration::from_millis(1100))?;
         }
-        let requested = self.config.window_size.bounds();
-        let (window_id, bounds) = capture::align(&self.helpers.window, root.pid, requested)?;
+        let (mut window_id, mut bounds) = self.align(root.pid)?;
         state.playback.window = Some(bounds);
         if verify_quality && target.name == TargetName::Chrome {
             ensure!(
@@ -368,14 +394,14 @@ impl RunContext<'_> {
             page = Some(player);
         }
         let requires_hd = verify_quality && page.is_some();
-        let clock = NativeClock {
+        let mut clock = NativeClock {
             helper: &self.helpers.window,
             pid: root.pid,
             window: window_id,
             target: target.name,
             duration: self.public_video.map(|video| video.duration),
         };
-        let beginning = if let Some(page) = &page {
+        let mut beginning = if let Some(page) = &page {
             let browser = session.devtools.as_mut().context("missing private player connection")?;
             let initial = wait_for_playback(browser, page, !self.config.guided, timeout)?;
             observe_browser_video(&mut state.playback, &initial);
@@ -413,6 +439,70 @@ impl RunContext<'_> {
             } else {
                 beginning
             }
+        };
+        if let Some(plan) = &self.metadata.viewport {
+            if plan.player_fullscreen {
+                let initial_window = window_id;
+                let guard = fullscreen.insert(Fullscreen::new(
+                    &self.helpers.window,
+                    root.pid,
+                    target.name,
+                    plan,
+                ));
+                if target.name == TargetName::Chrome {
+                    session
+                        .devtools
+                        .as_mut()
+                        .context("missing private player connection")?
+                        .fullscreen_video(page.as_ref().context("missing Chrome player page")?)?;
+                }
+                window_id = guard.enter(window_id)?;
+                clock.window = window_id;
+                bounds = capture::geometry(&self.helpers.window, root.pid, window_id)?;
+                state.playback.window = Some(bounds);
+                let evidence = state.playback.viewport.insert(viewport::verify_online(
+                    &self.helpers.window,
+                    root.pid,
+                    window_id,
+                    plan,
+                )?);
+                evidence.initial_window_id = Some(initial_window);
+            } else {
+                state.playback.viewport =
+                    Some(viewport::verify_online(&self.helpers.window, root.pid, window_id, plan)?);
+            }
+            if plan.player_fullscreen {
+                beginning = match beginning {
+                    Progress::Clock(_, evidence) => {
+                        let start = if let Some(page) = &page {
+                            session
+                                .devtools
+                                .as_mut()
+                                .context("missing private player connection")?
+                                .video_state(page, false)?
+                                .context("video disappeared in fullscreen")?
+                                .time
+                        } else {
+                            clock.reacquire()?
+                        };
+                        Progress::Clock(start, evidence)
+                    }
+                    Progress::Motion => {
+                        ensure!(
+                            capture::giligili_motion(&self.helpers.window, root.pid, window_id)?,
+                            "fullscreen video-region motion was not verified"
+                        );
+                        Progress::Motion
+                    }
+                };
+            }
+        }
+        let fullscreen_progress_start = if fullscreen.is_some() {
+            let observed = Instant::now();
+            wait_until(observed + PLAYER_FADE)?;
+            Some(observed)
+        } else {
+            None
         };
         state.playback.progress_evidence = Some(beginning.evidence());
         state.playback.initial_progress_confirmed = true;
@@ -465,12 +555,15 @@ impl RunContext<'_> {
                 state.playback.video_end_secs = Some(end);
                 state.playback.video_advanced_secs = Some(advanced);
                 let rigorous_clock = verify_quality || target.name == TargetName::Piliplus;
-                let minimum = duration.as_secs_f64() * if rigorous_clock { 0.88 } else { 0.5 };
-                let maximum = duration.as_secs_f64() + 4.0;
+                let observed_for = fullscreen_progress_start
+                    .map_or(duration.as_secs_f64(), |start| start.elapsed().as_secs_f64());
+                state.playback.fullscreen_clock_observation_secs =
+                    fullscreen_progress_start.map(|_| observed_for);
+                let minimum = observed_for * if rigorous_clock { 0.88 } else { 0.5 };
+                let maximum = observed_for + 4.0;
                 ensure!(
                     advanced >= minimum && advanced <= maximum,
-                    "video advanced {advanced:.2}s in {}s; steady playback could not be verified",
-                    duration.as_secs()
+                    "video advanced {advanced:.2}s in {observed_for:.2}s; steady playback could not be verified"
                 );
             }
             Progress::Motion => {

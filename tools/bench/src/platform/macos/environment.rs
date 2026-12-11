@@ -165,9 +165,13 @@ fn sysctl(name: &str) -> Option<String> {
 }
 
 fn display_profile() -> Vec<Value> {
+    display_profile_with_detail("mini")
+}
+
+fn display_profile_with_detail(detail: &str) -> Vec<Value> {
     probe(
         "/usr/sbin/system_profiler",
-        &["SPDisplaysDataType", "-json", "-detailLevel", "mini"],
+        &["SPDisplaysDataType", "-json", "-detailLevel", detail],
     )
     .ok()
     .and_then(|data| serde_json::from_slice::<Value>(&data.stdout).ok())
@@ -189,17 +193,79 @@ fn gpu_metadata(profile: &[Value]) -> Vec<Gpu> {
         .collect()
 }
 
-fn main_refresh_rate(profile: &[Value]) -> Option<f64> {
+fn profiles(profile: &[Value]) -> impl Iterator<Item = &Value> {
     profile
         .iter()
         .filter_map(|gpu| gpu["spdisplays_ndrvs"].as_array())
         .flatten()
-        .find(|display| display["spdisplays_main"].as_str() == Some("spdisplays_yes"))
-        .and_then(|display| display["_spdisplays_resolution"].as_str())
+}
+
+fn main_refresh_rate(profile: &[Value]) -> Option<f64> {
+    refresh_rate(profiles(profile).find(|d| d["spdisplays_main"].as_str() == Some("spdisplays_yes"))?)
+}
+
+fn refresh_rate(display: &Value) -> Option<f64> {
+    display["_spdisplays_resolution"]
+        .as_str()
         .and_then(|mode| mode.rsplit_once('@'))
         .and_then(|(_, rate)| rate.trim().strip_suffix("Hz"))
         .and_then(|rate| rate.trim().parse::<f64>().ok())
         .filter(|rate| rate.is_finite() && *rate > 0.0)
+}
+
+fn physical_pixels(value: &str) -> Option<crate::viewport::Pixels> {
+    value.match_indices(['x', 'X', '×']).find_map(|(index, separator)| {
+        let start = value[..index]
+            .trim_end()
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .len();
+        let width = value[start..index].trim_end().parse().ok()?;
+        let height = value[index + separator.len()..]
+            .trim_start()
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()?;
+        (width > 0 && height > 0).then_some(crate::viewport::Pixels { width, height })
+    })
+}
+
+pub fn active_displays() -> Result<Vec<crate::viewport::Display>> {
+    let tmp = tempfile::tempdir()?;
+    let helper = tmp.path().join("display-probe");
+    super::native::compile(
+        "swiftc",
+        &["-O", "-parse-as-library"],
+        &[&std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/platform/macos/native/displays.swift")],
+        &helper,
+    )?;
+    let output = bounded(&mut Command::new(&helper), PROBE_TIMEOUT)?;
+    ensure!(output.status.success(), "display probe: {}", status_detail(&output));
+    let mut displays: Vec<crate::viewport::Display> = serde_json::from_slice(&output.stdout)?;
+    ensure!(!displays.is_empty(), "no active macOS desktop displays found");
+    let profile = display_profile_with_detail("full");
+    for display in &mut displays {
+        if let Some(row) = profiles(&profile).find(|row| {
+            row["_spdisplays_displayID"]
+                .as_str()
+                .and_then(|id| {
+                    id.parse::<u32>()
+                        .ok()
+                        .or_else(|| u32::from_str_radix(id.trim_start_matches("0x"), 16).ok())
+                })
+                .or_else(|| {
+                    row["_spdisplays_displayID"]
+                        .as_u64()
+                        .and_then(|id| u32::try_from(id).ok())
+                })
+                == Some(display.id)
+        }) {
+            display.physical_px = row["spdisplays_pixelresolution"].as_str().and_then(physical_pixels);
+            display.refresh_hz = display.refresh_hz.or_else(|| refresh_rate(row));
+        }
+    }
+    Ok(displays)
 }
 
 fn ioreport() -> Result<String> {
@@ -220,4 +286,24 @@ fn ioreport() -> Result<String> {
     unsafe { libc::dlclose(library) };
     ensure!(missing.is_empty(), "missing symbols: {}", missing.join(", "));
     Ok("dylib + channel/subscription/sample symbols (not sampled)".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_resolution_parser_requires_paired_dimensions() {
+        use crate::viewport::Pixels;
+        assert_eq!(
+            physical_pixels("spdisplays_2560x1664Retina"),
+            Some(Pixels { width: 2560, height: 1664 })
+        );
+        assert_eq!(physical_pixels("3,840 wide, 2160 high"), None);
+        assert_eq!(
+            physical_pixels("3840 × 2160 at 60 Hz"),
+            Some(Pixels { width: 3840, height: 2160 })
+        );
+        assert_eq!(physical_pixels("4K at 60 Hz"), None);
+    }
 }

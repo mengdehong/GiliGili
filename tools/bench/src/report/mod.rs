@@ -41,6 +41,8 @@ pub struct Metadata {
     pub environment: Environment,
     pub targets: Vec<AppTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<crate::viewport::Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback: Option<crate::local::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online: Option<crate::online::Config>,

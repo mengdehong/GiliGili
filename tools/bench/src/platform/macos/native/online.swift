@@ -207,8 +207,7 @@ func giligiliProgress(_ pid: pid_t) throws -> Double? {
 func visualPosition(_ pid: pid_t, id: CGWindowID) async -> Double? {
     guard CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) else { return nil }
     do {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }) else { return nil }
+        let window = try await shareablePlayerWindow(pid, id)
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let config = SCStreamConfiguration()
         config.width = Int(window.frame.width * 2)
@@ -254,8 +253,7 @@ func giligiliMotion(_ pid: pid_t, id: CGWindowID) async -> Bool {
         try await Task.sleep(nanoseconds: 240_000_000)
         let controls = visit([main]).flatMap(axName)
         guard controls.contains("暂停"), controls.contains("播放进度") else { return false }
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }) else { return false }
+        let window = try await shareablePlayerWindow(pid, id)
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let config = SCStreamConfiguration()
         config.width = 320
@@ -413,8 +411,7 @@ func visualVideoSize(_ pid: pid_t, id: CGWindowID, labels: [String]) async -> Na
 func visualTextRows(_ pid: pid_t, id: CGWindowID) async -> [(CGRect, String)] {
     guard CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) else { return [] }
     do {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }) else { return [] }
+        let window = try await shareablePlayerWindow(pid, id)
         let config = SCStreamConfiguration()
         config.width = Int(window.frame.width * 2)
         config.height = Int(window.frame.height * 2)

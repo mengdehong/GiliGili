@@ -136,6 +136,8 @@ pub struct Window {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Playback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<crate::viewport::Evidence>,
     pub open_method: OpenMethod,
     #[serde(default)]
     pub open_method_reason: Option<String>,
