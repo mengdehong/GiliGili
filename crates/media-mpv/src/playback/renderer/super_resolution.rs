@@ -55,6 +55,11 @@ impl<'mpv> SuperResolutionState<'mpv> {
         Ok(true)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn allows_direct(&self) -> bool {
+        self.requested == SuperResolution::Off
+    }
+
     pub(super) fn effective(&self) -> SuperResolution {
         self.effective
     }
