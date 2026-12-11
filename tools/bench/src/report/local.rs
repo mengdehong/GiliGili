@@ -11,6 +11,7 @@ pub enum PlaybackMetric {
     PeakFootprint,
     DedupFootprint,
     SteadyRss,
+    PeakRss,
     SteadyCpu,
     PeakCpu,
     PeakProcesses,
@@ -102,11 +103,15 @@ pub enum PresentationMetric {
 #[cfg(target_os = "macos")]
 impl PlaybackMetric {
     pub fn value(self, p: &Playback) -> Option<f64> {
+        if p.failure.is_some() {
+            return None;
+        }
         match self {
             Self::SteadyFootprint => p.resources.steady_footprint_mb,
             Self::PeakFootprint => p.resources.peak_footprint_mb,
             Self::DedupFootprint => p.resources.dedup_footprint_mb,
             Self::SteadyRss => p.resources.steady_rss_mb,
+            Self::PeakRss => p.resources.peak_rss_mb,
             Self::SteadyCpu => p.resources.steady_cpu_pct,
             Self::PeakCpu => p.resources.peak_cpu_pct,
             Self::PeakProcesses => p.resources.peak_processes.map(|n| n as f64),
@@ -320,6 +325,7 @@ pub const GROUPS: &[(&str, &[Row])] = &[
             Row::playback(PlaybackMetric::PeakFootprint, "Peak footprint (MiB)", true, 2),
             Row::playback(PlaybackMetric::DedupFootprint, "Dedup footprint (MiB)", false, 2),
             Row::playback(PlaybackMetric::SteadyRss, "Steady RSS (MiB)", false, 2),
+            Row::playback(PlaybackMetric::PeakRss, "Peak RSS (MiB)", true, 2),
             Row::playback(PlaybackMetric::SteadyCpu, "Steady CPU (%)", false, 2),
             Row::playback(PlaybackMetric::PeakCpu, "Peak CPU (%)", true, 2),
             Row::playback(PlaybackMetric::PeakProcesses, "Peak processes", true, 0),

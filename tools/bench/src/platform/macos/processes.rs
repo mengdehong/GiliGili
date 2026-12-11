@@ -28,6 +28,7 @@ pub struct Session {
     pub group: Option<i32>,
     tracked: HashSet<ProcessIdentity>,
     pub chrome_launch: Option<chrome::Launch>,
+    pub real_chrome: bool,
     pub devtools: Option<chrome::Browser>,
 }
 
@@ -40,6 +41,7 @@ impl Session {
             group: None,
             tracked: HashSet::new(),
             chrome_launch,
+            real_chrome: false,
             devtools: None,
         }
     }
@@ -58,7 +60,7 @@ impl Session {
         let mut roots = Vec::new();
         let mut seeds = Vec::new();
         let mut children = HashMap::<i32, Vec<ProcessIdentity>>::new();
-        let isolated = self.target.name == TargetName::Chrome;
+        let isolated = self.target.name == TargetName::Chrome && !self.real_chrome;
         let group = self.group.filter(|&group| {
             !isolated
                 || (self.launched_root.is_some()
@@ -107,6 +109,7 @@ impl Session {
 impl ProcessTreeSampler for Session {
     fn observe(&mut self) -> Result<ProcessTree> {
         if self.target.name == TargetName::Chrome
+            && !self.real_chrome
             && self.launched_root.is_none()
             && let Some(child) = &mut self.launcher
             && child.try_wait()?.is_none()

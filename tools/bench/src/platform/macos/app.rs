@@ -20,7 +20,7 @@ use std::{
 };
 
 const GUI_QUIT_GRACE: Duration = Duration::from_secs(4);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 const QUIET_PERIOD: Duration = Duration::from_millis(150);
 const SHUTDOWN_POLL: Duration = Duration::from_millis(25);
 
@@ -139,12 +139,12 @@ impl AppController for Macos {
                     .is_some_and(|app| app.terminate())
                 {
                     gui_quit.insert(*id);
-                } else {
+                } else if !session.real_chrome {
                     signal(*id)?;
                     signaled.insert(*id);
                 }
             }
-            if (!devtools_quit && tree.roots.is_empty()) || started.elapsed() >= GUI_QUIT_GRACE {
+            if tree.roots.is_empty() || (!session.real_chrome && started.elapsed() >= GUI_QUIT_GRACE) {
                 for id in tree.members {
                     if signaled.insert(id) {
                         signal(id)?;
@@ -157,6 +157,24 @@ impl AppController for Macos {
 }
 
 impl Macos {
+    pub fn launch_real_chrome(&self, session: &mut Session, page: &str) -> Result<Instant> {
+        ensure!(
+            session.real_chrome && session.target.kind == TargetKind::Bundle,
+            "expected live Chrome bundle"
+        );
+        let mut command = Command::new("/usr/bin/open");
+        command
+            .args(["-a"])
+            .arg(&session.target.path)
+            .args(["--args", "--new-window", page])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let t0 = Instant::now();
+        session.launcher = Some(command.spawn().context("launch real-profile Chrome")?);
+        Ok(t0)
+    }
+
     pub fn finish_chrome_launch(&self, session: &mut Session) -> Result<()> {
         if let Some((launch, browser)) = session.chrome_launch.as_ref().zip(session.devtools.as_mut()) {
             launch.open_initial_page(browser)?;
@@ -191,7 +209,7 @@ impl Macos {
         argument: Option<&str>,
         observe_player: bool,
     ) -> Result<Instant> {
-        let isolated = session.target.name == TargetName::Chrome;
+        let isolated = session.target.name == TargetName::Chrome && !session.real_chrome;
         let bundle = !isolated && !observe_player && session.target.kind == TargetKind::Bundle;
         let mut browser = None;
         let mut command = if isolated {

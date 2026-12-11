@@ -71,12 +71,12 @@ pub fn compare(baseline: &ResultFile, candidate: &ResultFile, format: Format) ->
         .metadata
         .chrome_startup
         .as_ref()
-        .map(|c| (c.official_home, c.login_requested, c.login_source))
+        .map(|c| (c.official_home, c.login_requested, c.login_source, c.mode))
         != candidate
             .metadata
             .chrome_startup
             .as_ref()
-            .map(|c| (c.official_home, c.login_requested, c.login_source))
+            .map(|c| (c.official_home, c.login_requested, c.login_source, c.mode))
         || baseline.metadata.startup_window_size != candidate.metadata.startup_window_size
     {
         let _ = writeln!(

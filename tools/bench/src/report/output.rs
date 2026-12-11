@@ -1,5 +1,6 @@
 use super::{
-    Metadata, Metric, MetricAggregate, ResultFile, RunSet, SCHEMA_VERSION, Statistics, TargetAggregate,
+    Metadata, Metric, MetricAggregate, ResultFile, RunRecord, RunSet, SCHEMA_VERSION, Statistics,
+    TargetAggregate,
 };
 use crate::{
     adapters::AppTarget,
@@ -99,10 +100,20 @@ impl ResultFile {
                     .flat_map(|(_, rows)| rows.iter())
                     .map(|row| MetricAggregate {
                         metric: row.metric,
-                        stats: statistics(runs.iter().filter_map(|run| match row.metric {
-                            Metric::Playback(metric) => metric.value(run.playback.as_ref()?),
-                            Metric::Online(metric) => metric.value(run.online.as_ref()?),
-                            metric => value(metric, &run.summary),
+                        stats: statistics(runs.iter().filter_map(|run| {
+                            match row.metric {
+                                Metric::Playback(metric) => metric.value(run.playback.as_ref()?),
+                                Metric::Online(metric) => metric.value(run.online.as_ref()?),
+                                Metric::TimeToProcessMs | Metric::TimeToWindowMs
+                                    if run
+                                        .chrome_navigation
+                                        .as_ref()
+                                        .is_some_and(|nav| nav.resident_baseline.is_some()) =>
+                                {
+                                    None
+                                }
+                                metric => value(metric, run),
+                            }
                         })),
                     })
                     .collect();
@@ -138,10 +149,13 @@ fn statistics(values: impl Iterator<Item = f64>) -> Option<Statistics> {
     Some(Statistics { sample_count: count, median, p95, min, max })
 }
 
-fn value(metric: Metric, summary: &Summary) -> Option<f64> {
+fn value(metric: Metric, run: &RunRecord) -> Option<f64> {
+    let summary: &Summary = &run.summary;
+    let baseline = || Some(&run.chrome_navigation.as_ref()?.resident_baseline.as_ref()?.resources);
+
     match metric {
-        Metric::TimeToProcessMs => Some(summary.time_to_process_ms),
-        Metric::TimeToWindowMs => Some(summary.time_to_window_ms),
+        Metric::TimeToProcessMs => summary.time_to_process_ms,
+        Metric::TimeToWindowMs => summary.time_to_window_ms,
         Metric::PeakFootprintMb => summary.peak_footprint_mb,
         Metric::IdleSteadyFootprintMb => summary.idle_steady_footprint_mb,
         Metric::FootprintDedupMb => summary.footprint_dedup_mb,
@@ -151,6 +165,14 @@ fn value(metric: Metric, summary: &Summary) -> Option<f64> {
         Metric::IdleCpuPeakPercent => summary.idle_cpu_peak_percent,
         Metric::PeakProcessCount => Some(summary.peak_process_count as f64),
         Metric::PeakThreadCount => summary.peak_thread_count.map(|count| count as f64),
+        Metric::ChromeVisibleHomeMs => Some(run.chrome_navigation.as_ref()?.first_visible_home_link_ms),
+        Metric::ChromeBlankFootprintMb => baseline()?.steady_footprint_mb,
+        Metric::ChromeBlankDedupMb => baseline()?.dedup_footprint_mb,
+        Metric::ChromeBlankRssMb => baseline()?.steady_rss_mb,
+        Metric::ChromeBlankCpu => baseline()?.steady_cpu_pct,
+        Metric::ChromeDeltaFootprintMb => run.chrome_navigation.as_ref()?.delta_footprint_mib,
+        Metric::ChromeDeltaDedupMb => run.chrome_navigation.as_ref()?.delta_dedup_footprint_mib,
+        Metric::ChromeDeltaRssMb => run.chrome_navigation.as_ref()?.delta_rss_mib,
         Metric::Playback(_) | Metric::Online(_) => None,
     }
 }

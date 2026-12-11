@@ -82,8 +82,8 @@ pub fn summarize(
     };
     let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
     Summary {
-        time_to_process_ms,
-        time_to_window_ms,
+        time_to_process_ms: Some(time_to_process_ms),
+        time_to_window_ms: Some(time_to_window_ms),
         peak_footprint_mb: samples.iter().filter_map(|s| s.tree_footprint_bytes).max().map(mb),
         idle_steady_footprint_mb: median(steady().filter_map(|s| s.tree_footprint_bytes.map(mb))),
         footprint_dedup_mb: footprint.and_then(|check| Some(mb(check.reading.as_ref()?.dedup_bytes))),

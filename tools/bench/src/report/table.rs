@@ -3,7 +3,7 @@ use super::{
     local::{GROUPS, PlaybackMetric},
 };
 use crate::{
-    adapters::{ChromeLoginSource, TargetName},
+    adapters::{ChromeLoginSource, ChromeStartupMode, TargetName},
     scenarios::Scenario,
     fixtures::MediaMode,
 };
@@ -98,6 +98,17 @@ const ROWS: [Row; 11] = [
     },
 ];
 
+const CHROME_PAGE: &[Row] = &[
+    Row::new(Metric::ChromeVisibleHomeMs, "First visible Bilibili AX link (ms)", false, 1),
+    Row::new(Metric::ChromeBlankFootprintMb, "Blank-tab footprint (MiB)", false, 1),
+    Row::new(Metric::ChromeBlankDedupMb, "Blank-tab dedup footprint (MiB)", false, 1),
+    Row::new(Metric::ChromeBlankRssMb, "Blank-tab RSS (MiB)", false, 1),
+    Row::new(Metric::ChromeBlankCpu, "Blank-tab steady CPU (%)", false, 2),
+    Row::new(Metric::ChromeDeltaFootprintMb, "Δ footprint (MiB)", false, 1),
+    Row::new(Metric::ChromeDeltaDedupMb, "Δ dedup footprint (MiB)", false, 1),
+    Row::new(Metric::ChromeDeltaRssMb, "Δ RSS (MiB)", false, 1),
+];
+
 impl Row {
     pub const fn new(metric: Metric, label: &'static str, max: bool, precision: usize) -> Self {
         Self { metric, label, max, precision }
@@ -130,7 +141,8 @@ pub fn groups(scenario: Scenario) -> &'static [(&'static str, &'static [Row])] {
     match scenario {
         Scenario::Local4kPlay => GROUPS,
         Scenario::OnlinePlay => super::online::GROUPS,
-        _ => &[("", &ROWS)],
+        Scenario::ColdStart => &[("", &ROWS), ("Live Chrome navigation", CHROME_PAGE)],
+        Scenario::WarmStart => &[("", &ROWS)],
     }
 }
 
@@ -146,10 +158,15 @@ pub fn render(report: &ResultFile, format: Format) -> String {
         } else {
             "configured website"
         };
-        let _ = writeln!(
-            output,
-            "Chrome startup opens the {page}. Time to window is not page load time."
-        );
+        let mode = match chrome.mode {
+            ChromeStartupMode::Isolated => "isolated profile",
+            ChromeStartupMode::RealProfileCold => "real-profile process cold start",
+            ChromeStartupMode::ResidentTabOpen => "real-profile resident tab open (pseudo cold start)",
+        };
+        let _ = writeln!(output, "Chrome · {mode} · {page}. Time to window is not page load time.");
+        if chrome.mode != ChromeStartupMode::Isolated {
+            output.push_str("Page timing ends at the first Bilibili video link intersecting the viewport in macOS AX. It is not DOMContentLoaded, load or a paint event.\n");
+        }
         if chrome.login_source == ChromeLoginSource::CookieFile {
             output.push_str("Chrome's first measured window is observed after cookie import and website navigation.\n");
         }
@@ -166,6 +183,33 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                 run.round.unwrap_or_default(),
                 session.label()
             );
+        }
+        if let Some(nav) = &run.chrome_navigation {
+            let mib = |value: Option<f64>| value.map_or("—".to_owned(), |v| format!("{v:.1}"));
+            let _ = writeln!(
+                output,
+                "Chrome round {} · visible home link {:.1} ms",
+                run.round.unwrap_or_default(),
+                nav.first_visible_home_link_ms
+            );
+            if let Some(baseline) = &nav.resident_baseline {
+                let b = &baseline.resources;
+                let _ = writeln!(
+                    output,
+                    "  blank tab footprint / dedup / RSS (MiB) {} / {} / {} · CPU (%) {}",
+                    mib(b.steady_footprint_mb),
+                    mib(b.dedup_footprint_mb),
+                    mib(b.steady_rss_mb),
+                    mib(b.steady_cpu_pct)
+                );
+                let _ = writeln!(
+                    output,
+                    "  Δ footprint / dedup / RSS (MiB) {} / {} / {}",
+                    mib(nav.delta_footprint_mib),
+                    mib(nav.delta_dedup_footprint_mib),
+                    mib(nav.delta_rss_mib)
+                );
+            }
         }
         if let Some(web) = &run.chrome_web {
             let login = web
@@ -228,6 +272,32 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                     if let Some(reason) = &p.open_method_reason {
                         let _ = writeln!(output, "  Open method · {reason}");
                     }
+                    if let Some(offline) = &p.offline {
+                        let _ = writeln!(
+                            output,
+                            "  Offline evidence · matched files {} · positions {:?} → {:?} s · RX/TX {:?}/{:?} bytes between {} pairs of boundary snapshots ({:?} s nominal)",
+                            offline.matched_file_handles,
+                            offline.start_position_secs,
+                            offline.end_position_secs,
+                            offline.rx_bytes,
+                            offline.tx_bytes,
+                            offline.network_intervals,
+                            offline.network_duration_secs
+                        );
+                        if let Some(reason) = &offline.network_unavailable_reason {
+                            let _ = writeln!(output, "  Network counters unavailable · {reason}");
+                        }
+                    }
+                    if let Some(decoder) = &p.decoder {
+                        let _ = writeln!(
+                            output,
+                            "  Decoder · {}×{} · codec {} · hwdec {}",
+                            decoder.width,
+                            decoder.height,
+                            decoder.codec.as_deref().unwrap_or("unknown"),
+                            decoder.hardware_decoder.as_deref().unwrap_or("unknown")
+                        );
+                    }
                     for warning in &p.window_warnings {
                         let _ = writeln!(output, "  Window warning · {warning}");
                     }
@@ -288,6 +358,7 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                 ChromeLoginSource::Guest => "a fresh test profile",
                 ChromeLoginSource::CookieFile => "an explicitly supplied Bilibili cookie file",
                 ChromeLoginSource::TestProfile => "a dedicated persistent test profile",
+                ChromeLoginSource::RealProfile => "the live Chrome profile",
             };
             let _ = writeln!(output, "Chrome used {profile}.");
         }
@@ -320,7 +391,8 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                     let _ = writeln!(output, "    observed video {width}×{height}");
                 }
                 if let Some(quality) = playback.native_quality {
-                    let _ = writeln!(output, "    player quality {}", crate::online::quality_label(quality));
+                    let _ =
+                        writeln!(output, "    player quality {}", crate::online::quality_label(quality));
                 }
                 if let Some(reason) = &playback.native_quality_unavailable_reason {
                     let _ = writeln!(output, "    quality observation incomplete ({reason})");
@@ -431,6 +503,7 @@ pub fn method(method: crate::local::OpenMethod) -> &'static str {
         OsOpenFile => "os_open_file",
         AxFileDialog => "ax_file_dialog",
         ChromeLocalHttpVideo => "chrome_local_http_video",
+        PiliplusOfflineCache => "piliplus_offline_cache",
         Guided => "guided",
     }
 }

@@ -1,8 +1,9 @@
 use super::{
-    Config, Greybox, OpenMethod, OpenPreference, Playback, Power, PowerBackend, Resources, http, vision,
+    Config, DecodeEvidence, Greybox, OfflineEvidence, OpenMethod, OpenPreference, Playback, Power,
+    PowerBackend, Resources, http, vision,
 };
 use crate::{
-    adapters::{AppTarget, TargetKind, TargetName, chrome},
+    adapters::{AppTarget, TargetKind, TargetName, chrome, piliplus},
     fixtures::MediaMode,
     metrics::{self, FootprintCheck, Phase, Sample, Summary},
     platform::{
@@ -13,6 +14,7 @@ use crate::{
             commands::bounded,
             interrupted,
             native::{Helpers, host_clock_ns},
+            network::NetworkProbe,
             observation::{FootprintProbe, check_interrupted, resources, take_sample, wait_until},
             power::{self, Sampler},
             trace,
@@ -48,10 +50,10 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
     }
     ensure!(
         metadata.targets.iter().all(|t| t.name == TargetName::Chrome
-            || (matches!(t.name, TargetName::Giligili | TargetName::Bilibili)
+            || (matches!(t.name, TargetName::Giligili | TargetName::Bilibili | TargetName::Piliplus)
                 && t.kind == TargetKind::Bundle
                 && t.bundle_id.is_some())),
-        "local-4k-play requires Chrome, GiliGili or Bilibili targets"
+        "local-4k-play requires Chrome, GiliGili, Bilibili or PiliPlus targets"
     );
     let targets = metadata
         .targets
@@ -109,6 +111,30 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 eprintln!("  saving xctrace recording");
                 recorder.save()
             });
+            if playback.failure.is_none()
+                && let Some((pid, window)) = playback.target_pid.zip(playback.window)
+            {
+                let evidence = match target.name {
+                    TargetName::Giligili if config.greybox => {
+                        capture::giligili_decode(&helpers.window, pid, window.id)
+                    }
+                    TargetName::Piliplus => {
+                        piliplus::video_info(&helpers.window, pid, window.id).map(|info| {
+                            Some(DecodeEvidence {
+                                width: info.width,
+                                height: info.height,
+                                codec: info.codec,
+                                hardware_decoder: info.hardware_decoder,
+                            })
+                        })
+                    }
+                    _ => Ok(None),
+                };
+                match evidence {
+                    Ok(info) => playback.decoder = info,
+                    Err(error) => eprintln!("  decoder evidence unavailable · {error:#}"),
+                }
+            }
             let after_run = platform.ensure_stopped(&mut session).context("post-playback cleanup")?;
             if let Some(profile) = profile {
                 profile.close()?;
@@ -137,6 +163,7 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 chrome_web: None,
                 native_session: None,
                 startup_window: None,
+                chrome_navigation: None,
             });
             if interrupted() {
                 break;
@@ -219,6 +246,9 @@ impl RunContext<'_> {
                     .as_ref()
                     .map(|log| Greybox { log: Some(log.clone()), ..Greybox::default() }),
                 xctrace: None,
+                offline: (open_method == OpenMethod::PiliplusOfflineCache)
+                    .then(OfflineEvidence::default),
+                decoder: None,
             },
             samples: Vec::new(),
             idle_samples: Vec::new(),
@@ -342,11 +372,22 @@ impl RunContext<'_> {
             .window
             .and_then(|window| window.bounds)
             .context("missing verified window bounds")?;
+        ensure!(
+            actual.width_pt == requested.width_pt && actual.height_pt == requested.height_pt,
+            "outer window did not match requested playback dimensions: {requested:?} → {actual:?}"
+        );
         if requested != actual {
             warn_geometry(
                 &mut state.playback,
                 format!("requested {requested:?}, CGWindowList measured {actual:?} before playback"),
             );
+        }
+        let offline = (state.playback.open_method == OpenMethod::PiliplusOfflineCache)
+            .then_some(self.config.piliplus_offline.as_ref())
+            .flatten();
+        let prepare_before_trace = self.config.xctrace != super::TraceMode::None;
+        if let Some(cache) = offline.filter(|_| prepare_before_trace) {
+            piliplus::prepare_offline(&self.helpers.window, pid, cache)?;
         }
         state.playback.application_ready_host_ns = Some(host_clock_ns());
         let (hardware_trace, trace_result) = trace::begin(
@@ -397,6 +438,7 @@ impl RunContext<'_> {
             pre_open == actual,
             "window geometry changed during the idle baseline: {actual:?} → {pre_open:?}"
         );
+        let mut network = None;
         let armed = host_clock_ns();
         state.playback.t0_host_ns = if let Some((server, page)) = self.server.zip(chrome_page) {
             Some(
@@ -406,6 +448,13 @@ impl RunContext<'_> {
                     .context("missing isolated Chrome connection")?
                     .navigate(&page, &server.player_url())?,
             )
+        } else if let Some(cache) = offline {
+            let opened = if prepare_before_trace {
+                piliplus::play_prepared_offline(&self.helpers.window, pid, cache)
+            } else {
+                piliplus::open_offline(&self.helpers.window, pid, cache)
+            };
+            Some(opened?)
         } else {
             submit(self.helpers, target, pid, state.playback.open_method, &self.config.media.path)
                 .context("submit media open request")?
@@ -413,6 +462,33 @@ impl RunContext<'_> {
         let gate = state.playback.t0_host_ns.unwrap_or(armed);
         let startup_deadline =
             host_clock_ns() + self.parameters.startup_timeout_secs * vision::NS_PER_SEC;
+        let gate = if let Some(cache) = offline {
+            let mut tried_play = false;
+            loop {
+                check_interrupted()?;
+                drain(&capture, state)?;
+                if piliplus::owns_cache_files(pid, cache)? {
+                    state
+                        .playback
+                        .offline
+                        .as_mut()
+                        .context("missing offline evidence")?
+                        .matched_file_handles = true;
+                    break host_clock_ns();
+                }
+                ensure!(
+                    host_clock_ns() < startup_deadline,
+                    "PiliPlus did not open the verified local cache files"
+                );
+                if !tried_play && host_clock_ns().saturating_sub(gate) > 1_500_000_000 {
+                    let _ = capture::start_playback(&self.helpers.window, pid, TargetName::Piliplus)?;
+                    tried_play = true;
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+        } else {
+            gate
+        };
         next = host_clock_ns();
         let measured = thread::scope(|scope| -> Result<()> {
             let mut footprint = FootprintProbe::default();
@@ -425,6 +501,15 @@ impl RunContext<'_> {
                     state.first = vision::onset(&state.frames, gate, frame_count);
                     if let Some(first) = state.first {
                         next = self.steady(first).start;
+                        if let Some((cache, evidence)) = offline.zip(state.playback.offline.as_mut()) {
+                            evidence.start_position_secs =
+                                piliplus::position(&self.helpers.window, pid, id)?;
+                            evidence.matched_file_handles = piliplus::owns_cache_files(pid, cache)?;
+                            ensure!(
+                                evidence.matched_file_handles,
+                                "PiliPlus did not open the verified local cache files before steady sampling"
+                            );
+                        }
                         eprintln!(
                             "  first visual evidence · {} ms",
                             state.playback.t0_host_ns.map_or_else(
@@ -467,6 +552,10 @@ impl RunContext<'_> {
                     } else {
                         now + period
                     };
+                    if self.config.piliplus_offline.is_some() && network.is_none() {
+                        network =
+                            Some(NetworkProbe::start(tree.members.iter().map(|member| member.pid)));
+                    }
                     if check_due {
                         let reference = state.samples.last().context("missing footprint reference")?;
                         let start = state.start_ns;
@@ -517,6 +606,38 @@ impl RunContext<'_> {
         }
         state.playback.visual = Some(visual);
         state.playback.capture = Some(capture_quality);
+        if let Some((cache, evidence)) = offline.zip(state.playback.offline.as_mut()) {
+            evidence.end_position_secs = piliplus::position(&self.helpers.window, pid, id)?;
+            evidence.matched_file_handles &= piliplus::owns_cache_files(pid, cache)?;
+            let progress = evidence
+                .end_position_secs
+                .zip(evidence.start_position_secs)
+                .map(|(end, start)| end - start)
+                .context("PiliPlus offline clock was not observable")?;
+            ensure!(
+                evidence.matched_file_handles,
+                "PiliPlus released a verified local cache file during playback"
+            );
+            ensure!(
+                progress + 1.0 >= self.config.play_secs as f64,
+                "PiliPlus offline clock advanced {progress:.1}s, below the measured playback duration"
+            );
+            match network
+                .context("missing offline network probe")
+                .and_then(|probe| probe)
+                .and_then(NetworkProbe::finish)
+            {
+                Ok(traffic) => {
+                    evidence.rx_bytes = Some(traffic.rx);
+                    evidence.tx_bytes = Some(traffic.tx);
+                    evidence.network_intervals = 1;
+                    evidence.network_duration_secs = Some(self.config.play_secs);
+                }
+                Err(error) => evidence.network_unavailable_reason = Some(format!("{error:#}")),
+            }
+        } else if let Some(Ok(network)) = network {
+            let _ = network.finish();
+        }
         Ok(())
     }
 }
@@ -529,6 +650,17 @@ fn warn_geometry(playback: &mut Playback, warning: String) {
 fn opening_method(config: &Config, target: &AppTarget) -> Result<(OpenMethod, Option<String>)> {
     if target.name == TargetName::Chrome {
         return Ok((OpenMethod::ChromeLocalHttpVideo, None));
+    }
+    if target.name == TargetName::Piliplus {
+        ensure!(
+            config.piliplus_offline.is_some(),
+            "PiliPlus requires --piliplus-offline-cache for local playback"
+        );
+        ensure!(
+            !config.guided && config.open_method != OpenPreference::Ax,
+            "PiliPlus uses AX offline-library navigation"
+        );
+        return Ok((OpenMethod::PiliplusOfflineCache, None));
     }
     if config.guided {
         return Ok((OpenMethod::Guided, None));
@@ -571,8 +703,8 @@ fn submit(
     media: &Path,
 ) -> Result<Option<u64>> {
     match method {
-        OpenMethod::ChromeLocalHttpVideo => {
-            bail!("Chrome local playback requires its private HTTP server")
+        OpenMethod::ChromeLocalHttpVideo | OpenMethod::PiliplusOfflineCache => {
+            bail!("target-specific playback setup is missing")
         }
         OpenMethod::Guided => {
             guide(media);

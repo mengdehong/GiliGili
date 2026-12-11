@@ -61,6 +61,34 @@ impl Capture {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromePage {
+    pub window_count: usize,
+    pub tab_count: usize,
+    pub blank: bool,
+    pub home: bool,
+    pub signed_in: Option<bool>,
+    #[serde(rename = "observedNS")]
+    pub observed_ns: u64,
+}
+
+impl ChromePage {
+    pub fn empty_baseline(&self) -> bool {
+        self.window_count == 1 && self.tab_count == 1 && self.blank
+    }
+}
+
+pub fn chrome_page(helper: &Path, pid: i32) -> Result<ChromePage> {
+    Ok(serde_json::from_str(&probe(helper, "chrome-page", pid, [])?)?)
+}
+
+pub fn chrome_open_tab(helper: &Path, pid: i32, url: &str) -> Result<u64> {
+    Ok(probe(helper, "chrome-open-tab", pid, [url.to_owned()])?
+        .trim()
+        .parse()?)
+}
+
 pub fn resize(helper: &Path, pid: i32, bounds: WindowBounds) -> Result<u32> {
     let output = probe(
         helper,
@@ -147,6 +175,15 @@ pub fn start_playback(helper: &Path, pid: i32, target: crate::adapters::TargetNa
     Ok(probe(helper, "start-playback", pid, [target.to_string()])?.trim() == "true")
 }
 
+pub fn giligili_decode(
+    helper: &Path,
+    pid: i32,
+    window: u32,
+) -> Result<Option<crate::local::DecodeEvidence>> {
+    let output = probe(helper, "giligili-decode", pid, [window.to_string()])?;
+    Ok(serde_json::from_str(&output)?)
+}
+
 pub fn giligili_video_size(helper: &Path, pid: i32, window: u32) -> Result<Option<(u32, u32)>> {
     let output = probe(helper, "giligili-video-size", pid, [window.to_string()])?;
     let Some((width, height)) = output.trim().split_once(' ') else {
@@ -178,7 +215,10 @@ pub(crate) fn probe(
 ) -> Result<String> {
     let output = bounded(
         Command::new(helper).arg(operation).arg(pid.to_string()).args(arguments),
-        Duration::from_secs(if operation == "open-bvid" { 25 } else { 12 }),
+        Duration::from_secs(match operation {
+            "open-bvid" | "piliplus-offline" | "piliplus-offline-prepare" => 25,
+            _ => 12,
+        }),
     )?;
     ensure!(
         output.status.success(),

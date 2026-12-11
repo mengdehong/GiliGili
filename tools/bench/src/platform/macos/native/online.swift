@@ -354,8 +354,27 @@ func videoSize(_ rows: [(CGRect, String)], labels: [String]) -> NativeVideoSize?
     return nil
 }
 
+struct NativeDecodeInfo: Encodable {
+    let width: Int
+    let height: Int
+    let codec: String?
+    let hardware_decoder: String?
+}
+
+func decoderLabels(_ labels: [String]) -> (String?, String?) {
+    let lines = labels.map { $0.lowercased() }
+    let codecs: [(String, [String])] = [
+        ("hevc", ["hevc", "h.265", "h265"]), ("av1", ["av1"]), ("h264", ["h.264", "h264", "avc"]),
+    ]
+    let codec = codecs.first { item in lines.contains { line in item.1.contains(where: line.contains) } }?.0
+    let hardware = ["videotoolbox-copy", "videotoolbox"].first { decoder in
+        lines.contains { $0.contains(decoder) }
+    } ?? (lines.contains { $0.contains("软解") || $0.contains("(lavc)") } ? "software" : nil)
+    return (codec, hardware)
+}
+
 @MainActor
-func giligiliVideoSize(_ pid: pid_t, id: CGWindowID) async throws -> NativeVideoSize? {
+func giligiliDecode(_ pid: pid_t, id: CGWindowID) async throws -> NativeDecodeInfo? {
     let app = try focusApp(pid)
     guard let window = appWindow(app), let bounds = axBounds(window) else { return nil }
     movePointer(CGPoint(x: bounds.minX + bounds.width * 0.36, y: bounds.minY + bounds.height * 0.39), pid: pid)
@@ -368,16 +387,34 @@ func giligiliVideoSize(_ pid: pid_t, id: CGWindowID) async throws -> NativeVideo
         guard let bounds = axBounds(node), bounds.height < 60 else { return [] }
         return axName(node).map { (bounds, $0) }
     }
-    if let result = videoSize(rows, labels: labels) { return result }
-    return await visualVideoSize(pid, id: id, labels: labels)
+    let (codec, hardware) = decoderLabels(rows.map(\.1))
+    if let size = videoSize(rows, labels: labels), codec != nil, hardware != nil {
+        return NativeDecodeInfo(width: size.width, height: size.height, codec: codec, hardware_decoder: hardware)
+    }
+    let visual = await visualTextRows(pid, id: id)
+    let (visualCodec, visualHardware) = decoderLabels(visual.map(\.1))
+    guard let size = videoSize(rows, labels: labels) ?? videoSize(visual, labels: labels) else { return nil }
+    return NativeDecodeInfo(width: size.width, height: size.height,
+        codec: codec ?? visualCodec, hardware_decoder: hardware ?? visualHardware)
+}
+
+@MainActor
+func giligiliVideoSize(_ pid: pid_t, id: CGWindowID) async throws -> NativeVideoSize? {
+    guard let info = try await giligiliDecode(pid, id: id) else { return nil }
+    return NativeVideoSize("\(info.width)×\(info.height)")
 }
 
 @MainActor
 func visualVideoSize(_ pid: pid_t, id: CGWindowID, labels: [String]) async -> NativeVideoSize? {
-    guard CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) else { return nil }
+    videoSize(await visualTextRows(pid, id: id), labels: labels)
+}
+
+@MainActor
+func visualTextRows(_ pid: pid_t, id: CGWindowID) async -> [(CGRect, String)] {
+    guard CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) else { return [] }
     do {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }) else { return nil }
+        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }) else { return [] }
         let config = SCStreamConfiguration()
         config.width = Int(window.frame.width * 2)
         config.height = Int(window.frame.height * 2)
@@ -389,9 +426,8 @@ func visualVideoSize(_ pid: pid_t, id: CGWindowID, labels: [String]) async -> Na
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         try VNImageRequestHandler(cgImage: image).perform([request])
-        let rows = (request.results ?? []).compactMap { observation -> (CGRect, String)? in
+        return (request.results ?? []).compactMap { observation -> (CGRect, String)? in
             observation.topCandidates(1).first.map { (observation.boundingBox, $0.string) }
         }
-        return videoSize(rows, labels: labels)
-    } catch { return nil }
+    } catch { return [] }
 }

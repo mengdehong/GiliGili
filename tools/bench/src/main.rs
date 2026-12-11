@@ -7,7 +7,7 @@ mod platform;
 mod report;
 mod scenarios;
 
-use adapters::TargetName;
+use adapters::{ChromeStartupMode, TargetName};
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use scenarios::Scenario;
@@ -26,7 +26,7 @@ enum Commands {
     Doctor,
     #[command(subcommand)]
     Fixtures(FixtureCommands),
-    #[command(about = "Measure targets in round-robin order; Chrome uses a private instance")]
+    #[command(about = "Measure targets in round-robin order")]
     Run(Box<RunArgs>),
     #[command(about = "Compare two saved results for the same scenario")]
     Compare {
@@ -90,6 +90,10 @@ struct RunArgs {
     chrome_profile_name: Option<String>,
     #[arg(long, value_name = "URL", help = "Override the Chrome startup website")]
     chrome_url: Option<String>,
+    #[arg(long, value_enum, default_value = "isolated")]
+    chrome_startup_mode: ChromeStartupMode,
+    #[arg(long, value_name = "ENTRY_DIR")]
+    piliplus_offline_cache: Option<PathBuf>,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=600))]
     play_secs: u64,
     #[arg(long, value_parser = clap::value_parser!(u64).range(0..=120))]
@@ -190,12 +194,25 @@ fn run(args: RunArgs) -> Result<()> {
     let is_local = args.scenario == Scenario::Local4kPlay;
     let is_online = args.scenario == Scenario::OnlinePlay;
     let is_startup = !is_local && !is_online;
-    if is_local && args.targets.contains(&TargetName::Piliplus) {
-        adapters::piliplus::reject_local_playback()?;
-    }
+    anyhow::ensure!(
+        !is_local
+            || !args.targets.contains(&TargetName::Piliplus)
+            || args.piliplus_offline_cache.is_some(),
+        "PiliPlus does not open standalone local MP4 files; pass --piliplus-offline-cache"
+    );
     let has_chrome = args.targets.contains(&TargetName::Chrome);
     let test_profile_requested = args.chrome_reuse_login || args.chrome_profile.is_some();
     let source_requested = test_profile_requested || args.chrome_cookies.is_some();
+    args.chrome_startup_mode.validate(
+        args.scenario == Scenario::ColdStart,
+        has_chrome,
+        source_requested || args.chrome_profile_name.is_some() || args.chrome_url.is_some(),
+    )?;
+    anyhow::ensure!(
+        args.piliplus_offline_cache.is_none()
+            || (is_local && args.targets.contains(&TargetName::Piliplus)),
+        "--piliplus-offline-cache requires local-4k-play with PiliPlus"
+    );
     anyhow::ensure!(
         is_online || (args.url.is_none() && args.bvid.is_none()),
         "--url and --bvid require --scenario online-play"
@@ -219,9 +236,14 @@ fn run(args: RunArgs) -> Result<()> {
         args.chrome_profile_name.as_deref(),
         args.chrome_cookies.as_deref(),
     )?;
-    let login_source = source
-        .as_ref()
-        .map_or(adapters::ChromeLoginSource::Guest, chrome::Source::kind);
+    let real_chrome = args.chrome_startup_mode != ChromeStartupMode::Isolated;
+    let login_source = if real_chrome {
+        adapters::ChromeLoginSource::RealProfile
+    } else {
+        source
+            .as_ref()
+            .map_or(adapters::ChromeLoginSource::Guest, chrome::Source::kind)
+    };
     let chrome_url = chrome::startup_url(args.chrome_url.as_deref(), source.is_some())?;
     let online = if is_online {
         online::validate_options(&args.targets, args.chrome_profile.as_deref())?;
@@ -242,7 +264,7 @@ fn run(args: RunArgs) -> Result<()> {
         &args.target_override,
         &args.target_bundle_id,
     )?;
-    if source.is_some()
+    if (source.is_some() || real_chrome)
         && let Some(target) = targets.iter().find(|target| target.name == TargetName::Chrome)
     {
         chrome::verify_login_browser(target)?;
@@ -258,12 +280,19 @@ fn run(args: RunArgs) -> Result<()> {
         min_window_height_pt: platform::macos::MIN_WINDOW_HEIGHT,
     };
     let config = if is_local {
+        let media = fixtures::Media::open(
+            args.media
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("local-4k-play requires --media"))?,
+        )?;
+        let piliplus_offline = args
+            .piliplus_offline_cache
+            .as_deref()
+            .map(|entry| adapters::piliplus::offline_cache(entry, &media.path))
+            .transpose()?;
         Some(local::Config {
-            media: fixtures::Media::open(
-                args.media
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("local-4k-play requires --media"))?,
-            )?,
+            media,
+            piliplus_offline,
             play_secs: args.play_secs,
             play_warmup_secs: args.play_warmup_secs.unwrap_or(2),
             window_size: Some(args.window_size.unwrap_or(local::WindowSize::DEFAULT)),
@@ -295,10 +324,18 @@ fn run(args: RunArgs) -> Result<()> {
     metadata.online = online;
     if is_startup {
         metadata.startup_window_size = args.window_size;
+        if real_chrome {
+            metadata.cache_semantics = match args.chrome_startup_mode {
+                ChromeStartupMode::RealProfileCold => "Process-cold with live Chrome profile; OS pages, web caches, extensions and preferences are preserved.",
+                ChromeStartupMode::ResidentTabOpen => "Chrome stays resident on an empty tab during baseline and opens a new Bilibili tab; native targets, if requested, are process-cold.",
+                ChromeStartupMode::Isolated => unreachable!(),
+            }.into();
+        }
         if has_chrome {
             metadata.chrome_startup = Some(report::ChromeStartup {
                 official_home: chrome_url.as_str() == chrome::HOME_PAGE,
-                login_requested: source.is_some(),
+                mode: args.chrome_startup_mode,
+                login_requested: source.is_some() || real_chrome,
                 login_source,
             });
         }
@@ -315,6 +352,7 @@ fn run(args: RunArgs) -> Result<()> {
             &metadata.parameters,
             scenarios::Options {
                 source: source.as_ref(),
+                chrome_mode: args.chrome_startup_mode,
                 url: chrome_url.as_str(),
                 window_size: args.window_size,
             },
@@ -399,13 +437,25 @@ mod tests {
     #[test]
     fn rejects_piliplus_local_playback_before_opening_media_even_when_guided() -> Result<()> {
         let cli = Cli::try_parse_from([
-            "bench", "run", "--scenario", "local-4k-play", "--targets", "giligili,piliplus",
-            "--media", "/nonexistent/fixture.mp4", "--guided",
+            "bench",
+            "run",
+            "--scenario",
+            "local-4k-play",
+            "--targets",
+            "giligili,piliplus",
+            "--media",
+            "/nonexistent/fixture.mp4",
+            "--guided",
         ])?;
         let Commands::Run(args) = cli.command else {
             anyhow::bail!("expected run")
         };
-        assert!(run(*args).unwrap_err().to_string().contains("PiliPlus does not open standalone local MP4"));
+        assert!(
+            run(*args)
+                .unwrap_err()
+                .to_string()
+                .contains("PiliPlus does not open standalone local MP4")
+        );
         Ok(())
     }
 

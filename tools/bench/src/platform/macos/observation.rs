@@ -112,6 +112,7 @@ pub fn resources(summary: &Summary, samples: &[Sample]) -> Resources {
         peak_footprint_mb: summary.peak_footprint_mb,
         dedup_footprint_mb: summary.footprint_dedup_mb,
         steady_rss_mb: summary.idle_steady_rss_mb,
+        peak_rss_mb: summary.peak_rss_mb,
         steady_cpu_pct: summary.idle_cpu_median_percent,
         peak_cpu_pct: samples.iter().filter_map(|s| s.cpu_percent).max_by(f64::total_cmp),
         peak_processes: (!samples.is_empty()).then_some(summary.peak_process_count),

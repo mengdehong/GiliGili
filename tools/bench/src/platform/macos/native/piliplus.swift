@@ -121,7 +121,7 @@ func startPiliPlusPlayback(_ pid: pid_t) throws -> Bool {
 @MainActor
 func piliPlusPosition(_ pid: pid_t) async throws -> Double? {
     let app = try focusPiliPlus(pid)
-    guard revealControls(app, pid: pid) else { return nil }
+    guard revealControls(app, pid: pid, warp: true) else { return nil }
     try await Task.sleep(for: .milliseconds(180))
     for node in nodes(app) {
         let labels = lines(node)
@@ -139,6 +139,8 @@ struct PiliPlusVideoInfo: Encodable {
     let width: Int
     let height: Int
     let quality: Int?
+    let codec: String?
+    let hardware_decoder: String?
 }
 
 private func qualityCode(_ labels: [Substring]) -> Int? {
@@ -243,12 +245,62 @@ func piliPlusVideoInfo(_ pid: pid_t, id: CGWindowID) async throws -> PiliPlusVid
         guard let bounds = axBounds(node), bounds.height < 100 else { return [] }
         return axName(node).map { (bounds, $0) }
     }
-    var size = resolution ?? videoSize(rows, labels: ["Resolution"])
-    if size == nil { size = await visualVideoSize(pid, id: id, labels: ["Resolution"]) }
+    let visual = await visualTextRows(pid, id: id)
+    let size = resolution ?? videoSize(rows, labels: ["Resolution"]) ?? videoSize(visual, labels: ["Resolution"])
+    let (codec, hardware) = decoderLabels((rows + visual).map(\.1))
     guard let close = named(app, "确定"), click(close, pid: pid) else {
         throw ProbeError("PiliPlus playback information could not be dismissed")
     }
     panelOpen = false
     guard let size else { throw ProbeError("PiliPlus player did not expose decoded dimensions") }
-    return PiliPlusVideoInfo(width: size.width, height: size.height, quality: quality)
+    return PiliPlusVideoInfo(width: size.width, height: size.height, quality: quality, codec: codec, hardware_decoder: hardware)
+}
+
+private func offlineEpisode(_ app: AXUIElement, part: String, excluding: AXUIElement? = nil) -> AXUIElement? {
+    guard let window = appWindow(app), let bounds = axBounds(window) else { return nil }
+    return nodes(app).first { node in
+        (excluding.map { !CFEqual(node, $0) } ?? true) && lines(node).contains(part[...])
+            && (axBounds(node)?.midY ?? 0) > bounds.minY + 75
+    }
+}
+
+func preparePiliPlusOffline(_ pid: pid_t, title: String, part: String) throws {
+    let app = try focusPiliPlus(pid)
+    func offline() -> AXUIElement? { named(app, "离线缓存") }
+    func libraryEntry() -> AXUIElement? { offline() ?? named(app, "我的") }
+    let firstEntry = waitFor(libraryEntry)
+    if firstEntry == nil { _ = try focusPiliPlus(pid) }
+    guard let entry = firstEntry ?? waitFor(libraryEntry) else {
+        throw ProbeError("PiliPlus offline library entry is not visible in AX")
+    }
+    if !lines(entry).contains("离线缓存") {
+        guard click(entry, pid: pid) else { throw ProbeError("could not open PiliPlus account menu") }
+    }
+    guard let library = waitFor(offline), click(library, pid: pid) else {
+        throw ProbeError("could not open PiliPlus offline library")
+    }
+    guard let item = waitFor({
+        nodes(app).first { lines($0).contains(title[...]) }
+    }) else {
+        throw ProbeError("verified media title is not visible in PiliPlus offline library")
+    }
+    guard click(item, pid: pid) else { throw ProbeError("could not open PiliPlus cache entry") }
+    guard waitFor({ offlineEpisode(app, part: part, excluding: item) }) != nil else {
+        throw ProbeError("verified episode is not visible in PiliPlus cache entry")
+    }
+}
+
+func playPiliPlusOffline(_ pid: pid_t, part: String) throws -> UInt64 {
+    let app = try focusPiliPlus(pid)
+    guard let episode = waitFor({ offlineEpisode(app, part: part) }) else {
+        throw ProbeError("verified episode is not visible in the prepared PiliPlus cache entry")
+    }
+    let t0 = timeNS()
+    guard click(episode, pid: pid) else { throw ProbeError("could not play PiliPlus offline episode") }
+    return t0
+}
+
+func openPiliPlusOffline(_ pid: pid_t, title: String, part: String) throws -> UInt64 {
+    try preparePiliPlusOffline(pid, title: title, part: part)
+    return try playPiliPlusOffline(pid, part: part)
 }

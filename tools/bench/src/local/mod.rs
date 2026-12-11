@@ -36,6 +36,8 @@ pub enum TraceMode {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Config {
     pub media: Media,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piliplus_offline: Option<OfflineCache>,
     pub play_secs: u64,
     #[serde(default)]
     pub play_warmup_secs: u64,
@@ -115,6 +117,7 @@ pub enum OpenMethod {
     OsOpenFile,
     AxFileDialog,
     ChromeLocalHttpVideo,
+    PiliplusOfflineCache,
     Guided,
 }
 
@@ -161,6 +164,45 @@ pub struct Playback {
     pub power: Power,
     pub greybox: Option<Greybox>,
     pub xctrace: Option<Trace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<OfflineEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoder: Option<DecodeEvidence>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct OfflineCache {
+    pub title: String,
+    pub part_title: String,
+    pub bvid: String,
+    pub cid: u64,
+    pub quality: u16,
+    pub video_path: PathBuf,
+    pub audio_path: Option<PathBuf>,
+    pub video_packets_verified: usize,
+    pub audio_packets_verified: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct OfflineEvidence {
+    pub start_position_secs: Option<f64>,
+    pub end_position_secs: Option<f64>,
+    pub matched_file_handles: bool,
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    pub network_intervals: usize,
+    #[serde(default)]
+    pub network_duration_secs: Option<u64>,
+    #[serde(default)]
+    pub network_unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DecodeEvidence {
+    pub width: u32,
+    pub height: u32,
+    pub codec: Option<String>,
+    pub hardware_decoder: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -169,6 +211,8 @@ pub struct Resources {
     pub peak_footprint_mb: Option<f64>,
     pub dedup_footprint_mb: Option<f64>,
     pub steady_rss_mb: Option<f64>,
+    #[serde(default)]
+    pub peak_rss_mb: Option<f64>,
     pub steady_cpu_pct: Option<f64>,
     pub peak_cpu_pct: Option<f64>,
     pub peak_processes: Option<usize>,

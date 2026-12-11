@@ -126,6 +126,7 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
                     chrome_web: state.chrome_web,
                     native_session: state.native_session,
                     startup_window: None,
+                    chrome_navigation: None,
                 });
                 break;
             }
@@ -787,7 +788,7 @@ impl NativeClock<'_> {
 
     fn position(&self) -> Result<Option<(f64, ProgressEvidence)>> {
         if self.target == TargetName::Piliplus {
-            return Ok(piliplus::position(self.helper, self.pid)?
+            return Ok(piliplus::position(self.helper, self.pid, self.window)?
                 .map(|position| (position, ProgressEvidence::Accessibility)));
         }
         if self.target == TargetName::Giligili

@@ -55,8 +55,8 @@ pub struct FootprintCheck {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Summary {
-    pub time_to_process_ms: f64,
-    pub time_to_window_ms: f64,
+    pub time_to_process_ms: Option<f64>,
+    pub time_to_window_ms: Option<f64>,
     pub peak_footprint_mb: Option<f64>,
     pub idle_steady_footprint_mb: Option<f64>,
     pub footprint_dedup_mb: Option<f64>,

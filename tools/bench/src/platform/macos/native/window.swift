@@ -305,18 +305,46 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
                 if let progress = try giligiliProgress(pid) { send(String(progress)) }
                 return
             }
+            if args[1] == "giligili-decode", args.count == 4, let id = CGWindowID(args[3]) {
+                let info = try await giligiliDecode(pid, id: id)
+                send(String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
+                return
+            }
             if args[1] == "giligili-video-size", args.count == 4, let id = CGWindowID(args[3]) {
                 if let size = try await giligiliVideoSize(pid, id: id) {
                     send("\(size.width) \(size.height)")
                 }
                 return
             }
+            if args[1] == "chrome-page", args.count == 3 {
+                let snapshot = try chromePageSnapshot(pid)
+                send(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self))
+                return
+            }
+            if args[1] == "chrome-open-tab", args.count == 4 {
+                send(String(try openChromeTab(pid, url: args[3])))
+                return
+            }
+            if args[1] == "piliplus-offline-prepare", args.count == 5 {
+                try preparePiliPlusOffline(pid, title: args[3], part: args[4])
+                return
+            }
+            if args[1] == "piliplus-offline-play", args.count == 4 {
+                send(String(try playPiliPlusOffline(pid, part: args[3])))
+                return
+            }
+            if args[1] == "piliplus-offline", args.count == 5 {
+                send(String(try openPiliPlusOffline(pid, title: args[3], part: args[4])))
+                return
+            }
             if args[1] == "piliplus-open", args.count == 4 {
                 try await openPiliPlusVideo(pid, address: args[3])
                 return
             }
-            if args[1] == "piliplus-position", args.count == 3 {
-                if let position = try await piliPlusPosition(pid) { send(String(position)) }
+            if args[1] == "piliplus-position", args.count == 4, let id = CGWindowID(args[3]) {
+                let ax = try await piliPlusPosition(pid)
+                if let position = ax { send(String(position)) }
+                else if let position = await visualPosition(pid, id: id) { send(String(position)) }
                 return
             }
             if args[1] == "piliplus-video-info", args.count == 4, let id = CGWindowID(args[3]) {

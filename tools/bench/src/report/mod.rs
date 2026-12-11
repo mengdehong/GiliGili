@@ -4,7 +4,7 @@ mod online;
 mod table;
 
 use crate::{
-    adapters::{AppTarget, ChromeLoginSource, TargetName},
+    adapters::{AppTarget, ChromeLoginSource, ChromeStartupMode, TargetName},
     metrics::{FootprintCheck, Sample, Summary},
     platform::{Environment, Shutdown},
     scenarios::{Parameters, Scenario},
@@ -76,6 +76,8 @@ pub struct RunRecord {
     pub native_session: Option<NativeSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_window: Option<crate::local::WindowBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome_navigation: Option<ChromeNavigation>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -99,10 +101,28 @@ impl NativeSession {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ChromeStartup {
     pub official_home: bool,
+    #[serde(default)]
+    pub mode: ChromeStartupMode,
     #[serde(default, alias = "login_clone_requested")]
     pub login_requested: bool,
     #[serde(default)]
     pub login_source: ChromeLoginSource,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ChromeNavigation {
+    pub first_visible_home_link_ms: f64,
+    pub resident_baseline: Option<ChromeBaseline>,
+    pub delta_footprint_mib: Option<f64>,
+    pub delta_dedup_footprint_mib: Option<f64>,
+    pub delta_rss_mib: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ChromeBaseline {
+    pub samples: Vec<Sample>,
+    pub footprint: Option<FootprintCheck>,
+    pub resources: crate::local::Resources,
 }
 
 #[derive(Debug, Deserialize, Serialize, Default)]
@@ -137,6 +157,14 @@ pub enum Metric {
     IdleCpuPeakPercent,
     PeakProcessCount,
     PeakThreadCount,
+    ChromeVisibleHomeMs,
+    ChromeBlankFootprintMb,
+    ChromeBlankDedupMb,
+    ChromeBlankRssMb,
+    ChromeBlankCpu,
+    ChromeDeltaFootprintMb,
+    ChromeDeltaDedupMb,
+    ChromeDeltaRssMb,
     Playback(local::PlaybackMetric),
     Online(online::OnlineMetric),
 }
