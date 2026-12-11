@@ -1,7 +1,15 @@
+use std::time::Duration;
+
 use gpui_kit::{
     Context, Div, Window,
+    assets::IconName,
     base::slider::{SliderEvent, SliderState},
-    component::{Disableable, Sizable, slider::Slider, switch::Switch},
+    component::{
+        Disableable, Icon, Sizable,
+        button::{Button, ButtonVariants},
+        slider::Slider,
+        switch::Switch,
+    },
     div,
     prelude::*,
     px, rgb,
@@ -11,9 +19,16 @@ use ui_core::navigation::SettingsSection as Section;
 
 use crate::DetailView;
 use ui_core::preferences::danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Prefs};
-use ui_kit::ui::{self, settings::more_settings};
+use ui_kit::ui::{
+    self,
+    browse::ghost_colors,
+    page::soft_accent_colors,
+    settings::{CONTROL_HEIGHT, more_settings_button},
+};
 
-use super::{QuickSettings, panel::panel_button};
+use super::{DanmakuPreferences, DefaultChanges, DefaultsFeedback, panel::panel_button};
+
+const DEFAULTS_FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 
 impl DetailView {
     pub(crate) fn render_danmaku_settings(
@@ -51,41 +66,31 @@ impl DetailView {
                     .children(appearance)
                     .child(self.danmaku_area(cx)),
             )
-            .child(
-                divider()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div().flex().justify_between().child("按类型显示").child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(palette.muted))
-                                .child("当前分 P · 亮起为显示"),
-                        ),
-                    )
-                    .child(div().flex().gap_1().children(BLOCK_TYPES.map(|(kind, label)| {
-                        let shown = !state.blocks_type(kind);
-                        ui::chip(("block-danmaku", kind as usize), "", shown, palette)
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(26.))
-                            .px_0()
-                            .rounded_full()
-                            .toggled(shown)
-                            .accessibility_label(format!("显示{label}弹幕"))
-                            .child(div().child(label).when(!shown, |label| {
+            .child(divider().flex().flex_col().gap_1().child("弹幕类型显示").child(
+                div().flex().gap_1().children(BLOCK_TYPES.map(|(kind, label)| {
+                    let shown = !state.blocks_type(kind);
+                    ui::chip(("block-danmaku", kind as usize), "", shown, palette)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(26.))
+                        .px_0()
+                        .rounded_full()
+                        .toggled(shown)
+                        .accessibility_label(format!("显示{label}弹幕"))
+                        .child(
+                            div().child(label).when(!shown, |label| {
                                 label.text_color(rgb(palette.muted)).line_through()
-                            }))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(quick) = view.danmaku_quick_mut(cx) {
-                                    quick.blocked.insert(kind, shown);
-                                    view.danmaku.rebuild_cues();
-                                    cx.notify();
-                                }
-                            }))
-                    }))),
-            )
+                            }),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(quick) = view.danmaku_quick_mut(cx) {
+                                quick.defaults.blocked.insert(kind, shown);
+                                view.danmaku.rebuild_cues();
+                                view.danmaku_defaults_changed(cx);
+                            }
+                        }))
+                })),
+            ))
             .child(
                 divider()
                     .flex()
@@ -104,7 +109,105 @@ impl DetailView {
                         cx,
                     )),
             )
-            .child(more_settings(Section::Danmaku, palette))
+            .child(self.danmaku_settings_footer(cx))
+    }
+
+    fn danmaku_settings_footer(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette.player();
+        let state = &self.danmaku;
+        let pending = state.quick().is_some_and(|quick| !quick.defaults.is_empty());
+        let status = if pending {
+            Button::new("save-danmaku-defaults")
+                .small()
+                .custom(soft_accent_colors(palette, cx))
+                .h(CONTROL_HEIGHT)
+                .px_2()
+                .label("设为全局默认")
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(quick) = view.danmaku_quick_mut(cx)
+                        && !quick.defaults.is_empty()
+                    {
+                        let changes = quick.defaults.clone();
+                        cx.emit(DanmakuPreferences::SaveDefaults(changes));
+                    }
+                }))
+                .into_any_element()
+        } else {
+            let saved = matches!(state.defaults_feedback, Some(DefaultsFeedback::Saved { .. }));
+            let accent = rgb(palette.accent);
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .text_xs()
+                .text_color(rgb(palette.muted))
+                .when_else(
+                    saved,
+                    |status| {
+                        status
+                            .text_color(accent)
+                            .child(Icon::new(IconName::Check).size(px(12.)).text_color(accent))
+                            .child("已设为全局")
+                    },
+                    |status| status.child("已同步全局默认"),
+                )
+                .into_any_element()
+        };
+        div()
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .pt_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .h(CONTROL_HEIGHT)
+                    .child(status)
+                    .child(
+                        more_settings_button(Section::Danmaku, "更多设置", palette)
+                            .custom(ghost_colors(palette.muted, palette, cx))
+                            .h(CONTROL_HEIGHT)
+                            .accessibility_label("更多弹幕设置")
+                            .child(Icon::new(IconName::ChevronRight).size(px(12.))),
+                    ),
+            )
+            .when(pending, |footer| match &state.defaults_feedback {
+                Some(DefaultsFeedback::Failed(error)) => footer.child(
+                    div()
+                        .px_2()
+                        .pt_1()
+                        .text_size(px(11.))
+                        .text_color(rgb(palette.danger.ink))
+                        .child(error.clone()),
+                ),
+                _ => footer,
+            })
+    }
+
+    pub fn finish_saving_danmaku_defaults(
+        &mut self,
+        result: Result<Prefs, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.danmaku.defaults_feedback = Some(match result {
+            Ok(prefs) => {
+                self.set_danmaku_preferences(prefs, None, cx);
+                DefaultsFeedback::Saved {
+                    _expiry: cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(DEFAULTS_FEEDBACK_DURATION).await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.danmaku.defaults_feedback = None;
+                            cx.notify();
+                        });
+                    }),
+                }
+            }
+            Err(error) => DefaultsFeedback::Failed(error),
+        });
+        cx.notify();
     }
 
     fn danmaku_slider(
@@ -271,7 +374,7 @@ impl DetailView {
         &self,
         label: &'static str,
         enabled: bool,
-        field: fn(&mut QuickSettings) -> &mut Option<bool>,
+        field: fn(&mut DefaultChanges) -> &mut Option<bool>,
         cx: &Context<Self>,
     ) -> Div {
         div()
@@ -290,7 +393,7 @@ impl DetailView {
                         let previous_merge = view.danmaku.merge();
                         let previous_avoidance = view.danmaku.avoid_subjects();
                         if let Some(quick) = view.danmaku_quick_mut(cx) {
-                            *field(quick) = Some(*next);
+                            *field(&mut quick.defaults) = Some(*next);
                             if previous_merge != view.danmaku.merge() {
                                 view.danmaku.rebuild_cues();
                             }
@@ -299,7 +402,7 @@ impl DetailView {
                                 (true, false) => view.danmaku.mask = Default::default(),
                                 _ => {}
                             }
-                            cx.notify();
+                            view.danmaku_defaults_changed(cx);
                         }
                     })),
             )
@@ -307,11 +410,19 @@ impl DetailView {
 
     fn set_danmaku_quick_number(&mut self, kind: Numeric, value: u16, cx: &mut Context<Self>) {
         if let Some(quick) = self.danmaku_quick_mut(cx) {
-            quick.numeric.insert(kind, value);
+            quick.defaults.numeric.insert(kind, value);
             if kind == Numeric::Cloud {
                 self.danmaku.rebuild_cues();
             }
-            cx.notify();
+            self.danmaku_defaults_changed(cx);
         }
+    }
+
+    fn danmaku_defaults_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(quick) = &mut self.danmaku.quick {
+            quick.defaults.retain_differences(&self.danmaku.prefs);
+        }
+        self.danmaku.defaults_feedback = None;
+        cx.notify();
     }
 }

@@ -4,6 +4,7 @@ use gpui_kit::{
     base::{Tab, Tabs, input::InputState},
     component::{
         ActiveTheme, IndexPath, Placement, Sizable, ThemeMode,
+        button::Button,
         input::Input,
         searchable_list::{SearchableListItem, SearchableVec},
         select::{Select, SelectEvent, SelectState},
@@ -30,20 +31,26 @@ pub const CONTROL_RADIUS: Rems = rems(6. / 14.);
 pub const SELECT_WIDTH: Rems = rems(11.);
 
 pub fn more_settings(section: SettingsSection, palette: Palette) -> Div {
-    let label = format!("更多{}设置", section.label());
     div()
         .pt_1()
         .border_t_1()
         .border_color(gpui_kit::rgb(palette.border))
         .child(
-            super::chip("more-player-settings", label, false, palette)
+            more_settings_button(section, format!("更多{}设置", section.label()), palette)
                 .w_full()
                 .child(div().flex_1())
-                .child(div().child("↗"))
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(OpenSettings::Section(section)), cx)
-                }),
+                .child(div().child("↗")),
         )
+}
+
+pub fn more_settings_button(
+    section: SettingsSection,
+    label: impl Into<SharedString>,
+    palette: Palette,
+) -> Button {
+    super::chip("more-player-settings", label, false, palette).on_click(move |_, window, cx| {
+        window.dispatch_action(Box::new(OpenSettings::Section(section)), cx)
+    })
 }
 
 pub fn control_border(cx: &App) -> Hsla {

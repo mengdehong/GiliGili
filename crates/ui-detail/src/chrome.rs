@@ -43,7 +43,7 @@ const CONTROL_ROW_INSET: Pixels = px(4.);
 const DOCK_ROW_INSET: Pixels = px(8.);
 const DANMAKU_POPOVER_WIDTH: Pixels = px(316.);
 const DANMAKU_POPOVER_INSET: Pixels = px(12.);
-const DANMAKU_POPOVER_GAP: Pixels = px(8.);
+const DANMAKU_POPOVER_GAP: Pixels = px(4.);
 const DANMAKU_POPOVER_PADDING: Pixels = px(10.);
 const INFO_POPOVER_OFFSET: Pixels = px(vod::TIMELINE_HEIGHT + 2.);
 

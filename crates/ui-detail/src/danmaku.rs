@@ -39,6 +39,7 @@ pub enum DanmakuPreferences {
     Toggle,
     ToggleWithHint,
     AddKeyword(String),
+    SaveDefaults(DefaultChanges),
 }
 
 impl DanmakuPreferences {
@@ -49,6 +50,7 @@ impl DanmakuPreferences {
                 prefs.rules.push(Rule::Keyword(keyword.clone()));
             }
             Self::AddKeyword(_) => {}
+            Self::SaveDefaults(changes) => changes.apply(prefs),
         }
     }
 }
@@ -160,12 +162,53 @@ impl Filter {
     }
 }
 
-struct QuickSettings {
-    video: Video,
+#[derive(Clone, Default)]
+pub struct DefaultChanges {
     numeric: HashMap<Numeric, u16>,
     blocked: HashMap<BlockType, bool>,
     merge: Option<bool>,
     avoid_subjects: Option<bool>,
+}
+
+impl DefaultChanges {
+    fn is_empty(&self) -> bool {
+        self.numeric.is_empty()
+            && self.blocked.is_empty()
+            && self.merge.is_none()
+            && self.avoid_subjects.is_none()
+    }
+
+    fn retain_differences(&mut self, prefs: &Prefs) {
+        self.numeric.retain(|kind, value| kind.setting().value(prefs) != *value);
+        self.blocked
+            .retain(|kind, blocked| prefs.blocked.contains(kind) != *blocked);
+        self.merge = self.merge.filter(|merge| *merge != prefs.merge);
+        self.avoid_subjects = self.avoid_subjects.filter(|avoid| *avoid != prefs.avoid_subjects);
+    }
+
+    fn apply(&self, prefs: &mut Prefs) {
+        for (&kind, &value) in &self.numeric {
+            kind.setting().set(prefs, value);
+        }
+        for (&kind, &blocked) in &self.blocked {
+            if blocked {
+                prefs.blocked.insert(kind);
+            } else {
+                prefs.blocked.remove(&kind);
+            }
+        }
+        if let Some(merge) = self.merge {
+            prefs.merge = merge;
+        }
+        if let Some(avoid_subjects) = self.avoid_subjects {
+            prefs.avoid_subjects = avoid_subjects;
+        }
+    }
+}
+
+struct QuickSettings {
+    video: Video,
+    defaults: DefaultChanges,
     exact: HashSet<String>,
 }
 
@@ -173,18 +216,21 @@ impl QuickSettings {
     fn new(video: Video) -> Self {
         Self {
             video,
-            numeric: HashMap::new(),
-            blocked: HashMap::new(),
-            merge: None,
-            avoid_subjects: None,
+            defaults: DefaultChanges::default(),
             exact: HashSet::new(),
         }
     }
 }
 
+enum DefaultsFeedback {
+    Saved { _expiry: Task<()> },
+    Failed(String),
+}
+
 pub(super) struct DanmakuState {
     prefs: Prefs,
     quick: Option<QuickSettings>,
+    defaults_feedback: Option<DefaultsFeedback>,
     prefs_error: Option<String>,
     filter: Filter,
     video: Option<Video>,
@@ -223,6 +269,7 @@ impl DanmakuState {
             filter: Filter::new(&prefs.rules),
             prefs,
             quick: None,
+            defaults_feedback: None,
             prefs_error: None,
             video: None,
             account: Ok(Account { session: None, buvid: None }),
@@ -259,23 +306,25 @@ impl DanmakuState {
 
     fn numeric(&self, kind: Numeric, default: u16) -> u16 {
         self.quick()
-            .and_then(|quick| quick.numeric.get(&kind).copied())
+            .and_then(|quick| quick.defaults.numeric.get(&kind).copied())
             .unwrap_or(default)
     }
 
     fn blocks_type(&self, kind: BlockType) -> bool {
         self.quick()
-            .and_then(|quick| quick.blocked.get(&kind).copied())
+            .and_then(|quick| quick.defaults.blocked.get(&kind).copied())
             .unwrap_or_else(|| self.prefs.blocked.contains(&kind))
     }
 
     fn merge(&self) -> bool {
-        self.quick().and_then(|quick| quick.merge).unwrap_or(self.prefs.merge)
+        self.quick()
+            .and_then(|quick| quick.defaults.merge)
+            .unwrap_or(self.prefs.merge)
     }
 
     fn avoid_subjects(&self) -> bool {
         self.quick()
-            .and_then(|quick| quick.avoid_subjects)
+            .and_then(|quick| quick.defaults.avoid_subjects)
             .unwrap_or(self.prefs.avoid_subjects)
     }
 
@@ -309,6 +358,9 @@ impl DanmakuState {
         }
         self.prefs = prefs;
         self.prefs_error = error;
+        if let Some(quick) = &mut self.quick {
+            quick.defaults.retain_differences(&self.prefs);
+        }
         if !self.avoid_subjects() {
             self.mask = Mask::default();
         }
@@ -396,6 +448,12 @@ impl DanmakuState {
 }
 
 impl DetailView {
+    pub fn sync_danmaku_preferences(&mut self, prefs: &Prefs, cx: &mut Context<Self>) {
+        if self.danmaku.prefs != *prefs {
+            self.set_danmaku_preferences(prefs.clone(), None, cx);
+        }
+    }
+
     pub fn set_danmaku_preferences(
         &mut self,
         prefs: Prefs,
@@ -725,5 +783,41 @@ impl DetailView {
                 },
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_quick_settings_only_updates_edited_defaults_and_clears_the_draft() {
+        let mut prefs = Prefs {
+            fullscreen_font_size: 30,
+            blocked: [BlockType::Top, BlockType::Advanced].into(),
+            rules: vec![Rule::Keyword("剧透".into())],
+            ..Prefs::default()
+        };
+        let mut changes = DefaultChanges {
+            numeric: [(Numeric::Opacity, 75), (Numeric::WindowSize, prefs.font_size)].into(),
+            blocked: [(BlockType::Top, false), (BlockType::Bottom, true)].into(),
+            merge: Some(true),
+            avoid_subjects: Some(false),
+        };
+
+        changes.retain_differences(&prefs);
+        prefs.font_size = 24;
+        prefs.avoid_subjects = true;
+        DanmakuPreferences::SaveDefaults(changes.clone()).apply(&mut prefs);
+
+        assert_eq!(prefs.opacity, 75);
+        assert_eq!(prefs.font_size, 24);
+        assert_eq!(prefs.fullscreen_font_size, 30);
+        assert_eq!(prefs.blocked, [BlockType::Bottom, BlockType::Advanced].into());
+        assert_eq!(prefs.rules, vec![Rule::Keyword("剧透".into())]);
+        assert!(prefs.merge);
+        assert!(prefs.avoid_subjects);
+        changes.retain_differences(&prefs);
+        assert!(changes.is_empty());
     }
 }

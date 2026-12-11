@@ -283,6 +283,11 @@ impl MainView {
             if !view.settings.media.home_mini_player {
                 view.close_embedded_player(window, cx);
             }
+            if let Some(Route::Detail { view: detail, .. }) = view.playback_route() {
+                detail.update(cx, |detail, cx| {
+                    detail.sync_danmaku_preferences(&view.settings.danmaku, cx);
+                });
+            }
             view.sync_recommendations(false, cx);
             view.messages
                 .update(cx, |messages, cx| messages.set_preferences(view.settings.messages, cx));
@@ -1286,6 +1291,17 @@ impl MainView {
             &detail,
             window,
             |view, detail, event: &DanmakuPreferences, window, cx| {
+                if matches!(event, DanmakuPreferences::SaveDefaults(_)) {
+                    if matches!(view.playback_route(), Some(Route::Detail { view: active, .. }) if active == detail) {
+                        let mut next = cx.global::<CurrentSettings>().0.clone();
+                        event.apply(&mut next.danmaku);
+                        let result = view.save_settings(next, window, cx).map(|settings| settings.danmaku);
+                        detail.update(cx, |detail, cx| {
+                            detail.finish_saving_danmaku_defaults(result, cx);
+                        });
+                    }
+                    return;
+                }
                 if matches!(view.history.current(), Route::Detail { view: current, .. } if current == detail) {
                     let already_blocked = if let DanmakuPreferences::AddKeyword(keyword) = event {
                         cx.global::<CurrentSettings>().0.danmaku.has_keyword(keyword)
