@@ -24,6 +24,18 @@ impl Api {
         page: NonZeroU32,
         cookie: &HeaderValue,
     ) -> Result<ListPage, RequestError> {
+        let data = self.watch_later_response(query, keyword, page, cookie)?;
+        let next = next_page(page, data.has_more(page));
+        Ok(ListPage { items: data.into_items(), next, categories: None })
+    }
+
+    fn watch_later_response(
+        &self,
+        query: WatchLaterQuery,
+        keyword: &str,
+        page: NonZeroU32,
+        cookie: &HeaderValue,
+    ) -> Result<WatchLater, RequestError> {
         let viewed = match query.filter {
             WatchLaterFilter::All => "0",
             WatchLaterFilter::Unfinished => "2",
@@ -41,18 +53,7 @@ impl Api {
             ],
             Some(cookie),
         )?;
-        let data: WatchLater = self.list_get("/x/v2/history/toview/web", params, cookie)?;
-        let has_more = data.list.as_ref().is_some_and(|rows| {
-            !rows.is_empty()
-                && data.count.map_or(rows.len() as u64 == PAGE_SIZE, |count| {
-                    u64::from(page.get()) * PAGE_SIZE < count
-                })
-        });
-        Ok(ListPage {
-            items: data.into_items(),
-            next: next_page(page, has_more),
-            categories: None,
-        })
+        self.list_get("/x/v2/history/toview/web", params, cookie)
     }
 
     fn history(
@@ -225,6 +226,22 @@ impl Library for Api {
 
     fn clear_history(&self, cookie: &HeaderValue, csrf: &str) -> Result<(), RequestError> {
         self.web_post("/x/v2/history/clear", cookie, csrf, [("jsonp", "jsonp".into())], [])
+    }
+
+    fn watch_later_contains(&self, cookie: &HeaderValue, aid: NonZeroU64) -> Result<bool, RequestError> {
+        let mut page = NonZeroU32::MIN;
+        loop {
+            let data = self.watch_later_response(WatchLaterQuery::default(), "", page, cookie)?;
+            if data.contains(aid) {
+                return Ok(true);
+            }
+            if !data.has_more(page) {
+                return Ok(false);
+            }
+            page = page.checked_add(1).ok_or_else(|| {
+                RequestError::InvalidResponse("哔哩哔哩返回的稍后再看页数超出范围。".into())
+            })?;
+        }
     }
 
     fn delete_watch_later(

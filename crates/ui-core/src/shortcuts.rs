@@ -164,7 +164,7 @@ const INTERACTION: &[ShortcutSpec] = &[
     (Shortcut::ToggleOwnerFollow, "关注／取消关注 UP 主", &["g"]),
     (Shortcut::OwnerProfile, "打开 UP 主主页", &["u"]),
     (Shortcut::VideoDetails, "展开／收起视频详情", &["o"]),
-    (Shortcut::WatchLater, "稍后再看", &["v"]),
+    (Shortcut::WatchLater, "加入或移除稍后再看", &["v"]),
     (Shortcut::CopyTimeLink, "复制当前时间点链接", &["shift-c"]),
 ];
 

@@ -12,6 +12,7 @@ use url::Url;
 
 use super::super::links::{Bvid, LinkTarget, VideoId, VideoLink, is_main_host};
 use super::super::{Flag, SITE, cover_url};
+use super::PAGE_SIZE;
 
 #[derive(Deserialize)]
 struct Owner {
@@ -21,11 +22,24 @@ struct Owner {
 
 #[derive(Deserialize)]
 pub(super) struct WatchLater {
-    pub count: Option<u64>,
-    pub list: Option<Vec<WatchLaterEntry>>,
+    count: Option<u64>,
+    list: Option<Vec<WatchLaterEntry>>,
 }
 
 impl WatchLater {
+    pub(super) fn contains(&self, aid: NonZeroU64) -> bool {
+        self.list.iter().flatten().any(|entry| entry.aid == Some(aid.get()))
+    }
+
+    pub(super) fn has_more(&self, page: NonZeroU32) -> bool {
+        self.list.as_ref().is_some_and(|rows| {
+            !rows.is_empty()
+                && self.count.map_or(rows.len() as u64 == PAGE_SIZE, |count| {
+                    u64::from(page.get()) * PAGE_SIZE < count
+                })
+        })
+    }
+
     pub(super) fn into_items(self) -> Vec<ListItem> {
         self.list
             .into_iter()
@@ -36,7 +50,7 @@ impl WatchLater {
 }
 
 #[derive(Deserialize)]
-pub(super) struct WatchLaterEntry {
+struct WatchLaterEntry {
     aid: Option<u64>,
     bvid: Option<String>,
     title: Option<String>,
@@ -564,6 +578,14 @@ mod tests {
                 Url::parse("https://www.bilibili.com/cheese/play/ep42?t=23").unwrap()
             ))
         );
+    }
+
+    #[test]
+    fn watch_later_membership_does_not_depend_on_displayable_metadata() {
+        let result: WatchLater = serde_json::from_value(json!({"list": [{"aid": 41}]})).unwrap();
+        assert!(result.contains(NonZeroU64::new(41).unwrap()));
+        assert!(!result.contains(NonZeroU64::new(42).unwrap()));
+        assert!(result.into_items().is_empty());
     }
 
     #[test]

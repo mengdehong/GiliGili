@@ -1,8 +1,9 @@
-use crate::{Episode, RequestError, links::LinkTarget};
 use crate::{
+    Application, Episode, RequestError,
     accounts::Identity,
     history::{HistoryResult, PlaybackHistory, RemotePlaybackActivity, ResumePoint, WatchProgress},
-    links::{Bvid, VideoId},
+    links::{Bvid, LinkTarget, VideoId},
+    video::{VideoAccount, VideoTarget},
 };
 use chrono::{DateTime, Utc};
 use http::HeaderValue;
@@ -50,6 +51,11 @@ pub enum WatchLaterCleanup {
 pub enum WatchLaterTransfer {
     Copy,
     Move,
+}
+
+pub enum WatchLaterChange {
+    Added,
+    Removed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -169,6 +175,8 @@ pub trait Library {
 
     fn clear_history(&self, cookie: &HeaderValue, csrf: &str) -> Result<(), RequestError>;
 
+    fn watch_later_contains(&self, cookie: &HeaderValue, aid: NonZeroU64) -> Result<bool, RequestError>;
+
     fn delete_watch_later(
         &self,
         cookie: &HeaderValue,
@@ -192,6 +200,28 @@ pub trait Library {
         transfer: WatchLaterTransfer,
         uid: NonZeroU64,
     ) -> Result<(), RequestError>;
+}
+
+impl Application {
+    pub fn toggle_watch_later(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+    ) -> Result<WatchLaterChange, RequestError> {
+        let csrf = account.csrf()?;
+        let _guard = self
+            .watch_later_toggle
+            .lock()
+            .map_err(|_| RequestError::Unavailable("稍后再看暂不可用。".into()))?;
+        let library = self.library();
+        if library.watch_later_contains(account.cookie, target.aid)? {
+            library.delete_watch_later(account.cookie, csrf, &[target.aid])?;
+            Ok(WatchLaterChange::Removed)
+        } else {
+            self.video_actions().watch_video_later(target, account)?;
+            Ok(WatchLaterChange::Added)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -353,7 +353,7 @@ impl DetailView {
                     self.interaction_anchor.scroll_to(window, cx);
                 }
             }
-            Shortcut::WatchLater => self.add_to_watch_later(window, cx),
+            Shortcut::WatchLater => self.toggle_watch_later(window, cx),
             Shortcut::PreviousEpisode => self.step_episode(Direction::Backward, window, cx),
             Shortcut::NextEpisode => self.step_episode(Direction::Forward, window, cx),
             Shortcut::Like => {

@@ -99,6 +99,7 @@ pub struct Application {
     offline: Arc<dyn offline::OfflineFiles>,
     snapshots: Arc<dyn snapshots::SnapshotStore>,
     vod_routes: Arc<Mutex<streams::RouteHistory>>,
+    watch_later_toggle: Arc<Mutex<()>>,
 }
 
 impl Application {
@@ -115,6 +116,7 @@ impl Application {
             offline: Arc::new(offline),
             snapshots: Arc::new(snapshots::NoSnapshots),
             vod_routes: Arc::default(),
+            watch_later_toggle: Arc::default(),
         }
     }
 

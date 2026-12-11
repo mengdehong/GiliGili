@@ -7,6 +7,7 @@ use app_core::{
     Application, RequestError,
     accounts::Purpose,
     favorites::SubscriptionId,
+    list::WatchLaterChange,
     space::relations::{RelationEdit, RelationshipChange},
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
@@ -114,7 +115,8 @@ pub(super) enum Change {
         favorited: bool,
         summary: String,
     },
-    WatchLater,
+    AddToWatchLater,
+    ToggleWatchLater,
 }
 
 impl Change {
@@ -263,9 +265,12 @@ impl Change {
                 close_panel = true;
                 Some(Feedback::Favorite(summary))
             }
-            Self::WatchLater => {
+            Self::AddToWatchLater => {
                 api.video_actions().watch_video_later(target, account)?;
-                Some(Feedback::Toast("已加入稍后再看".into()))
+                Some(Feedback::WatchLater(WatchLaterChange::Added))
+            }
+            Self::ToggleWatchLater => {
+                Some(Feedback::WatchLater(api.toggle_watch_later(target, account)?))
             }
         };
         Ok(Receipt {
@@ -298,7 +303,7 @@ enum Feedback {
     Coin(CoinAmount),
     Favorite(String),
     Triple(TripleFeedback),
-    Toast(String),
+    WatchLater(WatchLaterChange),
 }
 
 impl DetailView {
@@ -586,7 +591,13 @@ impl DetailView {
                                 Feedback::Favorite(message) => {
                                     view.show_reaction_notice(site, Reaction::Favorite, message, cx);
                                 }
-                                Feedback::Toast(message) => window.push_notification(message, cx),
+                                Feedback::WatchLater(change) => {
+                                    let message = match change {
+                                        WatchLaterChange::Added => "已加入稍后再看",
+                                        WatchLaterChange::Removed => "已从稍后再看移除",
+                                    };
+                                    window.push_notification(message, cx);
+                                }
                                 Feedback::Triple(feedback) => {
                                     view.show_reaction_notice(
                                         site,
@@ -668,7 +679,11 @@ impl DetailView {
     }
 
     pub(crate) fn add_to_watch_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_video_change(Change::WatchLater, window, cx);
+        self.run_video_change(Change::AddToWatchLater, window, cx);
+    }
+
+    pub(crate) fn toggle_watch_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_video_change(Change::ToggleWatchLater, window, cx);
     }
 
     fn load_owner_following(&mut self, mid: NonZeroU64, cx: &mut Context<Self>) {
