@@ -98,7 +98,9 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub const LIGHT: Self = Self {
+    pub const LIGHT: Self = Self::for_light(LightTheme::DEFAULT);
+
+    const WARM: Self = Self {
         mode: ThemeMode::Light,
         background: BACKGROUND,
         chrome: 0xefeeea,
@@ -149,7 +151,7 @@ impl Palette {
                 active: 0x353c8b,
                 on_fill: 0xffffff,
             },
-            ..Self::LIGHT
+            ..Self::WARM
         }
     };
 
@@ -226,10 +228,10 @@ impl Palette {
         Self::for_theme(cx.global::<CurrentSettings>().0.theme, window)
     }
 
-    pub fn for_light(theme: LightTheme) -> Self {
+    pub const fn for_light(theme: LightTheme) -> Self {
         match theme {
-            LightTheme::Default => Self::LIGHT,
             LightTheme::Cool => Self::COOL,
+            LightTheme::Warm => Self::WARM,
         }
     }
 

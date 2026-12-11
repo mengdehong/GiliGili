@@ -202,22 +202,28 @@ impl AppearanceMode {
         [(Self::System, "跟随系统"), (Self::Light, "浅色"), (Self::Dark, "深色")];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LightTheme {
-    #[default]
-    #[serde(rename = "light")]
-    Default,
     Cool,
+    #[serde(rename = "light")]
+    Warm,
+}
+
+impl Default for LightTheme {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl LightTheme {
-    pub const ALL: [Self; 2] = [Self::Default, Self::Cool];
+    pub const DEFAULT: Self = Self::Cool;
+    pub const ALL: [Self; 2] = [Self::Cool, Self::Warm];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "默认浅色",
             Self::Cool => "冷灰浅色",
+            Self::Warm => "暖白浅色",
         }
     }
 }
@@ -691,7 +697,10 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, NavigationPrefs, Settings};
+    use super::{
+        AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, LightTheme, NavigationPrefs,
+        Settings,
+    };
 
     #[test]
     fn legacy_ranking_keeps_its_placement_and_film_moves_to_destinations() {
@@ -837,10 +846,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_without_appearance_use_default_dark_theme() {
-        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+    fn settings_without_appearance_use_default_dark_and_cool_light_themes() {
+        for mut settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
             assert_eq!(settings.theme.mode(), AppearanceMode::Dark);
             assert_eq!(settings.theme.dark(), DarkTheme::Default);
+
+            settings.theme.set_mode(AppearanceMode::Light);
+            assert_eq!(settings.theme.light(), LightTheme::Cool);
         }
     }
 
@@ -919,11 +931,15 @@ mod tests {
 
     #[test]
     fn settings_keep_saved_appearance() {
-        for (appearance, mode) in [("system", AppearanceMode::System), ("light", AppearanceMode::Light)]
-        {
+        for (appearance, mode, light) in [
+            ("system", AppearanceMode::System, LightTheme::Cool),
+            ("light", AppearanceMode::Light, LightTheme::Warm),
+            ("cool", AppearanceMode::Light, LightTheme::Cool),
+        ] {
             let settings: Settings =
                 serde_json::from_value(serde_json::json!({ "appearance": appearance })).unwrap();
             assert_eq!(settings.theme.mode(), mode);
+            assert_eq!(settings.theme.light(), light);
         }
     }
 }
