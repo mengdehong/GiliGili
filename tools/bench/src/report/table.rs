@@ -1,0 +1,389 @@
+use super::{
+    Metric, ResultFile, Statistics, TargetAggregate,
+    local::{GROUPS, PlaybackMetric},
+};
+use crate::{adapters::TargetName, scenarios::Scenario, fixtures::MediaMode};
+use clap::ValueEnum;
+use std::fmt::Write;
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Format {
+    Table,
+    Markdown,
+}
+
+pub struct Row {
+    pub metric: Metric,
+    pub label: &'static str,
+    max: bool,
+    pub precision: usize,
+}
+
+impl Row {
+    pub fn value(&self, stats: &Statistics) -> f64 {
+        if self.max { stats.max } else { stats.median }
+    }
+}
+
+const ROWS: [Row; 11] = [
+    Row {
+        metric: Metric::TimeToProcessMs,
+        label: "Time to process (ms)",
+        max: false,
+        precision: 1,
+    },
+    Row {
+        metric: Metric::TimeToWindowMs,
+        label: "Time to window (ms)",
+        max: false,
+        precision: 1,
+    },
+    Row {
+        metric: Metric::PeakFootprintMb,
+        label: "Peak footprint (MiB)",
+        max: true,
+        precision: 1,
+    },
+    Row {
+        metric: Metric::IdleSteadyFootprintMb,
+        label: "Steady footprint (MiB)",
+        max: false,
+        precision: 1,
+    },
+    Row {
+        metric: Metric::FootprintDedupMb,
+        label: "Dedup footprint (MiB)",
+        max: false,
+        precision: 1,
+    },
+    Row {
+        metric: Metric::PeakRssMb,
+        label: "Peak RSS (MiB)",
+        max: true,
+        precision: 1,
+    },
+    Row {
+        metric: Metric::IdleSteadyRssMb,
+        label: "Steady RSS (MiB)",
+        max: false,
+        precision: 1,
+    },
+    Row {
+        metric: Metric::IdleCpuMedianPercent,
+        label: "Steady CPU median (%)",
+        max: false,
+        precision: 2,
+    },
+    Row {
+        metric: Metric::IdleCpuPeakPercent,
+        label: "Steady CPU peak (%)",
+        max: true,
+        precision: 2,
+    },
+    Row {
+        metric: Metric::PeakProcessCount,
+        label: "Peak processes",
+        max: true,
+        precision: 0,
+    },
+    Row {
+        metric: Metric::PeakThreadCount,
+        label: "Peak threads",
+        max: true,
+        precision: 0,
+    },
+];
+
+impl Row {
+    pub const fn playback(
+        metric: PlaybackMetric,
+        label: &'static str,
+        max: bool,
+        precision: usize,
+    ) -> Self {
+        Self {
+            metric: Metric::Playback(metric),
+            label,
+            max,
+            precision,
+        }
+    }
+
+    pub fn lookup(&self, target: &TargetAggregate) -> Option<f64> {
+        Some(
+            self.value(
+                target
+                    .metrics
+                    .iter()
+                    .find(|aggregate| aggregate.metric == self.metric)?
+                    .stats
+                    .as_ref()?,
+            ),
+        )
+    }
+}
+
+pub fn groups(scenario: Scenario) -> &'static [(&'static str, &'static [Row])] {
+    if scenario == Scenario::Local4kPlay {
+        GROUPS
+    } else {
+        &[("", &ROWS)]
+    }
+}
+
+pub fn render(report: &ResultFile, format: Format) -> String {
+    let mut output = String::new();
+    if matches!(format, Format::Markdown) {
+        let _ = writeln!(output, "## {}\n", report.metadata.scenario);
+        let _ = writeln!(output, "{}\n", report.metadata.cache_semantics);
+    }
+    if let Some(config) = &report.metadata.playback {
+        let mode = if matches!(config.media.mode, MediaMode::Stamped { .. }) {
+            "stamped"
+        } else {
+            "unstamped"
+        };
+        let _ = writeln!(
+            output,
+            "Media {} ({mode}, {:.3} FPS) · {}s steady playback after {}s warmup · {}s idle baseline with target and capture active.",
+            config.media.path.display(),
+            config.media.source_rate.fps(),
+            config.play_secs,
+            config.play_warmup_secs,
+            config.baseline_secs
+        );
+        if let Some(size) = config.window_size {
+            let _ = writeln!(
+                output,
+                "Requested window {size} pt. The reported area is the outer window, not the video viewport."
+            );
+        }
+        for target in &report.metadata.targets {
+            let version = target.version.as_deref().unwrap_or("unknown");
+            let _ = writeln!(output, "{} v{version}", target.name);
+            for run in report.measurements.runs.iter().filter(|r| r.target == target.name) {
+                if let Some(p) = &run.playback {
+                    let window = p.window.as_ref().map_or("no window".into(), |w| {
+                        let logical = w.bounds.map_or(String::new(), |b| {
+                            format!("{}×{} pt at ({}, {}) · ", b.width_pt, b.height_pt, b.x_pt, b.y_pt)
+                        });
+                        format!(
+                            "{logical}{}×{} px → {}×{} px capture",
+                            w.width_px, w.height_px, w.capture_width_px, w.capture_height_px
+                        )
+                    });
+                    let method = method(p.open_method);
+                    let _ = writeln!(
+                        output,
+                        "  Round {} · {method} · {window}{}",
+                        run.round.unwrap_or_default(),
+                        p.failure
+                            .as_ref()
+                            .map_or(String::new(), |e| format!(" · unavailable ({e})"))
+                    );
+                    if let Some(reason) = &p.open_method_reason {
+                        let _ = writeln!(output, "  Open method · {reason}");
+                    }
+                    for warning in &p.window_warnings {
+                        let _ = writeln!(output, "  Window warning · {warning}");
+                    }
+                    if let Some(reason) = &p.power.unavailable_reason {
+                        let _ = writeln!(output, "  Power unavailable · {reason}");
+                    }
+                    if let Some(trace) = &p.xctrace {
+                        let status = trace.unavailable_reason.clone().unwrap_or_else(|| {
+                            trace
+                                .exports
+                                .iter()
+                                .map(|e| format!("{} {} rows", e.schema, e.rows))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        });
+                        let _ = writeln!(output, "  xctrace {} · {status}", trace.template);
+                        trace_evidence(&mut output, trace);
+                    }
+                }
+            }
+        }
+        if matches!(
+            config.xctrace,
+            crate::local::TraceMode::Metal | crate::local::TraceMode::Hitches
+        ) {
+            output.push_str("Trace instrumentation is active before media open and can perturb baseline and playback. Trace metrics use the same steady time window as capture and IOReport.\n");
+        }
+        if config.xctrace == crate::local::TraceMode::Metal {
+            output.push_str("Metal sums top-level active engine intervals across channels, which can overlap. It is not system GPU utilization or power.\n");
+        }
+        if config.xctrace == crate::local::TraceMode::Hitches {
+            output.push_str("Animation Hitches counts displayed swaps. Target frame lifetimes cover only swaps linked by the trace to an app update PID, not every video frame. A zero count means no matching evidence. Display-wide data is separate.\n");
+        }
+        output.push('\n');
+    }
+    for &(title, metrics) in groups(report.metadata.scenario) {
+        if !metrics
+            .iter()
+            .any(|row| report.aggregates.iter().any(|target| row.lookup(target).is_some()))
+        {
+            continue;
+        }
+        let mut rows = vec![
+            std::iter::once("Metric".into())
+                .chain(report.aggregates.iter().map(|a| column(report, a.target, a.run_count)))
+                .collect(),
+        ];
+        for row in metrics {
+            let vals = report
+                .aggregates
+                .iter()
+                .map(|target| row.lookup(target))
+                .collect::<Vec<_>>();
+            let base = vals.first().copied().flatten();
+            let cells = vals.into_iter().enumerate().map(|(index, v)| {
+                let Some(value) = v else {
+                    return "—".into();
+                };
+                let precision = row.precision;
+                let mut cell = format!("{value:.precision$}");
+                if let Some(base) = base
+                    && base > 0.0
+                    && value >= 0.0
+                    && index > 0
+                {
+                    let _ = write!(cell, " ({:.2}×)", value / base);
+                }
+                cell
+            });
+            rows.push(std::iter::once(row.label.into()).chain(cells).collect());
+        }
+        section(&mut output, format, title, &rows);
+    }
+
+    output.push_str("Median across runs, except peak rows use the maximum. Ratios vs. first target.\n");
+    if report.metadata.playback.is_some() {
+        let mut methods = report
+            .measurements
+            .runs
+            .iter()
+            .filter_map(|r| r.playback.as_ref())
+            .map(|p| p.open_method);
+        if let Some(first) = methods.next()
+            && methods.any(|method| method != first)
+        {
+            output.push_str("Startup open methods differ.\n");
+        }
+        output.push_str("Sequence gaps are not attributable to the player alone. Window capture observes composited frames, not decode or scanout.\n");
+        output.push_str(
+            "IOReport is system-wide. CPU+GPU+ANE is a rail sum, not total package or wall power.\n",
+        );
+    }
+    output
+}
+
+fn column(report: &ResultFile, target: TargetName, count: usize) -> String {
+    if report.metadata.playback.is_none() {
+        return format!("{target} (n={count})");
+    }
+    let valid = report
+        .measurements
+        .runs
+        .iter()
+        .filter(|r| r.target == target && r.playback.as_ref().is_some_and(|p| p.failure.is_none()))
+        .count();
+    format!("{target} (n={valid}/{count})")
+}
+
+pub fn method(method: crate::local::OpenMethod) -> &'static str {
+    use crate::local::OpenMethod::*;
+    match method {
+        OsOpenFile => "os_open_file",
+        AxFileDialog => "ax_file_dialog",
+        Guided => "guided",
+    }
+}
+
+fn evidence(output: &mut String, label: &str, values: &std::collections::BTreeMap<String, u64>) {
+    if values.is_empty() {
+        return;
+    }
+    let mut ranked: Vec<_> = values.iter().collect();
+    ranked.sort_by_key(|(name, count)| (std::cmp::Reverse(**count), *name));
+    let top = ranked
+        .iter()
+        .take(8)
+        .map(|(key, n)| format!("{key} ({n})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(output, "  {label} · {top} ({} distinct, full counts in JSON)", values.len());
+}
+
+pub(super) fn trace_evidence(output: &mut String, trace: &crate::local::Trace) {
+    let Some(metal) = &trace.metal else { return };
+    let _ = writeln!(
+        output,
+        "  Trace PIDs · target {:?}, WindowServer {:?}",
+        trace.target_pids, metal.window_server_pids
+    );
+    evidence(output, "Encoder labels", &metal.target_encoder_labels);
+    evidence(output, "IOSurface format and dimensions", &metal.target_surface_formats);
+    for (owner, result) in &metal.execution {
+        if !result.engine_time_ms_by_channel.is_empty() {
+            let _ = writeln!(
+                output,
+                "  {owner:?} GPU engine ms by channel · {:?}",
+                result.engine_time_ms_by_channel
+            );
+        }
+    }
+}
+
+pub fn section(output: &mut String, format: Format, title: &str, rows: &[Vec<String>]) {
+    if !title.is_empty() {
+        let prefix = if matches!(format, Format::Markdown) {
+            "### "
+        } else {
+            ""
+        };
+        let _ = writeln!(output, "{prefix}{title}\n");
+    }
+    match format {
+        Format::Table => {
+            let mut widths = vec![0; rows[0].len()];
+            for row in rows {
+                for (index, cell) in row.iter().enumerate() {
+                    widths[index] = widths[index].max(cell.chars().count());
+                }
+            }
+            for (index, row) in rows.iter().enumerate() {
+                for (column, (cell, width)) in row.iter().zip(&widths).enumerate() {
+                    if column == 0 {
+                        let _ = write!(output, "{cell:<width$}");
+                    } else {
+                        let _ = write!(output, "  {cell:>width$}");
+                    }
+                }
+                output.push('\n');
+                if index == 0 {
+                    output
+                        .push_str(&widths.iter().map(|w| "─".repeat(*w)).collect::<Vec<_>>().join("  "));
+                    output.push('\n');
+                }
+            }
+        }
+        Format::Markdown => {
+            for (index, row) in rows.iter().enumerate() {
+                let _ = writeln!(
+                    output,
+                    "| {} |",
+                    row.iter()
+                        .map(|c| c.replace('|', "\\|"))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                );
+                if index == 0 {
+                    let _ = writeln!(output, "| --- | {} |", vec!["---:"; row.len() - 1].join(" | "));
+                }
+            }
+        }
+    }
+    output.push('\n');
+}

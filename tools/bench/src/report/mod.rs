@@ -1,0 +1,116 @@
+mod compare;
+mod local;
+mod table;
+
+use crate::{
+    adapters::{AppTarget, TargetName},
+    metrics::{FootprintCheck, Sample, Summary},
+    platform::{Environment, Shutdown},
+    scenarios::{Parameters, Scenario},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{fs::File, io::BufReader, path::Path};
+pub use compare::compare;
+pub use table::{Format, render};
+
+#[cfg(target_os = "macos")]
+mod output;
+
+#[cfg(target_os = "macos")]
+pub use output::*;
+
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ResultFile {
+    pub schema_version: u32,
+    pub metadata: Metadata,
+    #[serde(flatten)]
+    pub measurements: RunSet,
+    pub aggregates: Vec<TargetAggregate>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Metadata {
+    pub created_at_utc: String,
+    pub git_revision: Option<String>,
+    pub scenario: Scenario,
+    pub cache_semantics: String,
+    pub parameters: Parameters,
+    pub environment: Environment,
+    pub targets: Vec<AppTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<crate::local::Config>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct RunSet {
+    pub warmups: Vec<RunRecord>,
+    pub runs: Vec<RunRecord>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct RunRecord {
+    pub round: Option<u32>,
+    pub target: TargetName,
+    pub before_launch: Shutdown,
+    pub after_run: Shutdown,
+    pub samples: Vec<Sample>,
+    pub footprint: Option<FootprintCheck>,
+    pub summary: Summary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<crate::local::Playback>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct TargetAggregate {
+    pub target: TargetName,
+    pub run_count: usize,
+    pub metrics: Vec<MetricAggregate>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    TimeToProcessMs,
+    TimeToWindowMs,
+    PeakFootprintMb,
+    IdleSteadyFootprintMb,
+    FootprintDedupMb,
+    PeakRssMb,
+    IdleSteadyRssMb,
+    IdleCpuMedianPercent,
+    IdleCpuPeakPercent,
+    PeakProcessCount,
+    PeakThreadCount,
+    Playback(local::PlaybackMetric),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MetricAggregate {
+    pub metric: Metric,
+    pub stats: Option<Statistics>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Statistics {
+    pub sample_count: usize,
+    pub median: f64,
+    pub p95: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+pub fn read(path: &Path) -> Result<ResultFile> {
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let result: ResultFile = serde_json::from_reader(BufReader::new(file))
+        .with_context(|| format!("read benchmark JSON {}", path.display()))?;
+    ensure!(
+        result.schema_version == SCHEMA_VERSION,
+        "unsupported result schema version {} (expected {SCHEMA_VERSION})",
+        result.schema_version
+    );
+    ensure!(!result.aggregates.is_empty(), "result has no target aggregates");
+    Ok(result)
+}

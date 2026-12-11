@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "tools/xtask"]
+members = ["crates/*", "tools/xtask", "tools/bench"]
 default-members = [".", "crates/*"]
 resolver = "3"
 

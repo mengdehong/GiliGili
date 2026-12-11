@@ -1,0 +1,331 @@
+mod adapters;
+mod fixtures;
+mod local;
+mod metrics;
+mod platform;
+mod report;
+mod scenarios;
+
+use adapters::TargetName;
+use anyhow::Result;
+use clap::{Parser, Subcommand, ValueEnum};
+use scenarios::Scenario;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(version, about = "Desktop app end-to-end performance benchmarks")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    #[command(about = "Check macOS instrumentation and installed targets")]
+    Doctor,
+    #[command(subcommand)]
+    Fixtures(FixtureCommands),
+    #[command(about = "Measure targets in round-robin order; running targets are quit before launch")]
+    Run(RunArgs),
+    #[command(about = "Compare two saved results for the same scenario")]
+    Compare {
+        baseline: PathBuf,
+        candidate: PathBuf,
+        #[arg(long, value_enum, default_value = "table")]
+        format: report::Format,
+    },
+    #[command(about = "Render a saved benchmark result")]
+    Report {
+        result: PathBuf,
+        #[arg(long, value_enum, default_value = "table")]
+        format: report::Format,
+    },
+}
+
+#[derive(Subcommand)]
+enum FixtureCommands {
+    Prepare {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "h264,hevc")]
+        codecs: Vec<fixtures::Codec>,
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=3600))]
+        duration: u32,
+        #[arg(long, default_value = "outputs/bench/fixtures")]
+        out: PathBuf,
+    },
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    #[arg(long, value_enum)]
+    scenario: Scenario,
+    #[arg(long)]
+    media: Option<PathBuf>,
+    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=600))]
+    play_secs: u64,
+    #[arg(long, value_parser = clap::value_parser!(u64).range(0..=120))]
+    play_warmup_secs: Option<u64>,
+    #[arg(
+        long,
+        value_name = "WxH",
+        help = "Window size in logical points (default: 1280x800)"
+    )]
+    window_size: Option<local::WindowSize>,
+    #[arg(long, value_enum, conflicts_with = "guided")]
+    open_method: Option<local::OpenPreference>,
+    #[arg(long, value_enum, default_value = "auto")]
+    power_backend: local::PowerBackend,
+    #[arg(long, value_enum, default_value = "none")]
+    xctrace: local::TraceMode,
+    #[arg(long)]
+    greybox: bool,
+    #[arg(long)]
+    guided: bool,
+    #[arg(long, required = true, value_enum, value_delimiter = ',')]
+    targets: Vec<TargetName>,
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    runs: u32,
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    settle_secs: u64,
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(0..=3600))]
+    cooldown_secs: u64,
+    #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u64).range(1..=1000))]
+    sample_ms: u64,
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    #[arg(long, value_name = "NAME=PATH", value_parser = path_override)]
+    target_override: Vec<(TargetName, PathBuf)>,
+    #[arg(long, value_name = "NAME=BUNDLE_ID", value_parser = bundle_override)]
+    target_bundle_id: Vec<(TargetName, String)>,
+}
+
+fn override_pair(value: &str) -> Result<(TargetName, &str), String> {
+    let (name, value) = value.split_once('=').ok_or("expected NAME=VALUE")?;
+    if value.trim().is_empty() {
+        return Err("override value cannot be empty".into());
+    }
+    Ok((TargetName::from_str(name, false)?, value))
+}
+
+fn path_override(value: &str) -> Result<(TargetName, PathBuf), String> {
+    let (name, path) = override_pair(value)?;
+    Ok((name, PathBuf::from(path)))
+}
+
+fn bundle_override(value: &str) -> Result<(TargetName, String), String> {
+    let (name, id) = override_pair(value)?;
+    if id.split('.').count() < 2
+        || id
+            .split('.')
+            .any(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    {
+        return Err("expected a reverse DNS Bundle ID".into());
+    }
+    Ok((name, id.into()))
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Commands::Doctor => doctor(),
+        Commands::Fixtures(FixtureCommands::Prepare { source, codecs, duration, out }) => {
+            let manifest = fixtures::prepare(&source, &codecs, duration, &out)?;
+            println!("Manifest: {}", manifest.display());
+            Ok(())
+        }
+        Commands::Run(args) => run(args),
+        Commands::Compare { baseline, candidate, format } => {
+            print!(
+                "{}",
+                report::compare(&report::read(&baseline)?, &report::read(&candidate)?, format)?
+            );
+            Ok(())
+        }
+        Commands::Report { result, format } => {
+            print!("{}", report::render(&report::read(&result)?, format));
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn doctor() -> Result<()> {
+    platform::macos::doctor(&platform::macos::Macos);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run(args: RunArgs) -> Result<()> {
+    use platform::{EnvironmentProbe, macos::Macos};
+    let platform = Macos;
+    let targets = adapters::presets::resolve_targets(
+        &platform,
+        &args.targets,
+        &args.target_override,
+        &args.target_bundle_id,
+    )?;
+    let parameters = scenarios::Parameters {
+        runs: args.runs,
+        settle_secs: args.settle_secs,
+        cooldown_secs: args.cooldown_secs,
+        sample_ms: args.sample_ms,
+        window_poll_ms: 10,
+        startup_timeout_secs: 45,
+        min_window_width_pt: platform::macos::MIN_WINDOW_WIDTH,
+        min_window_height_pt: platform::macos::MIN_WINDOW_HEIGHT,
+    };
+    let is_local = args.scenario == Scenario::Local4kPlay;
+    let config = if is_local {
+        Some(local::Config {
+            media: fixtures::Media::open(
+                args.media
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("local-4k-play requires --media"))?,
+            )?,
+            play_secs: args.play_secs,
+            play_warmup_secs: args.play_warmup_secs.unwrap_or(2),
+            window_size: Some(args.window_size.unwrap_or(local::WindowSize::DEFAULT)),
+            open_method: args.open_method.unwrap_or_default(),
+            baseline_secs: 4,
+            power_backend: args.power_backend,
+            xctrace: args.xctrace,
+            guided: args.guided,
+            greybox: args.greybox,
+        })
+    } else {
+        anyhow::ensure!(
+            args.media.is_none()
+                && !args.greybox
+                && !args.guided
+                && args.play_warmup_secs.is_none()
+                && args.window_size.is_none()
+                && args.open_method.is_none()
+                && args.play_secs == 15
+                && args.power_backend == local::PowerBackend::Auto
+                && args.xctrace == local::TraceMode::None,
+            "playback options require --scenario local-4k-play"
+        );
+        None
+    };
+    let destination = report::PreparedOutput::prepare(args.out, args.scenario)?;
+    let mut metadata = destination.metadata(args.scenario, parameters, platform.snapshot(), targets);
+    metadata.playback = config;
+    platform::macos::install_interrupt_handler()?;
+    let measurements = if metadata.playback.is_some() {
+        local::run(&metadata, destination.directory())?
+    } else {
+        scenarios::BenchmarkRunner::new(&platform, args.scenario, &metadata.parameters)
+            .run(&metadata.targets, platform::macos::interrupted)?
+    };
+    let report = report::ResultFile::from_runs(metadata, measurements);
+    let path = destination.write(&report)?;
+    print!("{}", report::render(&report, report::Format::Table));
+    println!("JSON: {}", path.display());
+    anyhow::ensure!(
+        !report
+            .measurements
+            .runs
+            .iter()
+            .any(|r| r.playback.as_ref().is_some_and(|p| p.failure.is_some())),
+        "one or more playback runs could not be measured; see the saved result"
+    );
+    anyhow::ensure!(
+        !matches!(args.xctrace, local::TraceMode::Metal | local::TraceMode::Hitches)
+            || report.measurements.runs.iter().all(|run| {
+                run.playback
+                    .as_ref()
+                    .and_then(|p| p.xctrace.as_ref())
+                    .is_some_and(|trace| trace.metal.is_some() || trace.hitches.is_some())
+            }),
+        "one or more requested traces could not be attributed; see the saved result"
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn doctor() -> Result<()> {
+    anyhow::bail!("bench doctor requires macOS; report is available on this platform")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(_args: RunArgs) -> Result<()> {
+    anyhow::bail!("bench run requires macOS; report is available on this platform")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_interleaved_targets_and_custom_bundle_override() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "bench",
+            "run",
+            "--scenario",
+            "cold-start",
+            "--targets",
+            "giligili,custom",
+            "--target-override",
+            "custom=/Applications/A=B.app",
+            "--target-bundle-id",
+            "custom=io.example.test",
+        ])?;
+        let Commands::Run(args) = cli.command else {
+            anyhow::bail!("expected run")
+        };
+        assert_eq!(args.targets, [TargetName::Giligili, TargetName::Custom]);
+        assert_eq!(args.target_override[0].1, PathBuf::from("/Applications/A=B.app"));
+        assert_eq!(args.target_bundle_id[0].1, "io.example.test");
+        assert_eq!(args.runs, 3);
+        assert_eq!(args.sample_ms, 200);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_zero_sampling_interval() {
+        assert!(
+            Cli::try_parse_from([
+                "bench",
+                "run",
+                "--scenario",
+                "cold-start",
+                "--targets",
+                "giligili",
+                "--sample-ms",
+                "0"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validates_local_playback_controls() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "bench",
+            "run",
+            "--scenario",
+            "local-4k-play",
+            "--targets",
+            "giligili",
+            "--window-size",
+            "1280x800",
+            "--play-warmup-secs",
+            "0",
+            "--open-method",
+            "ax",
+            "--xctrace",
+            "metal",
+        ])?;
+        let Commands::Run(args) = cli.command else {
+            anyhow::bail!("expected run")
+        };
+        assert_eq!(args.window_size, Some(local::WindowSize::DEFAULT));
+        assert_eq!(args.play_warmup_secs, Some(0));
+        assert_eq!(args.open_method, Some(local::OpenPreference::Ax));
+        assert_eq!(args.xctrace, local::TraceMode::Metal);
+        for invalid in ["1280X800", "0x800", "1280x", "1280x65536"] {
+            assert!(invalid.parse::<local::WindowSize>().is_err());
+        }
+        Ok(())
+    }
+}

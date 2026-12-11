@@ -1,0 +1,58 @@
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scenario {
+    ColdStart,
+    WarmStart,
+    #[value(name = "local-4k-play")]
+    #[serde(rename = "local-4k-play")]
+    Local4kPlay,
+}
+
+#[cfg(target_os = "macos")]
+impl Scenario {
+    pub fn cache_semantics(self) -> &'static str {
+        match self {
+            Self::ColdStart => {
+                "Process-cold: no deliberate priming or cache purge; OS file pages and app caches may already be warm."
+            }
+            Self::Local4kPlay => {
+                "Target restarted, then window ready and idle before local open. OS/media caches not purged."
+            }
+            Self::WarmStart => {
+                "Process restart with warm caches: one launch and steady observation per target before its first timed restart; caches are preserved and the process fully exits."
+            }
+        }
+    }
+}
+
+impl fmt::Display for Scenario {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ColdStart => "cold-start",
+            Self::WarmStart => "warm-start",
+            Self::Local4kPlay => "local-4k-play",
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Parameters {
+    pub runs: u32,
+    pub settle_secs: u64,
+    pub cooldown_secs: u64,
+    pub sample_ms: u64,
+    pub window_poll_ms: u64,
+    pub startup_timeout_secs: u64,
+    pub min_window_width_pt: f64,
+    pub min_window_height_pt: f64,
+}
+
+#[cfg(target_os = "macos")]
+mod runner;
+
+#[cfg(target_os = "macos")]
+pub use runner::BenchmarkRunner;
