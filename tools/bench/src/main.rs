@@ -1,4 +1,5 @@
 mod adapters;
+mod danmaku_mask;
 mod fixtures;
 mod local;
 mod metrics;
@@ -107,8 +108,14 @@ struct RunArgs {
     chrome_startup_mode: ChromeStartupMode,
     #[arg(long, value_name = "ENTRY_DIR")]
     piliplus_offline_cache: Option<PathBuf>,
-    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=600))]
-    play_secs: u64,
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=600))]
+    play_secs: Option<u64>,
+    #[arg(long, value_parser = clap::value_parser!(u64).range(0..=86_399))]
+    start_secs: Option<u64>,
+    #[arg(long, value_name = "DIR")]
+    danmaku_cache: Option<PathBuf>,
+    #[arg(long, value_enum)]
+    danmaku_mode: Option<danmaku_mask::Mode>,
     #[arg(long, value_parser = clap::value_parser!(u64).range(0..=120))]
     play_warmup_secs: Option<u64>,
     #[arg(
@@ -143,6 +150,16 @@ struct RunArgs {
     target_override: Vec<(TargetName, PathBuf)>,
     #[arg(long, value_name = "NAME=BUNDLE_ID", value_parser = bundle_override)]
     target_bundle_id: Vec<(TargetName, String)>,
+}
+
+impl RunArgs {
+    fn playback_seconds(&self) -> u64 {
+        self.play_secs.unwrap_or(if self.scenario == Scenario::DanmakuMask {
+            danmaku_mask::DEFAULT_PLAY
+        } else {
+            15
+        })
+    }
 }
 
 fn override_pair(value: &str) -> Result<(TargetName, &str), String> {
@@ -237,7 +254,23 @@ fn run(args: RunArgs) -> Result<()> {
     let platform = Macos;
     use adapters::chrome;
     let is_local = args.scenario == Scenario::Local4kPlay;
-    let is_online = args.scenario == Scenario::OnlinePlay;
+    let is_danmaku = args.scenario == Scenario::DanmakuMask;
+    let is_online = args.scenario == Scenario::OnlinePlay || is_danmaku;
+    let play_secs = args.playback_seconds();
+    anyhow::ensure!(
+        is_danmaku
+            || (args.start_secs.is_none()
+                && args.danmaku_cache.is_none()
+                && args.danmaku_mode.is_none()),
+        "--start-secs, --danmaku-cache and --danmaku-mode require danmaku-mask"
+    );
+    anyhow::ensure!(
+        !is_danmaku
+            || (args.open_method.is_none()
+                && args.play_warmup_secs.is_none()
+                && args.xctrace != local::TraceMode::Power),
+        "danmaku-mask supports --xctrace none, metal or hitches"
+    );
     let is_startup = !is_local && !is_online;
     anyhow::ensure!(
         !is_local
@@ -260,7 +293,7 @@ fn run(args: RunArgs) -> Result<()> {
     );
     anyhow::ensure!(
         is_online || (args.url.is_none() && args.bvid.is_none()),
-        "--url and --bvid require --scenario online-play"
+        "--url and --bvid require online-play or danmaku-mask"
     );
     anyhow::ensure!(
         args.chrome_profile_name.is_none() || test_profile_requested,
@@ -292,9 +325,28 @@ fn run(args: RunArgs) -> Result<()> {
     let chrome_url = chrome::startup_url(args.chrome_url.as_deref(), source.is_some())?;
     let online = if is_online {
         online::validate_options(&args.targets, args.chrome_profile.as_deref())?;
+        let bvid = args
+            .bvid
+            .as_deref()
+            .or_else(|| (is_danmaku && args.url.is_none()).then_some(danmaku_mask::DEFAULT_BVID));
+        let video = online::Video::from_args(args.url.as_deref(), bvid)?;
+        let danmaku_mask = is_danmaku
+            .then(|| {
+                danmaku_mask::Config::new(
+                    video.bvid(),
+                    args.start_secs,
+                    play_secs,
+                    args.danmaku_cache.as_deref(),
+                    args.xctrace,
+                    args.greybox,
+                    args.danmaku_mode.unwrap_or_default(),
+                )
+            })
+            .transpose()?;
         Some(online::Config {
-            video: online::Video::from_args(args.url.as_deref(), args.bvid.as_deref())?,
-            play_secs: args.play_secs,
+            video,
+            danmaku_mask,
+            play_secs,
             guided: args.guided,
             chrome_login_source: login_source,
             window_size: args.window_size.unwrap_or(local::WindowSize::DEFAULT),
@@ -338,7 +390,7 @@ fn run(args: RunArgs) -> Result<()> {
         Some(local::Config {
             media,
             piliplus_offline,
-            play_secs: args.play_secs,
+            play_secs,
             play_warmup_secs: args.play_warmup_secs.unwrap_or(2),
             window_size: Some(args.window_size.unwrap_or(local::WindowSize::DEFAULT)),
             open_method: args.open_method.unwrap_or_default(),
@@ -351,14 +403,14 @@ fn run(args: RunArgs) -> Result<()> {
     } else {
         anyhow::ensure!(
             args.media.is_none()
-                && !args.greybox
+                && (is_danmaku || !args.greybox)
                 && args.play_warmup_secs.is_none()
                 && args.open_method.is_none()
                 && (is_online
                     || (!args.guided
-                        && args.play_secs == 15
+                        && play_secs == 15
                         && args.power_backend == local::PowerBackend::Auto))
-                && args.xctrace == local::TraceMode::None,
+                && (is_danmaku || args.xctrace == local::TraceMode::None),
             "local-only playback options require --scenario local-4k-play; sampling duration, guided and power also support online-play"
         );
         None
@@ -433,6 +485,7 @@ fn run(args: RunArgs) -> Result<()> {
                 run.playback
                     .as_ref()
                     .and_then(|p| p.xctrace.as_ref())
+                    .or_else(|| run.online.as_ref().and_then(|p| p.xctrace.as_ref()))
                     .is_some_and(|trace| trace.metal.is_some() || trace.hitches.is_some())
             }),
         "one or more requested traces could not be attributed; see the saved result"
@@ -653,7 +706,7 @@ mod tests {
         assert_eq!(run.scenario, Scenario::OnlinePlay);
         assert_eq!(run.targets, [TargetName::Chrome, TargetName::Giligili, TargetName::Bilibili]);
         assert!(run.guided);
-        assert_eq!(run.play_secs, 12);
+        assert_eq!(run.play_secs, Some(12));
         assert_eq!(run.bvid.as_deref(), Some("BV1GJ411x7h7"));
         assert_eq!(run.chrome_profile, Some(PathBuf::from("/tmp/bench-seed")));
         assert!(
@@ -663,6 +716,54 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_danmaku_mask_defaults_and_explicit_window() -> Result<()> {
+        let base = [
+            "bench",
+            "run",
+            "--scenario",
+            "danmaku-mask",
+            "--targets",
+            "giligili,bilibili,chrome",
+        ];
+        let Commands::Run(default) = Cli::try_parse_from(base)?.command else {
+            anyhow::bail!("expected run")
+        };
+        assert_eq!(default.scenario, Scenario::DanmakuMask);
+        assert_eq!(default.playback_seconds(), 12);
+        assert!(default.start_secs.is_none());
+        let Commands::Run(run) = Cli::try_parse_from(base.into_iter().chain([
+            "--start-secs",
+            "133",
+            "--play-secs",
+            "11",
+            "--window-size",
+            "1280x800",
+            "--danmaku-cache",
+            "/tmp/cache",
+            "--danmaku-mode",
+            "off",
+            "--xctrace",
+            "metal",
+            "--chrome-cookies",
+            "/tmp/cookies",
+            "--guided",
+            "--greybox",
+        ]))?
+        .command
+        else {
+            anyhow::bail!("expected run")
+        };
+        assert_eq!(run.playback_seconds(), 11);
+        assert_eq!(run.start_secs, Some(133));
+        assert_eq!(run.window_size, Some(local::WindowSize::DEFAULT));
+        assert_eq!(run.xctrace, local::TraceMode::Metal);
+        assert_eq!(run.danmaku_mode, Some(danmaku_mask::Mode::Off));
+        assert!(run.guided && run.greybox);
+        assert!(Cli::try_parse_from(base.into_iter().chain(["--start-secs", "-1"])).is_err());
         Ok(())
     }
 

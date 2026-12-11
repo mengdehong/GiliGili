@@ -190,6 +190,30 @@ impl Macos {
         self.launch_configured(session, None, Some(url), false)
     }
 
+    pub(crate) fn launch_giligili_isolated(
+        &self,
+        session: &mut Session,
+        url: &str,
+        data_home: &Path,
+    ) -> Result<Instant> {
+        ensure!(session.target.name == TargetName::Giligili, "expected GiliGili");
+        let mut command = Command::new(&session.target.executable);
+        command
+            .env("HOME", data_home)
+            .arg(url)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let started = Instant::now();
+        let child = command.spawn().context("launch GiliGili with isolated data")?;
+        let pid = i32::try_from(child.id())?;
+        session.group = Some(pid);
+        session.launched_root = identity(pid);
+        session.launcher = Some(child);
+        Ok(started)
+    }
+
     pub fn launch_bilibili_player(&self, session: &mut Session) -> Result<Instant> {
         ensure!(
             session.target.name == TargetName::Bilibili && session.target.kind == TargetKind::Bundle,

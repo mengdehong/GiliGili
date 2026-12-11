@@ -8,6 +8,7 @@ pub enum Scenario {
     ColdStart,
     WarmStart,
     OnlinePlay,
+    DanmakuMask,
     #[value(name = "local-4k-play")]
     #[serde(rename = "local-4k-play")]
     Local4kPlay,
@@ -17,6 +18,9 @@ pub enum Scenario {
 impl Scenario {
     pub fn cache_semantics(self) -> &'static str {
         match self {
+            Self::DanmakuMask => {
+                "Same BV and requested media interval, online streams and user filters may differ. Cache is read-only density input. A visible overlay or an available track does not alone verify masking."
+            }
             Self::OnlinePlay => {
                 "Online playback. Network, server/CDN, login, selected quality and codec are uncontrolled; not comparable with local-4k-play."
             }
@@ -39,6 +43,7 @@ impl fmt::Display for Scenario {
             Self::ColdStart => "cold-start",
             Self::WarmStart => "warm-start",
             Self::OnlinePlay => "online-play",
+            Self::DanmakuMask => "danmaku-mask",
             Self::Local4kPlay => "local-4k-play",
         })
     }

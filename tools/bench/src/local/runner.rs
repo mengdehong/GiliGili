@@ -140,7 +140,11 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 profile.close()?;
             }
             if let Some((recorder, saved)) = recorder.zip(saved) {
-                playback.xctrace = Some(recorder.finish(saved, &playback, &samples));
+                let steady = playback
+                    .visual
+                    .as_ref()
+                    .and_then(|visual| Some(visual.steady_start_host_ns?..visual.steady_end_host_ns?));
+                playback.xctrace = Some(recorder.finish(saved, steady, playback.target_pid, &samples));
             }
             if let Some(greybox) = playback.greybox.as_mut()
                 && let Some(log) = greybox.log.clone()

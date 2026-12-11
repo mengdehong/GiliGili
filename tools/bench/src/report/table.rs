@@ -129,6 +129,7 @@ pub fn groups(scenario: Scenario) -> &'static [(&'static str, &'static [Row])] {
     match scenario {
         Scenario::Local4kPlay => GROUPS,
         Scenario::OnlinePlay => super::online::GROUPS,
+        Scenario::DanmakuMask => super::online::DANMAKU_GROUPS,
         Scenario::ColdStart => &[("", &ROWS), ("Chrome 首页导航", CHROME_PAGE)],
         Scenario::WarmStart => &[("", &ROWS)],
     }

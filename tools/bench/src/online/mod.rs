@@ -68,6 +68,16 @@ impl Video {
         self.part.map_or(1, NonZeroU32::get)
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn web_url_at(&self, seconds: Option<u64>) -> String {
+        append_query(self.web_url(), "t", seconds)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn native_url_at(&self, seconds: Option<u64>) -> String {
+        append_query(self.native_url(), "start_progress", seconds.map(|value| value * 1000))
+    }
+
     pub fn web_url(&self) -> String {
         self.url(WEB_ORIGIN)
     }
@@ -90,9 +100,21 @@ impl Video {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn append_query(mut url: String, key: &str, value: Option<u64>) -> String {
+    if let Some(value) = value {
+        let separator = if url.contains('?') { '&' } else { '?' };
+        use std::fmt::Write;
+        let _ = write!(url, "{separator}{key}={value}");
+    }
+    url
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Config {
     pub video: Video,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danmaku_mask: Option<crate::danmaku_mask::Config>,
     pub play_secs: u64,
     pub guided: bool,
     #[serde(default)]
@@ -153,6 +175,10 @@ pub struct Playback {
     pub progress_evidence: Option<ProgressEvidence>,
     #[serde(default)]
     pub window: Option<crate::local::WindowBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danmaku_mask: Option<crate::danmaku_mask::Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xctrace: Option<crate::local::Trace>,
     pub resources: Resources,
     pub power: Power,
     pub failure: Option<String>,
@@ -217,7 +243,9 @@ pub fn validate_options(
 ) -> Result<()> {
     use crate::adapters::TargetName::*;
     ensure!(
-        targets.iter().all(|name| matches!(name, Chrome | Giligili | Bilibili | Piliplus)),
+        targets
+            .iter()
+            .all(|name| matches!(name, Chrome | Giligili | Bilibili | Piliplus)),
         "online-play supports Chrome, GiliGili, Bilibili and PiliPlus"
     );
     ensure!(

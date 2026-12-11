@@ -24,6 +24,7 @@ pub struct Browser {
     sequence: u64,
 }
 
+#[derive(Clone)]
 pub struct Page(String);
 
 #[derive(Deserialize)]
@@ -39,6 +40,8 @@ struct Target {
 pub struct VideoState {
     pub time: f64,
     pub paused: bool,
+    #[serde(default)]
+    pub seeking: bool,
     pub width: u32,
     pub height: u32,
     pub quality: Option<u16>,
@@ -254,13 +257,31 @@ impl Browser {
                     break;
                 }}
             }}
-            return {{ time: v.currentTime, paused: v.paused, width: v.videoWidth, height: v.videoHeight,
+            return {{ time: v.currentTime, paused: v.paused, seeking: v.seeking, width: v.videoWidth, height: v.videoHeight,
                 quality: Number.isInteger(value) && value > 0 && value < 256 ? value : null, buffered_ahead: ahead }};
         }})()"#
         );
         let answer = self.evaluate(page, &expression, attempt_play, false)?;
         serde_json::from_value(answer)
             .map_err(|_| anyhow::anyhow!("invalid Chrome playback observation"))
+    }
+
+    pub(crate) fn click_point(&mut self, page: &Page, x: f64, y: f64) -> Result<()> {
+        self.request(
+            Some(page),
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": x, "y": y }),
+        )?;
+        for event in ["mousePressed", "mouseReleased"] {
+            self.request(
+                Some(page),
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": event, "x": x, "y": y, "button": "left", "clickCount": 1
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     fn reveal_quality_menu(&mut self, page: &Page) -> Result<bool> {
@@ -378,7 +399,7 @@ impl Browser {
         serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid Chrome login observation"))
     }
 
-    fn evaluate(
+    pub(crate) fn evaluate(
         &mut self,
         page: &Page,
         expression: &str,

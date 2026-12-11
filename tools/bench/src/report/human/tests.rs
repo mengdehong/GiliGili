@@ -397,3 +397,46 @@ fn explicit_output_cannot_replace_a_source() -> Result<()> {
     assert_eq!(std::fs::read_to_string(&source)?, "raw input");
     Ok(())
 }
+
+#[test]
+fn danmaku_report_uses_per_round_evidence_and_never_upgrades_the_switch_to_verification() -> Result<()> {
+    let mut result = fixture();
+    result.metadata.scenario = Scenario::DanmakuMask;
+    result.metadata.online = Some(serde_json::from_value(json!({
+        "video": {"bvid":"BV1yt4y1Q7SS"},
+        "play_secs": 12, "guided": false, "power_backend": "ioreport",
+        "danmaku_mask": {
+            "start_secs": 133, "preset_cid":210738676, "xctrace": "metal", "greybox":false, "mode":"mask",
+            "density": {
+                "cid":210738676,"duration_ms":145333,"total":7331,"per_second":[],
+                "peak_second":140,"peak_second_count":99,
+                "peak_window":{"start_secs":125,"end_secs":145,"count":1155}
+            }
+        }
+    }))?);
+    result.measurements.runs[0].online = Some(serde_json::from_value(json!({
+        "open_method":"giligili_bilibili_deep_link", "confirmed_by_operator":false,
+        "video_start_secs":133.0, "video_end_secs":145.0, "video_width":1920, "video_height":816,
+        "resources": {}, "power": crate::local::Power::default(),
+        "danmaku_mask":{
+            "before":{"danmaku_enabled":true,"smart_mask_enabled":true},
+            "middle":{"active_danmaku_nodes":26},
+            "after":{"danmaku_enabled":true,"smart_mask_enabled":true},
+            "steady_screenshot":"001-giligili-attempt-1/steady.png"
+        }
+    }))?);
+    for format in [Format::Markdown, Format::Html] {
+        let text = render(input(&result, "result.json"), format);
+        for expected in [
+            "峰值弹幕窗口 125–145 s",
+            "防挡蒙版核验",
+            "GiliGili 未验证",
+            "001-giligili-attempt-1/steady.png",
+            "26 个可见节点",
+            "1920×816",
+        ] {
+            assert!(text.contains(expected), "{expected}");
+        }
+    }
+    Ok(())
+}

@@ -52,8 +52,13 @@ impl PreparedOutput {
     pub fn prepare(requested: Option<PathBuf>, scenario: Scenario) -> Result<Self> {
         let created_at = Utc::now();
         let directory = requested.unwrap_or_else(|| {
-            Path::new("outputs/bench")
-                .join(format!("{}_{scenario}", created_at.format("%Y%m%dT%H%M%S%.3fZ")))
+            let root = Path::new("outputs/bench");
+            let root = if scenario == Scenario::DanmakuMask {
+                root.join("danmaku-mask")
+            } else {
+                root.into()
+            };
+            root.join(format!("{}_{scenario}", created_at.format("%Y%m%dT%H%M%S%.3fZ")))
         });
         let directory = if scenario == Scenario::Local4kPlay {
             crate::fixtures::output_dir(&directory)?

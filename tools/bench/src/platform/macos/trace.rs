@@ -1,6 +1,6 @@
 use super::{commands::bounded, native::Managed};
 use crate::{
-    local::{Playback, Trace, TraceExport, TraceMode},
+    local::{Trace, TraceExport, TraceMode},
     metrics::Sample,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -116,19 +116,47 @@ impl Recorder {
         })
     }
 
+    pub fn wait_ready(&mut self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            ensure!(!super::interrupted(), "interrupted while starting xctrace");
+            ensure!(
+                self.child.0.try_wait()?.is_none(),
+                "xctrace exited during startup; see {}",
+                self.log.display()
+            );
+            let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+            if text.contains("Recording started")
+                || text.contains("Ctrl-C to stop")
+                || Instant::now() >= deadline
+            {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub fn save(&mut self) -> Result<()> {
         if matches!(self.child.0.try_wait(), Ok(None))
             && let Ok(pid) = i32::try_from(self.child.0.id())
         {
             unsafe { libc::kill(pid, libc::SIGINT) };
         }
-        let deadline = Instant::now() + Duration::from_secs(180);
+        let save_timeout = match self.mode {
+            TraceMode::Hitches => Duration::from_secs(360),
+            _ => Duration::from_secs(180),
+        };
+        let deadline = Instant::now() + save_timeout;
         let status = loop {
             if let Some(status) = self.child.0.try_wait()? {
                 break status;
             }
             ensure!(!super::interrupted(), "interrupted while saving xctrace");
-            ensure!(Instant::now() < deadline, "xctrace did not finish after SIGINT");
+            ensure!(
+                Instant::now() < deadline,
+                "xctrace did not finish saving within {}s after SIGINT",
+                save_timeout.as_secs()
+            );
             thread::sleep(Duration::from_millis(100));
         };
         ensure!(
@@ -138,7 +166,13 @@ impl Recorder {
         Ok(())
     }
 
-    pub fn finish(self, saved: Result<()>, playback: &Playback, samples: &[Sample]) -> Trace {
+    pub fn finish(
+        self,
+        saved: Result<()>,
+        steady: Option<std::ops::Range<u64>>,
+        target_pid: Option<i32>,
+        samples: &[Sample],
+    ) -> Trace {
         let mut trace = Trace {
             template: self.mode.template().into(),
             recording: Some(self.recording.clone()),
@@ -146,25 +180,29 @@ impl Recorder {
         };
         if let Err(error) = saved
             .and_then(|()| self.export(&mut trace))
-            .and_then(|()| self.attribute(&mut trace, playback, samples))
+            .and_then(|()| self.attribute(&mut trace, steady, target_pid, samples))
         {
             trace.unavailable_reason = Some(format!("{error:#}; see {}", self.log.display()));
         }
         trace
     }
 
-    fn attribute(&self, trace: &mut Trace, playback: &Playback, samples: &[Sample]) -> Result<()> {
-        let visual = playback.visual.as_ref().context("missing steady playback evidence")?;
-        let start = visual.steady_start_host_ns.context("missing steady window start")?;
-        let end = visual.steady_end_host_ns.context("missing steady window end")?;
+    fn attribute(
+        &self,
+        trace: &mut Trace,
+        steady: Option<std::ops::Range<u64>>,
+        target_pid: Option<i32>,
+        samples: &[Sample],
+    ) -> Result<()> {
+        let steady = steady.context("missing steady playback bounds")?;
         let duration = xml::duration_ns(trace.toc.as_ref().context("missing trace TOC")?)?;
-        let window = metrics::window(&self.directory.join("time-info.xml"), start..end, duration)?;
+        let window = metrics::window(&self.directory.join("time-info.xml"), steady, duration)?;
         let range = window.start_ns..window.end_ns;
         trace.steady_window = Some(window);
         let pids: BTreeSet<_> = samples
             .iter()
             .flat_map(|sample| sample.processes.iter().map(|process| process.identity.pid))
-            .chain(playback.target_pid)
+            .chain(target_pid)
             .collect();
         ensure!(!pids.is_empty(), "missing sampled target process tree");
         trace.target_pids = pids.iter().copied().collect();

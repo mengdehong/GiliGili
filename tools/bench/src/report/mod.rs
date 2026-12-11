@@ -188,7 +188,18 @@ impl Metric {
             Metric::ChromeDeltaDedupMb => run.chrome_navigation.as_ref()?.delta_dedup_footprint_mib,
             Metric::ChromeDeltaRssMb => run.chrome_navigation.as_ref()?.delta_rss_mib,
             Metric::TimeToProcessMs | Metric::TimeToWindowMs => None,
-            Metric::Playback(metric) => metric.value(run.playback.as_ref()?),
+            Metric::Playback(metric) => {
+                if let Some(playback) = &run.playback {
+                    metric.value(playback)
+                } else {
+                    let playback = run.online.as_ref()?;
+                    playback
+                        .failure
+                        .is_none()
+                        .then(|| metric.trace_value(playback.xctrace.as_ref()?))
+                        .flatten()
+                }
+            }
             Metric::Online(metric) => metric.value(run.online.as_ref()?),
         }
     }

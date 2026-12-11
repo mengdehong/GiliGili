@@ -1,3 +1,4 @@
+mod danmaku;
 mod html;
 mod markdown;
 mod metrics;
@@ -41,7 +42,8 @@ pub struct Input<'a> {
 
 pub fn render(input: Input<'_>, format: Format) -> String {
     let panel = Panel::single(input);
-    let title = format!("{} · {}", panel.title, panel.targets());
+    let subjects = danmaku::statuses(&panel).unwrap_or_else(|| panel.targets());
+    let title = format!("{} · {subjects}", panel.title);
     render_page(Page::new(title, vec![panel], PageKind::Single), format)
 }
 
@@ -126,6 +128,7 @@ enum Scene {
     Local { same_stream: bool },
     Metal { same_stream: bool },
     Online { observed_4k: bool },
+    DanmakuMask(crate::local::TraceMode),
 }
 
 impl Scene {
@@ -159,6 +162,14 @@ impl Scene {
                 }
             }
             Scenario::OnlinePlay => Self::Online { observed_4k: scope::observed_4k(result) },
+            Scenario::DanmakuMask => Self::DanmakuMask(
+                result
+                    .metadata
+                    .online
+                    .as_ref()
+                    .and_then(|p| p.danmaku_mask.as_ref())
+                    .map_or(crate::local::TraceMode::None, |p| p.xctrace),
+            ),
         }
     }
 
@@ -174,6 +185,9 @@ impl Scene {
             Self::Metal { same_stream: false } => "4K 播放 · Metal 归因",
             Self::Online { observed_4k: true } => "4K 在线播放",
             Self::Online { observed_4k: false } => "在线播放",
+            Self::DanmakuMask(crate::local::TraceMode::Metal) => "弹幕防挡 · Metal 归因",
+            Self::DanmakuMask(crate::local::TraceMode::Hitches) => "弹幕防挡 · Animation Hitches",
+            Self::DanmakuMask(_) => "高密度弹幕与智能防挡",
         }
     }
 
@@ -182,7 +196,7 @@ impl Scene {
             Self::Cold | Self::Warm | Self::ChromeCold | Self::ChromeResident => Family::Startup,
             Self::Local { .. } => Family::Local,
             Self::Metal { .. } => Family::Metal,
-            Self::Online { .. } => Family::Online,
+            Self::Online { .. } | Self::DanmakuMask(_) => Family::Online,
         }
     }
 }
@@ -278,7 +292,17 @@ impl<'a> Panel<'a> {
             .collect();
         Self::new(
             scene,
-            scene.title().into(),
+            input
+                .result
+                .metadata
+                .online
+                .as_ref()
+                .and_then(|p| {
+                    p.danmaku_mask.as_ref().map(|mask| {
+                        format!("{} · {}", scene.title(), mask.caption(p.video.bvid(), p.play_secs))
+                    })
+                })
+                .unwrap_or_else(|| scene.title().into()),
             columns,
             scope::EnvironmentLine::from_result(input.result),
             None,
@@ -347,7 +371,7 @@ impl<'a> Panel<'a> {
             3,
         );
         let scope = scope::notes(scene, baseline, &columns);
-        Self {
+        let mut panel = Self {
             scene,
             title,
             columns,
@@ -356,7 +380,11 @@ impl<'a> Panel<'a> {
             charts,
             scope,
             comparison,
+        };
+        if let Some(status) = danmaku::statuses(&panel) {
+            panel.scope.insert(1.min(panel.scope.len()), status);
         }
+        panel
     }
 
     fn targets(&self) -> String {
@@ -395,6 +423,9 @@ impl<'a> Panel<'a> {
     }
 
     fn ratio_is_comparable(&self, spec: MetricSpec, column: usize) -> bool {
+        if matches!(self.scene, Scene::DanmakuMask(_)) && !danmaku::comparable(self, column) {
+            return false;
+        }
         if matches!(
             spec.measure,
             Measure::Recorded(super::Metric::TimeToWindowMs | super::Metric::ChromeVisibleHomeMs)

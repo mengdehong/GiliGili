@@ -1,6 +1,7 @@
 use super::{PlayerQuality, Config, OpenMethod, Playback, ProgressEvidence};
 use crate::{
     adapters::{AppTarget, ChromeLoginSource, TargetKind, TargetName, chrome, piliplus},
+    danmaku_mask::{self, probe as dm},
     local::{Power, PowerBackend, Resources},
     metrics::{self, FootprintCheck, Phase, Sample},
     platform::{
@@ -9,7 +10,7 @@ use crate::{
             Macos, interrupted, capture,
             native::{Helpers, host_clock_ns},
             observation::{FootprintProbe, check_interrupted, resources, take_sample, wait_until},
-            power,
+            power, trace,
         },
     },
     report::{ChromeWeb, Metadata, RunRecord, RunSet},
@@ -22,6 +23,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "../danmaku_mask/measure.rs"]
+mod danmaku_measure;
 
 type Session = <Macos as AppController>::Session;
 const PAGE_POLL: Duration = Duration::from_millis(250);
@@ -38,9 +42,16 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
         directory,
         matches!(config.power_backend, PowerBackend::Auto | PowerBackend::Ioreport),
     )?;
-    let public_video = (metadata.targets.iter().any(|target| target.name == TargetName::Giligili)
-        || (config.chrome_login_source == ChromeLoginSource::CookieFile
-            && metadata.targets.iter().any(|target| target.name == TargetName::Bilibili)))
+    let public_video = (metadata
+        .targets
+        .iter()
+        .any(|target| target.name == TargetName::Giligili)
+        || ((config.chrome_login_source == ChromeLoginSource::CookieFile
+            || config.danmaku_mask.is_some())
+            && metadata
+                .targets
+                .iter()
+                .any(|target| target.name == TargetName::Bilibili)))
     .then(|| capture::public_video(&helpers.window, config.video.bvid(), config.video.part_number()))
     .and_then(Result::ok);
     let mut results = RunSet::default();
@@ -53,27 +64,35 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
             }
             ordinal += 1;
             eprintln!("Round {round}/{} · {}", metadata.parameters.runs, target.name);
-            let attempts =
-                if !config.guided && config.chrome_login_source == ChromeLoginSource::CookieFile {
-                    3
-                } else {
-                    1
-                };
+            let attempts = if config.danmaku_mask.is_none()
+                && !config.guided
+                && config.chrome_login_source == ChromeLoginSource::CookieFile
+            {
+                3
+            } else {
+                1
+            };
             for attempt in 1..=attempts {
                 let run_dir = directory.join(format!("{ordinal:03}-{}-attempt-{attempt}", target.name));
                 fs::create_dir(&run_dir)?;
                 let profile = (target.name == TargetName::Chrome)
                     .then(|| chrome::Profile::new(directory, seed))
                     .transpose()?;
+                let web_url = config
+                    .video
+                    .web_url_at(config.danmaku_mask.as_ref().map(|s| s.start_secs));
                 let mut session = platform.session(
                     target,
-                    profile.as_ref().map(|p| {
-                        chrome::Launch::new(p, chrome::InitialPage::Website(config.video.web_url()))
-                    }),
+                    profile
+                        .as_ref()
+                        .map(|p| chrome::Launch::new(p, chrome::InitialPage::Website(web_url.clone()))),
                 );
                 let before_launch =
                     platform.ensure_stopped(&mut session).context("pre-launch cleanup")?;
-                let mut state = Observation::new(opening_method(target, config.guided)?);
+                let mut state = Observation::new(
+                    opening_method(target, config.guided)?,
+                    config.danmaku_mask.is_some(),
+                );
                 state.playback.attempts = attempt;
                 let execution = RunContext {
                     config,
@@ -81,15 +100,31 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
                     helpers: &helpers,
                     public_video: public_video.as_ref(),
                     directory: &run_dir,
+                    web_url: &web_url,
                 };
                 if let Err(error) = execution.observe(&mut session, target, &mut state) {
                     eprintln!("  not measured · {error:#}");
                     state.playback.failure = Some(format!("{error:#}"));
                 }
+                if let Some((page, before)) = state.restore_web.take()
+                    && let Some(browser) = session.devtools.as_mut()
+                    && let Err(error) = dm::restore_web(browser, &page, &before)
+                {
+                    eprintln!("  native player control restoration not verified · {error:#}");
+                }
                 let after_run =
                     platform.ensure_stopped(&mut session).context("post-playback cleanup")?;
                 if let Some(profile) = profile {
                     profile.close()?;
+                }
+                if let Some((recorder, saved)) = state.trace.take() {
+                    let steady = state
+                        .playback
+                        .steady_start_host_ns
+                        .zip(state.playback.steady_end_host_ns)
+                        .map(|(start, end)| start..end);
+                    state.playback.xctrace =
+                        Some(recorder.finish(saved, steady, state.playback.target_pid, &state.samples));
                 }
                 let known_signed_out = state
                     .chrome_web
@@ -149,7 +184,9 @@ fn opening_method(target: &AppTarget, guided: bool) -> Result<OpenMethod> {
         } else {
             OpenMethod::BilibiliAxSearch
         }),
-        TargetName::Piliplus if target.kind == TargetKind::Bundle => Ok(piliplus::opening_method(guided)),
+        TargetName::Piliplus if target.kind == TargetKind::Bundle => {
+            Ok(piliplus::opening_method(guided))
+        }
         _ => anyhow::bail!("online-play requires Chrome or a native GiliGili/Bilibili/PiliPlus bundle"),
     }
 }
@@ -163,10 +200,13 @@ struct Observation {
     footprint: Option<FootprintCheck>,
     chrome_web: Option<ChromeWeb>,
     native_session: Option<crate::report::NativeSession>,
+    restore_web: Option<(chrome::Page, danmaku_mask::Snapshot)>,
+    isolated_home: Option<tempfile::TempDir>,
+    trace: Option<(trace::Recorder, Result<()>)>,
 }
 
 impl Observation {
-    fn new(open_method: OpenMethod) -> Self {
+    fn new(open_method: OpenMethod, danmaku: bool) -> Self {
         Self {
             playback: Playback {
                 open_method,
@@ -189,6 +229,8 @@ impl Observation {
                 native_quality_unavailable_reason: None,
                 progress_evidence: None,
                 window: None,
+                danmaku_mask: danmaku.then(danmaku_mask::Evidence::default),
+                xctrace: None,
                 resources: Resources::default(),
                 power: Power::default(),
                 failure: None,
@@ -200,6 +242,9 @@ impl Observation {
             footprint: None,
             chrome_web: None,
             native_session: None,
+            restore_web: None,
+            isolated_home: None,
+            trace: None,
         }
     }
 }
@@ -218,23 +263,40 @@ impl Progress {
     }
 }
 
+struct SampleWindow {
+    started: Instant,
+    duration: Duration,
+    screenshot: Option<u32>,
+}
+
 struct RunContext<'a> {
     config: &'a Config,
     metadata: &'a Metadata,
     helpers: &'a Helpers,
     public_video: Option<&'a capture::PublicVideo>,
     directory: &'a Path,
+    web_url: &'a str,
 }
 
 impl RunContext<'_> {
     fn observe(&self, session: &mut Session, target: &AppTarget, state: &mut Observation) -> Result<()> {
         let parameters = &self.metadata.parameters;
         let timeout = Duration::from_secs(parameters.startup_timeout_secs);
-        let verify_quality = self.config.chrome_login_source == ChromeLoginSource::CookieFile;
-        let desktop_player = verify_quality && target.name == TargetName::Bilibili;
+        let mask_scene = self.config.danmaku_mask.as_ref();
+        let verify_quality =
+            mask_scene.is_none() && self.config.chrome_login_source == ChromeLoginSource::CookieFile;
+        let desktop_player =
+            (verify_quality || mask_scene.is_some()) && target.name == TargetName::Bilibili;
         let launched_at = host_clock_ns();
         if state.playback.open_method == OpenMethod::GiligiliBilibiliDeepLink {
-            Macos.launch_giligili_link(session, &self.config.video.native_url())?;
+            let url = self.config.video.native_url_at(mask_scene.map(|d| d.start_secs));
+            if let Some(scene) = mask_scene {
+                let home = dm::isolate_giligili(self.directory, scene.mode)?;
+                Macos.launch_giligili_isolated(session, &url, home.path())?;
+                state.isolated_home = Some(home);
+            } else {
+                Macos.launch_giligili_link(session, &url)?;
+            }
         } else if desktop_player {
             Macos.launch_bilibili_player(session)?;
         } else {
@@ -270,7 +332,13 @@ impl RunContext<'_> {
         let mut page = match state.playback.open_method {
             OpenMethod::ChromeBilibiliNavigation => {
                 let browser = session.devtools.as_mut().context("missing private player connection")?;
-                let page = browser.page(&self.config.video.web_url())?;
+                let page = browser.page(self.web_url).or_else(|error| {
+                    if mask_scene.is_some() {
+                        browser.page(&self.config.video.web_url())
+                    } else {
+                        Err(error)
+                    }
+                })?;
                 state.playback.t0_host_ns = Some(launched_at);
                 let login_source = self.config.chrome_login_source;
                 account = browser.web_account(&page).unwrap_or_default();
@@ -317,7 +385,7 @@ impl RunContext<'_> {
             OpenMethod::BilibiliGuided | OpenMethod::PiliplusGuided => None,
         };
         if self.config.guided {
-            guide(&self.config.video.web_url(), target.name)?;
+            guide(self.web_url, target.name, mask_scene)?;
             state.playback.confirmed_by_operator = true;
             if let Some((browser, page)) = session.devtools.as_mut().zip(page.as_ref())
                 && let Some(web) = state.chrome_web.as_mut()
@@ -335,7 +403,9 @@ impl RunContext<'_> {
         let requested = self.config.window_size.bounds();
         let (window_id, bounds) = capture::align(&self.helpers.window, root.pid, requested)?;
         state.playback.window = Some(bounds);
-        if verify_quality && target.name == TargetName::Chrome {
+        if self.config.chrome_login_source != ChromeLoginSource::Guest
+            && target.name == TargetName::Chrome
+        {
             ensure!(
                 state
                     .chrome_web
@@ -344,10 +414,12 @@ impl RunContext<'_> {
                 "Chrome login gate failed; playback sampling was not started"
             );
         }
-        if target.name == TargetName::Giligili || (verify_quality && target.name == TargetName::Bilibili) {
+        if target.name == TargetName::Giligili || (verify_quality && target.name == TargetName::Bilibili)
+        {
             state.native_session = capture::native_session(&self.helpers.window, root.pid, target.name)?;
             ensure!(
-                !verify_quality || !matches!(state.native_session, Some(crate::report::NativeSession::Guest)),
+                !verify_quality
+                    || !matches!(state.native_session, Some(crate::report::NativeSession::Guest)),
                 "native player is signed out"
             );
         }
@@ -363,7 +435,7 @@ impl RunContext<'_> {
                 } else {
                     crate::report::NativeSession::Guest
                 });
-                ensure!(logged_in, "official desktop player is signed out");
+                ensure!(logged_in || mask_scene.is_some(), "official desktop player is signed out");
             }
             page = Some(player);
         }
@@ -373,8 +445,13 @@ impl RunContext<'_> {
             pid: root.pid,
             window: window_id,
             target: target.name,
-            duration: self.public_video.map(|video| video.duration),
+            duration: mask_scene
+                .and_then(|s| s.density.as_ref().map(|d| d.duration_ms as f64 / 1000.0))
+                .or_else(|| self.public_video.map(|video| video.duration)),
         };
+        if mask_scene.is_some() {
+            return self.observe_danmaku(session, state, root, &clock, page.as_ref());
+        }
         let beginning = if let Some(page) = &page {
             let browser = session.devtools.as_mut().context("missing private player connection")?;
             let initial = wait_for_playback(browser, page, !self.config.guided, timeout)?;
@@ -430,7 +507,13 @@ impl RunContext<'_> {
         let duration = Duration::from_secs(self.config.play_secs);
         let begin_ns = host_clock_ns();
         state.playback.steady_start_host_ns = Some(begin_ns);
-        let observed = self.sample(session, state, root, started, duration, page.as_ref());
+        let observed = self.sample(
+            session,
+            state,
+            root,
+            page.as_ref(),
+            SampleWindow { started, duration, screenshot: None },
+        );
         let end_ns = begin_ns + duration.as_nanos() as u64;
         if let Some(sampler) = sampler {
             state.playback.power =
@@ -499,7 +582,12 @@ impl RunContext<'_> {
         capture::open_bvid(&self.helpers.window, pid, self.config.video.bvid())
     }
 
-    fn observe_native_quality(&self, state: &mut Observation, clock: &NativeClock<'_>, verify_quality: bool) -> Result<()> {
+    fn observe_native_quality(
+        &self,
+        state: &mut Observation,
+        clock: &NativeClock<'_>,
+        verify_quality: bool,
+    ) -> Result<()> {
         let (size, quality) = if clock.target == TargetName::Piliplus {
             match piliplus::video_info(clock.helper, clock.pid, clock.window) {
                 Ok(info) => (Some((info.width, info.height)), info.quality),
@@ -512,7 +600,10 @@ impl RunContext<'_> {
             let size = capture::giligili_video_size(clock.helper, clock.pid, clock.window)?;
             if verify_quality {
                 let (width, height) = size.context("native player did not expose decoded dimensions")?;
-                ensure!(width >= 1920 || height >= 1080, "native player reported sub-HD video at {width}x{height}");
+                ensure!(
+                    width >= 1920 || height >= 1080,
+                    "native player reported sub-HD video at {width}x{height}"
+                );
             }
             (size, None)
         };
@@ -529,10 +620,10 @@ impl RunContext<'_> {
         session: &mut Session,
         state: &mut Observation,
         root: metrics::ProcessIdentity,
-        started: Instant,
-        duration: Duration,
         page: Option<&chrome::Page>,
+        window: SampleWindow,
     ) -> Result<()> {
+        let SampleWindow { started, duration, screenshot } = window;
         let cadence = Duration::from_millis(self.metadata.parameters.sample_ms);
         let midpoint = started + duration / 2;
         let deadline = started + duration;
@@ -540,6 +631,7 @@ impl RunContext<'_> {
             let mut footprint = FootprintProbe::default();
             let mut next = started;
             let mut next_quality_sample = started + Duration::from_secs(1);
+            let mut image = None;
             while Instant::now() < deadline {
                 let due = if footprint.ready()? {
                     next.min(midpoint.max(Instant::now()))
@@ -571,12 +663,41 @@ impl RunContext<'_> {
                         check_video_quality(quality, &video)?;
                     }
                 }
+                if now >= midpoint
+                    && image.is_none()
+                    && let Some(window) = screenshot
+                {
+                    image = Some(scope.spawn(move || {
+                        dm::steady_screenshot(&self.helpers.window, root.pid, window, self.directory)
+                    }));
+                    if let Some((browser, page)) = session.devtools.as_mut().zip(page)
+                        && let Ok(snapshot) = dm::web_state(browser, page)
+                        && let Some(evidence) = state.playback.danmaku_mask.as_mut()
+                    {
+                        evidence.middle = snapshot;
+                    }
+                }
                 if now >= midpoint && footprint.ready()? {
                     let reference = state.samples.last().context("missing footprint reference")?;
                     let start = state.start_ns;
                     footprint.start(scope, tree, reference, &Macos, move || {
                         metrics::millis(Duration::from_nanos(host_clock_ns() - start))
                     });
+                }
+            }
+            if let Some(task) = image
+                && let Some(evidence) = state.playback.danmaku_mask.as_mut()
+            {
+                match task
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("midpoint screenshot worker failed"))?
+                {
+                    Ok(()) => {
+                        let round = self.directory.file_name().context("missing round directory")?;
+                        evidence.steady_screenshot =
+                            Some(std::path::PathBuf::from(round).join("steady.png"));
+                    }
+                    Err(error) => evidence.screenshot_failure = Some(format!("{error:#}")),
                 }
             }
             state.footprint = footprint.finish()?;
@@ -761,8 +882,9 @@ impl NativeClock<'_> {
             if let Some((position, evidence)) = self.position()? {
                 let now = Instant::now();
                 if previous.is_some_and(|(before, observed)| {
-                    position > before && (self.target != TargetName::Piliplus
-                        || position - before <= (now - observed).as_secs_f64() + 1.0)
+                    position > before
+                        && (self.target != TargetName::Piliplus
+                            || position - before <= (now - observed).as_secs_f64() + 1.0)
                 }) {
                     return Ok(Progress::Clock(position, evidence));
                 }
@@ -813,9 +935,17 @@ impl NativeClock<'_> {
     }
 }
 
-fn guide(url: &str, target: TargetName) -> Result<()> {
+fn guide(url: &str, target: TargetName, mask: Option<&danmaku_mask::Config>) -> Result<()> {
+    if let Some(mask) = mask {
+        eprintln!(
+            "  guided · requested mode {:?}, start {}s. Enable the actual portrait-mask control if present, not subtitle avoidance.",
+            mask.mode, mask.start_secs
+        );
+    }
     if target == TargetName::Piliplus {
-        eprintln!("  guided · paste {url} into PiliPlus Search and submit, then start playback and press Enter here");
+        eprintln!(
+            "  guided · paste {url} into PiliPlus Search and submit, then start playback and press Enter here"
+        );
     } else {
         eprintln!(
             "  guided · play {url} in {target}, choose a quality, then press Enter here to start sampling"
@@ -873,6 +1003,7 @@ mod tests {
         chrome::VideoState {
             time: 1.0,
             paused,
+            seeking: false,
             width,
             height,
             quality: Some(quality),

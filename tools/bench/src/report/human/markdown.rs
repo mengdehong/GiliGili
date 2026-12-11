@@ -41,6 +41,10 @@ pub(super) fn render(page: &Page<'_>) -> String {
         }
         table(&mut out, &panel.core_table());
         notes(&mut out, "口径与边界", &panel.scope);
+        if let Some(evidence) = super::danmaku::table(panel) {
+            out.push_str("**弹幕与蒙版逐轮核验**\n\n");
+            table(&mut out, &evidence);
+        }
         details(&mut out, panel);
     }
     let _ = writeln!(out, "{METHOD}");

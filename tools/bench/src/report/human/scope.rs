@@ -215,6 +215,9 @@ pub(super) fn cache_summary(result: &ResultFile) -> &'static str {
         Scene::Local { .. } | Scene::Metal { .. } => {
             "缓存口径：重启目标，等待窗口就绪并空闲后打开媒体，不清系统或媒体缓存。"
         }
+        Scene::DanmakuMask(_) => {
+            "观测口径：相同 BV 和媒体区间在线播放，缓存仅用于密度统计，未证明码流逐比特一致。"
+        }
         Scene::Online { .. } => {
             "观测口径：在线播放，网络、登录及媒体条件未统一控制，不与本地播放直接对比。"
         }
@@ -293,6 +296,23 @@ pub(super) fn notes(scene: Scene, baseline: Option<Scene>, columns: &[Column<'_>
                 .any(|p| p.open_method == OpenMethod::PiliplusOfflineCache)
             {
                 add("PiliPlus 与其他目标的打开方式不同，首帧时间包含各自的打开流程。");
+            }
+        }
+        Scene::DanmakuMask(trace) => {
+            if let Some(p) = after.metadata.online.as_ref()
+                && let Some(config) = &p.danmaku_mask
+            {
+                add(&config.caption(p.video.bvid(), p.play_secs));
+            }
+            add("防挡蒙版只在观察到生效证据时标为已验证。开关、远端轨道、画面截图均分别记录。");
+            match trace {
+                TraceMode::Metal => {
+                    add("Metal 引擎时长可重叠，WindowServer 是系统合成工作，不能归给单个应用。")
+                }
+                TraceMode::Hitches => {
+                    add("Hitch ratio 为动画卡顿毫秒/秒，只统计可匹配的交换，不等同视频丢帧率。")
+                }
+                _ => add("外窗尺寸不等于视频视口；缓存条数不等于实际渲染条数。"),
             }
         }
         Scene::Online { observed_4k } => {
