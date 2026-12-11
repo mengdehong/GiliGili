@@ -37,7 +37,7 @@ download "$patchelf_archive" \
 tar -xf "$patchelf_archive" -C "$work_dir" ./bin/patchelf
 chmod +x "$linuxdeploy" "$appimagetool"
 
-install -Dm644 "$root/crates/app-ui/assets/iconoir/LICENSE" "$app_dir/usr/share/licenses/iconoir/LICENSE"
+install -Dm644 "$root/crates/ui-kit/assets/iconoir/LICENSE" "$app_dir/usr/share/licenses/iconoir/LICENSE"
 
 desktop_file="$work_dir/giligili.desktop"
 cp "$script_dir/giligili.desktop" "$desktop_file"
