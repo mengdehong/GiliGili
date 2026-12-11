@@ -74,7 +74,7 @@ fn workspace_dependencies_respect_architecture_boundaries() {
             "app-core" => &["media-core"],
             "media-mpv" => &["media-core", "memory-allocator", "video-frame"],
             "media-core" => &["video-frame"],
-            "memory-allocator" | "video-frame" | "xtask" => &[],
+            "bench" | "memory-allocator" | "video-frame" | "xtask" => &[],
             _ => panic!("Declare the workspace dependency boundary for {name}"),
         };
 
