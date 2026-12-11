@@ -64,6 +64,7 @@ const LIVE_SITE: &str = "https://live.bilibili.com";
 const LIVE_API: &str = "https://api.live.bilibili.com";
 const COVER_WIDTH: u16 = 640;
 const COVER_HEIGHT: u16 = 360;
+const ALREADY_LIKED: i32 = 65006;
 
 #[derive(Clone, Copy)]
 enum Origin {
@@ -743,7 +744,6 @@ fn http_error(error: HttpError) -> RequestError {
         HttpError::StatusCode(404 | 410 | 451) => {
             RequestError::Unavailable("此内容在哔哩哔哩上不可用。".into())
         }
-        HttpError::StatusCode(code) => RequestError::Retryable(format!("哔哩哔哩返回 HTTP {code}。")),
         HttpError::Timeout => RequestError::Retryable("请求哔哩哔哩超时。".into()),
         HttpError::InvalidResponse | HttpError::InvalidJson { .. } => {
             RequestError::InvalidResponse("哔哩哔哩返回的数据不完整或格式有误。".into())
@@ -761,6 +761,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
                 "哔哩哔哩限制了此内容的播放，请在 B 站查看大会员或地区要求。".into(),
             );
         }
+        ALREADY_LIKED => return RequestError::Unavailable("已经点过赞啦~".into()),
         _ => {}
     }
     let (retryable, explanation) = match code {
@@ -768,12 +769,10 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
         -404 | 62002 | 62004 | 62012 => (false, "此内容在哔哩哔哩上不可用"),
         60004 => (false, "直播间不存在"),
         87008 => (false, "此视频需要付费才能观看"),
-        _ => (true, ""),
+        _ => (true, "哔哩哔哩未能完成请求"),
     };
     let explanation = if let Some(reason) = network::CooldownReason::from_api_code(code) {
         format!("{}，请稍后重试", reason.explanation())
-    } else if explanation.is_empty() {
-        format!("哔哩哔哩返回错误 {code}")
     } else {
         explanation.into()
     };
@@ -794,7 +793,10 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
 
 #[cfg(test)]
 mod tests {
-    use super::{Detail, Envelope, RequestError, canonical_bvid, links::VideoLink, original_image_url};
+    use super::{
+        Detail, Envelope, HttpError, RequestError, canonical_bvid, http_error, links::VideoLink,
+        original_image_url,
+    };
 
     #[test]
     fn required_data_distinguishes_invalid_responses_from_platform_rejection() {
@@ -829,6 +831,32 @@ mod tests {
         assert!(!error.needs_sign_in(), "{error:?}");
         assert!(!error.can_retry(), "{error:?}");
         assert_eq!(error.to_string(), "操作未完成。");
+    }
+
+    #[test]
+    fn duplicate_like_shows_friendly_feedback_without_the_api_error_code() {
+        let error = Envelope::<u64>::decode(
+            serde_json::from_str(r#"{"code":65006,"message":"重复点赞（65006）"}"#).unwrap(),
+        )
+        .unwrap()
+        .checked()
+        .unwrap_err();
+        assert_eq!(error.to_string(), "已经点过赞啦~");
+    }
+
+    #[test]
+    fn generic_request_errors_do_not_add_status_codes_to_user_messages() {
+        let error = Envelope::<u64>::decode(
+            serde_json::from_str(r#"{"code":12345,"message":"服务暂不可用"}"#).unwrap(),
+        )
+        .unwrap()
+        .checked()
+        .unwrap_err();
+        assert_eq!(error.to_string(), "哔哩哔哩未能完成请求（服务暂不可用）。");
+        assert_eq!(
+            http_error(HttpError::StatusCode(503)).to_string(),
+            "无法完成对哔哩哔哩的请求。"
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::{
-    API, Api, Envelope, RequestError, SITE,
+    ALREADY_LIKED, API, Api, Envelope, RequestError, SITE,
     accounts::{Buvid, Session},
     api_error, http_error, image_url,
     links::Bvid,
@@ -182,7 +182,7 @@ impl DanmakuService for Api {
         }
         let response: Envelope<Value> = self.danmaku_post(endpoint, bvid, fields, session, buvid)?;
         match (action, response.code) {
-            (Action::Like(true), 65006) | (Action::Like(false), 65004) => {
+            (Action::Like(true), ALREADY_LIKED) | (Action::Like(false), 65004) => {
                 Ok(ActionResult::AlreadyApplied)
             }
             (Action::Report { .. }, 0) => report_result(response.data).map(|()| ActionResult::Applied),
