@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use reqwest::{
     Method, Url,
     blocking::{Body, Client, RequestBuilder, Response},
+    header::CONTENT_LENGTH,
     redirect::Policy,
 };
 use roxmltree::Document;
@@ -302,6 +303,10 @@ impl Store {
         self.client.request(method, url).bearer_auth(&self.token)
     }
 
+    fn empty_post(&self, url: &str) -> RequestBuilder {
+        self.request(Method::POST, url).header(CONTENT_LENGTH, "0")
+    }
+
     fn submit(&self, package: &Path, version: MsixVersion, published_id: &str) -> Result<()> {
         ensure_submission_id(published_id)?;
         let submissions = format!("{}/submissions", self.product_url);
@@ -322,7 +327,7 @@ impl Store {
         let upload_name = format!("giligili-windows-{ARCHITECTURE}-{version}.msix");
         archive_package(package, &bundle, &upload_name)?;
         let mut draft: Value =
-            receive_json(self.request(Method::POST, &submissions), "Creating a Store submission")?;
+            receive_json(self.empty_post(&submissions), "Creating a Store submission")?;
         let id = draft
             .get("id")
             .and_then(Value::as_str)
@@ -356,7 +361,7 @@ impl Store {
         }
 
         let commit: Commit = receive_json(
-            self.request(Method::POST, &format!("{draft_url}/commit")),
+            self.empty_post(&format!("{draft_url}/commit")),
             &format!("Committing Store submission {id}"),
         )?;
         ensure!(
@@ -459,6 +464,47 @@ fn send(request: RequestBuilder, operation: &str) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_store_post_sends_zero_content_length() -> Result<()> {
+        use std::{
+            io::{BufRead as _, BufReader, Write as _},
+            net::{Ipv4Addr, TcpListener},
+            thread,
+        };
+
+        let timeout = Duration::from_secs(5);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let store = Store {
+            client: Client::builder().no_proxy().timeout(timeout).build()?,
+            token: "test-token".into(),
+            product_url: format!("http://{}", listener.local_addr()?),
+        };
+        let server = thread::spawn(move || -> io::Result<Vec<String>> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(timeout))?;
+            let mut headers = Vec::new();
+            for line in BufReader::new(&stream).lines() {
+                let line = line?;
+                if line.is_empty() {
+                    break;
+                }
+                headers.push(line);
+            }
+            stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+            Ok(headers)
+        });
+
+        send(store.empty_post(&store.product_url), "Testing an empty Store POST")?;
+        let headers = server.join().expect("HTTP test server panicked")?;
+        assert_eq!(headers.first().map(String::as_str), Some("POST / HTTP/1.1"));
+        assert!(
+            headers
+                .iter()
+                .any(|line| line.eq_ignore_ascii_case("content-length: 0"))
+        );
+        Ok(())
+    }
 
     #[test]
     fn store_version_comes_from_the_build_manifest() -> Result<()> {
