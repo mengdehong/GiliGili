@@ -24,7 +24,7 @@ use crate::{playlist::EndBehavior, source::Source};
 
 const START_WATCHDOG: Duration = stream::START_TIMEOUT.saturating_add(Duration::from_secs(3));
 
-pub const SEEK_SECONDS: i32 = 10;
+pub const SEEK_SECONDS: i32 = 5;
 pub const NORMAL_RATE: u16 = 100;
 pub const DEFAULT_RATES: &[u16] = &[50, 75, NORMAL_RATE, 125, 150, 175, 200, 250, 300];
 

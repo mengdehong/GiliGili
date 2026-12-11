@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Context, Div, MouseButton, Pixels, Window,
+    App, Context, Div, MouseButton, Pixels, SharedString, Window,
     assets::IconName,
     base::slider::{Slider, SliderIndicator, SliderThumb, SliderTrack, SliderValue},
     component::{Sizable, Size, button::Button},
@@ -7,6 +7,7 @@ use gpui_kit::{
     prelude::*,
     px, relative, rgb, rgba,
 };
+use media_core::playback::SEEK_SECONDS;
 
 use crate::ui::{self, Palette};
 
@@ -16,14 +17,13 @@ use super::{
 };
 
 const CONTROL_INSET: Pixels = px(10.);
-const SKIP_SECONDS: f64 = 10.;
 
 impl<T: PipSource> MiniPlayer<T> {
     fn action_button(
         cx: &Context<Self>,
         id: &'static str,
         icon: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         dimmed: bool,
         action: PipAction,
     ) -> Button {
@@ -35,7 +35,7 @@ impl<T: PipSource> MiniPlayer<T> {
         cx: &App,
         id: &'static str,
         icon: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         dimmed: bool,
     ) -> Button {
         ui::player::icon_button(id, icon, label, cx)
@@ -187,17 +187,25 @@ impl<T: PipSource> MiniPlayer<T> {
                 .on_click(cx.listener(|view, _, window, cx| view.exit(PipExit::Close, window, cx))),
         );
         let bottom = (!self.locked && (content.playback.is_some() || content.can_refresh)).then(|| {
-            let skip = |id, icon, label, seconds| {
-                Self::action_button(cx, id, icon, label, false, PipAction::Skip(seconds))
-                    .with_size(Size::XSmall)
-                    .label("10")
-                    .px_0()
-                    .h(px(28.))
-                    .w(px(42.))
+            let skip = |id, icon, direction, delta: i32| {
+                let seconds = delta.abs();
+                Self::action_button(
+                    cx,
+                    id,
+                    icon,
+                    format!("{direction} {seconds} 秒"),
+                    false,
+                    PipAction::Skip(f64::from(delta)),
+                )
+                .with_size(Size::XSmall)
+                .label(seconds.to_string())
+                .px_0()
+                .h(px(28.))
+                .w(px(42.))
             };
             let mut controls = capsule().relative();
             if content.timeline.is_some() {
-                controls = controls.child(skip("pip-back-10", "undo", "后退 10 秒", -SKIP_SECONDS));
+                controls = controls.child(skip("pip-back", "undo", "后退", -SEEK_SECONDS));
             }
             if let Some(playback) = content.playback {
                 let (id, icon, label, action) = match playback {
@@ -214,7 +222,7 @@ impl<T: PipSource> MiniPlayer<T> {
                 );
             }
             if content.timeline.is_some() {
-                controls = controls.child(skip("pip-forward-10", "redo", "快进 10 秒", SKIP_SECONDS));
+                controls = controls.child(skip("pip-forward", "redo", "快进", SEEK_SECONDS));
             }
             if content.can_refresh {
                 controls = controls.child(Self::action_button(

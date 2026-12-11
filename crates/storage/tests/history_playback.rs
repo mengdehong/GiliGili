@@ -30,11 +30,11 @@ fn seek_settings_reopen_with_the_saved_preset() -> HistoryResult<()> {
     let directory = tempdir()?;
     let path = directory.path().join("history.sqlite");
     let store = HistoryStore::open(&path)?;
-    assert_eq!(store.playback_settings()?, PlaybackSettings { seek_seconds: 10 });
+    assert_eq!(store.playback_settings()?, PlaybackSettings { seek_seconds: 5 });
 
     let connection = Connection::open(&path)?;
-    connection.execute("INSERT INTO playback_settings VALUES (1, 0, 5)", [])?;
-    assert_eq!(store.playback_settings()?, PlaybackSettings { seek_seconds: 5 });
+    connection.execute("INSERT INTO playback_settings VALUES (1, 0, 10)", [])?;
+    assert_eq!(store.playback_settings()?, PlaybackSettings { seek_seconds: 10 });
     let settings = PlaybackSettings { seek_seconds: 15 };
     store.set_playback_settings(settings)?;
     drop(store);
