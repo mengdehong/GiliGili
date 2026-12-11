@@ -292,6 +292,10 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
                 else if let position = await visualPosition(pid, id: id) { send("video \(position)") }
                 return
             }
+            if args[1] == "giligili-motion", args.count == 4, let id = CGWindowID(args[3]) {
+                send(await giligiliMotion(pid, id: id) ? "true" : "false")
+                return
+            }
             if args[1] == "start-playback", args.count == 4 {
                 send(try startPlayback(pid, giligili: args[3] == "giligili") ? "true" : "false")
                 return

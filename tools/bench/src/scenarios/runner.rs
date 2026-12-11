@@ -1,6 +1,6 @@
 use super::{Parameters, Scenario};
 use crate::{
-    adapters::{AppTarget, TargetName, chrome},
+    adapters::{AppTarget, ChromeLoginSource, TargetName, chrome},
     local::{WindowBounds, WindowSize},
     metrics::{self, FootprintCheck, Phase, Sample},
     platform::{
@@ -141,12 +141,17 @@ impl<'a> BenchmarkRunner<'a> {
                 let page_ready = browser.page_ready(&page)?;
                 ensure!(page_ready, "Chrome did not load the requested website");
                 let web_logged_in = browser.web_logged_in(&page).unwrap_or(None);
-                let cloned = self.options.source.is_some();
+                let login_source = self
+                    .options
+                    .source
+                    .map_or(ChromeLoginSource::Guest, chrome::Source::kind);
                 Some(ChromeWeb {
                     page_ready,
                     web_logged_in,
-                    login_clone_requested: cloned,
-                    login_reused: cloned && web_logged_in == Some(true),
+                    login_requested: login_source != ChromeLoginSource::Guest,
+                    login_source,
+                    login_reused: login_source != ChromeLoginSource::Guest
+                        && web_logged_in == Some(true),
                 })
             } else {
                 None
@@ -202,8 +207,9 @@ impl<'a> BenchmarkRunner<'a> {
             ensure!(!cancelled(), "benchmark interrupted");
             let tree = session.observe()?;
             let observed_at = Instant::now();
-            if !tree.roots.is_empty() {
-                first_process.get_or_insert(observed_at);
+            if !tree.roots.is_empty() && first_process.is_none() {
+                first_process = Some(observed_at);
+                self.platform.finish_chrome_launch(session)?;
             }
             if first_process.is_some() && self.platform.has_main_window(&tree.members)? {
                 let visible = Instant::now();

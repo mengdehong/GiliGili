@@ -70,12 +70,22 @@ struct RunArgs {
     #[arg(
         long,
         value_name = "DIR",
-        conflicts_with = "chrome_reuse_login",
-        help = "Clone selected state from a Chrome profile or user-data directory"
+        conflicts_with_all = ["chrome_reuse_login", "chrome_cookies"],
+        help = "Reuse a dedicated, closed Chrome test user-data directory"
     )]
     chrome_profile: Option<PathBuf>,
-    #[arg(long, help = "Clone login state read-only from the installed Chrome profile")]
+    #[arg(
+        long,
+        conflicts_with = "chrome_cookies",
+        help = "Reuse the persistent benchmark Chrome test profile"
+    )]
     chrome_reuse_login: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Import Bilibili cookies from a supplied local cookie file"
+    )]
+    chrome_cookies: Option<PathBuf>,
     #[arg(long, value_name = "NAME")]
     chrome_profile_name: Option<String>,
     #[arg(long, value_name = "URL", help = "Override the Chrome startup website")]
@@ -181,13 +191,14 @@ fn run(args: RunArgs) -> Result<()> {
     let is_online = args.scenario == Scenario::OnlinePlay;
     let is_startup = !is_local && !is_online;
     let has_chrome = args.targets.contains(&TargetName::Chrome);
-    let source_requested = args.chrome_reuse_login || args.chrome_profile.is_some();
+    let test_profile_requested = args.chrome_reuse_login || args.chrome_profile.is_some();
+    let source_requested = test_profile_requested || args.chrome_cookies.is_some();
     anyhow::ensure!(
         is_online || (args.url.is_none() && args.bvid.is_none()),
         "--url and --bvid require --scenario online-play"
     );
     anyhow::ensure!(
-        args.chrome_profile_name.is_none() || source_requested,
+        args.chrome_profile_name.is_none() || test_profile_requested,
         "--chrome-profile-name requires a Chrome profile source"
     );
     anyhow::ensure!(
@@ -203,7 +214,11 @@ fn run(args: RunArgs) -> Result<()> {
         args.chrome_reuse_login,
         args.chrome_profile.as_deref(),
         args.chrome_profile_name.as_deref(),
+        args.chrome_cookies.as_deref(),
     )?;
+    let login_source = source
+        .as_ref()
+        .map_or(adapters::ChromeLoginSource::Guest, chrome::Source::kind);
     let chrome_url = chrome::startup_url(args.chrome_url.as_deref(), source.is_some())?;
     let online = if is_online {
         online::validate_options(&args.targets, args.chrome_profile.as_deref())?;
@@ -211,7 +226,7 @@ fn run(args: RunArgs) -> Result<()> {
             video: online::Video::from_args(args.url.as_deref(), args.bvid.as_deref())?,
             play_secs: args.play_secs,
             guided: args.guided,
-            copied_chrome_test_profile: source.is_some(),
+            chrome_login_source: login_source,
             window_size: args.window_size.unwrap_or(local::WindowSize::DEFAULT),
             power_backend: args.power_backend,
         })
@@ -280,7 +295,8 @@ fn run(args: RunArgs) -> Result<()> {
         if has_chrome {
             metadata.chrome_startup = Some(report::ChromeStartup {
                 official_home: chrome_url.as_str() == chrome::HOME_PAGE,
-                login_clone_requested: source.is_some(),
+                login_requested: source.is_some(),
+                login_source,
             });
         }
     }
@@ -313,6 +329,16 @@ fn run(args: RunArgs) -> Result<()> {
             .is_some_and(|p| p.failure.is_some())
             || r.online.as_ref().is_some_and(|p| p.failure.is_some())),
         "one or more playback runs could not be measured; see the saved result"
+    );
+    anyhow::ensure!(
+        !source_requested
+            || report
+                .measurements
+                .runs
+                .iter()
+                .filter(|r| r.target == TargetName::Chrome)
+                .all(|r| r.chrome_web.as_ref().is_some_and(|web| web.web_logged_in == Some(true))),
+        "Chrome login was not verified; sign in to the dedicated profile or supply a current cookie file"
     );
     anyhow::ensure!(
         !matches!(args.xctrace, local::TraceMode::Metal | local::TraceMode::Hitches)
@@ -391,6 +417,30 @@ mod tests {
         assert_eq!(run.window_size, Some(local::WindowSize::DEFAULT));
         assert!(
             Cli::try_parse_from(args.into_iter().chain(["--chrome-profile", "/tmp/test-profile"]))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cookie_file_is_an_explicit_source_not_a_profile_override() -> Result<()> {
+        let args = [
+            "bench",
+            "run",
+            "--scenario",
+            "cold-start",
+            "--targets",
+            "chrome",
+            "--chrome-cookies",
+            "outputs/test-session.json",
+        ];
+        let Commands::Run(run) = Cli::try_parse_from(args)?.command else {
+            anyhow::bail!("expected run")
+        };
+        assert_eq!(run.chrome_cookies, Some(PathBuf::from("outputs/test-session.json")));
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--chrome-reuse-login"])).is_err());
+        assert!(
+            Cli::try_parse_from(args.into_iter().chain(["--chrome-profile", "/tmp/bench-profile"]))
                 .is_err()
         );
         Ok(())

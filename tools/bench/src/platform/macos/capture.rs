@@ -118,6 +118,10 @@ pub fn playback_position(
     Ok(Some((position.parse()?, evidence)))
 }
 
+pub fn giligili_motion(helper: &Path, pid: i32, window: u32) -> Result<bool> {
+    Ok(probe(helper, "giligili-motion", pid, [window.to_string()])?.trim() == "true")
+}
+
 pub fn start_playback(helper: &Path, pid: i32, target: crate::adapters::TargetName) -> Result<bool> {
     Ok(probe(helper, "start-playback", pid, [target.to_string()])?.trim() == "true")
 }

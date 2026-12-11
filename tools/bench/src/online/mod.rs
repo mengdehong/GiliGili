@@ -90,7 +90,8 @@ pub struct Config {
     pub video: Video,
     pub play_secs: u64,
     pub guided: bool,
-    pub copied_chrome_test_profile: bool,
+    #[serde(default)]
+    pub chrome_login_source: crate::adapters::ChromeLoginSource,
     #[serde(default = "default_window_size")]
     pub window_size: crate::local::WindowSize,
     pub power_backend: PowerBackend,
@@ -155,6 +156,7 @@ pub enum ProgressEvidence {
     Accessibility,
     #[serde(rename = "visual_media_clock")]
     Screen,
+    ScreenMotion,
 }
 
 #[cfg(target_os = "macos")]

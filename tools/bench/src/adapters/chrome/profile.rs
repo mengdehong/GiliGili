@@ -1,80 +1,77 @@
+use super::{cookies::Cookies, super::ChromeLoginSource};
 use anyhow::{Context, Result, ensure};
 use std::{
-    fs::{self, File, Metadata, OpenOptions},
-    io::{self, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    fs::{self, File},
+    io,
+    os::{fd::AsRawFd, unix::fs::DirBuilderExt},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    sync::Arc,
 };
 use tempfile::TempDir;
 
 const DEFAULT: &str = "Default";
-const LOCAL_STATE: &str = "Local State";
-const PREFERENCES: &str = "Preferences";
-const STORAGE: &[&str] = &["Local Storage", "Session Storage", "IndexedDB"];
+const TEST_PROFILE: &str = "outputs/bench/chrome-test-profile";
+const SINGLETON_FILES: &[&str] = &["SingletonLock", "SingletonSocket", "SingletonCookie"];
 
-pub struct Source {
-    root: PathBuf,
-    name: String,
+pub enum Source {
+    CookieFile(Arc<Cookies>),
+    TestProfile(TestProfile),
 }
 
 impl Source {
-    pub fn resolve(reuse: bool, path: Option<&Path>, name: Option<&str>) -> Result<Option<Self>> {
-        let path = if reuse {
-            std::env::home_dir()
-                .context("cannot locate Chrome user data")?
-                .join("Library/Application Support/Google/Chrome")
-        } else if let Some(path) = path {
-            path.to_owned()
-        } else {
-            return Ok(None);
-        };
-        let path = path
-            .canonicalize()
-            .map_err(|_| anyhow::anyhow!("cannot resolve Chrome profile source"))?;
-        let (root, name) = if !reuse && regular(&path.join(PREFERENCES))?.is_some() {
-            ensure!(
-                name.is_none(),
-                "--chrome-profile-name selects a child of a user-data directory, not a profile directory"
-            );
-            let parent = path.parent().context("Chrome profile has no parent directory")?;
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("invalid Chrome profile name")?;
-            (parent.to_owned(), name.to_owned())
-        } else {
-            (path, name.unwrap_or(DEFAULT).to_owned())
-        };
-        ensure!(valid_name(&name), "invalid Chrome profile directory name");
-        let profile = root.join(&name);
-        ensure!(
-            directory(&profile)? && regular(&profile.join(PREFERENCES))?.is_some(),
-            "Chrome profile directory is missing Preferences"
-        );
-        Ok(Some(Self { root, name }))
+    pub fn resolve(
+        reuse: bool,
+        path: Option<&Path>,
+        name: Option<&str>,
+        cookies: Option<&Path>,
+    ) -> Result<Option<Self>> {
+        if let Some(path) = cookies {
+            return Ok(Some(Self::CookieFile(Arc::new(Cookies::read(path)?))));
+        }
+        let path = path.or(reuse.then(|| Path::new(TEST_PROFILE)));
+        path.map(|path| TestProfile::new(path, name.unwrap_or(DEFAULT)).map(Self::TestProfile))
+            .transpose()
     }
 
-    fn copy_into(&self, destination: &Path) -> Result<()> {
-        copy_optional(&self.root.join(LOCAL_STATE), &destination.join(LOCAL_STATE))?;
-        let from = self.root.join(&self.name);
-        let to = destination.join(&self.name);
-        fs::create_dir(&to)?;
-        copy_optional(&from.join(PREFERENCES), &to.join(PREFERENCES))?;
-        copy_cookie_store(&from, &to)?;
-        if directory(&from.join("Network"))? {
-            fs::create_dir(to.join("Network"))?;
-            copy_cookie_store(&from.join("Network"), &to.join("Network"))?;
+    pub fn kind(&self) -> ChromeLoginSource {
+        match self {
+            Self::CookieFile(_) => ChromeLoginSource::CookieFile,
+            Self::TestProfile(_) => ChromeLoginSource::TestProfile,
         }
-        for name in STORAGE {
-            let source = from.join(name);
-            if directory(&source)? {
-                copy_storage(&source, &to.join(name), *name == "IndexedDB")?;
-            }
-        }
-        Ok(())
+    }
+}
+
+pub struct TestProfile {
+    root: PathBuf,
+    name: String,
+    _lease: File,
+}
+
+impl TestProfile {
+    fn new(path: &Path, name: &str) -> Result<Self> {
+        ensure!(valid_name(name), "invalid Chrome test profile directory name");
+        let home = std::env::home_dir().context("cannot locate the Chrome data directory")?;
+        let root = resolve_root(path)?;
+        ensure!(
+            outside_regular_chrome(&root, &home),
+            "choose a dedicated Chrome test user-data directory, outside installed Chrome profiles"
+        );
+        ensure!(
+            !root.join("Preferences").is_file(),
+            "--chrome-profile expects a test user-data directory, not its profile subdirectory"
+        );
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .context("create dedicated Chrome test profile")?;
+        let lease = File::open(&root).context("open Chrome test user-data directory")?;
+        ensure!(
+            unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+            "Chrome test user-data directory is already in use by another benchmark"
+        );
+        verify_not_running(&root)?;
+        Ok(Self { root, name: name.into(), _lease: lease })
     }
 }
 
@@ -86,309 +83,119 @@ fn valid_name(name: &str) -> bool {
         && !name.contains(['\\', '\0'])
 }
 
-pub struct Profile {
-    storage: Storage,
-    name: String,
+fn resolve_root(path: &Path) -> Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    if let Ok(root) = absolute.canonicalize() {
+        ensure!(root.is_dir(), "Chrome test user-data directory is not a directory");
+        return Ok(root);
+    }
+    let mut pending = Vec::new();
+    let mut parent = absolute.as_path();
+    let mut root = loop {
+        if let Ok(path) = parent.canonicalize() {
+            break path;
+        }
+        pending.push(parent.file_name().context("invalid Chrome test user-data directory")?);
+        parent = parent.parent().context("invalid Chrome test user-data directory")?;
+    };
+    ensure!(
+        pending
+            .iter()
+            .all(|component| !component.is_empty() && *component != ".."),
+        "invalid Chrome test user-data directory"
+    );
+    root.extend(pending.into_iter().rev());
+    Ok(root)
 }
 
-enum Storage {
-    Fresh(TempDir),
-    Sealed(Sealed),
+fn outside_regular_chrome(root: &Path, home: &Path) -> bool {
+    let google = home.join("Library/Application Support/Google");
+    let google = google.canonicalize().unwrap_or(google);
+    if google.starts_with(root) {
+        return false;
+    }
+    if let Ok(path) = root.strip_prefix(&google)
+        && path.components().next().is_some_and(|part| {
+            part.as_os_str()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("chrome")
+        })
+    {
+        return false;
+    }
+    for product in [
+        "Chrome",
+        "Chrome Beta",
+        "Chrome Dev",
+        "Chrome Canary",
+        "Chrome for Testing",
+    ] {
+        if let Ok(daily) = google.join(product).canonicalize()
+            && (root.starts_with(&daily) || daily.starts_with(root))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn verify_not_running(root: &Path) -> Result<()> {
+    for name in SINGLETON_FILES {
+        match fs::symlink_metadata(root.join(name)) {
+            Ok(_) => anyhow::bail!(
+                "Chrome test user-data directory is in use; quit the test Chrome before benchmarking"
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("inspect Chrome test user-data directory"),
+        }
+    }
+    Ok(())
+}
+
+pub struct Profile {
+    root: PathBuf,
+    name: String,
+    ephemeral: Option<TempDir>,
+    pub(super) cookies: Option<Arc<Cookies>>,
 }
 
 impl Profile {
     pub fn new(directory: &Path, source: Option<&Source>) -> Result<Self> {
-        if let Some(source) = source {
-            let storage = Sealed::new(directory)?;
-            source
-                .copy_into(storage.path())
-                .map_err(|_| anyhow::anyhow!("cannot copy a consistent Chrome login snapshot"))?;
-            Ok(Self {
-                storage: Storage::Sealed(storage),
-                name: source.name.clone(),
-            })
-        } else {
-            let dir = tempfile::Builder::new()
-                .prefix("chrome-profile-")
-                .tempdir_in(directory)?;
-            Ok(Self { storage: Storage::Fresh(dir), name: DEFAULT.into() })
+        if let Some(Source::TestProfile(profile)) = source {
+            return Ok(Self {
+                root: profile.root.clone(),
+                name: profile.name.clone(),
+                ephemeral: None,
+                cookies: None,
+            });
         }
+        let profile = tempfile::Builder::new()
+            .prefix("chrome-profile-")
+            .tempdir_in(directory)?;
+        let cookies = match source {
+            Some(Source::CookieFile(cookies)) => Some(cookies.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            root: profile.path().to_owned(),
+            name: DEFAULT.into(),
+            ephemeral: Some(profile),
+            cookies,
+        })
     }
 
     pub fn path(&self) -> &Path {
-        match &self.storage {
-            Storage::Fresh(dir) => dir.path(),
-            Storage::Sealed(volume) => volume.path(),
-        }
+        &self.root
     }
-
     pub fn name(&self) -> &str {
         &self.name
     }
 
     pub fn close(self) -> Result<()> {
-        match self.storage {
-            Storage::Fresh(dir) => dir.close().context("remove temporary Chrome profile"),
-            Storage::Sealed(volume) => volume.close(),
-        }
+        self.ephemeral
+            .map_or(Ok(()), |root| root.close().context("remove temporary Chrome profile"))
     }
-}
-
-struct Sealed {
-    dir: Option<TempDir>,
-    profile: Option<TempDir>,
-    mount: PathBuf,
-    mounted: bool,
-}
-
-impl Sealed {
-    fn new(directory: &Path) -> Result<Self> {
-        let dir = tempfile::Builder::new()
-            .prefix("chrome-profile-")
-            .tempdir_in(directory)?;
-        let mount = dir.path().join("volume");
-        let image = dir.path().join("login.sparseimage");
-        fs::create_dir(&mount)?;
-        let mut storage = Self {
-            dir: Some(dir),
-            profile: None,
-            mount,
-            mounted: false,
-        };
-        let mut random = [0u8; 32];
-        ensure!(
-            unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } == 0,
-            "cannot generate temporary Chrome profile encryption key"
-        );
-        let mut key = [0u8; 65];
-        for (i, byte) in random.into_iter().enumerate() {
-            const HEX: &[u8] = b"0123456789abcdef";
-            key[i * 2] = HEX[usize::from(byte >> 4)];
-            key[i * 2 + 1] = HEX[usize::from(byte & 15)];
-        }
-        image_command(
-            Command::new("/usr/bin/hdiutil")
-                .args([
-                    "create",
-                    "-quiet",
-                    "-type",
-                    "SPARSE",
-                    "-size",
-                    "1024m",
-                    "-fs",
-                    "HFS+",
-                    "-volname",
-                    "GiliGiliBench",
-                    "-encryption",
-                    "AES-256",
-                    "-stdinpass",
-                ])
-                .arg(&image),
-            Some(&key),
-        )
-        .context("create encrypted temporary Chrome profile")?;
-        let parent_device = fs::metadata(&storage.mount)?.dev();
-        let attached = image_command(
-            Command::new("/usr/bin/hdiutil")
-                .args([
-                    "attach",
-                    "-quiet",
-                    "-nobrowse",
-                    "-noautoopen",
-                    "-stdinpass",
-                    "-mountpoint",
-                ])
-                .arg(&storage.mount)
-                .arg(&image),
-            Some(&key),
-        );
-        storage.mounted =
-            fs::metadata(&storage.mount).is_ok_and(|metadata| metadata.dev() != parent_device);
-        attached.context("attach encrypted temporary Chrome profile")?;
-        ensure!(storage.mounted, "encrypted Chrome profile volume is not mounted");
-        File::create(storage.mount.join(".metadata_never_index"))?;
-        storage.profile = Some(
-            tempfile::Builder::new()
-                .prefix("user-data-")
-                .tempdir_in(&storage.mount)?,
-        );
-        Ok(storage)
-    }
-
-    fn path(&self) -> &Path {
-        self.profile.as_ref().map_or(self.mount.as_path(), TempDir::path)
-    }
-
-    fn detach(&mut self) -> Result<()> {
-        if self.mounted {
-            let mut command = Command::new("/usr/bin/hdiutil");
-            command.args(["detach", "-quiet"]).arg(&self.mount);
-            if image_command(&mut command, None).is_err() {
-                command.arg("-force");
-                image_command(&mut command, None)
-                    .context("detach encrypted temporary Chrome profile")?;
-            }
-            self.mounted = false;
-        }
-        Ok(())
-    }
-
-    fn close(mut self) -> Result<()> {
-        drop(self.profile.take());
-        self.detach()?;
-        if let Some(dir) = self.dir.take() {
-            dir.close().context("remove encrypted temporary Chrome profile")?;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Sealed {
-    fn drop(&mut self) {
-        drop(self.profile.take());
-        if self.detach().is_err()
-            && let Some(dir) = self.dir.take()
-        {
-            let _ = fs::remove_file(dir.path().join("login.sparseimage"));
-            let _ = dir.keep();
-        }
-    }
-}
-
-fn image_command(command: &mut Command, input: Option<&[u8]>) -> Result<()> {
-    let mut child = command
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    if let Some(input) = input {
-        let sent = child
-            .stdin
-            .take()
-            .context("missing private disk-image input")?
-            .write_all(input);
-        if let Err(error) = sent {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error.into());
-        }
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "private disk-image operation failed ({status})");
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("private disk-image operation timed out");
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
-fn metadata(path: &Path) -> io::Result<Option<Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn regular(path: &Path) -> io::Result<Option<Metadata>> {
-    Ok(metadata(path)?.filter(Metadata::is_file))
-}
-
-fn directory(path: &Path) -> io::Result<bool> {
-    Ok(metadata(path)?.is_some_and(|metadata| metadata.is_dir()))
-}
-
-fn copy_optional(from: &Path, to: &Path) -> io::Result<()> {
-    if regular(from)?.is_none() {
-        return Ok(());
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(from)?;
-    if file.metadata()?.is_file() {
-        let mut contents = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(to)?;
-        io::copy(&mut file, &mut contents)?;
-    }
-    Ok(())
-}
-
-fn copy_cookie_store(source: &Path, target: &Path) -> Result<()> {
-    const FILES: [&str; 3] = ["Cookies", "Cookies-wal", "Cookies-journal"];
-    let signature = || -> io::Result<Vec<_>> {
-        FILES
-            .iter()
-            .map(|name| {
-                Ok(regular(&source.join(name))?
-                    .map(|m| (m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime_nsec())))
-            })
-            .collect()
-    };
-    for _ in 0..3 {
-        let before = signature()?;
-        let copied = FILES
-            .iter()
-            .try_for_each(|name| copy_optional(&source.join(name), &target.join(name)));
-        if copied.is_ok() && before == signature()? {
-            return Ok(());
-        }
-        for name in FILES {
-            let _ = fs::remove_file(target.join(name));
-        }
-    }
-    anyhow::bail!("Chrome cookie database was changing during the copy")
-}
-
-fn copy_storage(source: &Path, target: &Path, restrict_origins: bool) -> io::Result<()> {
-    fs::create_dir(target)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if name_text.starts_with("Singleton")
-            || matches!(
-                name_text.as_ref(),
-                "LOCK" | "LOG" | "LOG.old" | "Cache" | "Code Cache" | "GPUCache" | "GrShaderCache"
-            )
-        {
-            continue;
-        }
-        if restrict_origins
-            && !matches!(
-                name_text.as_ref(),
-                "https_www.bilibili.com_0.indexeddb.leveldb"
-                    | "https_www.bilibili.com_0.indexeddb.blob"
-                    | "https_bilibili.com_0.indexeddb.leveldb"
-                    | "https_bilibili.com_0.indexeddb.blob"
-            )
-        {
-            continue;
-        }
-        let target = target.join(name);
-        if entry.file_type()?.is_dir() {
-            copy_storage(&entry.path(), &target, false)?;
-        } else if let Err(error) = copy_optional(&entry.path(), &target)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -397,52 +204,29 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
-    fn only_copies_selected_profile_state_opaquely() -> Result<()> {
+    fn daily_chrome_and_browser_data_root_are_not_test_profiles() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let from = tmp.path().join("Profile 2");
-        let destination = tmp.path().join("out");
-        fs::create_dir_all(from.join("Local Storage/leveldb"))?;
-        fs::create_dir_all(from.join("IndexedDB/https_www.bilibili.com_0.indexeddb.leveldb"))?;
-        fs::create_dir_all(from.join("IndexedDB/https_example.org_0.indexeddb.leveldb"))?;
-        fs::create_dir(&destination)?;
-        for name in [
-            "Preferences",
-            "Cookies",
-            "Cookies-wal",
-            "Login Data",
-            "History",
-            "SingletonLock",
-            "Local Storage/leveldb/LOCK",
-            "Local Storage/leveldb/0001.ldb",
-        ] {
-            fs::write(from.join(name), b"fixture")?;
-        }
-        fs::write(tmp.path().join(LOCAL_STATE), b"opaque local state")?;
-        symlink(from.join("History"), from.join("Local Storage/secret-link"))?;
-        let source = Source::resolve(false, Some(&from), None)?.context("missing source")?;
-        source.copy_into(&destination)?;
-        let profile = destination.join("Profile 2");
-        for name in [
-            "Preferences",
-            "Cookies",
-            "Cookies-wal",
-            "Local Storage/leveldb/0001.ldb",
-            "IndexedDB/https_www.bilibili.com_0.indexeddb.leveldb",
-        ] {
-            assert!(profile.join(name).exists(), "{name}");
-        }
-        for name in [
-            "Login Data",
-            "History",
-            "SingletonLock",
-            "Local Storage/leveldb/LOCK",
-            "Local Storage/secret-link",
-            "IndexedDB/https_example.org_0.indexeddb.leveldb",
-        ] {
-            assert!(!profile.join(name).exists(), "{name}");
-        }
-        assert!(destination.join(LOCAL_STATE).exists());
-        assert_eq!(fs::read(from.join("Cookies"))?, b"fixture");
+        let home = tmp.path();
+        let daily = home.join("Library/Application Support/Google/Chrome");
+        fs::create_dir_all(daily.join("Profile 1"))?;
+        let alias = home.join("alias");
+        symlink(&daily, &alias)?;
+        assert!(!outside_regular_chrome(&resolve_root(&alias)?, home));
+        assert!(!outside_regular_chrome(&resolve_root(&daily.join("Profile 1"))?, home));
+        assert!(!outside_regular_chrome(&resolve_root(home)?, home));
+        assert!(outside_regular_chrome(&resolve_root(&home.join("bench/chrome"))?, home));
+        Ok(())
+    }
+
+    #[test]
+    fn a_browser_lock_and_a_second_benchmark_are_not_adopted() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("sandboxed-test");
+        let profile = TestProfile::new(&root, "Profile 3")?;
+        assert!(TestProfile::new(&root, "Default").is_err());
+        drop(profile);
+        symlink("/private/tmp/nonexistent-placeholder", root.join("SingletonLock"))?;
+        assert!(TestProfile::new(&root, DEFAULT).is_err());
         for invalid in ["..", "../Default", "Default/", "", "/Default", "A\\B"] {
             assert!(!valid_name(invalid));
         }

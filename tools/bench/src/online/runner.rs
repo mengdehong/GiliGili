@@ -1,6 +1,6 @@
 use super::{Config, OpenMethod, Playback, ProgressEvidence};
 use crate::{
-    adapters::{AppTarget, TargetKind, TargetName, chrome},
+    adapters::{AppTarget, ChromeLoginSource, TargetKind, TargetName, chrome},
     local::{Power, PowerBackend, Resources},
     metrics::{self, FootprintCheck, Phase, Sample},
     platform::{
@@ -159,6 +159,20 @@ impl Observation {
     }
 }
 
+enum Progress {
+    Clock(f64, ProgressEvidence),
+    Motion,
+}
+
+impl Progress {
+    fn evidence(&self) -> ProgressEvidence {
+        match self {
+            Self::Clock(_, evidence) => *evidence,
+            Self::Motion => ProgressEvidence::ScreenMotion,
+        }
+    }
+}
+
 struct RunContext<'a> {
     config: &'a Config,
     metadata: &'a Metadata,
@@ -182,7 +196,10 @@ impl RunContext<'_> {
             check_interrupted()?;
             let tree = session.observe()?;
             if let Some(root) = tree.roots.first() {
-                first_process.get_or_insert_with(host_clock_ns);
+                if first_process.is_none() {
+                    first_process = Some(host_clock_ns());
+                    Macos.finish_chrome_launch(session)?;
+                }
                 if Macos.has_main_window(&tree.members)? {
                     break *root;
                 }
@@ -204,11 +221,13 @@ impl RunContext<'_> {
                     .context("missing isolated Chrome connection")?;
                 let page = browser.page(&self.config.video.web_url())?;
                 state.playback.t0_host_ns = Some(launched_at);
-                let cloned = self.config.copied_chrome_test_profile;
+                let login_source = self.config.chrome_login_source;
                 let web_logged_in = browser.web_logged_in(&page).unwrap_or(None);
                 state.chrome_web = Some(ChromeWeb {
-                    login_clone_requested: cloned,
-                    login_reused: cloned && web_logged_in == Some(true),
+                    login_requested: login_source != ChromeLoginSource::Guest,
+                    login_source,
+                    login_reused: login_source != ChromeLoginSource::Guest
+                        && web_logged_in == Some(true),
                     web_logged_in,
                     page_ready: browser.page_ready(&page)?,
                 });
@@ -247,23 +266,33 @@ impl RunContext<'_> {
                 .as_mut()
                 .context("missing isolated Chrome connection")?;
             let beginning = wait_for_playback(browser, page, !self.config.guided, timeout)?;
+            let beginning = if !self.config.guided
+                && beginning.height < 1080
+                && state
+                    .chrome_web
+                    .as_ref()
+                    .is_some_and(|web| web.web_logged_in == Some(true))
+            {
+                browser.prefer_high_quality(page)?;
+                wait_for_playback(browser, page, true, timeout)?
+            } else {
+                beginning
+            };
             state.playback.video_width = Some(beginning.width);
             state.playback.video_height = Some(beginning.height);
             state.playback.player_paused = Some(beginning.paused);
-            state.playback.progress_evidence = Some(ProgressEvidence::Browser);
-            beginning.time
+            Progress::Clock(beginning.time, ProgressEvidence::Browser)
         } else {
-            let beginning = wait_for_native_playback(
+            wait_for_native_playback(
                 &self.helpers.window,
                 root.pid,
                 window_id,
                 target.name,
                 !self.config.guided,
                 timeout,
-            )?;
-            state.playback.progress_evidence = Some(beginning.1);
-            beginning.0
+            )?
         };
+        state.playback.progress_evidence = Some(beginning.evidence());
         state.playback.initial_progress_confirmed = true;
         let sampler = power::start(
             &self.helpers.power,
@@ -289,29 +318,39 @@ impl RunContext<'_> {
         }
         observed?;
         state.playback.steady_end_host_ns = Some(end_ns);
-        let end = if let Some(page) = &page {
-            let browser = session
-                .chrome_browser
-                .as_mut()
-                .context("missing isolated Chrome connection")?;
-            let end = browser
-                .video_state(page, false)?
-                .context("Chrome video disappeared during sampling")?;
-            state.playback.video_width = Some(end.width);
-            state.playback.video_height = Some(end.height);
-            state.playback.player_paused = Some(end.paused);
-            end.time
-        } else {
-            reacquire_position(&self.helpers.window, root.pid, window_id)?
-        };
-        let advanced = end - beginning;
-        state.playback.video_advanced_secs = Some(advanced);
-        let minimum = duration.as_secs_f64() * 0.5;
-        ensure!(
-            advanced >= minimum,
-            "video advanced {advanced:.2}s in {}s; steady playback could not be verified",
-            duration.as_secs()
-        );
+        match beginning {
+            Progress::Clock(beginning, _) => {
+                let end = if let Some(page) = &page {
+                    let browser = session
+                        .chrome_browser
+                        .as_mut()
+                        .context("missing isolated Chrome connection")?;
+                    let end = browser
+                        .video_state(page, false)?
+                        .context("Chrome video disappeared during sampling")?;
+                    state.playback.video_width = Some(end.width);
+                    state.playback.video_height = Some(end.height);
+                    state.playback.player_paused = Some(end.paused);
+                    end.time
+                } else {
+                    reacquire_position(&self.helpers.window, root.pid, window_id)?
+                };
+                let advanced = end - beginning;
+                state.playback.video_advanced_secs = Some(advanced);
+                let minimum = duration.as_secs_f64() * 0.5;
+                ensure!(
+                    advanced >= minimum,
+                    "video advanced {advanced:.2}s in {}s; steady playback could not be verified",
+                    duration.as_secs()
+                );
+            }
+            Progress::Motion => {
+                ensure!(
+                    capture::giligili_motion(&self.helpers.window, root.pid, window_id)?,
+                    "GiliGili video-region motion not verified at the end of sampling"
+                );
+            }
+        }
         let actual = capture::geometry(&self.helpers.window, root.pid, window_id)?;
         ensure!(actual == bounds, "online playback window changed during sampling");
         Ok(())
@@ -398,7 +437,7 @@ fn wait_for_native_playback(
     target: TargetName,
     automatic: bool,
     timeout: Duration,
-) -> Result<(f64, ProgressEvidence)> {
+) -> Result<Progress> {
     let start = Instant::now();
     let deadline = start + timeout;
     let mut previous = None;
@@ -407,9 +446,12 @@ fn wait_for_native_playback(
         check_interrupted()?;
         if let Some((position, evidence)) = capture::playback_position(helper, pid, window)? {
             if previous.is_some_and(|before| position > before) {
-                return Ok((position, evidence));
+                return Ok(Progress::Clock(position, evidence));
             }
             previous = Some(position);
+        }
+        if target == TargetName::Giligili && capture::giligili_motion(helper, pid, window)? {
+            return Ok(Progress::Motion);
         }
         if automatic && !attempted && start.elapsed() >= Duration::from_secs(3) {
             attempted = capture::start_playback(helper, pid, target)?;

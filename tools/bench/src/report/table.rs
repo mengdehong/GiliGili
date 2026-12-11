@@ -2,7 +2,11 @@ use super::{
     Metric, ResultFile, Statistics, TargetAggregate,
     local::{GROUPS, PlaybackMetric},
 };
-use crate::{adapters::TargetName, scenarios::Scenario, fixtures::MediaMode};
+use crate::{
+    adapters::{ChromeLoginSource, TargetName},
+    scenarios::Scenario,
+    fixtures::MediaMode,
+};
 use clap::ValueEnum;
 use std::fmt::Write;
 
@@ -146,6 +150,9 @@ pub fn render(report: &ResultFile, format: Format) -> String {
             output,
             "Chrome startup opens the {page}. Time to window is not page load time."
         );
+        if chrome.login_source == ChromeLoginSource::CookieFile {
+            output.push_str("Chrome's first measured window is observed after cookie import and website navigation.\n");
+        }
         if let Some(size) = report.metadata.startup_window_size {
             let _ = writeln!(output, "All targets settle in {size} pt windows.");
         }
@@ -268,12 +275,12 @@ pub fn render(report: &ResultFile, format: Format) -> String {
             .iter()
             .any(|target| target.name == TargetName::Chrome)
         {
-            let profile = if config.copied_chrome_test_profile {
-                "cloned login profile"
-            } else {
-                "fresh test profile"
+            let profile = match config.chrome_login_source {
+                ChromeLoginSource::Guest => "a fresh test profile",
+                ChromeLoginSource::CookieFile => "an explicitly supplied Bilibili cookie file",
+                ChromeLoginSource::TestProfile => "a dedicated persistent test profile",
             };
-            let _ = writeln!(output, "Chrome used a {profile}.");
+            let _ = writeln!(output, "Chrome used {profile}.");
         }
         for run in &report.measurements.runs {
             if let Some(playback) = &run.online {
@@ -290,6 +297,15 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                 );
                 if let Some(bounds) = playback.window {
                     let _ = writeln!(output, "    window {}×{} pt", bounds.width_pt, bounds.height_pt);
+                }
+                if matches!(
+                    playback.progress_evidence,
+                    Some(crate::online::ProgressEvidence::ScreenMotion)
+                ) {
+                    let _ = writeln!(
+                        output,
+                        "    verification · video-region motion at sampling boundaries, not a media-clock measurement"
+                    );
                 }
                 if let Some((width, height)) = playback.video_width.zip(playback.video_height) {
                     let _ = writeln!(output, "    observed video {width}×{height}");

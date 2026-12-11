@@ -157,6 +157,15 @@ impl AppController for Macos {
 }
 
 impl Macos {
+    pub fn finish_chrome_launch(&self, session: &mut Session) -> Result<()> {
+        if let Some((launch, browser)) =
+            session.chrome_launch.as_ref().zip(session.chrome_browser.as_mut())
+        {
+            launch.open_initial_page(browser)?;
+        }
+        Ok(())
+    }
+
     pub fn launch_giligili_link(&self, session: &mut Session, url: &str) -> Result<Instant> {
         ensure!(
             session.target.name == TargetName::Giligili && session.target.kind == TargetKind::Bundle,

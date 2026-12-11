@@ -1,3 +1,4 @@
+use super::cookies::Cookies;
 use crate::platform::macos::{interrupted, native::host_clock_ns};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -73,21 +74,31 @@ impl Browser {
                 .into_iter()
                 .find(|t| t.kind == "page" && matches_page(&t.url, initial_url))
             {
-                let answer = self.request(
-                    None,
-                    "Target.attachToTarget",
-                    json!({ "targetId": target.id, "flatten": true }),
-                )?;
-                return Ok(Page(
-                    answer["sessionId"]
-                        .as_str()
-                        .context("missing Chrome page session")?
-                        .into(),
-                ));
+                return self.attach(&target.id);
             }
             ensure!(Instant::now() < deadline, "Chrome did not open the expected initial page");
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    fn attach(&mut self, target: &str) -> Result<Page> {
+        let answer =
+            self.request(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))?;
+        Ok(Page(
+            answer["sessionId"]
+                .as_str()
+                .context("missing Chrome page session")?
+                .into(),
+        ))
+    }
+
+    pub fn open_with_cookies(&mut self, url: &str, cookies: &Cookies) -> Result<()> {
+        let url = super::startup_url(Some(url), true)?;
+        let page = self.page("about:blank")?;
+        self.request(Some(&page), "Network.setCookies", json!({ "cookies": cookies.entries() }))
+            .map_err(|_| anyhow::anyhow!("Chrome could not import the supplied Bilibili cookies"))?;
+        self.navigate(&page, url.as_str())?;
+        Ok(())
     }
 
     pub fn navigate(&mut self, page: &Page, url: &str) -> Result<u64> {
@@ -115,13 +126,59 @@ impl Browser {
             .map_err(|_| anyhow::anyhow!("invalid Chrome playback observation"))
     }
 
+    pub fn prefer_high_quality(&mut self, page: &Page) -> Result<()> {
+        let point = self.evaluate(
+            page,
+            r#"(() => {
+            if (location.origin !== 'https://www.bilibili.com') return null;
+            const control = document.querySelector('.bpx-player-ctrl-quality');
+            const r = control?.getBoundingClientRect();
+            if (!r || r.width < 1 || r.height < 1) return null;
+            return [r.x + r.width / 2, r.y + r.height / 2];
+        })()"#,
+            false,
+            false,
+        )?;
+        let Ok([x, y]) = serde_json::from_value::<[f64; 2]>(point) else {
+            return Ok(());
+        };
+        self.request(
+            Some(page),
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": x, "y": y }),
+        )?;
+        for _ in 0..6 {
+            let selected = self.evaluate(page, r#"(() => {
+                const candidates = [...document.querySelectorAll('.bpx-player-ctrl-quality-menu-item')];
+                const score = option => /4K|2160/i.test(option.textContent) ? 2 : /1080/i.test(option.textContent) ? 1 : 0;
+                const match = candidates.filter(option => {
+                    const r = option.getBoundingClientRect();
+                    return score(option) > 0 && r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0
+                        && option.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
+                        && !option.matches('[aria-disabled=true], .bpx-state-disabled')
+                        && !option.querySelector('.bpx-player-ctrl-quality-badge-needlogin, .bpx-player-ctrl-quality-badge-bigvip');
+                }).sort((a, b) => score(b) - score(a))[0];
+                if (!match) return false;
+                if (!match.classList.contains('bpx-state-active')) match.click();
+                return true;
+            })()"#, true, false)?;
+            if selected.as_bool() == Some(true) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+        Ok(())
+    }
+
     pub fn page_ready(&mut self, page: &Page) -> Result<bool> {
         let value = self.evaluate(page, "document.readyState !== 'loading' && document.body !== null && location.protocol === 'https:'", false, false)?;
         Ok(value.as_bool() == Some(true))
     }
 
     pub fn web_logged_in(&mut self, page: &Page) -> Result<Option<bool>> {
-        let value = self.evaluate(page, r#"(async () => {
+        let value = self.evaluate(
+            page,
+            r#"(async () => {
             if (location.origin !== 'https://www.bilibili.com') return null;
             try {
                 const response = await fetch('https://api.bilibili.com/x/web-interface/nav', {
@@ -131,10 +188,12 @@ impl Browser {
                 if (typeof answer?.data?.isLogin === 'boolean') return answer.data.isLogin;
                 if (answer?.code === -101) return false;
             } catch {}
-            if (document.querySelector('.header-avatar-wrap .bili-avatar, .header-avatar-wrap .v-popover-wrap img, .bili-header .header-avatar-wrap a[href*="space.bilibili.com"]')) return true;
             if (document.querySelector('.header-login-entry, .login-entry')) return false;
             return null;
-        })()"#, false, true)?;
+        })()"#,
+            false,
+            true,
+        )?;
         Ok(value.as_bool())
     }
 
@@ -230,4 +289,59 @@ fn matches_page(observed: &str, expected: &str) -> bool {
         && expected
             .query_pairs()
             .all(|pair| observed.query_pairs().any(|candidate| pair == candidate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+
+    #[test]
+    fn imports_cookies_before_opening_the_measured_website() -> Result<()> {
+        let (client, server) = UnixStream::pair()?;
+        let worker = thread::spawn(move || -> Result<()> {
+            let mut channel = BufReader::new(server);
+            for (index, (method, response)) in [
+                (
+                    "Target.getTargets",
+                    json!({"targetInfos":[{"targetId":"setup","type":"page","url":"about:blank"}]}),
+                ),
+                ("Target.attachToTarget", json!({"sessionId":"private"})),
+                ("Network.setCookies", json!({})),
+                ("Page.navigate", json!({"frameId":"website"})),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut bytes = Vec::new();
+                channel.read_until(0, &mut bytes)?;
+                assert_eq!(bytes.pop(), Some(0));
+                let request: Value = serde_json::from_slice(&bytes)?;
+                assert_eq!(request["method"], method);
+                if index == 2 {
+                    assert_eq!(request["sessionId"], "private");
+                    assert_eq!(request["params"]["cookies"][0]["domain"], ".bilibili.com");
+                    assert_eq!(request["params"]["cookies"][0]["value"], "synthetic");
+                } else if index == 3 {
+                    assert_eq!(request["params"]["url"], super::super::HOME_PAGE);
+                }
+                serde_json::to_writer(
+                    channel.get_mut(),
+                    &json!({"id":request["id"],"result":response}),
+                )?;
+                channel.get_mut().write_all(&[0])?;
+            }
+            Ok(())
+        });
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(b"Cookie: fixture=synthetic")?;
+        let cookies = Cookies::read(file.path())?;
+        client.set_read_timeout(Some(IO_TIMEOUT))?;
+        let mut browser = Browser { channel: BufReader::new(client), sequence: 0 };
+        browser.open_with_cookies(super::super::HOME_PAGE, &cookies)?;
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("protocol test worker failed"))??;
+        Ok(())
+    }
 }

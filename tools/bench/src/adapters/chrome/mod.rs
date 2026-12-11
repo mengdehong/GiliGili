@@ -1,3 +1,4 @@
+mod cookies;
 mod devtools;
 mod profile;
 
@@ -5,10 +6,12 @@ pub use devtools::{Browser, Page, VideoState};
 pub use profile::{Profile, Source};
 
 use anyhow::{Result, ensure};
+use cookies::Cookies;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 use url::Url;
 
@@ -26,7 +29,7 @@ pub fn startup_url(value: Option<&str>, seeded: bool) -> Result<Url> {
     );
     ensure!(
         !seeded || (url.host_str() == Some("www.bilibili.com") && url.port().is_none()),
-        "a cloned login profile is only used on the Bilibili website"
+        "a Chrome login source is only used on the Bilibili website"
     );
     Ok(url)
 }
@@ -47,6 +50,7 @@ pub struct Launch {
     profile: PathBuf,
     name: String,
     page: InitialPage,
+    cookies: Option<Arc<Cookies>>,
 }
 
 #[derive(Clone)]
@@ -61,14 +65,26 @@ impl Launch {
             profile: profile.path().to_owned(),
             name: profile.name().to_owned(),
             page,
+            cookies: profile.cookies.clone(),
         }
     }
 
     pub fn command(&self, executable: &Path) -> Result<(Command, Browser)> {
+        profile::verify_not_running(&self.profile)?;
         let mut command = Command::new(executable);
         command.args(self.arguments());
         let browser = Browser::prepare(&mut command)?;
         Ok((command, browser))
+    }
+
+    pub fn open_initial_page(&self, browser: &mut Browser) -> Result<()> {
+        if let Some(cookies) = &self.cookies {
+            let InitialPage::Website(url) = &self.page else {
+                anyhow::bail!("cookie input is only used for the Bilibili website")
+            };
+            browser.open_with_cookies(url, cookies)?;
+        }
+        Ok(())
     }
 
     fn arguments(&self) -> Vec<OsString> {
@@ -76,6 +92,7 @@ impl Launch {
         profile.push(&self.profile);
         let page = match &self.page {
             InitialPage::LocalPlayer(url) => format!("--app={url}"),
+            InitialPage::Website(_) if self.cookies.is_some() => "about:blank".into(),
             InitialPage::Website(url) => url.clone(),
         };
         [

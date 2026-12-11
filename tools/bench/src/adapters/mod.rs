@@ -48,5 +48,14 @@ pub enum TargetKind {
 #[cfg(target_os = "macos")]
 pub mod presets;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeLoginSource {
+    #[default]
+    Guest,
+    CookieFile,
+    TestProfile,
+}
+
 #[cfg(target_os = "macos")]
 pub mod chrome;

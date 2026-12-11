@@ -4,7 +4,7 @@ mod online;
 mod table;
 
 use crate::{
-    adapters::{AppTarget, TargetName},
+    adapters::{AppTarget, ChromeLoginSource, TargetName},
     metrics::{FootprintCheck, Sample, Summary},
     platform::{Environment, Shutdown},
     scenarios::{Parameters, Scenario},
@@ -79,12 +79,18 @@ pub struct RunRecord {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ChromeStartup {
     pub official_home: bool,
-    pub login_clone_requested: bool,
+    #[serde(default, alias = "login_clone_requested")]
+    pub login_requested: bool,
+    #[serde(default)]
+    pub login_source: ChromeLoginSource,
 }
 
 #[derive(Debug, Deserialize, Serialize, Default)]
 pub struct ChromeWeb {
-    pub login_clone_requested: bool,
+    #[serde(default, alias = "login_clone_requested")]
+    pub login_requested: bool,
+    #[serde(default)]
+    pub login_source: ChromeLoginSource,
     pub login_reused: bool,
     pub web_logged_in: Option<bool>,
     pub page_ready: bool,
@@ -150,7 +156,8 @@ mod privacy_tests {
     #[test]
     fn chrome_login_report_has_only_boolean_observations() -> Result<()> {
         let observed = ChromeWeb {
-            login_clone_requested: true,
+            login_requested: true,
+            login_source: ChromeLoginSource::TestProfile,
             login_reused: true,
             web_logged_in: Some(true),
             page_ready: true,
@@ -158,7 +165,7 @@ mod privacy_tests {
         assert_eq!(
             serde_json::to_value(observed)?,
             serde_json::json!({
-                "login_clone_requested": true, "login_reused": true, "web_logged_in": true, "page_ready": true,
+                "login_requested": true, "login_source": "test_profile", "login_reused": true, "web_logged_in": true, "page_ready": true,
             })
         );
         Ok(())

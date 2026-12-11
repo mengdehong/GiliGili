@@ -214,6 +214,48 @@ func visualPosition(_ pid: pid_t, id: CGWindowID) async -> Double? {
     return nil
 }
 
+@MainActor
+func giligiliMotion(_ pid: pid_t, id: CGWindowID) async -> Bool {
+    guard CGPreflightScreenCaptureAccess(), #available(macOS 14.0, *) else { return false }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.3)
+    guard let main = appWindow(app), let bounds = axBounds(main) else { return false }
+    movePointer(CGPoint(x: bounds.minX + bounds.width * 0.38, y: bounds.minY + bounds.height * 0.40), pid: pid)
+    do {
+        try await Task.sleep(nanoseconds: 240_000_000)
+        let controls = visit([main]).flatMap(axName)
+        guard controls.contains("暂停"), controls.contains("播放进度") else { return false }
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == pid }) else { return false }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = SCStreamConfiguration()
+        config.width = 320
+        config.height = max(1, Int(window.frame.height / window.frame.width * 320))
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        var previous: [UInt8] = []
+        var changes = 0
+        for index in 0..<4 {
+            if index > 0 { try await Task.sleep(nanoseconds: 230_000_000) }
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            let crop = CGRect(x: image.width * 24 / 100, y: image.height * 24 / 100,
+                width: image.width * 31 / 100, height: image.height * 24 / 100)
+            guard let video = image.cropping(to: crop),
+                let context = CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8, bytesPerRow: 48,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+                let data = context.data else { return false }
+            context.draw(video, in: CGRect(x: 0, y: 0, width: 48, height: 32))
+            let pixels = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 48 * 32))
+            if !previous.isEmpty {
+                let different = zip(previous, pixels).filter { abs(Int($0.0) - Int($0.1)) > 10 }.count
+                if different * 100 > pixels.count * 10 { changes += 1 }
+            }
+            previous = pixels
+        }
+        return changes >= 2
+    } catch { return false }
+}
+
 func startPlayback(_ pid: pid_t, giligili: Bool) throws -> Bool {
     let app = try focusApp(pid)
     guard let window = appWindow(app) else { return false }
