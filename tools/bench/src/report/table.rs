@@ -136,7 +136,36 @@ pub fn render(report: &ResultFile, format: Format) -> String {
         let _ = writeln!(output, "## {}\n", report.metadata.scenario);
         let _ = writeln!(output, "{}\n", report.metadata.cache_semantics);
     }
+    if let Some(chrome) = &report.metadata.chrome_startup {
+        let page = if chrome.official_home {
+            "official Bilibili homepage"
+        } else {
+            "configured website"
+        };
+        let _ = writeln!(
+            output,
+            "Chrome startup opens the {page}. Time to window is not page load time."
+        );
+        if let Some(size) = report.metadata.startup_window_size {
+            let _ = writeln!(output, "All targets settle in {size} pt windows.");
+        }
+    }
+    for run in &report.measurements.runs {
+        if let Some(web) = &run.chrome_web {
+            let login = web
+                .web_logged_in
+                .map_or("unknown", |value| if value { "yes" } else { "no" });
+            let _ = writeln!(
+                output,
+                "Chrome round {} · page ready {} · web logged in {login} · reused login {}",
+                run.round.unwrap_or_default(),
+                web.page_ready,
+                web.login_reused
+            );
+        }
+    }
     if let Some(config) = &report.metadata.playback {
+        output.push_str("Local decode control. Chrome uses a bare HTML5 player, not the official Bilibili website.\n");
         let mode = if matches!(config.media.mode, MediaMode::Stamped { .. }) {
             "stamped"
         } else {
@@ -240,7 +269,7 @@ pub fn render(report: &ResultFile, format: Format) -> String {
             .any(|target| target.name == TargetName::Chrome)
         {
             let profile = if config.copied_chrome_test_profile {
-                "copied test profile"
+                "cloned login profile"
             } else {
                 "fresh test profile"
             };
@@ -259,6 +288,12 @@ pub fn render(report: &ResultFile, format: Format) -> String {
                         .as_ref()
                         .map_or_else(String::new, |error| format!(" · unavailable ({error})"))
                 );
+                if let Some(bounds) = playback.window {
+                    let _ = writeln!(output, "    window {}×{} pt", bounds.width_pt, bounds.height_pt);
+                }
+                if let Some((width, height)) = playback.video_width.zip(playback.video_height) {
+                    let _ = writeln!(output, "    observed video {width}×{height}");
+                }
                 if let Some(reason) = &playback.power.unavailable_reason {
                     let _ = writeln!(output, "  Power unavailable · {reason}");
                 }

@@ -78,9 +78,48 @@ pub fn resize(helper: &Path, pid: i32, bounds: WindowBounds) -> Result<u32> {
     Ok(id)
 }
 
+pub fn align(helper: &Path, pid: i32, requested: WindowBounds) -> Result<(u32, WindowBounds)> {
+    let mut last = None;
+    for _ in 0..3 {
+        let window = resize(helper, pid, requested)?;
+        let actual = geometry(helper, pid, window)?;
+        if actual.width_pt == requested.width_pt && actual.height_pt == requested.height_pt {
+            return Ok((window, actual));
+        }
+        last = Some(actual);
+        thread::sleep(Duration::from_millis(250));
+    }
+    anyhow::bail!("window did not match the requested dimensions ({last:?})");
+}
+
 pub fn geometry(helper: &Path, pid: i32, id: u32) -> Result<WindowBounds> {
     let output = probe(helper, "geometry", pid, [id.to_string()])?;
     bounds(&output.split_ascii_whitespace().collect::<Vec<_>>())
+}
+
+pub fn open_bvid(helper: &Path, pid: i32, bvid: &str) -> Result<()> {
+    probe(helper, "open-bvid", pid, [bvid.to_owned()]).map(|_| ())
+}
+
+pub fn playback_position(
+    helper: &Path,
+    pid: i32,
+    window: u32,
+) -> Result<Option<(f64, crate::online::ProgressEvidence)>> {
+    let output = probe(helper, "playback-position", pid, [window.to_string()])?;
+    let Some((source, position)) = output.trim().split_once(' ') else {
+        return Ok(None);
+    };
+    let evidence = match source {
+        "ax" => crate::online::ProgressEvidence::Accessibility,
+        "video" => crate::online::ProgressEvidence::Screen,
+        _ => anyhow::bail!("unknown native playback observation"),
+    };
+    Ok(Some((position.parse()?, evidence)))
+}
+
+pub fn start_playback(helper: &Path, pid: i32, target: crate::adapters::TargetName) -> Result<bool> {
+    Ok(probe(helper, "start-playback", pid, [target.to_string()])?.trim() == "true")
 }
 
 fn probe(
@@ -91,7 +130,7 @@ fn probe(
 ) -> Result<String> {
     let output = bounded(
         Command::new(helper).arg(operation).arg(pid.to_string()).args(arguments),
-        Duration::from_secs(12),
+        Duration::from_secs(if operation == "open-bvid" { 25 } else { 12 }),
     )?;
     ensure!(
         output.status.success(),

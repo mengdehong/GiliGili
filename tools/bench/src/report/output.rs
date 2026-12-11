@@ -59,6 +59,8 @@ impl PreparedOutput {
             targets,
             playback: None,
             online: None,
+            chrome_startup: None,
+            startup_window_size: None,
         }
     }
 

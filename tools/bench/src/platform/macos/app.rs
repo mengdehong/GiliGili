@@ -157,7 +157,24 @@ impl AppController for Macos {
 }
 
 impl Macos {
+    pub fn launch_giligili_link(&self, session: &mut Session, url: &str) -> Result<Instant> {
+        ensure!(
+            session.target.name == TargetName::Giligili && session.target.kind == TargetKind::Bundle,
+            "GiliGili online launch requires an application bundle"
+        );
+        self.launch_configured(session, None, Some(url))
+    }
+
     pub fn launch_with_trace(&self, session: &mut Session, stderr: Option<&Path>) -> Result<Instant> {
+        self.launch_configured(session, stderr, None)
+    }
+
+    fn launch_configured(
+        &self,
+        session: &mut Session,
+        stderr: Option<&Path>,
+        argument: Option<&str>,
+    ) -> Result<Instant> {
         let isolated = session.target.name == TargetName::Chrome;
         let bundle = !isolated && session.target.kind == TargetKind::Bundle;
         let mut browser = None;
@@ -174,6 +191,9 @@ impl Macos {
             open.args(["-n", "-a"]).arg(&session.target.path);
             if let Some(stderr) = stderr {
                 open.args(["--env", "GILIGILI_TRACE_STARTUP=1", "--stderr"]).arg(stderr);
+            }
+            if let Some(argument) = argument {
+                open.args(["--args", argument]);
             }
             open
         } else {

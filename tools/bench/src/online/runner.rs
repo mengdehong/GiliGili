@@ -1,4 +1,4 @@
-use super::{Config, OpenMethod, Playback};
+use super::{Config, OpenMethod, Playback, ProgressEvidence};
 use crate::{
     adapters::{AppTarget, TargetKind, TargetName, chrome},
     local::{Power, PowerBackend, Resources},
@@ -6,21 +6,19 @@ use crate::{
     platform::{
         AppController, ProcessTreeSampler, WindowObserver,
         macos::{
-            Macos, interrupted,
-            commands::bounded,
-            native::{PowerProbe, host_clock_ns},
+            Macos, interrupted, capture,
+            native::{Helpers, host_clock_ns},
             observation::{FootprintProbe, check_interrupted, resources, take_sample, wait_until},
             power,
         },
     },
-    report::{Metadata, RunRecord, RunSet},
+    report::{ChromeWeb, Metadata, RunRecord, RunSet},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     io::{self, IsTerminal},
     path::Path,
-    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -28,7 +26,7 @@ use std::{
 type Session = <Macos as AppController>::Session;
 const PAGE_POLL: Duration = Duration::from_millis(250);
 
-pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&Path>) -> Result<RunSet> {
+pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>) -> Result<RunSet> {
     let platform = Macos;
     platform.verify_window_session()?;
     let config = metadata.online.as_ref().context("missing online-play configuration")?;
@@ -36,10 +34,10 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&Path>) -> Result
         !config.guided || io::stdin().is_terminal(),
         "--guided requires an interactive terminal"
     );
-    let power = PowerProbe::build(
+    let helpers = Helpers::build(
         directory,
         matches!(config.power_backend, PowerBackend::Auto | PowerBackend::Ioreport),
-    );
+    )?;
     let mut results = RunSet::default();
     let mut ordinal = 0;
     for round in 1..=metadata.parameters.runs {
@@ -55,14 +53,18 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&Path>) -> Result
             let profile = (target.name == TargetName::Chrome)
                 .then(|| chrome::Profile::new(directory, seed))
                 .transpose()?;
-            let mut session =
-                platform.session(target, profile.as_ref().map(|p| chrome::Launch::new(p, None)));
+            let mut session = platform.session(
+                target,
+                profile.as_ref().map(|p| {
+                    chrome::Launch::new(p, chrome::InitialPage::Website(config.video.web_url()))
+                }),
+            );
             let before_launch = platform.ensure_stopped(&mut session).context("pre-launch cleanup")?;
-            let mut state = Observation::new(opening_method(target)?);
+            let mut state = Observation::new(opening_method(target, config.guided)?);
             let execution = RunContext {
                 config,
                 metadata,
-                power: &power,
+                helpers: &helpers,
                 directory: &run_dir,
             };
             if let Err(error) = execution.observe(&mut session, target, &mut state) {
@@ -90,6 +92,8 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&Path>) -> Result
                 summary,
                 playback: None,
                 online: Some(state.playback),
+                chrome_web: state.chrome_web,
+                startup_window: None,
             });
             if interrupted() {
                 return Ok(results);
@@ -99,13 +103,17 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&Path>) -> Result
     Ok(results)
 }
 
-fn opening_method(target: &AppTarget) -> Result<OpenMethod> {
+fn opening_method(target: &AppTarget, guided: bool) -> Result<OpenMethod> {
     match target.name {
         TargetName::Chrome => Ok(OpenMethod::ChromeBilibiliNavigation),
         TargetName::Giligili if target.kind == TargetKind::Bundle => {
             Ok(OpenMethod::GiligiliBilibiliDeepLink)
         }
-        TargetName::Bilibili if target.kind == TargetKind::Bundle => Ok(OpenMethod::BilibiliGuided),
+        TargetName::Bilibili if target.kind == TargetKind::Bundle => Ok(if guided {
+            OpenMethod::BilibiliGuided
+        } else {
+            OpenMethod::BilibiliAxSearch
+        }),
         _ => anyhow::bail!("online-play requires Chrome or a native GiliGili/Bilibili bundle"),
     }
 }
@@ -117,6 +125,7 @@ struct Observation {
     window_ms: f64,
     samples: Vec<Sample>,
     footprint: Option<FootprintCheck>,
+    chrome_web: Option<ChromeWeb>,
 }
 
 impl Observation {
@@ -130,6 +139,12 @@ impl Observation {
                 steady_end_host_ns: None,
                 confirmed_by_operator: false,
                 video_advanced_secs: None,
+                initial_progress_confirmed: false,
+                video_width: None,
+                video_height: None,
+                player_paused: None,
+                progress_evidence: None,
+                window: None,
                 resources: Resources::default(),
                 power: Power::default(),
                 failure: None,
@@ -139,6 +154,7 @@ impl Observation {
             window_ms: 0.0,
             samples: Vec::new(),
             footprint: None,
+            chrome_web: None,
         }
     }
 }
@@ -146,7 +162,7 @@ impl Observation {
 struct RunContext<'a> {
     config: &'a Config,
     metadata: &'a Metadata,
-    power: &'a PowerProbe,
+    helpers: &'a Helpers,
     directory: &'a Path,
 }
 
@@ -154,7 +170,12 @@ impl RunContext<'_> {
     fn observe(&self, session: &mut Session, target: &AppTarget, state: &mut Observation) -> Result<()> {
         let parameters = &self.metadata.parameters;
         let timeout = Duration::from_secs(parameters.startup_timeout_secs);
-        Macos.launch(session)?;
+        let launched_at = host_clock_ns();
+        if state.playback.open_method == OpenMethod::GiligiliBilibiliDeepLink {
+            Macos.launch_giligili_link(session, &self.config.video.native_url())?;
+        } else {
+            Macos.launch(session)?;
+        }
         let deadline = Instant::now() + timeout;
         let mut first_process = None;
         let root = loop {
@@ -181,24 +202,25 @@ impl RunContext<'_> {
                     .chrome_browser
                     .as_mut()
                     .context("missing isolated Chrome connection")?;
-                let page = browser.page("about:blank")?;
-                state.playback.t0_host_ns = Some(browser.navigate(&page, &self.config.video.web_url())?);
+                let page = browser.page(&self.config.video.web_url())?;
+                state.playback.t0_host_ns = Some(launched_at);
+                let cloned = self.config.copied_chrome_test_profile;
+                let web_logged_in = browser.web_logged_in(&page).unwrap_or(None);
+                state.chrome_web = Some(ChromeWeb {
+                    login_clone_requested: cloned,
+                    login_reused: cloned && web_logged_in == Some(true),
+                    web_logged_in,
+                    page_ready: browser.page_ready(&page)?,
+                });
                 Some(page)
             }
             OpenMethod::GiligiliBilibiliDeepLink => {
+                state.playback.t0_host_ns = Some(launched_at);
+                None
+            }
+            OpenMethod::BilibiliAxSearch => {
                 let t0 = host_clock_ns();
-                let output = bounded(
-                    Command::new("/usr/bin/open")
-                        .arg("-a")
-                        .arg(&target.path)
-                        .arg(self.config.video.native_url()),
-                    timeout,
-                )?;
-                ensure!(
-                    output.status.success(),
-                    "GiliGili deep link could not be delivered ({})",
-                    output.status
-                );
+                capture::open_bvid(&self.helpers.window, root.pid, self.config.video.bvid())?;
                 state.playback.t0_host_ns = Some(t0);
                 None
             }
@@ -207,18 +229,44 @@ impl RunContext<'_> {
         if self.config.guided {
             guide(&self.config.video.web_url(), target.name)?;
             state.playback.confirmed_by_operator = true;
+            if let Some((browser, page)) = session.chrome_browser.as_mut().zip(page.as_ref())
+                && let Some(web) = state.chrome_web.as_mut()
+            {
+                web.web_logged_in = browser.web_logged_in(page).unwrap_or(None);
+            }
         }
+        if matches!(state.playback.open_method, OpenMethod::BilibiliAxSearch) {
+            wait_until(Instant::now() + Duration::from_millis(1100))?;
+        }
+        let requested = self.config.window_size.bounds();
+        let (window_id, bounds) = capture::align(&self.helpers.window, root.pid, requested)?;
+        state.playback.window = Some(bounds);
         let beginning = if let Some(page) = &page {
             let browser = session
                 .chrome_browser
                 .as_mut()
                 .context("missing isolated Chrome connection")?;
-            Some(wait_for_playback(browser, page, !self.config.guided, timeout)?)
+            let beginning = wait_for_playback(browser, page, !self.config.guided, timeout)?;
+            state.playback.video_width = Some(beginning.width);
+            state.playback.video_height = Some(beginning.height);
+            state.playback.player_paused = Some(beginning.paused);
+            state.playback.progress_evidence = Some(ProgressEvidence::Browser);
+            beginning.time
         } else {
-            None
+            let beginning = wait_for_native_playback(
+                &self.helpers.window,
+                root.pid,
+                window_id,
+                target.name,
+                !self.config.guided,
+                timeout,
+            )?;
+            state.playback.progress_evidence = Some(beginning.1);
+            beginning.0
         };
+        state.playback.initial_progress_confirmed = true;
         let sampler = power::start(
-            self.power,
+            &self.helpers.power,
             self.config.power_backend,
             parameters.sample_ms,
             self.directory,
@@ -241,7 +289,7 @@ impl RunContext<'_> {
         }
         observed?;
         state.playback.steady_end_host_ns = Some(end_ns);
-        if let Some((page, beginning)) = page.as_ref().zip(beginning) {
+        let end = if let Some(page) = &page {
             let browser = session
                 .chrome_browser
                 .as_mut()
@@ -249,10 +297,23 @@ impl RunContext<'_> {
             let end = browser
                 .video_state(page, false)?
                 .context("Chrome video disappeared during sampling")?;
-            let advanced = end.time - beginning;
-            ensure!(advanced > 0.0, "Chrome video did not advance during the sampling window");
-            state.playback.video_advanced_secs = Some(advanced);
-        }
+            state.playback.video_width = Some(end.width);
+            state.playback.video_height = Some(end.height);
+            state.playback.player_paused = Some(end.paused);
+            end.time
+        } else {
+            reacquire_position(&self.helpers.window, root.pid, window_id)?
+        };
+        let advanced = end - beginning;
+        state.playback.video_advanced_secs = Some(advanced);
+        let minimum = duration.as_secs_f64() * 0.5;
+        ensure!(
+            advanced >= minimum,
+            "video advanced {advanced:.2}s in {}s; steady playback could not be verified",
+            duration.as_secs()
+        );
+        let actual = capture::geometry(&self.helpers.window, root.pid, window_id)?;
+        ensure!(actual == bounds, "online playback window changed during sampling");
         Ok(())
     }
 
@@ -308,24 +369,70 @@ fn wait_for_playback(
     page: &chrome::Page,
     automatic: bool,
     timeout: Duration,
-) -> Result<f64> {
+) -> Result<chrome::VideoState> {
     let deadline = Instant::now() + timeout;
     let mut previous = None;
     loop {
         check_interrupted()?;
         if let Some(video) = browser.video_state(page, automatic)? {
-            if !video.paused && previous.is_some_and(|previous| video.time > previous) {
-                return Ok(video.time);
+            if !video.paused && previous.is_some_and(|previous| video.time - previous >= 0.45) {
+                return Ok(video);
             }
-            previous = Some(video.time);
+            if video.paused || previous.is_none_or(|previous| video.time < previous) {
+                previous = Some(video.time);
+            }
         }
         ensure!(
             Instant::now() < deadline,
-            "no advancing Chrome video within {}s; use --guided if the page requires interaction",
+            "no sustained Chrome playback within {}s",
             timeout.as_secs()
         );
         thread::sleep(PAGE_POLL);
     }
+}
+
+fn wait_for_native_playback(
+    helper: &Path,
+    pid: i32,
+    window: u32,
+    target: TargetName,
+    automatic: bool,
+    timeout: Duration,
+) -> Result<(f64, ProgressEvidence)> {
+    let start = Instant::now();
+    let deadline = start + timeout;
+    let mut previous = None;
+    let mut attempted = false;
+    loop {
+        check_interrupted()?;
+        if let Some((position, evidence)) = capture::playback_position(helper, pid, window)? {
+            if previous.is_some_and(|before| position > before) {
+                return Ok((position, evidence));
+            }
+            previous = Some(position);
+        }
+        if automatic && !attempted && start.elapsed() >= Duration::from_secs(3) {
+            attempted = capture::start_playback(helper, pid, target)?;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "no advancing native player clock within {}s; use --guided if playback needs interaction",
+            timeout.as_secs()
+        );
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn reacquire_position(helper: &Path, pid: i32, window: u32) -> Result<f64> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        check_interrupted()?;
+        if let Some((seconds, _)) = capture::playback_position(helper, pid, window)? {
+            return Ok(seconds);
+        }
+        thread::sleep(PAGE_POLL);
+    }
+    anyhow::bail!("native playback clock disappeared during sampling")
 }
 
 fn guide(url: &str, target: TargetName) -> Result<()> {

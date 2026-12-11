@@ -283,6 +283,19 @@ func selectPath(_ pid: pid_t, _ path: String) throws {
         do {
             let args = CommandLine.arguments
             guard args.count >= 3, let pid = pid_t(args[2]) else { throw ProbeError("invalid probe arguments") }
+            if args[1] == "open-bvid", args.count == 4 {
+                try await openBvid(pid, bvid: args[3])
+                return
+            }
+            if args[1] == "playback-position", args.count == 4, let id = CGWindowID(args[3]) {
+                if let position = try playbackPosition(pid, reveal: true) { send("ax \(position)") }
+                else if let position = await visualPosition(pid, id: id) { send("video \(position)") }
+                return
+            }
+            if args[1] == "start-playback", args.count == 4 {
+                send(try startPlayback(pid, giligili: args[3] == "giligili") ? "true" : "false")
+                return
+            }
             if args[1] == "open", args.count == 4 {
                 try selectPath(pid, args[3])
                 return

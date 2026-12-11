@@ -59,7 +59,7 @@ pub const GROUPS: &[(&str, &[Row])] = &[
             row(OnlineMetric::Cpu, "Steady CPU (%)", false, 2),
             row(OnlineMetric::PeakProcesses, "Peak processes", true, 0),
             row(OnlineMetric::PeakThreads, "Peak threads", true, 0),
-            row(OnlineMetric::VideoAdvance, "Chrome video time advanced (s)", false, 2),
+            row(OnlineMetric::VideoAdvance, "Video time advanced (s)", false, 2),
         ],
     ),
     (

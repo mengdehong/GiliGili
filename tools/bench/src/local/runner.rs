@@ -1,6 +1,5 @@
 use super::{
-    Config, Greybox, OpenMethod, OpenPreference, Playback, Power, PowerBackend, Resources, WindowBounds,
-    http, vision,
+    Config, Greybox, OpenMethod, OpenPreference, Playback, Power, PowerBackend, Resources, http, vision,
 };
 use crate::{
     adapters::{AppTarget, TargetKind, TargetName, chrome},
@@ -85,12 +84,10 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
             let chrome = *open_method == OpenMethod::ChromeLocalHttpVideo;
             let server = chrome.then(|| http::Server::bind(&config.media.path)).transpose()?;
             let profile = chrome.then(|| chrome::Profile::new(directory, None)).transpose()?;
-            let mut session = platform.session(
-                target,
-                profile.as_ref().map(|profile| {
-                    chrome::Launch::new(profile, server.as_ref().map(http::Server::idle_url).as_deref())
-                }),
-            );
+            let launch = profile.as_ref().zip(server.as_ref()).map(|(profile, server)| {
+                chrome::Launch::new(profile, chrome::InitialPage::LocalPlayer(server.idle_url()))
+            });
+            let mut session = platform.session(target, launch);
             let before_launch = platform.ensure_stopped(&mut session).context("pre-launch cleanup")?;
             let execution = RunContext {
                 platform: &platform,
@@ -137,6 +134,8 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 summary,
                 playback: Some(playback),
                 online: None,
+                chrome_web: None,
+                startup_window: None,
             });
             if interrupted() {
                 break;
@@ -316,12 +315,7 @@ impl RunContext<'_> {
         state.playback.target_pid = Some(pid);
         wait_until(Instant::now() + Duration::from_secs(self.parameters.settle_secs))?;
         let size = self.config.window_size.context("missing requested window size")?;
-        let requested = WindowBounds {
-            x_pt: 64.0,
-            y_pt: 96.0,
-            width_pt: f64::from(size.width_pt),
-            height_pt: f64::from(size.height_pt),
-        };
+        let requested = size.bounds();
         state.playback.requested_window_bounds = Some(requested);
         let id = capture::resize(&self.helpers.window, pid, requested)?;
         let frame_count = match self.config.media.mode {

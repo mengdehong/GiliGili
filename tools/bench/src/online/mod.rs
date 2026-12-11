@@ -59,12 +59,16 @@ impl Video {
         Ok(Self { bvid: format!("BV{suffix}"), part })
     }
 
+    pub fn bvid(&self) -> &str {
+        &self.bvid
+    }
+
     pub fn web_url(&self) -> String {
         self.url(WEB_ORIGIN)
     }
 
     #[cfg(target_os = "macos")]
-    fn native_url(&self) -> String {
+    pub fn native_url(&self) -> String {
         let mut url = format!("bilibili://video/{}", self.bvid);
         if let Some(part) = self.part {
             url.push_str(&format!("?p={part}"));
@@ -87,7 +91,13 @@ pub struct Config {
     pub play_secs: u64,
     pub guided: bool,
     pub copied_chrome_test_profile: bool,
+    #[serde(default = "default_window_size")]
+    pub window_size: crate::local::WindowSize,
     pub power_backend: PowerBackend,
+}
+
+fn default_window_size() -> crate::local::WindowSize {
+    crate::local::WindowSize::DEFAULT
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -96,6 +106,7 @@ pub enum OpenMethod {
     ChromeBilibiliNavigation,
     GiligiliBilibiliDeepLink,
     BilibiliGuided,
+    BilibiliAxSearch,
 }
 
 impl OpenMethod {
@@ -104,6 +115,7 @@ impl OpenMethod {
             Self::ChromeBilibiliNavigation => "chrome_bilibili_navigation",
             Self::GiligiliBilibiliDeepLink => "giligili_bilibili_deep_link",
             Self::BilibiliGuided => "bilibili_guided",
+            Self::BilibiliAxSearch => "bilibili_ax_search",
         }
     }
 }
@@ -117,25 +129,43 @@ pub struct Playback {
     pub steady_end_host_ns: Option<u64>,
     pub confirmed_by_operator: bool,
     pub video_advanced_secs: Option<f64>,
+    #[serde(default)]
+    pub initial_progress_confirmed: bool,
+    #[serde(default)]
+    pub video_width: Option<u32>,
+    #[serde(default)]
+    pub video_height: Option<u32>,
+    #[serde(default)]
+    pub player_paused: Option<bool>,
+    #[serde(default)]
+    pub progress_evidence: Option<ProgressEvidence>,
+    #[serde(default)]
+    pub window: Option<crate::local::WindowBounds>,
     pub resources: Resources,
     pub power: Power,
     pub failure: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressEvidence {
+    #[serde(rename = "browser_media_clock")]
+    Browser,
+    #[serde(rename = "accessibility_media_clock")]
+    Accessibility,
+    #[serde(rename = "visual_media_clock")]
+    Screen,
+}
+
 #[cfg(target_os = "macos")]
 pub fn validate_options(
     targets: &[crate::adapters::TargetName],
-    guided: bool,
     seed: Option<&std::path::Path>,
 ) -> Result<()> {
     use crate::adapters::TargetName::*;
     ensure!(
         targets.iter().all(|name| matches!(name, Chrome | Giligili | Bilibili)),
         "online-play supports Chrome, GiliGili and Bilibili"
-    );
-    ensure!(
-        guided || targets.iter().all(|name| *name == Chrome),
-        "online-play with GiliGili or Bilibili requires --guided to confirm native playback"
     );
     ensure!(
         seed.is_none() || targets.contains(&Chrome),

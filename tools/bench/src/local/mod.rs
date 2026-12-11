@@ -67,6 +67,16 @@ pub struct WindowSize {
 
 impl WindowSize {
     pub const DEFAULT: Self = Self { width_pt: 1280, height_pt: 800 };
+
+    #[cfg(target_os = "macos")]
+    pub fn bounds(self) -> WindowBounds {
+        WindowBounds {
+            x_pt: 64.0,
+            y_pt: 96.0,
+            width_pt: f64::from(self.width_pt),
+            height_pt: f64::from(self.height_pt),
+        }
+    }
 }
 
 impl std::fmt::Display for WindowSize {

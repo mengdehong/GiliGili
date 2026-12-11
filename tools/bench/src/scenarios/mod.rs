@@ -21,13 +21,13 @@ impl Scenario {
                 "Online playback. Network, server/CDN, login, selected quality and codec are uncontrolled; not comparable with local-4k-play."
             }
             Self::ColdStart => {
-                "Process-cold: no deliberate priming or cache purge; OS file pages and native app caches may already be warm; Chrome starts each round with a fresh isolated profile."
+                "Process-cold: no deliberate priming or cache purge; OS file pages and native app caches may already be warm; Chrome opens the configured website with an isolated profile each round."
             }
             Self::Local4kPlay => {
                 "Target restarted, then window ready and idle before local open. OS/media caches not purged."
             }
             Self::WarmStart => {
-                "Process restart with warm caches: one launch and steady observation per target before its first timed restart; caches are preserved and the process fully exits; Chrome reuses only the profile created for this benchmark."
+                "Process restart with warm caches: one launch and steady observation per target before its first timed restart; caches are preserved and the process fully exits; Chrome opens the configured website and retains only the isolated profile created for this benchmark."
             }
         }
     }
@@ -60,4 +60,4 @@ pub struct Parameters {
 mod runner;
 
 #[cfg(target_os = "macos")]
-pub use runner::BenchmarkRunner;
+pub use runner::{BenchmarkRunner, Options};

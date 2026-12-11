@@ -13,7 +13,12 @@ impl Helpers {
     pub fn build(out: &Path, power: bool) -> Result<Self> {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/macos/native");
         let window = out.join("window-probe");
-        compile("swiftc", &["-O", "-parse-as-library"], &source.join("window.swift"), &window)?;
+        compile(
+            "swiftc",
+            &["-O", "-parse-as-library"],
+            &[&source.join("window.swift"), &source.join("online.swift")],
+            &window,
+        )?;
         Ok(Self { window, power: PowerProbe::build(out, power) })
     }
 }
@@ -41,7 +46,7 @@ impl PowerProbe {
                         "CoreFoundation",
                         "-lIOReport",
                     ],
-                    &source.join("power.c"),
+                    &[&source.join("power.c")],
                     &power_path,
                 )
             })
@@ -54,11 +59,11 @@ impl PowerProbe {
     }
 }
 
-fn compile(tool: &str, args: &[&str], source: &Path, output: &Path) -> Result<()> {
+fn compile(tool: &str, args: &[&str], sources: &[&Path], output: &Path) -> Result<()> {
     let result = Command::new("xcrun")
         .arg(tool)
         .args(args)
-        .arg(source)
+        .args(sources)
         .arg("-o")
         .arg(output)
         .output()

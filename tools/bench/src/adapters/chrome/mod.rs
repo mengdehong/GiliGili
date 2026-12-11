@@ -1,79 +1,66 @@
 mod devtools;
+mod profile;
 
-pub use devtools::{Browser, Page};
+pub use devtools::{Browser, Page, VideoState};
+pub use profile::{Profile, Source};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
-use tempfile::TempDir;
+use url::Url;
 
-pub struct Profile(TempDir);
+pub const HOME_PAGE: &str = "https://www.bilibili.com/";
 
-impl Profile {
-    pub fn new(directory: &Path, seed: Option<&Path>) -> Result<Self> {
-        let profile = tempfile::Builder::new()
-            .prefix("chrome-profile-")
-            .tempdir_in(directory)?;
-        if let Some(seed) = seed {
-            let seed = seed.canonicalize().context("resolve Chrome test profile")?;
-            ensure!(seed.is_dir(), "Chrome test profile is not a directory");
-            if let Some(home) = std::env::home_dir() {
-                let daily = home.join("Library/Application Support/Google/Chrome");
-                let daily = daily.canonicalize().unwrap_or(daily);
-                ensure!(
-                    !seed.starts_with(&daily) && !daily.starts_with(&seed),
-                    "--chrome-profile requires an independent test user data directory"
-                );
-            }
-            ensure!(
-                !profile.path().canonicalize()?.starts_with(&seed),
-                "Chrome test profile must not contain the benchmark output directory"
-            );
-            ensure!(
-                fs::symlink_metadata(seed.join("SingletonLock")).is_err()
-                    && fs::symlink_metadata(seed.join("SingletonSocket")).is_err(),
-                "close the Chrome test profile before copying it"
-            );
-            copy_dir(&seed, profile.path()).context("copy independent Chrome test profile")?;
-        }
-        Ok(Self(profile))
-    }
-
-    pub fn close(self) -> Result<()> {
-        self.0.close().context("remove temporary Chrome profile")
-    }
+pub fn startup_url(value: Option<&str>, seeded: bool) -> Result<Url> {
+    let url =
+        Url::parse(value.unwrap_or(HOME_PAGE)).map_err(|_| anyhow::anyhow!("invalid --chrome-url"))?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "--chrome-url requires an HTTPS URL without user information"
+    );
+    ensure!(
+        !seeded || (url.host_str() == Some("www.bilibili.com") && url.port().is_none()),
+        "a cloned login profile is only used on the Bilibili website"
+    );
+    Ok(url)
 }
 
-fn copy_dir(source: &Path, destination: &Path) -> Result<()> {
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let target = destination.join(entry.file_name());
-        if kind.is_dir() {
-            fs::create_dir(&target)?;
-            copy_dir(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            fs::copy(entry.path(), target)?;
-        }
-    }
+pub fn verify_login_browser(target: &super::AppTarget) -> Result<()> {
+    let status = Command::new("/usr/bin/codesign").args([
+        "--verify", "-R", r#"=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "com.google.Chrome""#,
+    ]).arg(&target.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    ensure!(
+        status.success(),
+        "Chrome login state requires the Google-signed Chrome application"
+    );
     Ok(())
 }
 
 #[derive(Clone)]
 pub struct Launch {
     profile: PathBuf,
-    app_page: Option<String>,
+    name: String,
+    page: InitialPage,
+}
+
+#[derive(Clone)]
+pub enum InitialPage {
+    LocalPlayer(String),
+    Website(String),
 }
 
 impl Launch {
-    pub fn new(profile: &Profile, app_page: Option<&str>) -> Self {
+    pub fn new(profile: &Profile, page: InitialPage) -> Self {
         Self {
-            profile: profile.0.path().to_owned(),
-            app_page: app_page.map(str::to_owned),
+            profile: profile.path().to_owned(),
+            name: profile.name().to_owned(),
+            page,
         }
     }
 
@@ -87,16 +74,20 @@ impl Launch {
     fn arguments(&self) -> Vec<OsString> {
         let mut profile = OsString::from("--user-data-dir=");
         profile.push(&self.profile);
-        let page = self
-            .app_page
-            .as_ref()
-            .map_or_else(|| "about:blank".into(), |page| format!("--app={page}"));
+        let page = match &self.page {
+            InitialPage::LocalPlayer(url) => format!("--app={url}"),
+            InitialPage::Website(url) => url.clone(),
+        };
         [
             profile,
+            format!("--profile-directory={}", self.name).into(),
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
             "--disable-background-networking".into(),
             "--disable-crashpad-for-testing".into(),
+            "--disable-sync".into(),
+            "--disable-extensions".into(),
+            "--disable-session-crashed-bubble".into(),
             "--remote-debugging-pipe".into(),
             page.into(),
         ]
@@ -107,18 +98,19 @@ impl Launch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     #[test]
     fn chrome_command_is_direct_and_scoped_without_disabling_gpu() -> Result<()> {
         let out = tempfile::tempdir()?;
         let profile = Profile::new(out.path(), None)?;
         let path = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-        let (command, _) = Launch::new(&profile, Some("http://127.0.0.1:1234/idle")).command(path)?;
+        let (command, _) =
+            Launch::new(&profile, InitialPage::Website(HOME_PAGE.into())).command(path)?;
         assert_eq!(command.get_program(), path.as_os_str());
         let args = command.get_args().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
-        assert_eq!(args[0], format!("--user-data-dir={}", profile.0.path().display()));
-        assert!(args.contains(&"--app=http://127.0.0.1:1234/idle".into()));
+        assert_eq!(args[0], format!("--user-data-dir={}", profile.path().display()));
+        assert_eq!(args.last().map(|v| v.as_ref()), Some(HOME_PAGE));
+        assert!(args.contains(&"--profile-directory=Default".into()));
         assert!(args.contains(&"--remote-debugging-pipe".into()));
         assert!(args.contains(&"--no-first-run".into()));
         assert!(args.contains(&"--no-default-browser-check".into()));
@@ -128,23 +120,27 @@ mod tests {
                 .iter()
                 .any(|arg| arg.contains("disable-gpu") || arg.contains("disable-accelerated"))
         );
+        let image = profile.path().to_owned();
+        profile.close()?;
+        assert!(!image.exists());
         Ok(())
     }
 
     #[test]
-    fn profile_copy_does_not_follow_symlinks_or_mutate_the_seed() -> Result<()> {
-        let out = tempfile::tempdir()?;
-        let seed = out.path().join("seed");
-        fs::create_dir(&seed)?;
-        fs::write(seed.join("Preferences"), "seed")?;
-        symlink(seed.join("Preferences"), seed.join("link"))?;
-        let profile = Profile::new(out.path(), Some(&seed))?;
-        let path = profile.0.path().to_owned();
-        assert!(!path.join("link").exists());
-        fs::write(path.join("Preferences"), "changed")?;
-        assert_eq!(fs::read_to_string(seed.join("Preferences"))?, "seed");
-        profile.close()?;
-        assert!(!path.exists());
+    fn startup_overrides_do_not_send_cloned_state_to_other_domains() -> Result<()> {
+        assert_eq!(startup_url(None, true)?.as_str(), HOME_PAGE);
+        assert!(startup_url(Some("https://example.org/"), false).is_ok());
+        for url in [
+            "https://www.bilibili.com.example.org/",
+            "https://www.bilibili.com:8080/",
+            "https://user:secret@www.bilibili.com/",
+            "file:///tmp/profile",
+        ] {
+            let error = startup_url(Some(url), true)
+                .err()
+                .ok_or_else(|| anyhow::anyhow!("accepted unsafe URL"))?;
+            assert!(!error.to_string().contains(url));
+        }
         Ok(())
     }
 }

@@ -45,6 +45,10 @@ pub struct Metadata {
     pub playback: Option<crate::local::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online: Option<crate::online::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome_startup: Option<ChromeStartup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_window_size: Option<crate::local::WindowSize>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -66,6 +70,24 @@ pub struct RunRecord {
     pub playback: Option<crate::local::Playback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online: Option<crate::online::Playback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome_web: Option<ChromeWeb>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_window: Option<crate::local::WindowBounds>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ChromeStartup {
+    pub official_home: bool,
+    pub login_clone_requested: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, Default)]
+pub struct ChromeWeb {
+    pub login_clone_requested: bool,
+    pub login_reused: bool,
+    pub web_logged_in: Option<bool>,
+    pub page_ready: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -119,4 +141,26 @@ pub fn read(path: &Path) -> Result<ResultFile> {
     );
     ensure!(!result.aggregates.is_empty(), "result has no target aggregates");
     Ok(result)
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn chrome_login_report_has_only_boolean_observations() -> Result<()> {
+        let observed = ChromeWeb {
+            login_clone_requested: true,
+            login_reused: true,
+            web_logged_in: Some(true),
+            page_ready: true,
+        };
+        assert_eq!(
+            serde_json::to_value(observed)?,
+            serde_json::json!({
+                "login_clone_requested": true, "login_reused": true, "web_logged_in": true, "page_ready": true,
+            })
+        );
+        Ok(())
+    }
 }

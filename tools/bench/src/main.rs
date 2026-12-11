@@ -27,7 +27,7 @@ enum Commands {
     #[command(subcommand)]
     Fixtures(FixtureCommands),
     #[command(about = "Measure targets in round-robin order; Chrome uses a private instance")]
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     #[command(about = "Compare two saved results for the same scenario")]
     Compare {
         baseline: PathBuf,
@@ -70,9 +70,16 @@ struct RunArgs {
     #[arg(
         long,
         value_name = "DIR",
-        help = "Copy a closed, independent Chrome test user data directory"
+        conflicts_with = "chrome_reuse_login",
+        help = "Clone selected state from a Chrome profile or user-data directory"
     )]
     chrome_profile: Option<PathBuf>,
+    #[arg(long, help = "Clone login state read-only from the installed Chrome profile")]
+    chrome_reuse_login: bool,
+    #[arg(long, value_name = "NAME")]
+    chrome_profile_name: Option<String>,
+    #[arg(long, value_name = "URL", help = "Override the Chrome startup website")]
+    chrome_url: Option<String>,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=600))]
     play_secs: u64,
     #[arg(long, value_parser = clap::value_parser!(u64).range(0..=120))]
@@ -144,7 +151,7 @@ fn main() -> Result<()> {
             println!("Manifest: {}", manifest.display());
             Ok(())
         }
-        Commands::Run(args) => run(args),
+        Commands::Run(args) => run(*args),
         Commands::Compare { baseline, candidate, format } => {
             print!(
                 "{}",
@@ -169,21 +176,43 @@ fn doctor() -> Result<()> {
 fn run(args: RunArgs) -> Result<()> {
     use platform::{EnvironmentProbe, macos::Macos};
     let platform = Macos;
+    use adapters::chrome;
     let is_local = args.scenario == Scenario::Local4kPlay;
     let is_online = args.scenario == Scenario::OnlinePlay;
-    if !is_online {
-        anyhow::ensure!(
-            args.url.is_none() && args.bvid.is_none() && args.chrome_profile.is_none(),
-            "--url, --bvid and --chrome-profile require --scenario online-play"
-        );
-    }
+    let is_startup = !is_local && !is_online;
+    let has_chrome = args.targets.contains(&TargetName::Chrome);
+    let source_requested = args.chrome_reuse_login || args.chrome_profile.is_some();
+    anyhow::ensure!(
+        is_online || (args.url.is_none() && args.bvid.is_none()),
+        "--url and --bvid require --scenario online-play"
+    );
+    anyhow::ensure!(
+        args.chrome_profile_name.is_none() || source_requested,
+        "--chrome-profile-name requires a Chrome profile source"
+    );
+    anyhow::ensure!(
+        (!source_requested || !is_local)
+            && ((!source_requested && args.chrome_url.is_none()) || has_chrome),
+        "Chrome profile and website options require Chrome in a startup or online scenario"
+    );
+    anyhow::ensure!(
+        is_startup || args.chrome_url.is_none(),
+        "--chrome-url is only used by cold-start and warm-start"
+    );
+    let source = chrome::Source::resolve(
+        args.chrome_reuse_login,
+        args.chrome_profile.as_deref(),
+        args.chrome_profile_name.as_deref(),
+    )?;
+    let chrome_url = chrome::startup_url(args.chrome_url.as_deref(), source.is_some())?;
     let online = if is_online {
-        online::validate_options(&args.targets, args.guided, args.chrome_profile.as_deref())?;
+        online::validate_options(&args.targets, args.chrome_profile.as_deref())?;
         Some(online::Config {
             video: online::Video::from_args(args.url.as_deref(), args.bvid.as_deref())?,
             play_secs: args.play_secs,
             guided: args.guided,
-            copied_chrome_test_profile: args.chrome_profile.is_some(),
+            copied_chrome_test_profile: source.is_some(),
+            window_size: args.window_size.unwrap_or(local::WindowSize::DEFAULT),
             power_backend: args.power_backend,
         })
     } else {
@@ -195,6 +224,11 @@ fn run(args: RunArgs) -> Result<()> {
         &args.target_override,
         &args.target_bundle_id,
     )?;
+    if source.is_some()
+        && let Some(target) = targets.iter().find(|target| target.name == TargetName::Chrome)
+    {
+        chrome::verify_login_browser(target)?;
+    }
     let parameters = scenarios::Parameters {
         runs: args.runs,
         settle_secs: args.settle_secs,
@@ -227,7 +261,6 @@ fn run(args: RunArgs) -> Result<()> {
             args.media.is_none()
                 && !args.greybox
                 && args.play_warmup_secs.is_none()
-                && args.window_size.is_none()
                 && args.open_method.is_none()
                 && (is_online
                     || (!args.guided
@@ -242,17 +275,32 @@ fn run(args: RunArgs) -> Result<()> {
     let mut metadata = destination.metadata(args.scenario, parameters, platform.snapshot(), targets);
     metadata.playback = config;
     metadata.online = online;
+    if is_startup {
+        metadata.startup_window_size = args.window_size;
+        if has_chrome {
+            metadata.chrome_startup = Some(report::ChromeStartup {
+                official_home: chrome_url.as_str() == chrome::HOME_PAGE,
+                login_clone_requested: source.is_some(),
+            });
+        }
+    }
     platform::macos::install_interrupt_handler()?;
     let measurements = if metadata.playback.is_some() {
         local::run(&metadata, destination.directory())?
     } else if metadata.online.is_some() {
-        online::run(&metadata, destination.directory(), args.chrome_profile.as_deref())?
+        online::run(&metadata, destination.directory(), source.as_ref())?
     } else {
-        scenarios::BenchmarkRunner::new(&platform, args.scenario, &metadata.parameters).run(
-            &metadata.targets,
-            destination.directory(),
-            platform::macos::interrupted,
-        )?
+        scenarios::BenchmarkRunner::new(
+            &platform,
+            args.scenario,
+            &metadata.parameters,
+            scenarios::Options {
+                source: source.as_ref(),
+                url: chrome_url.as_str(),
+                window_size: args.window_size,
+            },
+        )
+        .run(&metadata.targets, destination.directory(), platform::macos::interrupted)?
     };
     let report = report::ResultFile::from_runs(metadata, measurements);
     let path = destination.write(&report)?;
@@ -315,6 +363,36 @@ mod tests {
         assert_eq!(args.target_bundle_id[0].1, "io.example.test");
         assert_eq!(args.runs, 3);
         assert_eq!(args.sample_ms, 200);
+        Ok(())
+    }
+
+    #[test]
+    fn startup_accepts_login_reuse_and_rejects_concurrent_profile_sources() -> Result<()> {
+        let args = [
+            "bench",
+            "run",
+            "--scenario",
+            "cold-start",
+            "--targets",
+            "chrome",
+            "--chrome-reuse-login",
+            "--chrome-profile-name",
+            "Profile 2",
+            "--window-size",
+            "1280x800",
+            "--chrome-url",
+            "https://www.bilibili.com/",
+        ];
+        let Commands::Run(run) = Cli::try_parse_from(args)?.command else {
+            anyhow::bail!("expected run")
+        };
+        assert!(run.chrome_reuse_login);
+        assert_eq!(run.chrome_profile_name.as_deref(), Some("Profile 2"));
+        assert_eq!(run.window_size, Some(local::WindowSize::DEFAULT));
+        assert!(
+            Cli::try_parse_from(args.into_iter().chain(["--chrome-profile", "/tmp/test-profile"]))
+                .is_err()
+        );
         Ok(())
     }
 

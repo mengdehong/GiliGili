@@ -38,6 +38,8 @@ struct Target {
 pub struct VideoState {
     pub time: f64,
     pub paused: bool,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Browser {
@@ -65,8 +67,11 @@ impl Browser {
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         loop {
             let response = self.request(None, "Target.getTargets", json!({}))?;
-            let targets: Vec<Target> = serde_json::from_value(response["targetInfos"].clone())?;
-            if let Some(target) = targets.into_iter().find(|t| t.kind == "page" && t.url == initial_url)
+            let targets: Vec<Target> = serde_json::from_value(response["targetInfos"].clone())
+                .map_err(|_| anyhow::anyhow!("invalid Chrome target list"))?;
+            if let Some(target) = targets
+                .into_iter()
+                .find(|t| t.kind == "page" && matches_page(&t.url, initial_url))
             {
                 let answer = self.request(
                     None,
@@ -91,8 +96,7 @@ impl Browser {
         let answer = self.receive(id, method, NAVIGATION_TIMEOUT)?;
         ensure!(
             answer["errorText"].is_null() && answer["isDownload"].as_bool() != Some(true),
-            "Chrome navigation failed ({})",
-            answer["errorText"].as_str().unwrap_or("not a document")
+            "Chrome navigation failed"
         );
         Ok(t0)
     }
@@ -104,14 +108,48 @@ impl Browser {
             ""
         };
         let expression = format!(
-            "(() => {{ const v = document.querySelector('video'); if (!v) return null; {action} if (!v.videoWidth) return null; return {{ time: v.currentTime, paused: v.paused }}; }})()"
+            "(() => {{ const v = document.querySelector('#bilibili-player video, .bpx-player-video-wrap video') || document.querySelector('video'); if (!v) return null; {action} if (!v.videoWidth || !v.videoHeight) return null; return {{ time: v.currentTime, paused: v.paused, width: v.videoWidth, height: v.videoHeight }}; }})()"
         );
-        let answer = self.request(
-            Some(page),
-            "Runtime.evaluate",
-            json!({ "expression": expression, "returnByValue": true, "userGesture": attempt_play }),
-        )?;
-        Ok(serde_json::from_value(answer["result"]["value"].clone())?)
+        let answer = self.evaluate(page, &expression, attempt_play, false)?;
+        serde_json::from_value(answer)
+            .map_err(|_| anyhow::anyhow!("invalid Chrome playback observation"))
+    }
+
+    pub fn page_ready(&mut self, page: &Page) -> Result<bool> {
+        let value = self.evaluate(page, "document.readyState !== 'loading' && document.body !== null && location.protocol === 'https:'", false, false)?;
+        Ok(value.as_bool() == Some(true))
+    }
+
+    pub fn web_logged_in(&mut self, page: &Page) -> Result<Option<bool>> {
+        let value = self.evaluate(page, r#"(async () => {
+            if (location.origin !== 'https://www.bilibili.com') return null;
+            try {
+                const response = await fetch('https://api.bilibili.com/x/web-interface/nav', {
+                    credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(2500)
+                });
+                const answer = await response.json();
+                if (typeof answer?.data?.isLogin === 'boolean') return answer.data.isLogin;
+                if (answer?.code === -101) return false;
+            } catch {}
+            if (document.querySelector('.header-avatar-wrap .bili-avatar, .header-avatar-wrap .v-popover-wrap img, .bili-header .header-avatar-wrap a[href*="space.bilibili.com"]')) return true;
+            if (document.querySelector('.header-login-entry, .login-entry')) return false;
+            return null;
+        })()"#, false, true)?;
+        Ok(value.as_bool())
+    }
+
+    fn evaluate(
+        &mut self,
+        page: &Page,
+        expression: &str,
+        gesture: bool,
+        await_promise: bool,
+    ) -> Result<Value> {
+        let mut answer = self.request(Some(page), "Runtime.evaluate", json!({
+            "expression": expression, "returnByValue": true, "userGesture": gesture, "awaitPromise": await_promise
+        }))?;
+        ensure!(answer["exceptionDetails"].is_null(), "Chrome page observation failed");
+        Ok(answer["result"]["value"].take())
     }
 
     pub fn request_close(&mut self) -> Result<()> {
@@ -171,11 +209,25 @@ impl Browser {
                     ensure!(
                         response["error"].is_null(),
                         "Chrome {method} rejected ({})",
-                        response["error"]["code"]
+                        response["error"]["code"].as_i64().unwrap_or_default()
                     );
                     return Ok(response["result"].take());
                 }
             }
         }
     }
+}
+
+fn matches_page(observed: &str, expected: &str) -> bool {
+    if observed == expected {
+        return true;
+    }
+    let (Ok(observed), Ok(expected)) = (url::Url::parse(observed), url::Url::parse(expected)) else {
+        return false;
+    };
+    observed.origin() == expected.origin()
+        && observed.path().trim_end_matches('/') == expected.path().trim_end_matches('/')
+        && expected
+            .query_pairs()
+            .all(|pair| observed.query_pairs().any(|candidate| pair == candidate))
 }

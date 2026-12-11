@@ -67,6 +67,23 @@ pub fn compare(baseline: &ResultFile, candidate: &ResultFile, format: Format) ->
             "Network, login, selected quality and codec are uncontrolled. Deltas are observational.\n"
         );
     }
+    if baseline
+        .metadata
+        .chrome_startup
+        .as_ref()
+        .map(|c| (c.official_home, c.login_clone_requested))
+        != candidate
+            .metadata
+            .chrome_startup
+            .as_ref()
+            .map(|c| (c.official_home, c.login_clone_requested))
+        || baseline.metadata.startup_window_size != candidate.metadata.startup_window_size
+    {
+        let _ = writeln!(
+            output,
+            "Chrome startup website/profile or requested window dimensions differ. Deltas are not like-for-like.\n"
+        );
+    }
     let mut common = 0;
     for a in &baseline.aggregates {
         let Some(b) = candidate.aggregates.iter().find(|b| b.target == a.target) else {
