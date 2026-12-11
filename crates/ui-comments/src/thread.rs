@@ -10,6 +10,8 @@ use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Pixels, px};
 use super::{CommentsView, Id, Panel, ReturnToComments, append_unique};
 use ui_core::snapshot::Load;
 
+const AUTO_REPLY_PAGES: u8 = 2;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ThreadMode {
     List,
@@ -35,7 +37,10 @@ pub(super) struct Thread {
     pub sort: Sort,
     pub mode: ThreadMode,
     pub open_branches: HashSet<Id>,
+    pub(super) paginated: bool,
+    pub(super) page_error: Option<String>,
     target: Option<ThreadTarget>,
+    auto_pages_left: u8,
     pub(super) list: ListState,
     list_order: RefCell<Vec<Id>>,
     list_rem_size: Cell<Option<Pixels>>,
@@ -57,12 +62,38 @@ impl Thread {
             sort: Sort::New,
             mode: ThreadMode::List,
             open_branches: HashSet::new(),
+            paginated: false,
+            page_error: None,
             target,
-            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            auto_pages_left: AUTO_REPLY_PAGES,
+            list: ListState::new(0, ListAlignment::Top, px(320.)),
             list_order: RefCell::new(Vec::new()),
             list_rem_size: Cell::new(None),
             reveal: Cell::new(None),
         }
+    }
+
+    pub(super) fn automatic_page(&self) -> Option<NonZeroU32> {
+        if self.auto_pages_left == 0
+            || self.page_error.is_some()
+            || self.sort != Sort::New
+            || self.mode != ThreadMode::List
+            || self.target.is_some()
+        {
+            return None;
+        }
+        match &self.data {
+            Load::Ready(replies) => replies.next,
+            _ => None,
+        }
+    }
+
+    fn begin_automatic_page(&mut self, expected: NonZeroU32) -> bool {
+        if self.automatic_page() != Some(expected) {
+            return false;
+        }
+        self.auto_pages_left -= 1;
+        true
     }
 
     fn receive_page(
@@ -71,6 +102,7 @@ impl Thread {
         mut replies: Replies,
     ) -> (Option<NonZeroU32>, Selection) {
         replies.next = replies.next.filter(|next| *next > page);
+        self.paginated |= replies.next.is_some();
         if let Load::Ready(current) = &mut self.data {
             append_unique(&mut current.items, replies.items);
             current.next = replies.next;
@@ -208,6 +240,29 @@ impl Thread {
 }
 
 impl CommentsView {
+    pub(super) fn prefetch_replies(
+        &mut self,
+        root: Id,
+        page: NonZeroU32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.thread_request.is_some()
+            || self.work.is_some()
+            || self.sync_reader(cx)
+            || self.subject().is_none()
+        {
+            return false;
+        }
+        if let Panel::Thread(thread) = &mut self.panel
+            && thread.root == root
+            && thread.begin_automatic_page(page)
+        {
+            self.load_thread(cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn sort_thread(&mut self, sort: Sort, cx: &mut Context<Self>) {
         if let Panel::Thread(thread) = &mut self.panel
             && thread.sort != sort
@@ -251,6 +306,7 @@ impl CommentsView {
             }
         };
         let root = thread.root;
+        thread.page_error = None;
         self.notice = None;
         let api = self.api.clone();
         let cookie = self.cookie();
@@ -281,7 +337,7 @@ impl CommentsView {
                             }
                             Err(error) => {
                                 if matches!(thread.data, Load::Ready(_)) {
-                                    view.notice = Some(error.to_string());
+                                    thread.page_error = Some(error.to_string());
                                 } else {
                                     thread.data = Load::Failed(error);
                                 }
@@ -328,6 +384,39 @@ mod tests {
             author_liked: false,
             commercial: false,
         }
+    }
+
+    #[test]
+    fn automatic_pagination_checks_the_current_cursor_and_stops_after_two_pages() {
+        let root = row(Id::MIN, None);
+        let mut thread = Thread::new(root.id, None);
+        let second = NonZeroU32::MIN.checked_add(1).unwrap();
+        let third = second.checked_add(1).unwrap();
+        let fourth = third.checked_add(1).unwrap();
+        for (page, next) in [(NonZeroU32::MIN, second), (second, third), (third, fourth)] {
+            thread.receive_page(
+                page,
+                Replies {
+                    root: root.clone(),
+                    items: Vec::new(),
+                    next: Some(next),
+                },
+            );
+            assert!(!thread.begin_automatic_page(page));
+            assert_eq!(thread.begin_automatic_page(next), next != fourth);
+        }
+    }
+
+    #[test]
+    fn automatic_pagination_leaves_a_failed_page_available_for_manual_retry() {
+        let root = row(Id::MIN, None);
+        let mut thread = Thread::new(root.id, None);
+        let second = NonZeroU32::MIN.checked_add(1).unwrap();
+        thread.receive_page(NonZeroU32::MIN, Replies { root, items: Vec::new(), next: Some(second) });
+        assert!(thread.begin_automatic_page(second));
+        thread.page_error = Some("加载失败".into());
+        assert!(!thread.begin_automatic_page(second));
+        assert!(matches!(&thread.data, Load::Ready(replies) if replies.next == Some(second)));
     }
 
     #[test]

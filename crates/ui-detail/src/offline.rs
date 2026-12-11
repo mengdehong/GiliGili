@@ -17,7 +17,7 @@ use app_core::{
     streams::{AudioQuality, VideoQuality},
 };
 use gpui_kit::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, Subscription, Task, Window,
+    App, Context, Div, ElementId, Entity, FocusHandle, FontWeight, Subscription, Task, Window,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -481,7 +481,7 @@ impl DetailView {
 
     pub(super) fn cached_lists(
         &mut self,
-        frame: &ScrollFrame<SidebarTab>,
+        frame: &ScrollFrame<ElementId>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let playlist = self.cached_rows(cx).nth(1).is_some();

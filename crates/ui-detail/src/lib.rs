@@ -41,9 +41,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton,
-    ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle, SharedString, Size, Subscription, Task,
-    Window, WindowVisibility,
+    AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    MouseButton, ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle, SharedString, Size,
+    Subscription, Task, Window, WindowVisibility,
     base::{ElementExt, SelectableText, TextSelection},
     component::{
         WindowExt,
@@ -106,7 +106,7 @@ use ui_kit::ui::{
         shutdown,
         volume::VolumeControl,
     },
-    scroll_latch::ScrollLatch,
+    scroll_latch::{ScrollFrame, ScrollLatch, WheelLatch},
     theme::player as player_color,
 };
 
@@ -436,7 +436,7 @@ pub struct DetailView {
     episodes_anchor: ScrollAnchor,
     sidebar_anchor: ScrollAnchor,
     sidebar_scroll: ScrollHandle,
-    sidebar_scroll_latch: ScrollLatch<SidebarTab>,
+    sidebar_scroll_latch: ScrollLatch<ElementId>,
     episodes_focus: FocusHandle,
     sidebar_cursor: Option<SidebarRow>,
     reveal_related_row: std::rc::Rc<std::cell::Cell<bool>>,
@@ -504,7 +504,7 @@ pub struct DetailView {
     playback_request: Option<Task<()>>,
     prefetched_catalog: Option<PrefetchedCatalog>,
     scroll: ScrollHandle,
-    page_scroll_latch: ScrollLatch<SidebarTab>,
+    page_scroll_latch: ScrollLatch<ElementId>,
     scroll_mini_player: scroll_mini_player::ScrollMiniPlayer,
     comments: Option<Entity<CommentsView>>,
     narrow_content_tab: NarrowContentTab,
@@ -777,7 +777,7 @@ impl DetailView {
             playback_request: None,
             prefetched_catalog: None,
             scroll,
-            page_scroll_latch: ScrollLatch::default(),
+            page_scroll_latch: ScrollLatch::new(WheelLatch::KeepOuterUnderPointer),
             scroll_mini_player: scroll_mini_player::ScrollMiniPlayer::default(),
             comments: None,
             narrow_content_tab: NarrowContentTab::default(),
@@ -2258,6 +2258,7 @@ impl DetailView {
     fn comments_for_video(
         &mut self,
         width: f32,
+        frame: &ScrollFrame<ElementId>,
         access: CommentsAccess,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2265,6 +2266,7 @@ impl DetailView {
         let comments = self.video_comments(access, window, cx)?;
         comments.update(cx, |comments, cx| {
             comments.set_presentation(CommentsPresentation::Page, cx);
+            comments.set_page_scroll_frame(frame.clone());
             comments.set_layout(width, self.palette, &self.comment_prefs, self.interactions, cx);
         });
         Some(comments)

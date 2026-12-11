@@ -11,8 +11,8 @@ use app_core::{
     links::{CommentAnchor, SpaceLink},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, HighlightStyle, KeyContext, MouseButton, ObjectFit, Pixels,
-    Rems, Stateful, Window,
+    AnyElement, Context, Div, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior, MouseButton,
+    ObjectFit, Pixels, Rems, Stateful, Window,
     assets::IconName,
     base::{Button as RowButton, GlobalState, SelectableText, TextSelection},
     component::{
@@ -24,7 +24,7 @@ use gpui_kit::{
         tab::Tab,
         tooltip::Tooltip,
     },
-    div,
+    div, list,
     prelude::*,
     px, rems, rgb,
 };
@@ -46,13 +46,16 @@ use ui_core::{
         SendComment,
     },
 };
-use ui_kit::ui::{self, keycaps::shortcut_keycaps, rem};
+use ui_kit::ui::{self, keycaps::shortcut_keycaps, rem, scroll_latch::NestedListRouting};
 
 const AVATAR_SIZE: f32 = 32.;
+const REPLY_AVATAR_SIZE: f32 = 24.;
 const COMMENT_GAP: f32 = 12.;
 const REPLY_INDENT: Rems = rem(AVATAR_SIZE + COMMENT_GAP);
+const REPLY_TEXT_INDENT: Rems = rem(REPLY_AVATAR_SIZE + COMMENT_GAP);
 const TREE_INDENT: Rems = rem(60.);
 const TREE_PADDING: Rems = rem(12.);
+const COMMENT_CARD: &str = "comment-card";
 const THREAD_PADDING: Rems = rems(0.75);
 const PAGE_PADDING: Rems = rems(1.);
 const PAGE_MAX_WIDTH: Rems = rem(940.);
@@ -69,15 +72,18 @@ impl Render for CommentsView {
             scroll_to(&self.scroll.active().selected, window, cx);
         }
         if self.scroll.presentation == super::CommentsPresentation::PlayerSidebar {
-            return ui::scroll_area(
-                self.scroll.active().target.area(),
-                div().id("player-sidebar-comments-scroll").child(self.section(
-                    can_toggle_replies,
-                    window,
-                    cx,
-                )),
-            )
-            .into_any_element();
+            let frame = self.scroll.sidebar_latch.frame();
+            self.scroll.frame = Some(frame.clone());
+            return frame
+                .observe(ui::scroll_area(
+                    self.scroll.active().target.area(),
+                    div().id("player-sidebar-comments-scroll").child(self.section(
+                        can_toggle_replies,
+                        window,
+                        cx,
+                    )),
+                ))
+                .into_any_element();
         }
         if self.source.is_none() {
             return self.section(can_toggle_replies, window, cx).into_any_element();
@@ -616,49 +622,43 @@ impl CommentsView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let total = match &thread.data {
+            Load::Ready(replies) => Some(replies.root.reply_count),
+            _ => None,
+        };
+        let body = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(self.thread_header(thread, total, cx));
         let replies = match &thread.data {
             Load::Loading => {
-                return ui::notice(self.palette, "正在加载楼中楼…", None).into_any_element();
+                return body
+                    .child(ui::notice(self.palette, "正在加载楼中楼…", None))
+                    .into_any_element();
             }
             Load::Failed(error) => {
-                return self
-                    .retry("楼中楼加载失败", error.to_string(), Self::load_thread, cx)
-                    .child(
-                        Button::new("close-failed-thread")
-                            .ghost()
-                            .label("收起回复")
-                            .on_click(cx.listener(|view, _, window, cx| view.close_panel(window, cx))),
-                    )
+                return body
+                    .child(self.retry("楼中楼加载失败", error.to_string(), Self::load_thread, cx))
                     .into_any_element();
             }
             Load::Ready(replies) => replies,
         };
         let rows = self.displayed_replies(thread);
-        let busy = self.thread_request.is_some() || self.work.is_some();
-        let controls = flow()
-            .pb_2()
-            .border_b_1()
-            .border_color(rgb(self.palette.border))
-            .child(
-                div()
-                    .flex_1()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .font_features(ui::tabular_numbers())
-                    .child(format!("{} 条回复", ui::grouped_count(replies.root.reply_count))),
-            )
-            .child(
-                ui::page::segmented_filter("thread-sort")
-                    .last_empty_space(div())
-                    .child(Tab::from("热度").disabled(busy))
-                    .child(Tab::from("时间").disabled(busy))
-                    .selected_index(usize::from(thread.sort == Sort::New))
-                    .on_click(cx.listener(|view, &index: &usize, _, cx| {
-                        view.sort_thread(COMMENT_SORTS[index], cx)
-                    })),
-            );
-        let rows = if rows.len() > INLINE_REPLY_LIMIT {
-            let rem_size = window.rem_size();
+        let rem_size = window.rem_size();
+        let footer_indent = REPLY_TEXT_INDENT.to_pixels(rem_size)
+            + tree_text_indent(rows.first().is_some_and(|row| row.depth > 0), rem_size);
+        let compact = rows.len() <= INLINE_REPLY_LIMIT;
+        let frame = self.scroll.frame.as_ref();
+        let use_viewport = !compact || (frame.is_some() && thread.paginated && !rows.is_empty());
+        let automatic_page = if use_viewport && frame.is_some() {
+            thread.automatic_page()
+        } else {
+            None
+        };
+        let show_more =
+            automatic_page.is_none() || (compact && thread.list.is_scrolled_to_end().is_none());
+        let rows = if use_viewport {
             thread.layout_rows(&rows, self.keyboard_row_to_reveal(window), rem_size);
             let indices: HashMap<_, _> = replies
                 .items
@@ -672,7 +672,22 @@ impl CommentsView {
                 .collect();
             let owner = cx.weak_entity();
             let root = thread.root;
-            ui::nested_list(&thread.list, rem(442.).to_pixels(rem_size), move |index, window, cx| {
+            let routing = frame.map(|frame| NestedListRouting {
+                frame,
+                id: ("inline-replies", root.get()).into(),
+                on_near_end: if let Some(page) = automatic_page {
+                    let owner = owner.clone();
+                    Some(Box::new(move |cx| {
+                        owner
+                            .update(cx, |view, cx| view.prefetch_replies(root, page, cx))
+                            .unwrap_or(false)
+                    }))
+                } else {
+                    None
+                },
+            });
+            let height = rem(442.).to_pixels(rem_size);
+            let rows = list(thread.list.clone(), move |index, window, cx| {
                 owner
                     .update(cx, |view, cx| {
                         let Some((index, depth, branch)) = rows.get(index).copied() else {
@@ -690,6 +705,14 @@ impl CommentsView {
                     })
                     .unwrap_or_else(|_| div().into_any_element())
             })
+            .w_full()
+            .max_h(height);
+            let rows = if compact {
+                rows.with_sizing_behavior(ListSizingBehavior::Infer)
+            } else {
+                rows.h(height)
+            };
+            ui::nested_list(&thread.list, rows, routing)
         } else {
             thread.reveal.take();
             div().flex().flex_col().children(
@@ -697,40 +720,127 @@ impl CommentsView {
                     .map(|row| self.card(row.comment, row.depth, row.branch, width, window, cx)),
             )
         };
-        div()
-            .flex()
-            .flex_col()
-            .child(controls)
-            .when(matches!(thread.mode, ThreadMode::Context(_)), |body| {
-                body.child(div().text_sm().text_color(rgb(self.palette.muted)).child("回复上下文"))
-            })
-            .when(
-                replies.next.is_some()
-                    && self.thread_request.is_some()
-                    && thread.mode != ThreadMode::List,
-                |body| {
-                    body.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.muted))
-                            .child("正在加载全部回复…"),
-                    )
-                },
+        body.when(matches!(thread.mode, ThreadMode::Context(_)), |body| {
+            body.child(div().text_sm().text_color(rgb(self.palette.muted)).child("回复上下文"))
+        })
+        .when(
+            replies.next.is_some() && self.thread_request.is_some() && thread.mode != ThreadMode::List,
+            |body| {
+                body.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(self.palette.muted))
+                        .child("正在加载全部回复…"),
+                )
+            },
+        )
+        .child(rows)
+        .when(replies.items.is_empty(), |body| {
+            body.child(ui::notice(self.palette, "暂无回复", None))
+        })
+        .when(
+            replies.next.is_some() && (show_more || self.thread_request.is_some()),
+            |body| {
+                let remaining = replies.root.reply_count.saturating_sub(replies.items.len() as u64);
+                let loading = self.thread_request.is_some();
+                let failed = thread.page_error.is_some();
+                body.child(
+                    flow()
+                        .pl(footer_indent)
+                        .pt_1()
+                        .when_some(thread.page_error.clone(), |footer, error| {
+                            footer.child(
+                                div()
+                                    .id("reply-page-error")
+                                    .text_xs()
+                                    .text_color(rgb(self.palette.muted))
+                                    .child("加载回复失败")
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(error.clone()).build(window, cx)
+                                    }),
+                            )
+                        })
+                        .child(
+                            self.row_button("more-replies")
+                                .px_0()
+                                .text_xs()
+                                .text_color(rgb(self.palette.accent))
+                                .disabled(loading || self.work.is_some())
+                                .child(if loading {
+                                    "正在加载回复…"
+                                } else if failed {
+                                    "重试"
+                                } else {
+                                    "展开更多回复"
+                                })
+                                .when(!loading && !failed && remaining > 0, |button| {
+                                    button.child(
+                                        div()
+                                            .text_color(rgb(self.palette.muted))
+                                            .font_features(ui::tabular_numbers())
+                                            .child(format!(
+                                                "（还有 {} 条）",
+                                                ui::grouped_count(remaining)
+                                            )),
+                                    )
+                                })
+                                .when(!loading && !failed, |button| {
+                                    button.child(Icon::new(IconName::ChevronDown).size(rem(12.)))
+                                })
+                                .on_click(cx.listener(|view, _, _, cx| view.load_thread(cx))),
+                        ),
+                )
+            },
+        )
+        .into_any_element()
+    }
+
+    fn thread_header(&self, thread: &Thread, total: Option<u64>, cx: &Context<Self>) -> Div {
+        let busy = self.thread_request.is_some() || self.work.is_some();
+        flow()
+            .justify_between()
+            .pb_2()
+            .border_b_1()
+            .border_color(rgb(self.palette.border))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_features(ui::tabular_numbers())
+                    .child(total.map_or_else(
+                        || "回复".to_owned(),
+                        |total| format!("{} 条回复", ui::grouped_count(total)),
+                    )),
             )
-            .child(rows)
-            .when(replies.items.is_empty(), |body| {
-                body.child(ui::notice(self.palette, "暂无回复", None))
-            })
-            .when(replies.next.is_some(), |body| {
-                body.child(self.more_button(
-                    "more-replies",
-                    "加载更多回复",
-                    self.thread_request.is_some(),
-                    Self::load_thread,
-                    cx,
-                ))
-            })
-            .into_any_element()
+            .child(
+                flow()
+                    .ml_auto()
+                    .when(total.is_some(), |actions| {
+                        actions.child(
+                            ui::page::segmented_filter("thread-sort")
+                                .last_empty_space(div())
+                                .child(Tab::from("热度").disabled(busy))
+                                .child(Tab::from("时间").disabled(busy))
+                                .selected_index(usize::from(thread.sort == Sort::New))
+                                .on_click(cx.listener(|view, &index: &usize, _, cx| {
+                                    view.sort_thread(COMMENT_SORTS[index], cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        self.row_button("close-comment-thread")
+                            .text_xs()
+                            .text_color(rgb(self.palette.muted))
+                            .child("收起")
+                            .child(Icon::new(IconName::ChevronUp).size(rem(12.)))
+                            .accessibility_label("收起回复")
+                            .aria_expanded(true)
+                            .when(self.thread_buttons.opener == Some(thread.root), |button| {
+                                button.track_focus(&self.thread_buttons.open)
+                            })
+                            .on_click(cx.listener(|view, _, window, cx| view.close_panel(window, cx))),
+                    ),
+            )
     }
 
     fn card(
@@ -753,14 +863,10 @@ impl CommentsView {
         let expanded = self.expanded.contains(&id);
         let platform_fold = row.folded && !expanded;
         let rem_size = window.rem_size();
-        let reply = row.root.is_some();
-        let avatar = rem(if reply { 24. } else { AVATAR_SIZE }).to_pixels(rem_size);
+        let is_reply = row.root.is_some();
+        let avatar = rem(if is_reply { REPLY_AVATAR_SIZE } else { AVATAR_SIZE }).to_pixels(rem_size);
         let gap = rem(COMMENT_GAP).to_pixels(rem_size);
-        let tree_indent = if depth > 0 {
-            TREE_INDENT.to_pixels(rem_size) + TREE_PADDING.to_pixels(rem_size) + px(1.)
-        } else {
-            px(0.)
-        };
+        let tree_indent = tree_text_indent(depth > 0, rem_size);
         let text_width =
             (width - avatar - gap - tree_indent).clamp(px(1.), BODY_MAX_WIDTH.to_pixels(rem_size));
         let lines = usize::from(self.prefs.fold_lines);
@@ -786,7 +892,7 @@ impl CommentsView {
         let mentions = self.resources(Some(id), &row.message, &BTreeMap::new(), &row.mentions, cx);
         let card = div()
             .id(("comment-card", id.get() as usize))
-            .group("comment-card")
+            .group(COMMENT_CARD)
             .relative()
             .when(self.keyboard_row_focused(id, window), |card| {
                 card.child(
@@ -809,7 +915,7 @@ impl CommentsView {
             .min_w_0()
             .flex()
             .gap(gap)
-            .py(rem(if reply { 8. } else { 14. }))
+            .py(rem(if is_reply { 8. } else { 14. }))
             .border_color(rgb(palette.border))
             .when(depth > 0, |card| card.ml(TREE_INDENT).border_l_1().pl(TREE_PADDING))
             .child(
@@ -841,6 +947,7 @@ impl CommentsView {
         let author_bar = flow()
             .gap_x_1()
             .flex_1()
+            .min_w_0()
             .child(name)
             .when(is_publisher, |bar| {
                 let accent = rgb(palette.accent);
@@ -944,7 +1051,7 @@ impl CommentsView {
         let reply = row.clone();
         let inline = self.inline_thread();
         let expanded_thread = inline.is_some_and(|thread| thread.root == id);
-        let can_open = self.can_open_replies(row);
+        let can_open = !expanded_thread && self.can_open_replies(row);
         let mut operations = flow()
             .gap_x_1()
             .child(vote(
@@ -1010,7 +1117,7 @@ impl CommentsView {
         let author_name = row.author.name.clone();
         let pinned = row.pin == Some(Pin::Owner);
         let anchor = CommentAnchor { id, root: row.root };
-        let top_level = row.root.is_none();
+        let has_reply_context = row.parent.is_some() && row.parent != row.root;
         let view = cx.weak_entity();
         let seek = self.seek_timestamp.clone();
         let menu = move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -1044,6 +1151,15 @@ impl CommentsView {
                 });
             }
             menu = super::export::menu(menu, &view, &export, window, cx);
+            if has_reply_context {
+                let handle = view.clone();
+                menu = menu.item(PopupMenuItem::new("查看对话上下文").disabled(busy).on_click(
+                    move |_, _, cx| {
+                        let _ =
+                            handle.update(cx, |view, cx| view.thread_mode(ThreadMode::Context(id), cx));
+                    },
+                ));
+            }
             if let Some(mode) = view.upgrade().and_then(|view| {
                 view.read(cx)
                     .inline_thread()
@@ -1078,7 +1194,7 @@ impl CommentsView {
                     });
                 }));
             }
-            if can_manage && top_level {
+            if can_manage && !is_reply {
                 let handle = view.clone();
                 menu = menu.item(PopupMenuItem::new(if pinned { "取消置顶" } else { "置顶" }).on_click(
                     move |_, window, cx| {
@@ -1110,6 +1226,15 @@ impl CommentsView {
             }
             menu
         };
+        let menu_button = ui::page::icon_button("comment-menu", IconName::Ellipsis, "更多")
+            .dropdown_menu(menu.clone());
+        let menu_button = if is_reply {
+            ui::page::RowActions::in_group(COMMENT_CARD)
+                .child(menu_button)
+                .into_any_element()
+        } else {
+            menu_button.into_any_element()
+        };
         card.child(
             div()
                 .flex_1()
@@ -1118,7 +1243,7 @@ impl CommentsView {
                 .flex_col()
                 .gap_1()
                 .child(
-                    div().flex().items_start().gap_2().child(author_bar).child(
+                    div().w_full().flex().items_start().gap_2().child(author_bar).child(
                         div()
                             .flex_none()
                             .flex()
@@ -1134,35 +1259,7 @@ impl CommentsView {
                                         .child("置顶"),
                                 )
                             })
-                            .child(
-                                div()
-                                    .id("secondary-comment-actions")
-                                    .flex()
-                                    .items_center()
-                                    .opacity(0.38)
-                                    .group_hover("comment-card", |bar| bar.opacity(1.))
-                                    .when(row.parent.is_some() && row.parent != row.root, |bar| {
-                                        bar.child(
-                                            self.row_button("open-reply-context")
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child("上下文")
-                                                .accessibility_label("对话上下文")
-                                                .disabled(busy)
-                                                .on_click(cx.listener(move |view, _, _, cx| {
-                                                    view.thread_mode(ThreadMode::Context(id), cx);
-                                                })),
-                                        )
-                                    })
-                                    .child(
-                                        ui::page::icon_button(
-                                            "comment-menu",
-                                            IconName::Ellipsis,
-                                            "更多",
-                                        )
-                                        .dropdown_menu(menu.clone()),
-                                    ),
-                            ),
+                            .child(menu_button),
                     ),
                 )
                 .child(content)
@@ -1179,20 +1276,9 @@ impl CommentsView {
                                 .text_xs()
                                 .text_color(accent.opacity(0.9))
                                 .child(Icon::new(IconName::CornerDownRight).size(rem(13.)))
-                                .child(if expanded_thread {
-                                    "收起回复".to_owned()
-                                } else {
-                                    format!("查看 {} 条回复", ui::grouped_count(row.reply_count))
-                                })
-                                .child(
-                                    Icon::new(if expanded_thread {
-                                        IconName::ChevronUp
-                                    } else {
-                                        IconName::ChevronRight
-                                    })
-                                    .size(rem(12.)),
-                                )
-                                .aria_expanded(expanded_thread)
+                                .child(format!("查看 {} 条回复", ui::grouped_count(row.reply_count)))
+                                .child(Icon::new(IconName::ChevronRight).size(rem(12.)))
+                                .aria_expanded(false)
                                 .disabled(self.work.is_some())
                                 .when(self.thread_buttons.opener == Some(id), |button| {
                                     button.track_focus(&self.thread_buttons.open)
@@ -1714,6 +1800,14 @@ impl CommentsView {
 
 fn flow() -> Div {
     div().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
+}
+
+fn tree_text_indent(nested: bool, rem_size: Pixels) -> Pixels {
+    if nested {
+        (TREE_INDENT + TREE_PADDING).to_pixels(rem_size) + px(1.)
+    } else {
+        Pixels::ZERO
+    }
 }
 
 fn without_emote_tokens(message: &str, emotes: &BTreeMap<String, Emote>) -> String {

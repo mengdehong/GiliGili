@@ -25,8 +25,8 @@ use app_core::{
     links::CommentAnchor,
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, EventEmitter, FocusHandle, Global, ListState, ScrollHandle, Task,
-    Window, component::WindowExt,
+    AnyElement, AnyView, App, Context, ElementId, EventEmitter, FocusHandle, Global, ListState,
+    ScrollHandle, Task, Window, component::WindowExt,
 };
 use http::HeaderValue;
 use url::Url;
@@ -36,7 +36,10 @@ use ui_core::{
     services::{LocalHistory, application},
     snapshot::Load,
 };
-use ui_kit::ui::Palette;
+use ui_kit::ui::{
+    Palette,
+    scroll_latch::{ScrollFrame, ScrollLatch, WheelLatch},
+};
 use compose::Composers;
 use keyboard::KeyboardList;
 use scroll::{Anchor, Position, Target};
@@ -212,6 +215,8 @@ struct CommentScroll {
     page: ScrollBinding,
     sidebar: ScrollBinding,
     presentation: CommentsPresentation,
+    frame: Option<ScrollFrame<ElementId>>,
+    sidebar_latch: ScrollLatch<ElementId>,
 }
 
 impl CommentScroll {
@@ -220,6 +225,8 @@ impl CommentScroll {
             page: ScrollBinding::new(Target::Area(page)),
             sidebar: ScrollBinding::new(Target::Area(ScrollHandle::new())),
             presentation: CommentsPresentation::Page,
+            frame: None,
+            sidebar_latch: ScrollLatch::new(WheelLatch::KeepOuterUnderPointer),
         }
     }
 
@@ -522,8 +529,13 @@ impl CommentsView {
     pub fn set_presentation(&mut self, presentation: CommentsPresentation, cx: &mut Context<Self>) {
         if self.scroll.presentation != presentation {
             self.scroll.presentation = presentation;
+            self.scroll.frame = None;
             cx.notify();
         }
+    }
+
+    pub fn set_page_scroll_frame(&mut self, frame: ScrollFrame<ElementId>) {
+        self.scroll.frame = Some(frame);
     }
 
     pub fn scroll_to_top(&self, window: &mut Window, cx: &mut Context<Self>) {

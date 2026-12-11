@@ -7,9 +7,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, Asset, AvailableSpace, Bounds, Div, ElementId, FontFeatures, FontWeight,
-    HighlightStyle, Hsla, ImageSource, ListState, ObjectFit, Pixels, Rems, RenderImage, RenderOnce,
-    ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText, Window,
+    App, Asset, AvailableSpace, Bounds, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
+    ImageSource, List, ListState, ObjectFit, Pixels, Rems, RenderImage, RenderOnce, ScrollEvent,
+    ScrollHandle, SharedString, Stateful, StyledText, Window,
     assets::IconName,
     canvas, combine_highlights,
     component::{
@@ -19,7 +19,7 @@ use gpui_kit::{
         scroll::{Scrollbar, ScrollbarHandle},
         spinner::Spinner,
     },
-    div, img, list,
+    div, img,
     prelude::*,
     px, rems, rgb, size,
 };
@@ -170,18 +170,19 @@ pub fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {
 #[track_caller]
 pub fn nested_list(
     state: &ListState,
-    height: Pixels,
-    render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    list: List,
+    routing: Option<scroll_latch::NestedListRouting<'_>>,
 ) -> Div {
-    with_vertical_scrollbar(
-        div()
-            .w_full()
-            .h(height)
-            .on_scroll(stop_vertical_scroll_propagation)
-            .child(list(state.clone(), render_row).size_full()),
-        state,
-        None,
-    )
+    let viewport = div().w_full();
+    let viewport = match routing {
+        Some(routing) => {
+            routing
+                .frame
+                .chain_list(routing.id, state, viewport, list, routing.on_near_end)
+        }
+        None => viewport.on_scroll(stop_vertical_scroll_propagation).child(list),
+    };
+    with_vertical_scrollbar(viewport, state, None)
 }
 
 #[track_caller]

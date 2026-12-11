@@ -93,6 +93,20 @@ pub(super) enum SidebarTab {
     Danmaku,
 }
 
+impl SidebarTab {
+    pub(super) fn scroll_id(self) -> ElementId {
+        match self {
+            Self::Episodes(EpisodeList::Parts) => "episode-parts",
+            Self::Episodes(EpisodeList::Collection) => "episode-collection",
+            Self::Episodes(EpisodeList::Playlist) => "episode-playlist",
+            Self::Season => "season-episodes",
+            Self::Recommendations => "recommendations",
+            Self::Danmaku => "danmaku-list",
+        }
+        .into()
+    }
+}
+
 struct SidebarTabs {
     items: Vec<(SidebarTab, String)>,
     selected: Option<SidebarTab>,
@@ -129,7 +143,7 @@ pub(super) enum EpisodeListLayout<'a> {
     Inline,
     Bounded {
         height: f32,
-        frame: &'a ScrollFrame<SidebarTab>,
+        frame: &'a ScrollFrame<ElementId>,
         tab: SidebarTab,
     },
     PlayerSidebar,
@@ -151,7 +165,7 @@ impl EpisodeListLayout<'_> {
         match self {
             Self::Inline => list,
             Self::Bounded { height, frame, tab } => frame.chain_vertical_scroll(
-                tab,
+                tab.scroll_id(),
                 scroll,
                 list.max_h(px(height)).overflow_y_scroll().track_scroll(scroll),
             ),
@@ -1292,7 +1306,7 @@ impl DetailView {
     pub(super) fn episode_lists(
         &self,
         in_column: bool,
-        frame: &ScrollFrame<SidebarTab>,
+        frame: &ScrollFrame<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {

@@ -1,7 +1,7 @@
 use app_core::{RequestError, accounts::Purpose};
 use gpui_kit::{
-    AnyElement, App, Context, Div, ScrollAnchor, ScrollHandle, Stateful, Window, div, prelude::*, px,
-    rgb,
+    AnyElement, App, Context, Div, ElementId, ScrollAnchor, ScrollHandle, Stateful, Window, div,
+    prelude::*, px, rgb,
 };
 
 use ui_core::playback::PlaybackTitlePlacement;
@@ -213,10 +213,10 @@ impl DetailView {
         }
 
         let has_related = self.has_page_related();
-        let (lower_content, show_scroll_mini_player) =
-            self.page_lower_content(layout, has_related, window, cx);
-        let stage = self.page_stage(layout, window, cx);
         let page_scroll_frame = self.page_scroll_latch.frame();
+        let (lower_content, show_scroll_mini_player) =
+            self.page_lower_content(layout, has_related, &page_scroll_frame, window, cx);
+        let stage = self.page_stage(layout, window, cx);
         let (below_player, beside_player) = if let Some(width) = layout.sidebar_width {
             let frame = self.sidebar_scroll_latch.frame();
             let rail = self.page_episode_rail(true, has_related, &frame, window, cx);
@@ -263,18 +263,20 @@ impl DetailView {
         } else {
             stage_width + layout.sidebar_width.map_or(0., |width| width + layout.shell.inset())
         };
-        let left =
-            ui::scroll_area_without_scrollbar(&self.scroll, div().id("video-main-scroll").child(main))
-                .when(!layout.is_theater(), |viewport| page_scroll_frame.observe(viewport))
-                .id("video-main-viewport")
-                .when(pushed_sidebar.is_some(), |left| left.flex_none().w(px(stage_width)))
-                .children(
-                    show_scroll_mini_player
-                        .then(|| {
-                            self.render_scroll_mini_player(stage_width, layout.shell.scale(), window, cx)
-                        })
-                        .flatten(),
-                );
+        let left = page_scroll_frame
+            .observe(ui::scroll_area_without_scrollbar(
+                &self.scroll,
+                div().id("video-main-scroll").child(main),
+            ))
+            .id("video-main-viewport")
+            .when(pushed_sidebar.is_some(), |left| left.flex_none().w(px(stage_width)))
+            .children(
+                show_scroll_mini_player
+                    .then(|| {
+                        self.render_scroll_mini_player(stage_width, layout.shell.scale(), window, cx)
+                    })
+                    .flatten(),
+            );
         let columns = layout.shell.columns(
             div().w(px(columns_width)).max_w_full().h_full().mx_auto(),
             left,
@@ -437,6 +439,7 @@ impl DetailView {
         &mut self,
         layout: PageLayout,
         has_related: bool,
+        frame: &ScrollFrame<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, bool) {
@@ -445,7 +448,9 @@ impl DetailView {
         let sidebar_has_comments = layout.theater().is_some_and(|layout| layout.sidebar.is_some())
             && self.player_sidebar_shows_comments();
         let comments = (!sidebar_has_comments)
-            .then(|| self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx))
+            .then(|| {
+                self.comments_for_video(comment_width, frame, CommentsAccess::Automatic, window, cx)
+            })
             .flatten();
         let narrow_page = !layout.is_theater() && layout.sidebar_width.is_none();
         let content_tab = self
@@ -484,7 +489,7 @@ impl DetailView {
         &mut self,
         in_column: bool,
         has_related: bool,
-        frame: &ScrollFrame<SidebarTab>,
+        frame: &ScrollFrame<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -511,7 +516,7 @@ impl DetailView {
         width: f32,
         shell: PlaybackShell,
         rail: Option<AnyElement>,
-        frame: &ScrollFrame<SidebarTab>,
+        frame: &ScrollFrame<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {

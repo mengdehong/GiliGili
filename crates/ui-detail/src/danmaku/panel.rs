@@ -2,8 +2,8 @@ use std::{cell::Cell, sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels, ScrollStrategy,
-    UniformListScrollHandle, WeakEntity, Window,
+    App, Bounds, BoxShadow, ClipboardItem, Context, Div, ElementId, Entity, MouseButton, Pixels,
+    ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
     base::input::InputState,
     black,
     component::{
@@ -103,10 +103,7 @@ impl List {
 
 enum ListSurface<'a> {
     Popover,
-    Sidebar {
-        focused: bool,
-        frame: &'a ScrollFrame<SidebarTab>,
-    },
+    Sidebar { focused: bool, frame: &'a ScrollFrame<ElementId> },
 }
 
 struct Report {
@@ -263,7 +260,7 @@ impl DetailView {
         &self,
         height: Option<f32>,
         focused: bool,
-        frame: &ScrollFrame<SidebarTab>,
+        frame: &ScrollFrame<ElementId>,
         cx: &Context<Self>,
     ) -> Option<Div> {
         self.danmaku.list.as_ref().map(|list| {
@@ -631,7 +628,7 @@ impl DetailView {
             match surface {
                 ListSurface::Sidebar { frame, .. } => {
                     let scroll = &list_scroll.0.borrow().base_handle;
-                    frame.chain_vertical_scroll(SidebarTab::Danmaku, scroll, list)
+                    frame.chain_vertical_scroll(SidebarTab::Danmaku.scroll_id(), scroll, list)
                 }
                 ListSurface::Popover => div()
                     .id("danmaku-list-scroll")

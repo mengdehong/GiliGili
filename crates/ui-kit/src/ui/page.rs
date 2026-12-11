@@ -530,9 +530,22 @@ pub fn interactive_row(id: impl Into<ElementId>, palette: Palette) -> Stateful<D
         .hover(move |row| row.bg(rgb(palette.hover)))
 }
 
-#[derive(Default, IntoElement)]
+#[derive(IntoElement)]
 pub struct RowActions {
+    group: &'static str,
     children: Vec<AnyElement>,
+}
+
+impl RowActions {
+    pub fn in_group(group: &'static str) -> Self {
+        Self { group, children: Vec::new() }
+    }
+}
+
+impl Default for RowActions {
+    fn default() -> Self {
+        Self::in_group(ROW)
+    }
 }
 
 impl ParentElement for RowActions {
@@ -557,7 +570,7 @@ impl RenderOnce for RowActions {
             } else {
                 0.
             })
-            .group_hover(ROW, |actions| actions.opacity(1.))
+            .group_hover(self.group, |actions| actions.opacity(1.))
             .children(self.children)
     }
 }
