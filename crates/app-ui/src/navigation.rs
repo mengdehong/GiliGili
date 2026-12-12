@@ -12,7 +12,6 @@ pub(crate) mod swipe;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    num::NonZeroU64,
     rc::Rc,
 };
 
@@ -91,7 +90,7 @@ pub enum Route {
 #[derive(Clone)]
 pub(crate) enum ArchivedRoute {
     Detail(Rc<DetailVisit>),
-    Live(NonZeroU64),
+    Live(crate::live_view::LiveVisit),
     Comments(Rc<CommentsVisit>),
     Inactive(Rc<InactiveRoute>),
 }

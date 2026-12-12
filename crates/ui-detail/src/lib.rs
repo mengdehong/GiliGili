@@ -124,7 +124,7 @@ use input::{HeldKey, PlaybackScroll, SeekJump};
 use interactive::InteractiveState;
 use layout::NarrowContentTab;
 use media::{MediaState, ResolvedPlayback};
-use mode::{PlaybackKind, PlaybackMode};
+use mode::{LayoutChoice, PlaybackKind, PlaybackMode};
 use offline::LocalInfo;
 pub use pgc::{SeasonEvent, SeasonPlayback};
 use screenshot::Screenshot;
@@ -406,7 +406,7 @@ pub struct OpenRelated {
 pub enum RelatedAction {
     Open,
     Play,
-    PlayInExpandedPlayer,
+    ContinueInPlayer,
 }
 
 pub struct DetailPreview {
@@ -474,7 +474,7 @@ pub struct DetailView {
     fullscreen: Fullscreen,
     overlay: overlay::VodOverlay,
     hint: ui::player::Hint,
-    theater: bool,
+    layout: LayoutChoice,
     player_window: PlayerWindow<Self>,
     screenshot: screenshot::Screenshot,
     cast: cast::Cast,
@@ -604,10 +604,14 @@ impl DetailView {
             window,
             cx,
         );
+        view.prepare_season_episode(cx);
         if matches!(open, ui_core::content_links::SeasonOpen::Episodes) {
             view.sidebar_tab = Some(SidebarTab::Season);
+            if view.is_theater(window) && view.player_sidebar_episode_tab().is_some() {
+                view.player_sidebar.show_episodes();
+                view.focus_player_sidebar(window, cx);
+            }
         }
-        view.prepare_season_episode(cx);
         view.refresh_season_follow(false, cx);
         if view.play_on_load
             || (view.options.autoplay && !matches!(open, ui_core::content_links::SeasonOpen::Episodes))
@@ -685,7 +689,8 @@ impl DetailView {
         let comment_link = anchor
             .zip(mode.video_link())
             .map(|(anchor, link)| (link.id.clone(), anchor));
-        let media_prefs = MediaPrefs::default();
+        let media_prefs = cx.global::<CurrentSettings>().0.media.clone();
+        let layout = mode.opening_layout(media_prefs.layouts);
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let sponsor = cx.observe(&ui_core::sponsor::connection(cx), Self::sponsor_changed);
@@ -747,7 +752,7 @@ impl DetailView {
             fullscreen: Fullscreen::default(),
             overlay: overlay::VodOverlay::default(),
             hint: ui::player::Hint::default(),
-            theater: false,
+            layout,
             player_window: PlayerWindow::default(),
             screenshot: screenshot::Screenshot::default(),
             cast: cast::Cast::default(),
@@ -800,6 +805,7 @@ impl DetailView {
         };
         view.refresh_settings(cx);
         view.refresh_options(cx);
+        view.fullscreen.on_start = ui_core::playback::AutoFullscreen::new(view.options.enter_fullscreen);
         view.init_file_information(cx);
         view
     }
@@ -937,6 +943,9 @@ impl DetailView {
                         Err(error) => view.detail = Load::Failed(error),
                     }
                     let ready = matches!(view.detail, Load::Ready(_));
+                    if ready {
+                        view.layout.resolve(view.playback_kind());
+                    }
                     if !ready || matches!(&view.detail, Load::Ready(video) if video.start.is_err()) {
                         view.end_startup(StartupStage::PlaybackFailed);
                     }
@@ -994,8 +1003,6 @@ impl DetailView {
             let item = PlaybackItem::file(path);
             self.private_playback =
                 cx.global::<Incognito>().is_enabled() || (retry.is_some() && self.private_playback);
-            self.fullscreen.pending =
-                self.surface == PlaybackSurface::Page && self.options.enter_fullscreen;
             if self.surface == PlaybackSurface::Page {
                 window.focus(&self.focus, cx);
             }
@@ -1110,11 +1117,9 @@ impl DetailView {
         self.cancel_player_input(cx);
         self.volume.reset_input();
         self.paused_while_hidden = false;
-        self.fullscreen.pending = !switching
-            && self.surface == PlaybackSurface::Page
-            && self.options.enter_fullscreen
-            && !self.is_theater(window)
-            && !self.media.audio_only;
+        if switching {
+            self.fullscreen.on_start.cancel();
+        }
         self.cancel_segment_preview();
         self.release_segment_effects();
         self.save_watched(true, cx);
@@ -1466,7 +1471,7 @@ impl DetailView {
     }
 
     pub fn is_theater(&self, window: &Window) -> bool {
-        self.theater && self.theater_available(window)
+        self.layout.is_theater() && self.theater_available(window)
     }
 
     fn theater_available(&self, window: &Window) -> bool {
@@ -1475,13 +1480,13 @@ impl DetailView {
             && !self.media.audio_only
             && !self.player_window.in_pip()
             && (self.playback_kind().is_local_file()
-                || self.theater && matches!(self.detail, Load::Loading)
+                || self.layout.is_theater() && matches!(self.detail, Load::Loading)
                 || matches!(&self.detail, Load::Ready(video) if video.start.is_ok()))
     }
 
     fn toggle_theater(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_control_panel();
-        self.theater = !self.theater;
+        self.layout.toggle();
         self.scroll.set_offset(Default::default());
         if !window.last_input_was_keyboard() {
             window.focus(&self.focus, cx);
@@ -1827,7 +1832,7 @@ impl DetailView {
         let finished = confirmed
             && current.phase == Phase::Ended
             && (status.phase != Phase::Ended || status.confirmed_position.is_none());
-        let started = std::mem::take(&mut self.fullscreen.pending);
+        let started = self.fullscreen.on_start.take_on_start(&current.phase);
         let phase = current.phase.clone();
         let phase_changed = status.phase != phase;
         let transport_changed = status.presentation_changed(&current);
@@ -1891,10 +1896,9 @@ impl DetailView {
             false
         };
         if started
+            && !self.media.audio_only
             && !self.is_player_fullscreen(window)
-            && !self.player_window.in_pip()
-            && window.visibility().is_visible()
-            && matches!(phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+            && self.player_window.allows_auto_fullscreen(self.surface, window)
         {
             self.toggle_fullscreen(window, cx);
         }
@@ -2118,7 +2122,7 @@ impl DetailView {
             #[cfg(target_os = "macos")]
             pinned: self.player_window.is_pinned(),
             #[cfg(target_os = "macos")]
-            theater: (video && self.theater_available(window)).then_some(self.theater),
+            theater: (video && self.theater_available(window)).then_some(self.layout.is_theater()),
             #[cfg(target_os = "macos")]
             repeat: self.repeat_menu_state(),
             #[cfg(target_os = "macos")]

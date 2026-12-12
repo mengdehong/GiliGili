@@ -448,6 +448,7 @@ impl SettingsView {
                     || card == Card::Theme && appearance::matches_theme(title, &query)
                     || card == Card::ProxyAndRetry && MaintenanceSettings::proxy_matches(&query)
                     || card == Card::FeedFilters && FeedSettings::matches(&query)
+                    || card == Card::PlaybackBehavior && playback::matches_layout(title, &query)
                     || card == Card::PlaybackSpeed
                         && title == CUSTOM_RATE_TITLE
                         && "恢复默认倍速列表".contains(&query)

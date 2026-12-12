@@ -311,7 +311,7 @@ impl DetailView {
             Playback::Resolving(_) => {
                 self.playback_request.take();
                 self.playback = Playback::Idle;
-                self.fullscreen.pending = false;
+                self.fullscreen.on_start.cancel();
                 self.clear_timeline(cx);
                 cx.notify();
             }
@@ -808,7 +808,7 @@ impl DetailView {
         Some(
             ui::button("audio-mode", label, false).on_click(cx.listener(|view, _, window, cx| {
                 view.media.audio_only = !view.media.audio_only;
-                view.fullscreen.pending = false;
+                view.fullscreen.on_start.cancel();
                 if view.is_player_fullscreen(window) && view.media.audio_only {
                     view.toggle_fullscreen(window, cx);
                 }

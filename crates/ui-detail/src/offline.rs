@@ -127,6 +127,13 @@ impl DetailView {
             cx,
         );
         view.media.audio_only = view.playback_kind() == PlaybackKind::OfflineAudio;
+        if !view.media.audio_only
+            && view
+                .cached_entry(cx)
+                .is_some_and(|entry| entry.episode.episode_id.is_some())
+        {
+            view.layout = super::LayoutChoice::Selected(view.media_prefs.layouts.bangumi);
+        }
         view
     }
 
@@ -216,7 +223,7 @@ impl DetailView {
         self.history_pending = false;
         self.return_playback = None;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
-        self.stop(Some(window), cx);
+        self.stop_for_episode_switch(false, window, cx);
         if let Some(cached) = self.mode.cached_mut() {
             cached.playlist.select(index);
         }

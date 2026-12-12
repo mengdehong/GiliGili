@@ -163,9 +163,26 @@ impl StreamPrefs {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackLayout {
+    #[default]
+    Standard,
+    Theater,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PlaybackLayouts {
+    pub video: PlaybackLayout,
+    pub bangumi: PlaybackLayout,
+    pub live: PlaybackLayout,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MediaPrefs {
+    pub layouts: PlaybackLayouts,
     #[serde(deserialize_with = "SavedStreamPrefs::regular")]
     pub regular: StreamPrefs,
     #[serde(deserialize_with = "SavedStreamPrefs::cellular")]
@@ -319,6 +336,7 @@ impl MediaChange {
 impl Default for MediaPrefs {
     fn default() -> Self {
         Self {
+            layouts: PlaybackLayouts::default(),
             regular: StreamPrefs::default(),
             cellular: StreamPrefs::cellular(),
             network: NetworkProfile::Automatic,
@@ -470,8 +488,28 @@ impl SuperChatDisplay {
 mod tests {
     use super::{
         AudioQuality, AudioQualityPreference, CdnKind, LiveQuality, LiveQualityPreference, MediaChange,
-        MediaPrefs, MiniPlayerWidth, PlayerSidebarWidth,
+        MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarWidth,
     };
+
+    #[test]
+    fn playback_layouts_are_independent_and_default_to_standard() {
+        use PlaybackLayout::{Standard, Theater};
+
+        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            prefs.layouts,
+            PlaybackLayouts { video: Standard, bangumi: Standard, live: Standard }
+        );
+        for layouts in [
+            PlaybackLayouts { video: Theater, bangumi: Standard, live: Standard },
+            PlaybackLayouts { video: Standard, bangumi: Theater, live: Standard },
+            PlaybackLayouts { video: Standard, bangumi: Standard, live: Theater },
+        ] {
+            prefs.layouts = layouts;
+            let saved = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(serde_json::from_str::<MediaPrefs>(&saved).unwrap().layouts, layouts);
+        }
+    }
 
     #[test]
     fn missing_system_media_settings_use_playback_defaults() {

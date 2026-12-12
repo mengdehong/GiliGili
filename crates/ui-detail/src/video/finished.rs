@@ -172,7 +172,10 @@ fn finished_card(
                 ),
         )
         .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(OpenRelated { card: target.clone(), action: RelatedAction::Play });
+            cx.emit(OpenRelated {
+                card: target.clone(),
+                action: RelatedAction::ContinueInPlayer,
+            });
         }))
 }
 

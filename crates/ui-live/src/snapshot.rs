@@ -1,8 +1,24 @@
 use std::{num::NonZeroU64, sync::Arc};
 
 use app_core::{live_events::LiveDanmaku, streams::LiveRoomInfo};
+use ui_core::preferences::media::PlaybackLayout;
 
 use super::{LiveView, anchor::Profile};
+
+#[derive(Clone, Copy)]
+pub enum LiveVisit {
+    Open(NonZeroU64),
+    Restore { room: NonZeroU64, theater: bool },
+}
+
+impl LiveVisit {
+    pub(super) fn presentation(self, layout: PlaybackLayout) -> (NonZeroU64, bool) {
+        match self {
+            Self::Open(room) => (room, layout == PlaybackLayout::Theater),
+            Self::Restore { room, theater } => (room, theater),
+        }
+    }
+}
 
 pub struct LiveSnapshot {
     pub(super) room: NonZeroU64,
@@ -30,8 +46,8 @@ impl LiveSnapshot {
 }
 
 impl LiveView {
-    pub fn room_id(&self) -> NonZeroU64 {
-        self.room
+    pub fn visit(&self) -> LiveVisit {
+        LiveVisit::Restore { room: self.room, theater: self.theater }
     }
 
     pub fn snapshot(&self) -> Option<LiveSnapshot> {
@@ -61,4 +77,19 @@ fn message_bytes(message: &LiveDanmaku) -> usize {
             .sum::<usize>()
         + string_bytes(message.id.as_ref())
         + message.reply_to.as_ref().map_or(0, |sender| sender.name.capacity())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_room_keeps_its_layout_even_if_the_default_changed() {
+        let room = NonZeroU64::MIN;
+        for (layout, theater) in [(PlaybackLayout::Standard, false), (PlaybackLayout::Theater, true)] {
+            assert_eq!(LiveVisit::Open(room).presentation(layout), (room, theater));
+            let visit = LiveVisit::Restore { room, theater: !theater };
+            assert_eq!(visit.presentation(layout), (room, !theater));
+        }
+    }
 }

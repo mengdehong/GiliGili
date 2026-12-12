@@ -24,7 +24,7 @@ use media_core::playlist::EndBehavior;
 
 use crate::{
     LocalHistory, SettingsView,
-    preferences::media::SystemMedia,
+    preferences::media::{PlaybackLayout, PlaybackLayouts, SystemMedia},
     ui::{
         self, Palette,
         player::{rate_label, subtitles::caption as subtitle_caption},
@@ -39,6 +39,25 @@ use super::{
 };
 
 type Row = (Card, &'static str, &'static str, AnyElement);
+
+const LAYOUT_TITLE: &str = "默认播放布局";
+const LAYOUT_CHOICES: [(PlaybackLayout, &str); 2] =
+    [(PlaybackLayout::Standard, "标准"), (PlaybackLayout::Theater, "影院")];
+type LayoutField = fn(&mut PlaybackLayouts) -> &mut PlaybackLayout;
+const LAYOUT_FIELDS: [(&str, &str, LayoutField); 3] = [
+    ("video-layout", "视频", |layouts| &mut layouts.video),
+    ("bangumi-layout", "番剧与影视", |layouts| &mut layouts.bangumi),
+    ("live-layout", "直播", |layouts| &mut layouts.live),
+];
+
+pub(super) fn matches_layout(title: &str, query: &str) -> bool {
+    title == LAYOUT_TITLE
+        && (LAYOUT_FIELDS.iter().any(|(_, label, _)| label.contains(query))
+            || LAYOUT_CHOICES.iter().any(|(_, label)| label.contains(query))
+            || ["默认播放模式", "影院模式", "标准模式"]
+                .iter()
+                .any(|label| label.contains(query)))
+}
 
 #[derive(Default)]
 pub(super) struct PlayerRows {
@@ -58,6 +77,35 @@ type SubtitleNumber = (
 );
 
 impl SettingsView {
+    fn playback_layout_row(&self, cx: &Context<Self>) -> Row {
+        let mut layouts = self.settings.media.layouts;
+        let controls = LAYOUT_FIELDS.map(|(id, label, field)| {
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(div().text_sm().child(label))
+                .child(segmented(
+                    id,
+                    LAYOUT_CHOICES,
+                    *field(&mut layouts),
+                    move |view, layout, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            *field(&mut settings.media.layouts) = layout
+                        })
+                    },
+                    cx,
+                ))
+        });
+        (
+            Card::PlaybackBehavior,
+            LAYOUT_TITLE,
+            "下次打开播放页时生效。播放时切换布局仅影响当前页面。",
+            div().flex().flex_col().gap_1().children(controls).into_any_element(),
+        )
+    }
+
     pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> PlayerRows {
         const MINI_PLAYER: &str = "返回首页时在小窗继续播放";
         const WATCH_SYNC: &str = "同步观看记录到 B 站";
@@ -139,7 +187,13 @@ impl SettingsView {
         let options = match options {
             Ok(options) => options,
             Err(error) => {
-                let mut rows = vec![watch_sync_row, mini_player_row, scroll_mini_player_row, seek_row];
+                let mut rows = vec![
+                    watch_sync_row,
+                    self.playback_layout_row(cx),
+                    mini_player_row,
+                    scroll_mini_player_row,
+                    seek_row,
+                ];
                 rows.extend([Card::PlaybackBehavior, Card::Subtitles].map(|card| {
                     (
                         card,
@@ -192,6 +246,7 @@ impl SettingsView {
                     .into_any_element(),
             )
         }));
+        rows.insert(0, self.playback_layout_row(cx));
         rows.insert(0, watch_sync_row);
         rows.extend([mini_player_row, scroll_mini_player_row]);
         let end_behaviors = [
@@ -703,5 +758,19 @@ impl SettingsView {
         });
         self.settings_error = result.err().map(|error| format!("无法保存快进 / 快退设置。{error}"));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_search_matches_content_and_mode_names_only_for_the_layout_row() {
+        for query in ["默认播放模式", "影院模式", "标准", "视频", "番剧", "影视", "直播"]
+        {
+            assert!(matches_layout(LAYOUT_TITLE, query));
+            assert!(!matches_layout("播完后", query));
+        }
     }
 }

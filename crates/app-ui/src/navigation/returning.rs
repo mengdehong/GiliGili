@@ -54,7 +54,7 @@ impl MainView {
             crate::navigation::Route::Detail { view, .. } => {
                 ArchivedRoute::Detail(Rc::new(view.read(cx).visit(cx)))
             }
-            crate::navigation::Route::Live { view, .. } => ArchivedRoute::Live(view.read(cx).room_id()),
+            crate::navigation::Route::Live { view, .. } => ArchivedRoute::Live(view.read(cx).visit()),
             _ => return,
         };
         self.playback_return.cancel();
@@ -114,7 +114,7 @@ impl MainView {
             return;
         }
         let live = view.read(cx);
-        let room = live.room_id();
+        let visit = live.visit();
         if let Some(snapshot) = live.snapshot() {
             PageSnapshotCache::new_snapshot(
                 VisitKey::new(window, id),
@@ -122,7 +122,7 @@ impl MainView {
                 cx,
             );
         }
-        self.history.archive(id, ArchivedRoute::Live(room));
+        self.history.archive(id, ArchivedRoute::Live(visit));
     }
 
     pub(crate) fn schedule_history_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

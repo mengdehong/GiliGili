@@ -28,6 +28,7 @@ impl LiveView {
         if self.player_window.in_pip() {
             return;
         }
+        self.auto_fullscreen.cancel();
         let origin = if self.is_player_fullscreen(window) {
             self.fullscreen_focus.take()
         } else {

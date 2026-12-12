@@ -54,6 +54,7 @@ pub struct DetailVisit {
     source: VisitSource,
     restart: Option<RestartPlayback>,
     audio_only: bool,
+    layout: super::LayoutChoice,
     scope: ui_core::playback::ResumeScope,
 }
 
@@ -84,7 +85,6 @@ pub struct DetailSnapshot {
     episode_scroll: ScrollPosition,
     sidebar_tab: Option<SidebarTab>,
     sidebar_width: Option<f32>,
-    theater: bool,
     picture: Picture,
     current_rate: Option<u16>,
     super_resolution: Option<SuperResolution>,
@@ -220,6 +220,7 @@ impl DetailView {
             source,
             restart: self.restart_playback(cx),
             audio_only: self.media.audio_only,
+            layout: self.layout,
             scope: self
                 .playback_scope
                 .unwrap_or_else(|| ui_core::playback::ResumeScope::read(cx)),
@@ -262,7 +263,6 @@ impl DetailView {
             episode_scroll: ScrollPosition::from_handle(&self.episode_scroll),
             sidebar_tab: self.sidebar_tab,
             sidebar_width: self.sidebar_width,
-            theater: self.theater,
             picture: self.picture,
             current_rate: self.current_rate,
             super_resolution: self.media.super_resolution,
@@ -336,6 +336,8 @@ impl DetailView {
         };
         view.history_pending = true;
         view.media.audio_only = visit.audio_only;
+        view.layout = visit.layout;
+        view.fullscreen.on_start.cancel();
         view.playback_scope = Some(visit.scope);
         view.return_playback = visit
             .restart
@@ -354,7 +356,6 @@ impl DetailView {
             snapshot.episode_scroll.restore(&view.episode_scroll);
             view.sidebar_tab = snapshot.sidebar_tab;
             view.sidebar_width = snapshot.sidebar_width;
-            view.theater = snapshot.theater;
             view.picture = snapshot.picture;
             view.current_rate = snapshot.current_rate;
             view.media.super_resolution = snapshot.super_resolution;

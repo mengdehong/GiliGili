@@ -53,6 +53,11 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
+    pub(super) fn show_episodes(&mut self) {
+        self.tab = SidebarTab::Episodes;
+        self.open = true;
+    }
+
     pub(super) fn close(&mut self) -> bool {
         self.preview_width = None;
         std::mem::take(&mut self.open)

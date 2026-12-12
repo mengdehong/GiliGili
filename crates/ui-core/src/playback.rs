@@ -2,7 +2,10 @@ use std::num::NonZeroU64;
 
 use app_core::{Episode, links::Bvid, pgc::PlaybackEpisode, streams::Codec};
 use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
-use media_core::{playback::PictureFit, playlist::Playlist};
+use media_core::{
+    playback::{Phase, PictureFit},
+    playlist::Playlist,
+};
 
 pub use app_core::list::ListAction;
 
@@ -86,6 +89,26 @@ pub enum Presentation {
     Embedded,
 }
 
+#[derive(Default)]
+pub struct AutoFullscreen {
+    pending: bool,
+}
+
+impl AutoFullscreen {
+    pub fn new(enabled: bool) -> Self {
+        Self { pending: enabled }
+    }
+
+    pub fn cancel(&mut self) {
+        self.pending = false;
+    }
+
+    pub fn take_on_start(&mut self, phase: &Phase) -> bool {
+        matches!(phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+            && std::mem::take(&mut self.pending)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackSurface {
     Page,
@@ -148,8 +171,27 @@ impl ListPlayback {
 
 #[cfg(test)]
 mod tests {
-    use super::{Departure, Presentation};
+    use super::{AutoFullscreen, Departure, Phase, Presentation};
     use crate::navigation::{Destination, HomeTab, Page};
+
+    #[test]
+    fn fullscreen_waits_for_playback_and_never_reopens_on_the_next_status() {
+        for phase in [Phase::Playing, Phase::Paused, Phase::Buffering] {
+            let mut fullscreen = AutoFullscreen::new(true);
+            assert!(!fullscreen.take_on_start(&Phase::Loading));
+            assert!(fullscreen.take_on_start(&phase));
+            assert!(!fullscreen.take_on_start(&Phase::Playing));
+        }
+    }
+
+    #[test]
+    fn disabled_or_cancelled_fullscreen_leaves_the_page_layout_in_place() {
+        let mut fullscreen = AutoFullscreen::new(false);
+        assert!(!fullscreen.take_on_start(&Phase::Playing));
+        let mut fullscreen = AutoFullscreen::new(true);
+        fullscreen.cancel();
+        assert!(!fullscreen.take_on_start(&Phase::Playing));
+    }
 
     #[test]
     fn only_an_enabled_departure_to_home_opens_the_mini_player() {

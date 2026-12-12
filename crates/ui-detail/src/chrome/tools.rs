@@ -454,7 +454,7 @@ impl DetailView {
                 )
             })
             .when(theater_available, |menu| {
-                let label = if self.theater {
+                let label = if self.layout.is_theater() {
                     "退出影院模式"
                 } else {
                     "影院模式"
@@ -462,8 +462,8 @@ impl DetailView {
                 menu.child(
                     self.menu_row(
                         ui::button("overflow-theater", label, false)
-                            .selected(self.theater)
-                            .toggled(self.theater)
+                            .selected(self.layout.is_theater())
+                            .toggled(self.layout.is_theater())
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.toggle_theater(window, cx);
                             })),
@@ -529,9 +529,10 @@ impl DetailView {
                             self.manual_skip_available().then_some(Shortcut::SkipSegment),
                         )
                     }))
-                    .when(can_list && (fullscreen || (theater_available && self.theater)), |group| {
-                        group.child(row(self.danmaku_list_button(cx), "chat-lines", None))
-                    })
+                    .when(
+                        can_list && (fullscreen || (theater_available && self.layout.is_theater())),
+                        |group| group.child(row(self.danmaku_list_button(cx), "chat-lines", None)),
+                    )
                     .children(
                         self.translation_button(cx)
                             .map(|button| row(button, "sound-high", None)),

@@ -153,7 +153,7 @@ impl LiveView {
     }
 
     pub(super) fn theater_available(&self, window: &Window) -> bool {
-        self.surface == PlaybackSurface::Page
+        (self.surface == PlaybackSurface::Page || self.waiting_for_activation())
             && !self.is_player_fullscreen(window)
             && !window.is_fullscreen_transitioning()
             && !self.player_window.in_pip()

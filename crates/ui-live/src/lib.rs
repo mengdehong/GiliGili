@@ -26,7 +26,8 @@ use ui_core::{
     accounts::AccountChanges,
     media_session::{self, Command as MediaCommand, MenuAction, MenuControls, TrackCommand},
     playback::{
-        Departure, PlaybackSurface, PlaybackTitlePlacement, Presentation, update_in_owner_window,
+        AutoFullscreen, Departure, PlaybackSurface, PlaybackTitlePlacement, Presentation,
+        update_in_owner_window,
     },
     preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs},
     services::{CurrentSettings, LocalHistory, application, playback_backend},
@@ -49,7 +50,7 @@ use self::{anchor::Anchor, chat::Chat, messages::Messages};
 pub use presentation::RoomStatus;
 use presentation::{ControlsOverlay, ExpandedChat};
 use related::RelatedRooms;
-pub use snapshot::LiveSnapshot;
+pub use snapshot::{LiveSnapshot, LiveVisit};
 
 const RECONNECT_LIMIT: u8 = 2;
 
@@ -159,6 +160,7 @@ pub struct LiveView {
     frame: Entity<VideoFrame>,
     player_window: PlayerWindow<Self>,
     fullscreen: Option<FullscreenMode>,
+    auto_fullscreen: AutoFullscreen,
     pressed_keys: PressedKeys,
     controls_locked: bool,
     overlay: ControlsOverlay,
@@ -212,7 +214,7 @@ impl EventEmitter<MediaChange> for LiveView {}
 
 impl LiveView {
     pub fn restore_with_snapshot(
-        room: NonZeroU64,
+        visit: LiveVisit,
         snapshot: Option<&LiveSnapshot>,
         prefs: MediaPrefs,
         timer: Entity<shutdown::Timer>,
@@ -239,6 +241,7 @@ impl LiveView {
             cx.observe_window_bounds(window, |view, window, cx| view.sync_menu_controls(window, cx)),
         ];
         let chat = Chat::new(window, cx);
+        let (room, theater) = visit.presentation(prefs.layouts.live);
         let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
         let (info, anchor, messages) = if let Some(snapshot) = snapshot {
             let info = &snapshot.info;
@@ -262,7 +265,7 @@ impl LiveView {
             focus,
             interaction_focus: cx.focus_handle().tab_stop(true),
             expanded_chat: ExpandedChat::new(cx),
-            theater: false,
+            theater,
             title_placement: PlaybackTitlePlacement::Page,
             details_open: false,
             details_focus: cx.focus_handle().tab_stop(true),
@@ -270,6 +273,7 @@ impl LiveView {
             frame: cx.new(|_| VideoFrame::default()),
             player_window: PlayerWindow::default(),
             fullscreen: None,
+            auto_fullscreen: AutoFullscreen::new(matches!(visit, LiveVisit::Open(_))),
             pressed_keys: PressedKeys::default(),
             controls_locked: false,
             overlay: ControlsOverlay::default(),
@@ -319,12 +323,16 @@ impl LiveView {
             active.media_track.set_on_playback_page(true);
         }
         self.prefs = prefs;
-        self.long_controls = cx
+        let options = cx
             .global::<LocalHistory>()
             .store()
             .ok()
             .and_then(|store| store.player_options().ok())
-            .is_some_and(|options| options.long_controls);
+            .unwrap_or_default();
+        self.long_controls = options.long_controls;
+        if !options.enter_fullscreen {
+            self.auto_fullscreen.cancel();
+        }
         self.accounts = LiveAccounts::current(cx);
         self.volume.sync_slider(self.prefs.volume, window, cx);
         if !self.chat_composer_focused(window, cx) {
@@ -352,8 +360,8 @@ impl LiveView {
         let presentation =
             departure.presentation(self.player_window.in_pip() || self.audio_only && active, active);
         self.surface = PlaybackSurface::on_departure(presentation);
+        self.auto_fullscreen.cancel();
         self.schedule_super_chat_tick(cx);
-        self.theater = false;
         self.expanded_chat.clear();
         self.details_open = false;
         self.related = RelatedRooms::default();
@@ -649,6 +657,9 @@ impl LiveView {
         if self.waiting_for_activation() {
             return;
         }
+        if self.audio_only {
+            self.auto_fullscreen.cancel();
+        }
         let paused = match &self.state {
             State::Active(active) => active.paused,
             State::Loading { paused, .. } => *paused,
@@ -929,7 +940,15 @@ impl LiveView {
                 },
                 None,
             );
+            let started = self.auto_fullscreen.take_on_start(&status.phase);
             active.status = status;
+            if started
+                && !self.audio_only
+                && !self.is_player_fullscreen(window)
+                && self.player_window.allows_auto_fullscreen(self.surface, window)
+            {
+                self.toggle_fullscreen(window, cx);
+            }
             self.sync_idle_sleep_inhibition(window, cx);
             self.sync_trace(window, cx);
         } else {

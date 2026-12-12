@@ -137,7 +137,7 @@ impl RelatedCardSite {
     fn action(self, page: RelatedAction) -> RelatedAction {
         match self {
             Self::PageSidebar | Self::PageContent(_) => page,
-            Self::PlayerSidebar => RelatedAction::PlayInExpandedPlayer,
+            Self::PlayerSidebar => RelatedAction::ContinueInPlayer,
         }
     }
 

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use app_core::{links::VideoLink, offline::Kind, pgc::SeasonKind};
+use ui_core::preferences::media::{PlaybackLayout, PlaybackLayouts};
 
 use super::{
     DetailView,
@@ -18,7 +19,46 @@ pub(super) enum PlaybackKind {
     LocalFile,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LayoutChoice {
+    PendingVideo(PlaybackLayouts),
+    Selected(PlaybackLayout),
+}
+
+impl LayoutChoice {
+    pub(super) fn is_theater(self) -> bool {
+        match self {
+            Self::PendingVideo(layouts) => layouts.video == PlaybackLayout::Theater,
+            Self::Selected(layout) => layout == PlaybackLayout::Theater,
+        }
+    }
+
+    pub(super) fn resolve(&mut self, kind: PlaybackKind) {
+        if let Self::PendingVideo(layouts) = *self {
+            *self = Self::Selected(kind.default_layout(layouts));
+        }
+    }
+
+    pub(super) fn toggle(&mut self) {
+        *self = Self::Selected(if self.is_theater() {
+            PlaybackLayout::Standard
+        } else {
+            PlaybackLayout::Theater
+        });
+    }
+}
+
 impl PlaybackKind {
+    fn default_layout(self, layouts: PlaybackLayouts) -> PlaybackLayout {
+        match self {
+            Self::Season(SeasonKind::Anime | SeasonKind::Film) => layouts.bangumi,
+            Self::OfflineAudio => PlaybackLayout::Standard,
+            Self::Vod | Self::Season(SeasonKind::Course) | Self::OfflineVideo | Self::LocalFile => {
+                layouts.video
+            }
+        }
+    }
+
     pub(super) fn is_online(self) -> bool {
         matches!(self, Self::Vod | Self::Season(_))
     }
@@ -111,6 +151,13 @@ pub(super) enum PlaybackMode {
 impl PlaybackMode {
     pub(super) fn vod(link: VideoLink) -> Self {
         Self::Vod { link, restore_season: None }
+    }
+
+    pub(super) fn opening_layout(&self, layouts: PlaybackLayouts) -> LayoutChoice {
+        match self.kind() {
+            PlaybackKind::Vod => LayoutChoice::PendingVideo(layouts),
+            kind => LayoutChoice::Selected(kind.default_layout(layouts)),
+        }
     }
 
     fn kind(&self) -> PlaybackKind {
@@ -214,11 +261,51 @@ impl DetailView {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaybackKind, PlaybackKind::*, SeasonKind};
+    use super::{
+        LayoutChoice, PlaybackKind, PlaybackKind::*, PlaybackLayout::*, PlaybackLayouts, SeasonKind,
+    };
 
     const ANIME: PlaybackKind = Season(SeasonKind::Anime);
     const FILM: PlaybackKind = Season(SeasonKind::Film);
     const COURSE: PlaybackKind = Season(SeasonKind::Course);
+
+    #[test]
+    fn layouts_distinguish_series_from_videos_and_exclude_audio() {
+        for (video, bangumi) in [(Standard, Theater), (Theater, Standard)] {
+            let layouts = PlaybackLayouts { video, bangumi, live: Theater };
+            for kind in [Vod, COURSE, LocalFile, OfflineVideo] {
+                assert_eq!(kind.default_layout(layouts), video);
+            }
+            for kind in [ANIME, FILM] {
+                assert_eq!(kind.default_layout(layouts), bangumi);
+            }
+            assert_eq!(OfflineAudio.default_layout(layouts), Standard);
+        }
+    }
+
+    #[test]
+    fn redirected_video_uses_the_series_layout_only_on_first_resolution() {
+        let layouts = PlaybackLayouts { bangumi: Theater, ..Default::default() };
+        let mut layout = LayoutChoice::PendingVideo(layouts);
+        assert!(!layout.is_theater());
+        layout.resolve(ANIME);
+        assert!(layout.is_theater());
+        layout.toggle();
+        layout.resolve(FILM);
+        assert!(!layout.is_theater());
+        assert_eq!(layouts.bangumi, Theater);
+    }
+
+    #[test]
+    fn manual_choice_during_loading_wins_over_the_resolved_default() {
+        let layouts = PlaybackLayouts { video: Theater, bangumi: Theater, live: Standard };
+        let mut layout = LayoutChoice::PendingVideo(layouts);
+        assert!(layout.is_theater());
+        layout.toggle();
+        layout.resolve(ANIME);
+        assert!(!layout.is_theater());
+    }
+
     const MODES: [(&str, PlaybackKind); 7] = [
         ("UGC", Vod),
         ("anime", ANIME),

@@ -1097,7 +1097,7 @@ impl MainView {
             })
         });
         if let Some(continuation) = continuation {
-            detail.update(cx, |detail, cx| detail.continue_expanded_player(continuation, window, cx));
+            detail.update(cx, |detail, cx| detail.continue_player(continuation, window, cx));
         }
     }
 
@@ -1131,20 +1131,20 @@ impl MainView {
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
         self.push_route_on_entry(RouteTransition::new_live(), window, cx, |view, window, cx| {
-            (view.live_route(room, None, window, cx), None, ())
+            (view.live_route(live_view::LiveVisit::Open(room), None, window, cx), None, ())
         });
     }
 
     fn live_route(
         &self,
-        room: NonZeroU64,
+        visit: live_view::LiveVisit,
         snapshot: Option<&live_view::LiveSnapshot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Route {
         let live = cx.new(|cx| {
             LiveView::restore_with_snapshot(
-                room,
+                visit,
                 snapshot,
                 self.settings.media.clone(),
                 self.timer.clone(),
@@ -1255,7 +1255,6 @@ impl MainView {
         detail.update(cx, |detail, cx| {
             detail.set_accounts(self.account_view.clone(), cx);
             detail.set_related_filters(&self.settings.feed.filters);
-            detail.set_media_preferences(self.settings.media.clone(), window, cx);
             detail.set_segment_preferences(&self.settings.segments, cx);
         });
         let media = cx.subscribe_in(&detail, window, |view, detail, change: &MediaChange, window, cx| {
@@ -1343,7 +1342,7 @@ impl MainView {
                         start: None,
                     };
                     let continuation = match event.action {
-                        RelatedAction::PlayInExpandedPlayer => detail.read(cx).expanded_player_continuation(window),
+                        RelatedAction::ContinueInPlayer => Some(detail.read(cx).player_continuation(window)),
                         _ => None,
                     };
                     let play_now = !matches!(event.action, RelatedAction::Open);
@@ -1848,13 +1847,13 @@ impl MainView {
                     });
                     self.detail_route(detail, window, cx)
                 }
-                ArchivedRoute::Live(room) => {
+                ArchivedRoute::Live(visit) => {
                     let snapshot = match snapshot.as_deref() {
                         Some(navigation::PageSnapshot::Live(snapshot)) => Some(snapshot.as_ref()),
                         _ => None,
                     };
                     delayed = from_history;
-                    self.live_route(room, snapshot, window, cx)
+                    self.live_route(visit, snapshot, window, cx)
                 }
                 ArchivedRoute::Comments(visit) => Self::comments_route(visit, None, window, cx),
                 ArchivedRoute::Inactive(visit) => {

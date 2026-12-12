@@ -10,18 +10,14 @@ use media_core::playback::{Command, Phase};
 use super::{DetailView, FullscreenMode, Playback, StartPosition, player_sidebar::Sidebar};
 
 pub struct PlayerContinuation {
-    mode: ContinuationMode,
+    mode: Option<FullscreenMode>,
+    layout: super::LayoutChoice,
     sidebar: Sidebar,
-}
-
-enum ContinuationMode {
-    Fullscreen { mode: FullscreenMode, theater: bool },
-    Theater,
 }
 
 impl PlayerContinuation {
     pub fn keeps_fullscreen(&self) -> bool {
-        matches!(self.mode, ContinuationMode::Fullscreen { .. })
+        self.mode.is_some()
     }
 }
 
@@ -50,7 +46,7 @@ impl SpeedHold {
 
 #[derive(Default)]
 pub(super) struct Fullscreen {
-    pub(super) pending: bool,
+    pub(super) on_start: ui_core::playback::AutoFullscreen,
     mode: Option<FullscreenMode>,
     locked: bool,
     origin: Option<FocusHandle>,
@@ -61,7 +57,7 @@ impl DetailView {
         FullscreenMode::active(self.fullscreen.mode, window)
     }
 
-    pub fn expanded_player_continuation(&self, window: &Window) -> Option<PlayerContinuation> {
+    pub fn player_continuation(&self, window: &Window) -> PlayerContinuation {
         let fullscreen = if self.fullscreen.mode == Some(FullscreenMode::InApp) {
             Some(FullscreenMode::InApp)
         } else if window.is_fullscreen() && !window.is_fullscreen_transitioning() {
@@ -69,29 +65,21 @@ impl DetailView {
         } else {
             None
         };
-        let mode = if let Some(mode) = fullscreen {
-            ContinuationMode::Fullscreen { mode, theater: self.theater }
-        } else if self.is_theater(window) {
-            ContinuationMode::Theater
-        } else {
-            return None;
-        };
-        Some(PlayerContinuation { mode, sidebar: self.player_sidebar.continuation() })
+        PlayerContinuation {
+            mode: fullscreen,
+            layout: self.layout,
+            sidebar: self.player_sidebar.continuation(),
+        }
     }
 
-    pub fn continue_expanded_player(
+    pub fn continue_player(
         &mut self,
         continuation: PlayerContinuation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match continuation.mode {
-            ContinuationMode::Fullscreen { mode, theater } => {
-                self.fullscreen = Fullscreen { mode: Some(mode), ..Fullscreen::default() };
-                self.theater = theater;
-            }
-            ContinuationMode::Theater => self.theater = true,
-        }
+        self.fullscreen = Fullscreen { mode: continuation.mode, ..Fullscreen::default() };
+        self.layout = continuation.layout;
         self.player_sidebar = continuation.sidebar;
         if self.player_sidebar_open() {
             self.focus_player_sidebar(window, cx);
@@ -112,18 +100,13 @@ impl DetailView {
         let sidebar = self
             .expanded_player_mode(window)
             .map(|_| self.player_sidebar.continuation());
-        let fullscreen = self
-            .is_player_fullscreen(window)
-            .then(|| std::mem::take(&mut self.fullscreen));
+        let fullscreen = std::mem::take(&mut self.fullscreen);
         if restart {
             self.stop_for_restart(Some(window), cx);
         } else {
             self.stop(Some(window), cx);
         }
-        if let Some(mut fullscreen) = fullscreen {
-            fullscreen.pending = false;
-            self.fullscreen = fullscreen;
-        }
+        self.fullscreen = fullscreen;
         if let Some(sidebar) = sidebar {
             self.player_sidebar = sidebar;
         }

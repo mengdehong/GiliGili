@@ -386,7 +386,7 @@ impl DetailView {
                                 )
                             })
                             .when(!compact && theater_available, |row| {
-                                let label = if self.theater {
+                                let label = if self.layout.is_theater() {
                                     "退出影院模式"
                                 } else {
                                     "影院模式"
@@ -399,8 +399,8 @@ impl DetailView {
                                         Some(Shortcut::Theater),
                                         cx,
                                     )
-                                    .selected(self.theater)
-                                    .toggled(self.theater)
+                                    .selected(self.layout.is_theater())
+                                    .toggled(self.layout.is_theater())
                                     .on_click(cx.listener(
                                         |view, event, window, cx| {
                                             focus_after_pointer(event, &view.focus, window, cx);

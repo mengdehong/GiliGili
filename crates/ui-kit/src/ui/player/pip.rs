@@ -172,6 +172,13 @@ impl<T: PipSource> PlayerWindow<T> {
         self.pip.is_some()
     }
 
+    pub fn allows_auto_fullscreen(&self, surface: PlaybackSurface, window: &Window) -> bool {
+        surface == PlaybackSurface::Page
+            && !self.in_pip()
+            && !window.is_fullscreen_transitioning()
+            && window.visibility().is_visible()
+    }
+
     fn detached_window(&self) -> Option<AnyWindowHandle> {
         self.pip
             .as_ref()
