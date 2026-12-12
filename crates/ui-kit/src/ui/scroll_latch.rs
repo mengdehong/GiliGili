@@ -1,3 +1,6 @@
+mod overscroll;
+pub use overscroll::Overscroll;
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -13,14 +16,13 @@ use gpui_kit::{
 use super::stop_vertical_scroll_propagation;
 
 const SCROLL_IDLE: Duration = Duration::from_millis(350);
-const EDGE_HANDOFF_IDLE: Duration = Duration::from_millis(200);
-const EDGE_DWELL: Duration = Duration::from_millis(300);
+const WHEEL_EDGE_IDLE: Duration = Duration::from_millis(150);
 const POINTER_SLOP: f32 = 4.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target<Id> {
     Outer,
-    OuterAfterEdge(Id),
+    OuterAfterEdge { id: Id, down: bool },
     Inner(Id),
 }
 
@@ -52,8 +54,8 @@ impl<Id> Gesture<Id> {
     fn continues(&self, event: &ScrollEvent, now: Instant, wheel_latch: WheelLatch) -> bool {
         match (self.input, event.source) {
             (Input::Wheel, ScrollSource::Wheel | ScrollSource::Pointer) => {
-                let idle = if matches!(self.target, Target::OuterAfterEdge(_)) {
-                    EDGE_HANDOFF_IDLE
+                let idle = if matches!(self.target, Target::OuterAfterEdge { .. }) {
+                    WHEEL_EDGE_IDLE
                 } else {
                     SCROLL_IDLE
                 };
@@ -91,36 +93,27 @@ pub enum WheelLatch {
 #[derive(Clone, Copy)]
 enum EdgeHandoff {
     OnContactStart,
-    AfterDwell,
+    OnNewIntent,
     ContentFits,
-}
-
-struct Boundary<Id> {
-    id: Id,
-    down: bool,
-    since: Instant,
 }
 
 struct Latch<Id> {
     gesture: Option<Gesture<Id>>,
-    boundary: Option<Boundary<Id>>,
     wheel_latch: WheelLatch,
 }
 
 impl<Id: Clone + Eq> Latch<Id> {
     fn move_pointer(&mut self, position: Point<Pixels>) {
-        if self.gesture.as_ref().is_some_and(|gesture| {
-            matches!(gesture.input, Input::Wheel) && pointer_moved(gesture.position, position)
-        }) {
-            self.boundary = None;
-            if self.wheel_latch == WheelLatch::UntilPointerMoves {
-                self.gesture = None;
-            }
+        if self.wheel_latch == WheelLatch::UntilPointerMoves
+            && self.gesture.as_ref().is_some_and(|gesture| {
+                matches!(gesture.input, Input::Wheel) && pointer_moved(gesture.position, position)
+            })
+        {
+            self.gesture = None;
         }
     }
 
     fn scroll_outside(&mut self, event: &ScrollEvent) {
-        self.boundary = None;
         if matches!(
             (event.source, event.touch_phase),
             (_, TouchPhase::Cancelled)
@@ -129,18 +122,6 @@ impl<Id: Clone + Eq> Latch<Id> {
         ) {
             self.gesture = None;
         }
-    }
-
-    fn dwell_elapsed(&mut self, id: &Id, delta: Pixels, now: Instant) -> bool {
-        let down = delta < Pixels::ZERO;
-        let boundary = self
-            .boundary
-            .take()
-            .filter(|edge| &edge.id == id && edge.down == down)
-            .unwrap_or_else(|| Boundary { id: id.clone(), down, since: now });
-        let elapsed = now.saturating_duration_since(boundary.since) >= EDGE_DWELL;
-        self.boundary = Some(boundary);
-        elapsed
     }
 
     fn update(
@@ -154,7 +135,6 @@ impl<Id: Clone + Eq> Latch<Id> {
     ) -> Route<Id> {
         if event.touch_phase == TouchPhase::Cancelled {
             self.gesture = None;
-            self.boundary = None;
             return Route::Native;
         }
         let horizontal = event.source.is_trackpad() && delta.x.abs() > delta.y.abs();
@@ -165,7 +145,6 @@ impl<Id: Clone + Eq> Latch<Id> {
             ScrollSource::TrackpadMomentum => Input::Momentum,
             ScrollSource::Touch => {
                 self.gesture = None;
-                self.boundary = None;
                 return Route::Native;
             }
         };
@@ -184,47 +163,43 @@ impl<Id: Clone + Eq> Latch<Id> {
                 check_edge: matches!(input, Input::Contact | Input::Wheel),
             });
         let vertical_motion = !horizontal && delta.y != Pixels::ZERO;
+        let down = delta.y < Pixels::ZERO;
         if vertical_motion
             && matches!(input, Input::Contact | Input::Wheel)
-            && let Target::OuterAfterEdge(id) = &gesture.target
+            && let Target::OuterAfterEdge { id, down: previous } = &gesture.target
             && hit.as_ref() == Some(id)
-            && self
-                .boundary
-                .as_ref()
-                .is_some_and(|edge| edge.down != (delta.y < Pixels::ZERO))
+            && *previous != down
         {
             gesture.target = Target::Inner(id.clone());
         }
         if let Target::Inner(id) = &gesture.target {
             if !visible(id) {
                 gesture.target = Target::Outer;
-                self.boundary = None;
             } else if vertical_motion {
+                let new_intent = match input {
+                    Input::Contact => gesture.check_edge,
+                    Input::Wheel => {
+                        gesture.check_edge
+                            || now.saturating_duration_since(gesture.last) >= WHEEL_EDGE_IDLE
+                    }
+                    Input::AwaitingMomentum | Input::Momentum => false,
+                };
                 match edge_handoff(id, delta.y) {
                     Some(EdgeHandoff::OnContactStart)
-                        if gesture.check_edge && matches!(input, Input::Contact) =>
+                        if new_intent && matches!(input, Input::Contact) =>
                     {
                         gesture.target = Target::Outer;
                     }
-                    Some(EdgeHandoff::AfterDwell) => {
-                        if (matches!(input, Input::Contact) && gesture.check_edge)
-                            || (matches!(input, Input::Wheel) && self.dwell_elapsed(id, delta.y, now))
-                        {
-                            gesture.target = Target::OuterAfterEdge(id.clone());
-                        }
+                    Some(EdgeHandoff::OnNewIntent) if new_intent => {
+                        gesture.target = Target::OuterAfterEdge { id: id.clone(), down };
                     }
                     Some(EdgeHandoff::ContentFits) => {
-                        self.boundary = None;
-                        gesture.target = Target::OuterAfterEdge(id.clone());
+                        gesture.target = Target::OuterAfterEdge { id: id.clone(), down };
                     }
-                    _ => self.boundary = None,
+                    _ => {}
                 }
-                if matches!(input, Input::Contact | Input::Wheel) {
-                    gesture.check_edge = false;
-                }
+                gesture.check_edge = false;
             }
-        } else if matches!(gesture.target, Target::Outer) {
-            self.boundary = None;
         }
         gesture.input = input;
         if self.wheel_latch == WheelLatch::UntilPointerMoves {
@@ -297,11 +272,12 @@ pub struct NestedListRouting<'a> {
     pub frame: &'a ScrollFrame<ElementId>,
     pub id: ElementId,
     pub pending: PendingEdges,
+    pub overscroll: Overscroll,
 }
 
 impl<Id> ScrollLatch<Id> {
     pub fn new(wheel_latch: WheelLatch) -> Self {
-        Self(Rc::new(RefCell::new(Latch { gesture: None, boundary: None, wheel_latch })))
+        Self(Rc::new(RefCell::new(Latch { gesture: None, wheel_latch })))
     }
 
     pub fn frame(&self) -> ScrollFrame<Id> {
@@ -351,6 +327,18 @@ pub(super) fn list_can_scroll(list: &ListState, delta: Pixels) -> bool {
     }
 }
 
+fn list_handoff(state: &ListState, pending: PendingEdges, delta: Pixels) -> Option<EdgeHandoff> {
+    if pending.contains(delta) || list_can_scroll(state, delta) {
+        None
+    } else if state.scroll_px_offset_for_scrollbar().y == Pixels::ZERO
+        && list_remaining_distance(state) == Some(Pixels::ZERO)
+    {
+        Some(EdgeHandoff::ContentFits)
+    } else {
+        Some(EdgeHandoff::OnNewIntent)
+    }
+}
+
 fn nested_motion<Id: Eq>(
     route: &Route<Id>,
     id: &Id,
@@ -383,9 +371,7 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
                     let latch = frame.latch.clone();
                     window.on_mouse_event(move |_: &MouseExitEvent, phase, _, _| {
                         if phase == DispatchPhase::Capture {
-                            let mut latch = latch.borrow_mut();
-                            latch.gesture = None;
-                            latch.boundary = None;
+                            latch.borrow_mut().gesture = None;
                         }
                     });
                     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
@@ -449,20 +435,12 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
         viewport: Div,
         list: List,
         pending: PendingEdges,
+        overscroll: Overscroll,
     ) -> Div {
         let scroll = state.clone();
         let state = state.clone();
-        let visible = self.register_region(id.clone(), move |delta| {
-            if pending.contains(delta) || list_can_scroll(&state, delta) {
-                None
-            } else if state.scroll_px_offset_for_scrollbar().y == Pixels::ZERO
-                && list_remaining_distance(&state) == Some(Pixels::ZERO)
-            {
-                Some(EdgeHandoff::ContentFits)
-            } else {
-                Some(EdgeHandoff::AfterDwell)
-            }
-        });
+        let visible =
+            self.register_region(id.clone(), move |delta| list_handoff(&state, pending, delta));
         let region = visible.clone();
         let frame = self.0.clone();
         viewport
@@ -483,6 +461,7 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
                 };
                 drop(route);
                 if accepts {
+                    overscroll.record(delta);
                     stop_vertical_scroll_propagation(event, window, cx);
                 }
                 accepts
@@ -571,7 +550,8 @@ mod tests {
     }
 
     const OUTER: Route<List> = Route::Latched(Target::Outer);
-    const AFTER_EDGE: Route<List> = Route::Latched(Target::OuterAfterEdge(List::Replies));
+    const AFTER_EDGE: Route<List> =
+        Route::Latched(Target::OuterAfterEdge { id: List::Replies, down: true });
     const EPISODES: Route<List> = Route::Latched(Target::Inner(List::Episodes));
     const DANMAKU: Route<List> = Route::Latched(Target::Inner(List::Danmaku));
     const REPLIES: Route<List> = Route::Latched(Target::Inner(List::Replies));
@@ -583,21 +563,21 @@ mod tests {
         hit: Option<List>,
         drawn: Option<List>,
         can_scroll: bool,
+        pending: PendingEdges,
+        content_fits: bool,
     }
 
     impl GestureTest {
         fn new(hit: Option<List>) -> Self {
             Self {
-                latch: Latch {
-                    gesture: None,
-                    boundary: None,
-                    wheel_latch: WheelLatch::default(),
-                },
+                latch: Latch { gesture: None, wheel_latch: WheelLatch::default() },
                 now: Instant::now(),
                 position: point(px(20.), px(20.)),
                 hit,
                 drawn: Some(List::Episodes),
                 can_scroll: true,
+                pending: PendingEdges::default(),
+                content_fits: false,
             }
         }
 
@@ -625,11 +605,12 @@ mod tests {
                 self.now,
                 self.hit,
                 |id| self.drawn.as_ref() == Some(id),
-                |id, _| {
-                    (!self.can_scroll).then_some(match id {
-                        List::Replies => EdgeHandoff::AfterDwell,
-                        _ => EdgeHandoff::OnContactStart,
-                    })
+                |id, delta| match id {
+                    _ if self.can_scroll => None,
+                    List::Replies if self.pending.contains(delta) => None,
+                    List::Replies if self.content_fits => Some(EdgeHandoff::ContentFits),
+                    List::Replies => Some(EdgeHandoff::OnNewIntent),
+                    _ => Some(EdgeHandoff::OnContactStart),
                 },
             )
         }
@@ -712,40 +693,65 @@ mod tests {
     }
 
     #[test]
-    fn wheel_replies_hold_both_edges_for_300_ms() {
-        use ScrollSource::Wheel;
-        use TouchPhase::Moved;
+    fn pending_page_keeps_new_wheel_intent_until_short_replies_fit() {
+        let mut gesture = GestureTest::new(Some(List::Replies));
+        gesture.drawn = gesture.hit;
+        gesture.can_scroll = false;
+        gesture.pending.after = true;
+        assert_eq!(gesture.wheel(), REPLIES);
+        gesture.wait(500);
+        assert_eq!(gesture.wheel(), REPLIES);
+        gesture.content_fits = true;
+        assert_eq!(gesture.wheel(), REPLIES);
+        gesture.pending.after = false;
+        assert_eq!(gesture.wheel(), AFTER_EDGE);
+    }
 
-        for delta in [-20., 20.] {
-            let mut gesture = GestureTest::new(Some(List::Replies));
-            gesture.drawn = gesture.hit;
-            gesture.latch.wheel_latch = WheelLatch::KeepOuterUnderPointer;
-            assert_eq!(gesture.send(Wheel, Moved, 0., delta), REPLIES);
-            gesture.can_scroll = false;
-            assert_eq!(gesture.send(Wheel, Moved, 0., delta), REPLIES);
-            gesture.wait(299);
-            assert_eq!(gesture.send(Wheel, Moved, 0., delta), REPLIES);
-            gesture.wait(1);
-            assert_eq!(gesture.send(Wheel, Moved, 0., delta), AFTER_EDGE);
-            gesture.wait(350);
-            assert_eq!(gesture.send(Wheel, Moved, 0., delta), AFTER_EDGE);
-            gesture.can_scroll = true;
-            assert_eq!(gesture.send(Wheel, Moved, 0., -delta), REPLIES);
+    #[test]
+    fn reply_edges_absorb_continuous_wheel_motion_until_a_fresh_tick() {
+        for source in [ScrollSource::Wheel, ScrollSource::Pointer] {
+            for delta in [-20., 20.] {
+                let mut gesture = GestureTest::new(Some(List::Replies));
+                gesture.drawn = gesture.hit;
+                gesture.latch.wheel_latch = WheelLatch::KeepOuterUnderPointer;
+                assert_eq!(gesture.send(source, TouchPhase::Moved, 0., delta), REPLIES);
+                gesture.can_scroll = false;
+                for _ in 0..10 {
+                    gesture.wait(149);
+                    assert_eq!(gesture.send(source, TouchPhase::Moved, 0., delta), REPLIES);
+                }
+                gesture.wait(150);
+                assert_eq!(
+                    gesture.send(source, TouchPhase::Moved, 0., delta),
+                    Route::Latched(Target::OuterAfterEdge { id: List::Replies, down: delta < 0. })
+                );
+                gesture.can_scroll = true;
+                assert_eq!(gesture.send(source, TouchPhase::Moved, 0., -delta), REPLIES);
+            }
         }
     }
 
     #[test]
-    fn wheel_replies_restart_the_edge_timer_when_direction_changes() {
+    fn wheel_can_leave_replies_without_an_extra_tick_at_the_edge() {
+        let mut gesture = GestureTest::new(Some(List::Replies));
+        gesture.drawn = gesture.hit;
+        assert_eq!(gesture.wheel(), REPLIES);
+        gesture.can_scroll = false;
+        gesture.wait(150);
+        assert_eq!(gesture.wheel(), AFTER_EDGE);
+    }
+
+    #[test]
+    fn starting_at_a_reply_edge_hands_off_immediately_and_reversal_returns_inside() {
         let mut gesture = GestureTest::new(Some(List::Replies));
         gesture.drawn = gesture.hit;
         gesture.can_scroll = false;
-        assert_eq!(gesture.wheel(), REPLIES);
-        gesture.wait(150);
-        assert_eq!(gesture.send(ScrollSource::Wheel, TouchPhase::Moved, 0., 20.), REPLIES);
-        gesture.wait(150);
-        assert_eq!(gesture.wheel(), REPLIES);
-        gesture.wait(300);
         assert_eq!(gesture.wheel(), AFTER_EDGE);
+        assert_eq!(gesture.wheel(), AFTER_EDGE);
+        gesture.can_scroll = true;
+        assert_eq!(gesture.send(ScrollSource::Wheel, TouchPhase::Moved, 0., 20.), REPLIES);
+        gesture.can_scroll = false;
+        assert_eq!(gesture.wheel(), REPLIES);
     }
 
     #[test]

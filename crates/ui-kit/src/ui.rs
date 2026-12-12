@@ -179,9 +179,14 @@ pub fn nested_list(
 ) -> Div {
     let viewport = div().w_full().min_h_0().flex().flex_col();
     let viewport = match routing {
-        Some(routing) => routing
-            .frame
-            .chain_list(routing.id, state, viewport, list, routing.pending),
+        Some(routing) => routing.frame.chain_list(
+            routing.id,
+            state,
+            viewport,
+            list,
+            routing.pending,
+            routing.overscroll,
+        ),
         None => {
             let state = state.clone();
             viewport.child(list.with_scroll_routing(move |event, hit, window, cx| {

@@ -265,6 +265,7 @@ impl Anchor {
 
 #[derive(Clone, Default)]
 pub(super) struct ReplyScroll {
+    pub overscroll: ui_kit::ui::scroll_latch::Overscroll,
     seek: Rc<Cell<Option<usize>>>,
     requested: Rc<Cell<Option<usize>>>,
     drag: Rc<Cell<Option<Pixels>>>,
@@ -536,7 +537,11 @@ mod tests {
             replies.scroll_to(ListOffset { item_ix: 32, offset_in_item: px(0.) });
             let card = Rc::new(Cell::new(None));
             let view = cx.update(|_, cx| {
-                cx.new(|_| NestedReplies { target: target.clone(), replies, card: card.clone() })
+                cx.new(|_| NestedReplies {
+                    target: target.clone(),
+                    replies,
+                    card: card.clone(),
+                })
             });
             let draw = |cx: &mut gpui_kit::VisualTestContext| {
                 cx.draw(point(px(0.), px(0.)), size(px(480.), px(400.)), |_, _| {

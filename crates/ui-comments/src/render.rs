@@ -783,13 +783,17 @@ impl CommentsView {
         let rows = (!empty).then(|| {
             let owner = cx.weak_entity();
             let root = thread.root;
+            let pending = ui::scroll_latch::PendingEdges {
+                before: automatic && data.previous().is_some(),
+                after: automatic && replies.next.is_some(),
+            };
+            let overscroll = &thread.scroll.overscroll;
+            let (travel, glow) = overscroll.frame(&thread.list, pending, self.palette, cx);
             let routing = self.scroll.frame.as_ref().map(|frame| NestedListRouting {
                 frame,
                 id: ("inline-replies", root.get()).into(),
-                pending: ui_kit::ui::scroll_latch::PendingEdges {
-                    before: automatic && data.previous().is_some(),
-                    after: automatic && replies.next.is_some(),
-                },
+                pending,
+                overscroll: overscroll.clone(),
             });
             let rows = list(thread.list.clone(), move |index, window, cx| {
                 owner
@@ -803,7 +807,7 @@ impl CommentsView {
                             && let Some(comment) = data.replies.items.get(row.index)
                             && comment.id == row.id
                         {
-                            reply_row(width, |card_width| {
+                            reply_row(width, travel, |card_width| {
                                 view.card(comment, row.depth, row.branch, card_width, window, cx)
                             })
                         } else {
@@ -821,6 +825,7 @@ impl CommentsView {
                 rows.h(height)
             };
             ui::nested_list(&thread.list, rows, &scrollbar, routing)
+                .children(glow.map(|glow| glow.absolute().inset_0()))
                 .when(automatic && !loading && self.work.is_none(), |list| {
                     list.child(scrollbar.prefetch(root, cx).absolute().inset_0())
                 })
@@ -968,9 +973,7 @@ impl CommentsView {
             .when(self.keyboard_row_to_reveal(window) == Some(id), |card| {
                 card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
             })
-            .when(selected, |card| {
-                card.rounded_md().bg(rgb(palette.accent).opacity(0.12))
-            })
+            .when(selected, |card| card.rounded_md().bg(rgb(palette.accent).opacity(0.12)))
             .when(selected && self.pending_reveal == Some(id), |card| {
                 self.track_selected_card(card, id, cx)
             })
@@ -1879,14 +1882,20 @@ fn flow() -> Div {
     div().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
 }
 
-fn reply_row<E: IntoElement>(width: Pixels, card: impl FnOnce(Pixels) -> E) -> AnyElement {
+fn reply_row<E: IntoElement>(
+    width: Pixels,
+    travel: Pixels,
+    card: impl FnOnce(Pixels) -> E,
+) -> AnyElement {
     let scrollbar = px(ui::theme::SCROLLBAR_TRACK_WIDTH);
-    div()
-        .w_full()
-        .max_w(width)
-        .pr(scrollbar)
-        .child(card((width - scrollbar).max(px(1.))))
-        .into_any_element()
+    let row = div().w_full().max_w(width).pr(scrollbar);
+    let card = card((width - scrollbar).max(px(1.)));
+    if travel == Pixels::ZERO {
+        row.child(card)
+    } else {
+        row.child(div().relative().top(travel).child(card))
+    }
+    .into_any_element()
 }
 
 fn tree_text_indent(nested: bool, rem_size: Pixels) -> Pixels {
@@ -1958,6 +1967,39 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     #[test]
+    fn reply_bounce_moves_the_card_without_resizing_the_row() {
+        use gpui_kit::{canvas, point, size};
+
+        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = cx.add_empty_window();
+        for travel in [px(0.), px(12.), px(-12.), px(0.)] {
+            let card = Rc::new(Cell::new(None));
+            let next = Rc::new(Cell::new(None));
+            let card_top = card.clone();
+            let next_top = next.clone();
+            cx.draw(point(px(0.), px(0.)), size(px(360.), px(200.)), |_, _| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .child(reply_row(px(360.), travel, |_| {
+                        canvas(move |bounds, _, _| card_top.set(Some(bounds.top())), |_, _, _, _| ())
+                            .w_full()
+                            .h(px(72.))
+                    }))
+                    .child(
+                        canvas(move |bounds, _, _| next_top.set(Some(bounds.top())), |_, _, _, _| ())
+                            .w_full()
+                            .h(px(30.)),
+                    )
+                    .into_any_element()
+            });
+            assert_eq!(card.get(), Some(travel));
+            assert_eq!(next.get(), Some(px(72.)));
+        }
+    }
+
+    #[test]
     fn long_replies_wrap_before_the_scrollbar() {
         use gpui_kit::{AvailableSpace, point, size};
 
@@ -1976,7 +2018,7 @@ mod tests {
             let layout = text.layout().clone();
             let space = size(available, AvailableSpace::MinContent);
             cx.draw(point(px(0.), px(0.)), space, |_, _| {
-                reply_row(width, |_| {
+                reply_row(width, Pixels::ZERO, |_| {
                     div()
                         .flex()
                         .min_w_0()
