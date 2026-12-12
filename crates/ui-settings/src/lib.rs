@@ -709,19 +709,6 @@ impl SettingsView {
                 .flatten(),
             row(
                 Card::Interactions,
-                "启用 AI 总结",
-                "",
-                self.settings_toggle(
-                    "ai-video-summary",
-                    "启用 AI 总结",
-                    settings.video.ai_summary,
-                    |settings| &mut settings.video.ai_summary,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Card::Interactions,
                 "动态和评论表情提示",
                 "",
                 self.settings_toggle(

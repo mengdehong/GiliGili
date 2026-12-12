@@ -3,9 +3,8 @@ use std::{num::NonZeroU64, rc::Rc};
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
-    feed::{AppFeedback, Card, CardTarget, FeedbackReason, Source},
+    feed::{AppFeedback, CardTarget, FeedbackReason, Source},
     links::VideoId,
-    video::AiSummary,
 };
 use gpui_kit::{
     Context, Task, Window,
@@ -56,7 +55,6 @@ struct Receipt {
 #[derive(Default)]
 pub(super) struct CardActions {
     pub notice: Option<String>,
-    pub summary: Option<(Feed, String, AiSummary)>,
     work: Option<Task<()>>,
     undo: Vec<Rc<Receipt>>,
 }
@@ -102,32 +100,6 @@ impl MainView {
             move |_, _, window, cx| {
                 if revision == AccountRevision::read(cx).main {
                     window.push_notification("已加入稍后再看", cx);
-                }
-            },
-        );
-    }
-
-    pub(super) fn open_ai_summary(
-        &mut self,
-        feed: Feed,
-        card: Card,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let title = card.title.clone();
-        self.home_feeds.actions.summary = None;
-        if let Some(page) = self.current_page() {
-            page.reset_scroll();
-        }
-        let revision = AccountRevision::read(cx).main;
-        self.request_card(
-            window,
-            cx,
-            Purpose::Main,
-            move |api, reader| api.feed_actions().ai_summary(reader.cookie().as_ref(), &card),
-            move |view, summary, _, cx| {
-                if AccountRevision::read(cx).main == revision {
-                    view.home_feeds.actions.summary = Some((feed, title, summary));
                 }
             },
         );

@@ -1,6 +1,5 @@
 use super::{VideoAccount, VideoTarget};
-use crate::{RequestError, SITE, links::Bvid};
-use http::HeaderValue;
+use crate::{RequestError, SITE};
 use std::num::{NonZeroU32, NonZeroU64};
 use url::Url;
 
@@ -31,22 +30,6 @@ impl crate::VideoDetail {
     }
 }
 
-pub struct AiSummary {
-    pub summary: String,
-    pub sections: Vec<AiSection>,
-}
-
-pub struct AiSection {
-    pub title: String,
-    pub seconds: Option<u64>,
-    pub points: Vec<AiPoint>,
-}
-
-pub struct AiPoint {
-    pub seconds: u64,
-    pub text: String,
-}
-
 pub trait VideoInsights {
     fn video_notes(
         &self,
@@ -55,12 +38,4 @@ pub trait VideoInsights {
         page: NonZeroU32,
         account: Option<&VideoAccount<'_>>,
     ) -> Result<NotePage, RequestError>;
-
-    fn video_ai_summary(
-        &self,
-        bvid: &Bvid,
-        cid: NonZeroU64,
-        owner: Option<NonZeroU64>,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<AiSummary, RequestError>;
 }

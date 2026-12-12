@@ -391,7 +391,6 @@ impl Default for CommentPrefs {
 pub struct VideoPrefs {
     pub quick_favorite: bool,
     pub default_folders: BTreeMap<NonZeroU64, NonZeroU64>,
-    pub ai_summary: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

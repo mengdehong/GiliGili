@@ -1,4 +1,4 @@
-pub(super) use app_core::video::{AiSummary, Staff, VideoAccount, VideoStats, VideoTarget};
+pub(super) use app_core::video::{Staff, VideoAccount, VideoStats, VideoTarget};
 mod insights;
 
 use std::num::NonZeroU64;

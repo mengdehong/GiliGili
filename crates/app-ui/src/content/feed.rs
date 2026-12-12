@@ -603,7 +603,6 @@ impl MainView {
             _ => None,
         };
         if previous.main != revision.main {
-            self.home_feeds.actions.summary = None;
             self.home_feeds.platform_request = None;
             if tab.is_some() {
                 self.refresh_platform_blocks(cx);

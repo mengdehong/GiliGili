@@ -2,7 +2,7 @@ use crate::{RequestError, SITE, favorites::Folder, links::Bvid};
 use http::HeaderValue;
 use std::num::NonZeroU64;
 mod insights;
-pub use insights::{AiPoint, AiSection, AiSummary, Note, NotePage, VideoInsights};
+pub use insights::{Note, NotePage, VideoInsights};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoTarget {

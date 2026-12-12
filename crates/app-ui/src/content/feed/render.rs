@@ -259,56 +259,6 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let mut body = div().flex().flex_col().gap_3();
-        if let Some((summary_feed, title, summary)) = &self.home_feeds.actions.summary
-            && *summary_feed == feed
-        {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(rgb(palette.surface))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("AI 总结"))
-                            .child(
-                                Button::new("close-feed-summary")
-                                    .small()
-                                    .ghost()
-                                    .label("关闭")
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.home_feeds.actions.summary = None;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(div().text_sm().text_color(rgb(palette.muted)).child(title.clone()))
-                    .child(summary.summary.clone())
-                    .children(summary.sections.iter().map(|section| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .text_sm()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(section.title.clone()))
-                            .children(section.points.iter().map(|point| {
-                                div().child(format!(
-                                    "{}  {}",
-                                    ui::page::duration_label(Duration::from_secs(point.seconds)),
-                                    point.text
-                                ))
-                            }))
-                    })),
-            );
-        }
         let home = page.feed().borrow();
         let Some(state) = home.lists.get(&feed) else {
             return body;
@@ -810,7 +760,6 @@ impl MainView {
         };
         let view = cx.weak_entity();
         let card = card.clone();
-        let ai = self.settings.video.ai_summary;
         let accounts = super::AccountRevision::read(cx);
         move |mut menu, window, cx| {
             let action = |label, command: MenuAction| {
@@ -845,10 +794,6 @@ impl MainView {
                 }
                 if standalone {
                     menu = menu.item(action("加入稍后再看", MenuAction::Later(id.clone())));
-                }
-                if ai {
-                    menu =
-                        menu.item(action("AI 总结", MenuAction::Summary(feed, Box::new(card.clone()))));
                 }
             }
             if let Feed::Recommended(source) = feed {
@@ -918,7 +863,6 @@ fn card_link(target: &CardTarget) -> LinkTarget {
 #[derive(Clone)]
 enum MenuAction {
     Later(app_core::links::VideoId),
-    Summary(Feed, Box<Card>),
     Feedback(Source, CardTarget, Feedback),
     Creator(std::num::NonZeroU64),
     Hide(std::num::NonZeroU64, String),
@@ -929,7 +873,6 @@ impl MenuAction {
     fn run(self, view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
         match self {
             Self::Later(id) => view.add_watch_later(id, window, cx),
-            Self::Summary(feed, card) => view.open_ai_summary(feed, *card, window, cx),
             Self::Feedback(source, target, feedback) => {
                 view.submit_feedback(source, target, feedback, window, cx)
             }

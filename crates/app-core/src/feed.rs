@@ -9,7 +9,6 @@ use crate::{
     RequestError, VideoCard,
     accounts::{Buvid, LoginMethod},
     links::{Bvid, VideoId},
-    video::AiSummary,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -276,8 +275,6 @@ pub trait FeedActions {
     ) -> Result<(), RequestError>;
 
     fn blocked_creators(&self, cookie: &HeaderValue) -> Result<HashSet<NonZeroU64>, RequestError>;
-
-    fn ai_summary(&self, cookie: Option<&HeaderValue>, card: &Card) -> Result<AiSummary, RequestError>;
 }
 
 #[cfg(test)]

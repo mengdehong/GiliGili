@@ -1,20 +1,15 @@
 use std::{collections::HashSet, num::NonZeroU64, time::Instant};
 
-use app_core::{Catalog, feed::FeedActions, video::VideoInsights};
+use app_core::feed::FeedActions;
 use http::{HeaderValue, header};
 use serde_json::json;
 
 use super::{
-    APP, APP_AGENT, Api, AppFeedback, Card, CardTarget, FeedbackKind, FeedbackReason, RequestError,
-    SITE, VideoId, checked, feed_data,
+    APP, APP_AGENT, Api, AppFeedback, FeedbackKind, FeedbackReason, RequestError, SITE, VideoId,
+    checked, feed_data,
     response::{array, id, uint},
     sign_app_query,
 };
-use crate::bilibili::video::AiSummary;
-
-fn no_summary() -> RequestError {
-    RequestError::Unavailable("哔哩哔哩未提供此视频的 AI 总结。".into())
-}
 
 impl FeedActions for Api {
     fn app_feedback(
@@ -116,23 +111,6 @@ impl FeedActions for Api {
     fn blocked_creators(&self, cookie: &HeaderValue) -> Result<HashSet<NonZeroU64>, RequestError> {
         self.blocklists
             .get(Some(cookie), Instant::now, || self.fetch_blocked_creators(cookie))
-    }
-
-    fn ai_summary(&self, cookie: Option<&HeaderValue>, card: &Card) -> Result<AiSummary, RequestError> {
-        let CardTarget::Video(id) = &card.target else {
-            return Err(no_summary());
-        };
-        let (bvid, cid, owner) = match (card.bvid(), card.cid, card.owner_id) {
-            (Some(bvid), Some(cid), Some(owner)) => (bvid, cid, Some(owner)),
-            (bvid, cid, owner) => {
-                let detail = self.detail(id)?;
-                let cid = cid
-                    .or_else(|| detail.parts().first().map(|part| part.cid))
-                    .ok_or_else(no_summary)?;
-                (bvid.unwrap_or(detail.bvid), cid, owner.or(detail.owner_id))
-            }
-        };
-        self.video_ai_summary(&bvid, cid, owner, cookie)
     }
 }
 

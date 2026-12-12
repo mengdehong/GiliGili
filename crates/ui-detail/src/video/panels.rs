@@ -13,7 +13,7 @@ use app_core::{
     messages::{ShareCard, ShareSource},
     pgc::{RelatedSeasonStat, SeasonLink},
     space::account::CoinBalance,
-    video::{AiSummary, CoinAmount, NotePage, Vote},
+    video::{CoinAmount, NotePage, Vote},
 };
 use gpui_kit::{
     Anchor, AnyElement, AvailableSpace, ClipboardItem, Context, Div, ElementId, Entity, FontWeight,
@@ -61,7 +61,6 @@ pub(super) enum Panel {
     Folders(FolderPicker),
     Share(Share),
     Notes(Notes),
-    Summary(Load<AiSummary>),
 }
 
 pub(super) struct CoinPicker {
@@ -433,13 +432,6 @@ impl DetailView {
             Panel::Report => (Some("举报视频"), self.video_report(video, cx)),
             Panel::Coins(_) | Panel::Folders(_) | Panel::Share(_) => return None,
             Panel::Notes(notes) => (Some("视频笔记"), self.video_notes(notes, cx)),
-            Panel::Summary(summary) if self.video_prefs.ai_summary => (
-                Some("AI 总结"),
-                self.panel_load(summary, "正在获取 AI 总结…", |summary| {
-                    self.video_summary(summary, cx)
-                }),
-            ),
-            Panel::Summary(_) => return None,
         };
         let panel = self
             .panel_box()
@@ -547,12 +539,6 @@ impl DetailView {
                         )
                         .disabled(saving),
                     );
-                }
-                if view.video_prefs.ai_summary && view.video_target().is_some() {
-                    menu = menu.item(item("AI 总结", IconName::Sparkles, |view, window, cx| {
-                        let origin = PanelOrigin::new(ActionSite::Video);
-                        view.open_ai_summary(origin, window, cx);
-                    }));
                 }
                 menu
             })
@@ -1913,77 +1899,6 @@ impl DetailView {
             self.video_button("start-video-note", "开始记笔记", true)
                 .on_click(move |_, _, cx| cx.open_url(url.as_str()))
         }))
-    }
-
-    fn open_ai_summary(&mut self, origin: PanelOrigin, window: &mut Window, cx: &mut Context<Self>) {
-        let Load::Ready(video) = &self.detail else {
-            return;
-        };
-        let Ok(start) = video.start else {
-            return self.show_video_error("此分 P 暂无可用于 AI 总结的视频信息。", cx);
-        };
-        let (bvid, owner) = (video.detail.bvid.clone(), video.detail.owner_id);
-        self.show_video_panel(Panel::Summary(Load::Loading), Some(origin), window, cx);
-        self.request_panel(
-            cx,
-            move |api| {
-                let identity = VideoIdentity::selected(&api)?;
-                let account = identity.as_ref().map(VideoIdentity::account);
-                api.video_insights().video_ai_summary(
-                    &bvid,
-                    start.cid,
-                    owner,
-                    account.as_ref().map(|account| account.cookie),
-                )
-            },
-            |panel, data| *panel = Panel::Summary(data),
-        );
-    }
-
-    fn video_summary(&self, summary: &AiSummary, cx: &Context<Self>) -> Div {
-        if summary.summary.is_empty() && summary.sections.is_empty() {
-            return self.video_caption("此分 P 暂无 AI 总结。");
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children((!summary.summary.is_empty()).then(|| self.video_caption(&summary.summary)))
-            .children(summary.sections.iter().enumerate().map(|(index, section)| {
-                let row = button_row()
-                    .children(
-                        section
-                            .seconds
-                            .map(|seconds| self.summary_time(("ai-section", index), seconds, cx)),
-                    )
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(section.title.clone()));
-                div()
-                    .id(("ai-outline", index))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(row)
-                    .children(section.points.iter().enumerate().map(|(point, details)| {
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .child(self.summary_time(("ai-point", point), details.seconds, cx))
-                            .child(self.video_caption(&details.text).min_w_0())
-                    }))
-            }))
-    }
-
-    fn summary_time(
-        &self,
-        id: (&'static str, usize),
-        seconds: u64,
-        cx: &Context<Self>,
-    ) -> gpui_kit::component::button::Button {
-        self.video_button(id, &timestamp(seconds as f64), false)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.seek_to_timestamp(seconds, window, cx);
-            }))
     }
 }
 
