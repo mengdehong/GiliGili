@@ -41,7 +41,14 @@ pub struct MiniPlayerContent {
     pub playback: Option<MiniPlayerToggle>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(PartialEq, Eq)]
+pub struct BackgroundAudio {
+    pub title: String,
+    pub status: &'static str,
+    pub toggle: Option<MiniPlayerToggle>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MiniPlayerToggle {
     Pause,
     Resume,

@@ -1,19 +1,31 @@
 mod resize;
 
-use gpui_kit::{Context, Div, FocusHandle, Stateful, Window, base::Button, div, prelude::*, px, rgb, rgba};
+use gpui_kit::{
+    App, Context,
+    assets::IconName,
+    component::{
+        Disableable, Sizable,
+        button::{Button as ActionButton, ButtonVariants},
+    },
+    Div, FocusHandle, Stateful, Window,
+    base::Button,
+    div,
+    prelude::*,
+    px, rgb, rgba,
+};
 
 use crate::{
     Dismiss, MainView,
     navigation::Route,
-    ui::{player, theme::player as color},
+    ui::{page, player, theme::player as color},
 };
 
 use resize::{INSET, Resize, Size};
 use ui_core::playback::Presentation;
-use ui_kit::ui::player::{MiniPlayerContent, MiniPlayerToggle};
+use ui_kit::ui::player::{BackgroundAudio, MiniPlayerContent, MiniPlayerToggle};
 
 enum BackgroundSurface {
-    External,
+    External { audio: Option<BackgroundAudio> },
     Embedded { focus: FocusHandle, resize: Resize },
 }
 
@@ -32,7 +44,9 @@ impl BackgroundPlayback {
         cx: &mut Context<MainView>,
     ) -> Self {
         let surface = match presentation {
-            Presentation::External => BackgroundSurface::External,
+            Presentation::External => {
+                BackgroundSurface::External { audio: Self::read_audio(&route, cx) }
+            }
             Presentation::Embedded => BackgroundSurface::Embedded {
                 focus: cx.focus_handle(),
                 resize: Resize::new(window, cx),
@@ -42,13 +56,33 @@ impl BackgroundPlayback {
     }
 
     pub(crate) fn is_external(&self) -> bool {
-        matches!(self.surface, BackgroundSurface::External)
+        matches!(self.surface, BackgroundSurface::External { .. })
+    }
+
+    fn read_audio(route: &Route, cx: &App) -> Option<BackgroundAudio> {
+        match route {
+            Route::Live { view, .. } => view.read(cx).background_audio(),
+            Route::Detail { view, .. } => view.read(cx).background_audio(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sync_audio(&mut self, cx: &App) -> bool {
+        let BackgroundSurface::External { audio } = &mut self.surface else {
+            return false;
+        };
+        let current = Self::read_audio(&self.route, cx);
+        if current == *audio {
+            return false;
+        }
+        *audio = current;
+        true
     }
 
     fn embedded_focus(&self) -> Option<&FocusHandle> {
         match &self.surface {
             BackgroundSurface::Embedded { focus, .. } => Some(focus),
-            BackgroundSurface::External => None,
+            BackgroundSurface::External { .. } => None,
         }
     }
 }
@@ -72,9 +106,10 @@ impl MainView {
         cx.notify();
     }
 
-    fn restore_embedded_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore_background_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((visit_id, route)) = self
-            .embedded_player()
+            .background_playback
+            .as_ref()
             .map(|playback| (playback.visit_id, playback.route.clone()))
         else {
             return;
@@ -87,8 +122,8 @@ impl MainView {
         self.show_current(window, cx);
     }
 
-    fn toggle_embedded_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(playback) = self.embedded_player() else {
+    fn toggle_background_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(playback) = self.background_playback.as_ref() else {
             return;
         };
         match &playback.route {
@@ -98,6 +133,90 @@ impl MainView {
             Route::Live { view, .. } => view.update(cx, |view, cx| view.toggle_mini_player(cx)),
             _ => unreachable!(),
         }
+    }
+
+    pub(crate) fn audio_bar(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let playback = self.background_playback.as_ref()?;
+        let BackgroundSurface::External { audio: Some(audio) } = &playback.surface else {
+            return None;
+        };
+        let palette = self.palette(window);
+        let back = match playback.route {
+            Route::Live { .. } => "返回直播间",
+            _ => "返回播放页",
+        };
+        let (icon, label) = match audio.toggle {
+            Some(MiniPlayerToggle::Pause) => (IconName::Pause, "暂停音频"),
+            Some(MiniPlayerToggle::Resume) => (IconName::Play, "继续播放音频"),
+            None => (IconName::Play, audio.status),
+        };
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .border_t_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.chrome))
+                .text_color(rgb(palette.ink))
+                .child(
+                    page::icon_button("background-audio-toggle", icon, label)
+                        .custom(page::soft_accent_colors(palette, cx))
+                        .size(px(30.))
+                        .disabled(audio.toggle.is_none())
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.toggle_background_player(window, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child(audio.status),
+                )
+                .child(div().h(px(12.)).w(px(1.)).flex_none().bg(rgb(palette.border)))
+                .child(
+                    Button::new("background-audio-title")
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .accessibility_label(format!("{back}，{}", audio.title))
+                        .child(div().w_full().truncate().text_sm().child(audio.title.clone()))
+                        .hover(move |title| title.text_color(rgb(palette.accent)))
+                        .focus_visible(move |title| title.text_color(rgb(palette.accent)))
+                        .on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.restore_background_player(window, cx)
+                            }),
+                        ),
+                )
+                .child(
+                    ActionButton::new("background-audio-restore")
+                        .small()
+                        .ghost()
+                        .flex_none()
+                        .label(back)
+                        .on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.restore_background_player(window, cx)
+                            }),
+                        ),
+                )
+                .child(
+                    page::icon_button("background-audio-stop", IconName::X, "停止播放并关闭").on_click(
+                        cx.listener(|view, _, window, cx| {
+                            view.stop_background_playback(Some(window), cx);
+                            view.restore_page_focus(window, cx);
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        )
     }
 
     pub(crate) fn mini_player(
@@ -181,7 +300,7 @@ impl MainView {
                                 .when(playback.is_some(), |picture| picture.cursor_pointer())
                                 .focus_visible(move |picture| picture.border_1().border_color(accent))
                                 .on_click(cx.listener(|view, _, window, cx| {
-                                    view.toggle_embedded_player(window, cx);
+                                    view.toggle_background_player(window, cx);
                                 })),
                         )
                         .child(
@@ -194,7 +313,7 @@ impl MainView {
                                 .child(div().occlude().child(
                                     button("mini-player-restore", "expand", "返回播放页").on_click(
                                         cx.listener(|view, _, window, cx| {
-                                            view.restore_embedded_player(window, cx);
+                                            view.restore_background_player(window, cx);
                                         }),
                                     ),
                                 ))

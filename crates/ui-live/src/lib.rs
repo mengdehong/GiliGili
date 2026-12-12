@@ -36,7 +36,7 @@ use ui_kit::ui::{
     Palette,
     cdn::{CdnProbe, playing_cdn},
     player::{
-        Hint, MiniPlayerToggle,
+        BackgroundAudio, Hint, MiniPlayerToggle,
         frame::VideoFrame,
         input::{FullscreenMode, PressedKeys},
         menu::{ControlMenu, MenuPanel},
@@ -505,6 +505,30 @@ impl LiveView {
 
     fn close_control_panel(&mut self) -> bool {
         self.control_menu.close().is_some()
+    }
+
+    pub fn background_audio(&self) -> Option<BackgroundAudio> {
+        if !self.audio_only || self.player_window.in_pip() {
+            return None;
+        }
+        let status = match &self.state {
+            State::Active(active) if active.paused => "已暂停",
+            State::Active(active) => match active.status.phase {
+                Phase::Loading => "连接中",
+                Phase::Buffering => "缓冲中",
+                _ => "直播音频",
+            },
+            State::Loading { retry: 0, .. } => "连接中",
+            State::Loading { .. } => "重新连接中",
+            State::Failed(_) => "连接失败",
+            State::Offline => "直播已结束",
+            _ => return None,
+        };
+        Some(BackgroundAudio {
+            title: self.title(),
+            status,
+            toggle: self.mini_player_toggle(),
+        })
     }
 
     fn mini_player_toggle(&self) -> Option<MiniPlayerToggle> {

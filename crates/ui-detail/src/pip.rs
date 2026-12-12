@@ -1,5 +1,5 @@
 use ui_core::playback::{FrameOutput, PlaybackSurface};
-use ui_kit::ui::player::{MiniPlayerContent, MiniPlayerToggle, frame::render_frame};
+use ui_kit::ui::player::{BackgroundAudio, MiniPlayerContent, MiniPlayerToggle, frame::render_frame};
 
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{
@@ -99,6 +99,30 @@ impl DetailView {
             notice,
             playback: self.mini_player_toggle(),
         }
+    }
+
+    pub fn background_audio(&self) -> Option<BackgroundAudio> {
+        if !self.media.audio_only || self.player_window.in_pip() {
+            return None;
+        }
+        let status = match &self.playback {
+            Playback::Active { status, .. } => match status.phase {
+                Phase::Loading => "加载中",
+                Phase::Buffering => "缓冲中",
+                Phase::Paused => "已暂停",
+                Phase::Playing => "正在播放",
+                Phase::Ended => "播放结束",
+                Phase::Failed(_) => "播放失败",
+            },
+            Playback::Idle if self.play_on_load => "加载中",
+            Playback::Resolving(_) => "加载中",
+            _ => return None,
+        };
+        Some(BackgroundAudio {
+            title: self.playback_title(),
+            status,
+            toggle: self.mini_player_toggle(),
+        })
     }
 
     pub(super) fn mini_player_toggle(&self) -> Option<MiniPlayerToggle> {

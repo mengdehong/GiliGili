@@ -1182,6 +1182,11 @@ impl MainView {
                     last_pinned = pinned;
                     cx.notify();
                 }
+            } else if let Some(background) = &mut owner.background_playback
+                && matches!(&background.route, Route::Live { view, .. } if *view == live)
+                && background.sync_audio(cx)
+            {
+                cx.notify();
             }
         });
         Route::Live {
@@ -1390,12 +1395,16 @@ impl MainView {
                     cx.notify();
                 }
             }
-            if owner.background_playback.as_ref().is_some_and(|background| {
-                background.is_external()
-                    && matches!(&background.route, Route::Detail { view, .. } if *view == detail)
-            }) && !detail.read(cx).has_external_presentation() {
-                owner.stop_background_playback(Some(window), cx);
-                cx.notify();
+            if let Some(background) = &mut owner.background_playback
+                && background.is_external()
+                && matches!(&background.route, Route::Detail { view, .. } if *view == detail)
+            {
+                if !detail.read(cx).has_external_presentation() {
+                    owner.stop_background_playback(Some(window), cx);
+                    cx.notify();
+                } else if background.sync_audio(cx) {
+                    cx.notify();
+                }
             }
         });
         Route::Detail {
@@ -2428,6 +2437,7 @@ impl Render for MainView {
                                 .child(status.clone())
                         }))
                         .child(content)
+                        .children(self.audio_bar(window, cx))
                         .children(mini_player),
                 ),
             )
