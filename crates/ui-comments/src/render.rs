@@ -813,7 +813,9 @@ impl CommentsView {
                             && let Load::Ready(replies) = &thread.data
                             && let Some(comment) = replies.items.get(index)
                         {
-                            view.card(comment, depth, branch, width, window, cx).into_any_element()
+                            reply_row(width, |card_width| {
+                                view.card(comment, depth, branch, card_width, window, cx)
+                            })
                         } else {
                             div().into_any_element()
                         }
@@ -1897,6 +1899,16 @@ fn flow() -> Div {
     div().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
 }
 
+fn reply_row<E: IntoElement>(width: Pixels, card: impl FnOnce(Pixels) -> E) -> AnyElement {
+    let scrollbar = px(ui::theme::SCROLLBAR_TRACK_WIDTH);
+    div()
+        .w_full()
+        .max_w(width)
+        .pr(scrollbar)
+        .child(card((width - scrollbar).max(px(1.))))
+        .into_any_element()
+}
+
 fn tree_text_indent(nested: bool, rem_size: Pixels) -> Pixels {
     if nested {
         (TREE_INDENT + TREE_PADDING).to_pixels(rem_size) + px(1.)
@@ -1964,6 +1976,39 @@ mod tests {
         component::{Root, input::Paste},
     };
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn long_replies_wrap_before_the_scrollbar() {
+        use gpui_kit::{AvailableSpace, point, size};
+
+        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = cx.add_empty_window();
+        for (width, nested, available) in [
+            (px(360.), false, AvailableSpace::Definite(px(360.))),
+            (px(270.), true, AvailableSpace::Definite(px(270.))),
+            (px(360.), true, AvailableSpace::MaxContent),
+        ] {
+            let text = ui::inline_text(
+                format!("{}{}", ui::INLINE_OBJECT, "这是一条很长的回复".repeat(12)),
+                vec![],
+                vec![(0, px(22.))],
+            );
+            let layout = text.layout().clone();
+            let space = size(available, AvailableSpace::MinContent);
+            cx.draw(point(px(0.), px(0.)), space, |_, _| {
+                reply_row(width, |_| {
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .when(nested, |row| row.ml(TREE_INDENT).border_l_1().pl(TREE_PADDING))
+                        .child(div().w(REPLY_TEXT_INDENT).flex_none())
+                        .child(div().flex_1().min_w_0().child(text))
+                })
+            });
+            assert!(layout.bounds().right() <= width - px(ui::theme::SCROLLBAR_TRACK_WIDTH));
+            assert!(!layout.line_layouts()[0].wrap_boundaries().is_empty());
+        }
+    }
 
     #[test]
     fn paste_action_routes_images_to_attachments_and_leaves_text_editable() {
