@@ -11,6 +11,7 @@ mod navigation;
 mod offline_view;
 mod pgc_browse;
 mod playback;
+mod startup;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2447,15 +2448,6 @@ impl Render for MainView {
     }
 }
 
-struct PreparedStartup {
-    settings: Settings,
-    settings_error: Option<String>,
-    api: Application,
-    history: LocalHistory,
-    #[cfg(target_os = "macos")]
-    fonts: ui::theme::PreparedInterfaceFonts,
-}
-
 pub fn run(
     local: impl LocalData<Settings> + 'static,
     playback_backend: impl Backend + 'static,
@@ -2474,70 +2466,7 @@ pub fn run(
     };
     let local: Arc<dyn LocalData<Settings>> = Arc::new(local);
     diagnostics::install_panic_hook(local.clone());
-    let prepare = {
-        let local = local.clone();
-        move |#[cfg(target_os = "macos")] text: Arc<gpui_kit::TextSystem>| {
-            let reset_error = local.run_pending_reset().err().map(|error| {
-                local.record_error("应用数据重置未完成", &error);
-                format!("应用数据重置未完成。{error}")
-            });
-            let (mut settings, settings_error) = match local.load_settings() {
-                Ok(mut settings) => {
-                    settings.normalize();
-                    (settings, reset_error)
-                }
-                Err(error) => {
-                    local.record_error("无法读取设置", &error.kind().to_string());
-                    (
-                        Settings {
-                            watch_sync_enabled: Some(false),
-                            ..Settings::default()
-                        },
-                        Some(format!("无法读取设置：{error}")),
-                    )
-                }
-            };
-            let api = connect(&settings.network)?;
-            if settings.watch_sync_enabled.is_none() {
-                let accounts = api.accounts().and_then(|store| store.accounts());
-                if accounts.as_ref().map_or(true, |accounts| !accounts.is_empty()) {
-                    settings.watch_sync_enabled = Some(false);
-                    if settings_error.is_none()
-                        && accounts.is_ok()
-                        && let Err(error) = local.save_settings(&settings)
-                    {
-                        local.record_error("无法保存观看同步设置", &error.kind().to_string());
-                    }
-                }
-            }
-            Ok(PreparedStartup {
-                settings,
-                settings_error,
-                history: LocalHistory::open(&api, local.as_ref()),
-                api,
-                #[cfg(target_os = "macos")]
-                fonts: InterfaceFonts::prepare(local.as_ref(), &text),
-            })
-        }
-    };
-    #[cfg(target_os = "linux")]
-    let (app, prepare) = {
-        let (platform, prepare) =
-            gpui_platform_linux::current_platform_with_startup(false, || std::thread::spawn(prepare));
-        (gpui_kit::Application::with_platform(platform), prepare)
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let (app, prepare) = {
-        let prepare = std::thread::spawn(prepare);
-        (gpui_kit::application(), prepare)
-    };
-    #[cfg(target_os = "macos")]
-    let (app, prepare) = {
-        let platform = gpui_platform_macos::MacPlatform::with_initial_window();
-        let app = gpui_kit::Application::with_platform(Rc::new(platform));
-        let text = app.text_system();
-        (app, std::thread::spawn(move || prepare(text)))
-    };
+    let (app, startup) = startup::begin(local.clone(), connect);
     let app = app.with_assets(ui::icons::Icons).with_quit_mode(QuitMode::Explicit);
     app.on_reopen(desktop::Desktop::show);
     #[cfg(target_os = "macos")]
@@ -2567,23 +2496,12 @@ pub fn run(
     app.run(move |cx| {
         gpui_kit::init(cx);
         ui::icons::install(cx);
-        let PreparedStartup {
-            settings,
-            mut settings_error,
-            api,
-            history,
-            #[cfg(target_os = "macos")]
-            fonts,
-        } = prepare
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            .unwrap_or_else(|error: String| {
+        let (startup::Data { settings, mut settings_error, api, history }, fonts) =
+            startup.finish().unwrap_or_else(|error| {
                 local.record_error("无法初始化网络", &error);
                 eprintln!("无法初始化网络。{error}");
                 std::process::exit(1);
             });
-        #[cfg(not(target_os = "macos"))]
-        let fonts = InterfaceFonts::prepare(local.as_ref(), cx.text_system());
         if let Err(error) = InterfaceFonts::install(fonts, cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
@@ -2627,8 +2545,8 @@ pub fn run(
         gallery::bind_keys(cx);
         let startup = MainView::prepare(cx);
         let opening = desktop::Desktop::open(cx, window_prefs, move |window, cx| {
-            #[cfg(target_os = "macos")]
             ui::after_next_draw(window, |_, cx| {
+                #[cfg(target_os = "macos")]
                 desktop::app_menu::install(cx);
                 let backend = ui_core::services::playback_backend(cx);
                 cx.background_executor()

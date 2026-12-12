@@ -9,6 +9,9 @@ fi
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 root="$script_dir/../.."
 version=$(cat "$3/release-version")
+mpv_dir=$(pkg-config --variable=libdir mpv)
+mpv=libmpv.so.2
+test -f "$mpv_dir/$mpv"
 work_dir=$(mktemp -d)
 trap 'rm -rf -- "$work_dir"' EXIT
 app_dir="$work_dir/GiliGili.AppDir"
@@ -46,9 +49,11 @@ printf 'X-AppImage-Version=%s\n' "$version" >> "$desktop_file"
 export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 PATCHELF="$work_dir/bin/patchelf"
 "$linuxdeploy" --appdir "$app_dir" \
     --executable "$1" \
+    --library "$mpv_dir/$mpv" \
     --desktop-file "$desktop_file" \
     --icon-file "$root/logo.svg" --icon-filename giligili \
     --custom-apprun "$script_dir/AppRun"
+test -f "$app_dir/usr/lib/$mpv"
 
 ARCH=x86_64 "$appimagetool" --runtime-file "$runtime" \
     --mksquashfs-opt -processors --mksquashfs-opt 2 "$app_dir" "$2"

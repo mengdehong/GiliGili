@@ -516,7 +516,6 @@ mpv_api! {
     pub fn mpv_create_client(ctx: *mut mpv_handle, name: *const c_char) -> *mut mpv_handle;
     pub fn mpv_create_weak_client(ctx: *mut mpv_handle, name: *const c_char) -> *mut mpv_handle;
     pub fn mpv_load_config_file(ctx: *mut mpv_handle, filename: *const c_char) -> c_int;
-    pub fn mpv_get_time_ns(ctx: *mut mpv_handle) -> i64;
     pub fn mpv_get_time_us(ctx: *mut mpv_handle) -> i64;
     pub fn mpv_free_node_contents(node: *mut mpv_node);
     pub fn mpv_set_option(ctx: *mut mpv_handle, name: *const c_char, format: mpv_format, data: *mut c_void) -> c_int;
@@ -530,7 +529,6 @@ mpv_api! {
     pub fn mpv_abort_async_command(ctx: *mut mpv_handle, reply_userdata: u64);
     pub fn mpv_set_property(ctx: *mut mpv_handle, name: *const c_char, format: mpv_format, data: *mut c_void) -> c_int;
     pub fn mpv_set_property_string(ctx: *mut mpv_handle, name: *const c_char, data: *const c_char) -> c_int;
-    pub fn mpv_del_property(ctx: *mut mpv_handle, name: *const c_char) -> c_int;
     pub fn mpv_set_property_async(ctx: *mut mpv_handle, reply_userdata: u64, name: *const c_char, format: mpv_format, data: *mut c_void) -> c_int;
     pub fn mpv_get_property(ctx: *mut mpv_handle, name: *const c_char, format: mpv_format, data: *mut c_void) -> c_int;
     pub fn mpv_get_property_string(ctx: *mut mpv_handle, name: *const c_char) -> *mut c_char;
@@ -548,7 +546,6 @@ mpv_api! {
     pub fn mpv_wait_async_requests(ctx: *mut mpv_handle);
     pub fn mpv_hook_add(ctx: *mut mpv_handle, reply_userdata: u64, name: *const c_char, priority: c_int) -> c_int;
     pub fn mpv_hook_continue(ctx: *mut mpv_handle, id: u64) -> c_int;
-    pub fn mpv_get_wakeup_pipe(ctx: *mut mpv_handle) -> c_int;
     pub fn mpv_render_context_create(res: *mut *mut mpv_render_context, mpv: *mut mpv_handle, params: *mut mpv_render_param) -> c_int;
     pub fn mpv_render_context_set_parameter(ctx: *mut mpv_render_context, param: mpv_render_param) -> c_int;
     pub fn mpv_render_context_get_info(ctx: *mut mpv_render_context, param: mpv_render_param) -> c_int;

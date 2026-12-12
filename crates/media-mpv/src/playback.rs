@@ -1,5 +1,6 @@
 mod audio_add;
 mod diagnostics;
+mod library;
 mod renderer;
 mod session;
 mod software;
@@ -30,6 +31,7 @@ use media_core::{
 
 use audio_add::AudioAdd;
 use diagnostics::{Measurements, playback_info};
+use library::load_library;
 use renderer::Renderer;
 use session::SessionSlot;
 use wake::{ClientWake, Wake};
@@ -251,7 +253,6 @@ impl MpvBackend {
 }
 
 impl Backend for MpvBackend {
-    #[cfg(target_os = "macos")]
     fn warm_up(&self) -> io::Result<()> {
         load_library()
     }
@@ -328,24 +329,6 @@ impl Drop for MpvPlayer {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn load_library() -> io::Result<()> {
-    if libmpv2_sys::library().is_some() {
-        return Ok(());
-    }
-    let exe = std::env::current_exe()?;
-    let directory = exe.parent().ok_or_else(|| io::Error::other("无法定位应用目录"))?;
-    let mut library = if directory.ends_with("Contents/MacOS") {
-        directory.join("../Frameworks")
-    } else if cfg!(target_arch = "aarch64") {
-        PathBuf::from("/opt/homebrew/opt/mpv/lib")
-    } else {
-        PathBuf::from("/usr/local/opt/mpv/lib")
-    };
-    library.push("libmpv.2.dylib");
-    unsafe { libmpv2_sys::load(&library) }.map_err(io::Error::other)
-}
-
 fn run(
     request: PlaybackRequest,
     title: &str,
@@ -366,8 +349,6 @@ fn run(
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::WorkerStarted);
     }
-    #[cfg(target_os = "macos")]
-    load_library().map_err(|error| format!("无法加载播放器：{error}"))?;
     let audio_only = matches!(mode, Mode::Audio | Mode::Live { audio_only: true });
     let live = matches!(mode, Mode::Live { .. });
     let (candidates, referer, gain) = match media {
@@ -473,8 +454,7 @@ fn run(
             init.set_option("volume-gain", gain)?;
         }
         Ok(())
-    })
-    .map_err(|error| format!("无法启动播放器（{error}）。"))?;
+    })?;
     collect.initialized = true;
     configured.map_err(|error| format!("无法启动播放器（{error}）。"))?;
     if let Some(trace) = startup_trace {
@@ -614,12 +594,14 @@ fn run(
 
 fn initialize_mpv(
     configure: impl FnOnce(MpvInitializer) -> libmpv2::Result<()>,
-) -> libmpv2::Result<(Mpv, libmpv2::Result<()>)> {
+) -> Result<(Mpv, libmpv2::Result<()>), String> {
+    load_library().map_err(|error| format!("无法加载播放器：{error}"))?;
     let mut configured = Ok(());
     let mpv = Mpv::with_initializer(|init| {
         configured = configure(init);
         Ok(())
-    })?;
+    })
+    .map_err(|error| format!("无法启动播放器（{error}）。"))?;
     Ok((mpv, configured))
 }
 

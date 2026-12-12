@@ -81,7 +81,6 @@ jobs:
           $mingwBin >> $env:GITHUB_PATH
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
           "MPV_DIR=$mpvDir" >> $env:GITHUB_ENV
-          "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS=-Lnative=$mpvDir" >> $env:GITHUB_ENV
 
       - name: Install Rust toolchain
         shell: bash
