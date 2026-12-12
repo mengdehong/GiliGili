@@ -10,7 +10,7 @@ use tempfile::NamedTempFile;
 use url::Url;
 
 pub(super) enum Save {
-    Image(String),
+    Cover { name: String, image: Arc<Image>, prompt: bool },
     Original { name: String, image: Arc<Image> },
     Video(Url),
     All(Vec<String>),
@@ -21,6 +21,7 @@ pub(super) enum SaveStatus {
     #[default]
     Ready,
     Pending,
+    Saved(PathBuf),
     Incomplete(String),
 }
 
@@ -31,7 +32,7 @@ impl SaveStatus {
 
     pub(super) fn message(&self) -> Option<&str> {
         match self {
-            Self::Ready => None,
+            Self::Ready | Self::Saved(_) => None,
             Self::Pending => Some("正在保存…"),
             Self::Incomplete(message) => Some(message),
         }
@@ -45,10 +46,21 @@ impl Save {
         cx: &mut Context<T>,
         finish: impl FnOnce(&mut T, SaveStatus) + 'static,
     ) {
-        let save = self;
+        let mut save = self;
         let api = ui_core::services::application(cx);
         cx.spawn_in(window, async move |gallery, cx| {
-            let path = if let Save::All(_) = &save {
+            let cover = matches!(save, Save::Cover { .. });
+            let directory = if cover {
+                dirs::download_dir().or_else(dirs::picture_dir)
+            } else {
+                dirs::picture_dir().or_else(dirs::download_dir)
+            };
+            let path = if let Save::Cover { name, prompt: false, .. } = &save
+                && let Some(directory) = &directory
+                && directory.is_dir()
+            {
+                Ok(Ok(Some(directory.join(name))))
+            } else if let Save::All(_) = &save {
                 let Ok(prompt) = cx.update(|_, cx| {
                     cx.prompt_for_paths(PathPromptOptions {
                         files: false,
@@ -63,15 +75,15 @@ impl Save {
                     .await
                     .map(|result| result.map(|paths| paths.and_then(|paths| paths.into_iter().next())))
             } else {
-                let directory = dirs::picture_dir()
-                    .or_else(dirs::download_dir)
-                    .unwrap_or_else(std::env::temp_dir);
+                let directory = directory.unwrap_or_else(std::env::temp_dir);
                 let name = match &save {
-                    Save::Image(url) => filename(url, "bilibili-image.jpg"),
-                    Save::Original { name, .. } => name.clone(),
+                    Save::Cover { name, .. } | Save::Original { name, .. } => name.clone(),
                     Save::Video(url) => filename(url.as_str(), "live-photo.mp4"),
                     Save::All(_) => unreachable!(),
                 };
+                if let Save::Cover { prompt, .. } = &mut save {
+                    *prompt = true;
+                }
                 let Ok(prompt) = cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some(&name)))
                 else {
                     return;
@@ -91,6 +103,7 @@ impl Save {
             };
             let _ = gallery.update_in(cx, |gallery, window, cx| {
                 let status = match result {
+                    Some(Ok(SaveOutcome::Saved(path))) => SaveStatus::Saved(path),
                     Some(Ok(SaveOutcome::Complete(message))) => {
                         window.push_notification(message, cx);
                         SaveStatus::Ready
@@ -109,6 +122,7 @@ impl Save {
 }
 
 enum SaveOutcome {
+    Saved(PathBuf),
     Complete(String),
     Partial(String),
 }
@@ -116,11 +130,16 @@ enum SaveOutcome {
 impl Save {
     fn write(self, api: &Application, path: &Path) -> Result<SaveOutcome, String> {
         match self {
-            Self::Image(url) => {
+            Self::Cover { name, image, prompt } => {
                 let mut temp = temporary_file(path)?;
-                write_image(api, &url, &mut temp)?;
-                temp.persist(path).map_err(|error| error.to_string())?;
-                Ok(SaveOutcome::Complete(format!("图片已保存到 {}", path.display())))
+                temp.write_all(image.bytes()).map_err(|error| error.to_string())?;
+                if prompt {
+                    temp.persist(path).map_err(|error| error.to_string())?;
+                    Ok(SaveOutcome::Saved(path.to_owned()))
+                } else {
+                    persist_unique(temp, path.parent().ok_or("保存目录无效")?, &name)
+                        .map(SaveOutcome::Saved)
+                }
             }
             Self::Original { image, .. } => {
                 let mut temp = temporary_file(path)?;
@@ -174,14 +193,18 @@ fn save_in_directory(api: &Application, url: &str, directory: &Path) -> Result<(
     let mut temp = NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
     write_image(api, url, &mut temp)?;
     let name = filename(url, "bilibili-image.jpg");
-    let mut path = directory.join(&name);
+    persist_unique(temp, directory, &name).map(|_| ())
+}
+
+fn persist_unique(mut temp: NamedTempFile, directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let mut path = directory.join(name);
     let mut suffix = 2;
     loop {
         match temp.persist_noclobber(&path) {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(path),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 temp = error.file;
-                path = numbered_name(directory, &name, suffix);
+                path = numbered_name(directory, name, suffix);
                 suffix += 1;
             }
             Err(error) => return Err(error.to_string()),
@@ -221,4 +244,23 @@ pub(super) fn filename(address: &str, default: &str) -> String {
             Some(format!("{stem}.{extension}"))
         })
         .unwrap_or_else(|| default.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_saves_never_replace_an_existing_cover() {
+        let root = tempfile::tempdir().unwrap();
+        let name = "BV1B7411m7LV-cover.jpg";
+        for (suffix, bytes) in [("", "first"), ("-2", "second"), ("-3", "third")] {
+            let mut temp = NamedTempFile::new_in(root.path()).unwrap();
+            temp.write_all(bytes.as_bytes()).unwrap();
+            let actual = persist_unique(temp, root.path(), name).unwrap();
+            assert_eq!(actual, root.path().join(format!("BV1B7411m7LV-cover{suffix}.jpg")));
+            assert_eq!(std::fs::read_to_string(actual).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read_to_string(root.path().join(name)).unwrap(), "first");
+    }
 }

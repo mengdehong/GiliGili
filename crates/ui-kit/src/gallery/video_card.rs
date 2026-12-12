@@ -35,7 +35,7 @@ impl VideoCreator {
     }
 }
 
-type PlayCard = dyn Fn(&ClickEvent, &mut Window, &mut App);
+pub(super) type PlayCard = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type CardItems = dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
 #[derive(IntoElement)]
@@ -61,7 +61,8 @@ impl RenderOnce for CardMenu {
                 false,
             ))
         });
-        VideoCover::bind(card.relative().children(badge), video.cover.clone())
+        video
+            .bind_cover(card.relative().children(badge))
             .context_menu(move |menu, window, cx| extra(video.items(menu, cx), window, cx))
     }
 }
@@ -84,7 +85,7 @@ impl VideoCardMenu {
         image: Option<&str>,
         creator: Option<VideoCreator>,
     ) -> Self {
-        let cover = VideoCover::new(&link.id, title, image);
+        let cover = VideoCover::new(&link, title, image, creator.clone());
         Self {
             link,
             anchor: None,
@@ -110,6 +111,56 @@ impl VideoCardMenu {
         let mut video = Self::new(link.clone(), title, image, creator);
         video.anchor = anchor;
         Some(video)
+    }
+
+    pub fn metrics(
+        mut self,
+        duration: Option<std::time::Duration>,
+        views: Option<u64>,
+        danmaku: Option<u64>,
+    ) -> Self {
+        if let Some(cover) = &mut self.cover {
+            cover.duration = duration;
+            cover.views = views;
+            cover.danmaku = danmaku;
+        }
+        self
+    }
+
+    fn quick_look_cover(&self, cx: &mut App) -> Option<VideoCover> {
+        let mut cover = self.cover.clone()?;
+        cover.anchor = self.anchor;
+        cover.play = self.play.clone().map(|play| cx.new(|_| play));
+        cover.in_watch_later = self.watch_later_item.is_some();
+        Some(cover)
+    }
+
+    pub fn quick_look(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(cover) = self.quick_look_cover(cx) else {
+            return false;
+        };
+        window.prevent_default();
+        window.dispatch_action(Box::new(CoverActivation::Open(cover)), cx);
+        true
+    }
+
+    fn bind_cover(&self, card: Stateful<Div>) -> Stateful<Div> {
+        if self.cover.is_none() {
+            return card;
+        }
+        let video = self.clone();
+        card.on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
+            if let Some(cover) = video.quick_look_cover(cx) {
+                window.dispatch_action(Box::new(CoverActivation::Hold(cover, event.position)), cx);
+            }
+        })
+    }
+
+    pub fn quick_look_item(&self, menu: PopupMenu, cx: &mut App) -> PopupMenu {
+        match self.quick_look_cover(cx) {
+            Some(cover) => menu.menu("视频速览与封面", Box::new(CoverActivation::Open(cover))),
+            None => menu,
+        }
     }
 
     pub fn on_play(mut self, play: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -140,7 +191,7 @@ impl VideoCardMenu {
         CardMenu { card, video, extra: Box::new(extra) }.into_any_element()
     }
 
-    pub fn items(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+    pub fn items(&self, menu: PopupMenu, cx: &mut App) -> PopupMenu {
         let menu = if let Some(play) = &self.play {
             let play = play.clone();
             menu.item(PopupMenuItem::new("播放").on_click(move |event, window, cx| {
@@ -149,6 +200,7 @@ impl VideoCardMenu {
         } else {
             menu.menu("播放", Box::new(VideoCardAction::Play(self.link.clone(), self.anchor)))
         };
+        let menu = self.quick_look_item(menu, cx);
         let link = self.link.to_url().to_string();
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let menu = if let Some(item) = &self.watch_later_item {
@@ -163,26 +215,19 @@ impl VideoCardMenu {
                 )),
             )
         };
-        let menu = menu
-            .menu(
-                "收藏",
-                Box::new(VideoCardAction::Write(
-                    VideoCardWrite::Favorite(self.link.id.clone()),
-                    revision,
-                    self.favorite.borrow().clone(),
-                )),
-            )
-            .item(crate::ui::feedback::copy_text_item("复制链接", link))
-            .menu(
-                "本地屏蔽 UP 主",
-                Box::new(VideoCardAction::Block(self.link.id.clone(), self.creator.clone())),
-            );
-        if let Some(cover) = &self.cover {
-            menu.separator()
-                .menu("查看封面", Box::new(CoverActivation::Open(cover.clone())))
-        } else {
-            menu
-        }
+        menu.menu(
+            "收藏",
+            Box::new(VideoCardAction::Write(
+                VideoCardWrite::Favorite(self.link.id.clone()),
+                revision,
+                self.favorite.borrow().clone(),
+            )),
+        )
+        .item(crate::ui::feedback::copy_text_item("复制链接", link))
+        .menu(
+            "本地屏蔽 UP 主",
+            Box::new(VideoCardAction::Block(self.link.id.clone(), self.creator.clone())),
+        )
     }
 }
 

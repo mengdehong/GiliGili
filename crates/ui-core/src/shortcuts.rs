@@ -372,6 +372,7 @@ pub enum GridCommand {
     Up,
     Right,
     Open,
+    QuickLook,
     OpenInNewWindow,
     PreviousCategory,
     NextCategory,
@@ -600,6 +601,7 @@ pub const FIXED: &[FixedShortcut] = &[
     FixedShortcut::new("向下选卡片", &["down", "j"], FixedScope::Grid(GridCommand::Down)),
     FixedShortcut::new("向上选卡片", &["up", "k"], FixedScope::Grid(GridCommand::Up)),
     FixedShortcut::new("向右选卡片", &["right", "l"], FixedScope::Grid(GridCommand::Right)),
+    FixedShortcut::new("视频速览与封面", &["space"], FixedScope::Grid(GridCommand::QuickLook)),
     FixedShortcut::new("打开卡片", &["enter"], FixedScope::Grid(GridCommand::Open)),
     FixedShortcut::new(
         "在新窗口打开卡片",

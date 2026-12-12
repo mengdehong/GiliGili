@@ -44,6 +44,7 @@ impl MainView {
 
     fn open_video_cover(&mut self, cover: VideoCover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_gallery(Some(window), cx);
+        self.stop_card_previews(Some(window), cx);
         TextSelection::clear(window, cx);
         self.gallery = Some(cx.new(|cx| Gallery::new(cover, window, cx)));
         cx.notify();

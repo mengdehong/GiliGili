@@ -1,44 +1,75 @@
-use std::time::Duration;
+mod render;
+mod scrub;
 
-use app_core::{links::VideoId, original_image_url};
+use scrub::Scrub;
+
+use std::{rc::Rc, time::Duration};
+
+use app_core::{
+    VideoDetail,
+    accounts::Purpose,
+    links::{Bvid, CommentAnchor, SpaceLink, VideoId, VideoLink},
+    original_image_url,
+};
 use gpui_kit::{
-    Context, Div, FontWeight, MouseButton, ObjectFit, Pixels, Point, Stateful, Task, Window,
-    base::SelectableText,
-    component::{Disableable, button::Button},
-    div,
+    App, ClipboardItem, Context, Entity, KeyDownEvent, MouseButton, Pixels, Point, Task, Window,
     prelude::*,
-    px, rgb, rgba,
+};
+use ui_core::{
+    accounts::{AccountChanges, VideoIdentity},
+    actions::OpenSpace,
+    snapshot::Read,
 };
 
-use crate::ui::{self, Palette};
-
-use super::{CloseGallery, Gallery, Save};
+use super::{
+    lightbox::Load, Lightbox, Save, CloseGallery, Gallery, VideoCardAction, VideoCreator,
+    video_card::PlayCard,
+};
+use crate::ui::feedback::Feedback;
 
 const HOLD: Duration = Duration::from_millis(500);
 const HOLD_SLOP: f64 = 6.;
 
 #[derive(Clone, PartialEq)]
 pub struct VideoCover {
-    id: VideoId,
+    link: VideoLink,
+    pub(super) anchor: Option<CommentAnchor>,
+    pub(super) play: Option<Entity<Rc<PlayCard>>>,
     title: String,
     url: String,
+    creator: Option<VideoCreator>,
+    pub(super) duration: Option<Duration>,
+    pub(super) views: Option<u64>,
+    pub(super) danmaku: Option<u64>,
+    pub(super) in_watch_later: bool,
 }
 
 impl VideoCover {
-    pub(super) fn new(id: &VideoId, title: &str, cover: Option<&str>) -> Option<Self> {
-        let url = original_image_url(cover?)?;
+    pub(super) fn new(
+        link: &VideoLink,
+        title: &str,
+        cover: Option<&str>,
+        creator: Option<VideoCreator>,
+    ) -> Option<Self> {
         Some(Self {
-            id: id.clone(),
+            link: link.clone(),
+            anchor: None,
+            play: None,
             title: title.to_owned(),
-            url: url.to_string(),
+            url: original_image_url(cover?)?.to_string(),
+            creator,
+            duration: None,
+            views: None,
+            danmaku: None,
+            in_watch_later: false,
         })
     }
 
-    pub(super) fn bind(card: Stateful<Div>, cover: Option<Self>) -> Stateful<Div> {
-        let Some(cover) = cover else { return card };
-        card.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            window.dispatch_action(Box::new(CoverActivation::Hold(cover.clone(), event.position)), cx);
-        })
+    fn bvid(&self) -> Option<Bvid> {
+        match &self.link.id {
+            VideoId::Bv(id) => Some(id.clone()),
+            VideoId::Av(id) => Bvid::from_aid(*id),
+        }
     }
 }
 
@@ -79,55 +110,273 @@ impl CoverPress {
     }
 }
 
-enum Later {
-    Ready,
-    Adding,
-    Added,
-    Failed(String),
-}
-
 pub(super) struct Panel {
     cover: VideoCover,
+    detail: Read<VideoDetail>,
+    image: Load,
+    scrub: Scrub,
+    fraction: Option<f32>,
     later: Later,
+    copied: Option<(CopyKind, Entity<Feedback>)>,
+    copying: Option<Task<()>>,
+    copy_failed: bool,
+}
+
+struct Later {
+    revision: u64,
+    added: bool,
+    pending: bool,
+    error: Option<String>,
+}
+
+impl Later {
+    fn new(added: bool, cx: &App) -> Self {
+        Self {
+            revision: AccountChanges::revision(cx, Purpose::Main),
+            added,
+            pending: false,
+            error: None,
+        }
+    }
 }
 
 impl Panel {
-    pub(super) fn new(cover: VideoCover) -> Self {
-        Self { cover, later: Later::Ready }
+    pub(super) fn new(cover: VideoCover, cx: &mut Context<Gallery>) -> Self {
+        let later = Later::new(cover.in_watch_later, cx);
+        let image = Self::fetch_image(&cover.url, cx);
+        let mut panel = Self {
+            image,
+            scrub: Scrub::Idle,
+            fraction: None,
+            cover,
+            detail: Read::Idle,
+            later,
+            copied: None,
+            copying: None,
+            copy_failed: false,
+        };
+        panel.fetch_detail(cx);
+        panel
+    }
+
+    fn fetch_image(url: &str, cx: &mut Context<Gallery>) -> Load {
+        Load::start(url.to_owned(), cx, |view, load| view.panel.image = load)
+    }
+
+    pub(super) fn release(&mut self, cx: &mut Context<Gallery>) {
+        std::mem::take(&mut self.scrub).release(cx);
+        if let Some(photo) = self.image.photo() {
+            let image = photo.pixels.clone();
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+    }
+
+    fn fetch_detail(&mut self, cx: &mut Context<Gallery>) {
+        let api = ui_core::services::application(cx);
+        let id = self.cover.link.id.clone();
+        let task = cx.spawn(async move |gallery, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    api.catalog().detail(&id).and_then(|detail| {
+                        if detail.matches_id(&id) {
+                            Ok(detail)
+                        } else {
+                            Err(app_core::RequestError::InvalidResponse("视频信息不匹配。".into()))
+                        }
+                    })
+                })
+                .await;
+            let _ = gallery.update(cx, |gallery, cx| {
+                gallery.panel.detail = result.into();
+                gallery.panel.seek(cx);
+                cx.notify();
+            });
+        });
+        self.detail = Read::Loading { _task: task };
+    }
+
+    fn detail(&self) -> Option<&VideoDetail> {
+        match &self.detail {
+            Read::Ready(detail) => Some(detail),
+            _ => None,
+        }
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        self.detail()
+            .and_then(|detail| detail.part(self.cover.link.part).ok()?.duration)
+            .or(self.cover.duration)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum CopyKind {
+    #[default]
+    Link,
+    Image,
+    Bvid,
+    Title,
+    TitleAndLink,
+    Markdown,
+    CoverUrl,
+}
+
+impl gpui_kit::Global for CopyKind {}
+
+impl CopyKind {
+    const ALL: [Self; 7] = [
+        Self::Link,
+        Self::Image,
+        Self::Bvid,
+        Self::Title,
+        Self::TitleAndLink,
+        Self::Markdown,
+        Self::CoverUrl,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Link => "复制链接",
+            Self::Image => "复制封面图片",
+            Self::Bvid => "复制 BV 号",
+            Self::Title => "复制标题",
+            Self::TitleAndLink => "标题与链接",
+            Self::Markdown => "Markdown",
+            Self::CoverUrl => "复制封面链接",
+        }
+    }
+
+    fn text(self, cover: &VideoCover) -> Option<String> {
+        let title = &cover.title;
+        let url = || cover.link.to_url().to_string();
+        Some(match self {
+            Self::Link => url(),
+            Self::Image => return None,
+            Self::Bvid => cover.bvid()?.to_string(),
+            Self::Title => title.clone(),
+            Self::TitleAndLink => format!("{title}\n{}", url()),
+            Self::Markdown => {
+                let escaped = title
+                    .replace('\\', "\\\\")
+                    .replace('[', "\\[")
+                    .replace(']', "\\]")
+                    .replace(['\r', '\n'], " ");
+                format!("[{escaped}]({})", url())
+            }
+            Self::CoverUrl => cover.url.clone(),
+        })
+    }
+
+    fn preferred(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
     }
 }
 
 impl Gallery {
-    fn add_cover_to_watch_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = &mut self.panel;
-        if matches!(panel.later, Later::Adding | Later::Added) {
+    fn copy(&mut self, kind: CopyKind, cx: &mut Context<Self>) {
+        self.panel.copy_failed = false;
+        self.panel.copying.take();
+        self.panel.copied.take();
+        if kind == CopyKind::Image {
+            let Some(photo) = self.panel.image.photo().cloned() else {
+                return;
+            };
+            self.panel.copying = Some(cx.spawn(async move |gallery, cx| {
+                let image = cx
+                    .background_executor()
+                    .spawn(async move { photo.clipboard_image() })
+                    .await;
+                let _ = gallery.update(cx, |gallery, cx| {
+                    gallery.panel.copying.take();
+                    if let Some(image) = image {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                        gallery.panel.copied = Some((kind, Feedback::pulse(cx)));
+                    } else {
+                        gallery.panel.copy_failed = true;
+                    }
+                    cx.notify();
+                });
+            }));
+        } else if let Some(text) = kind.text(&self.panel.cover) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.panel.copied = Some((kind, Feedback::pulse(cx)));
+        }
+        cx.notify();
+    }
+
+    fn inspect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(photo) = self.panel.image.photo().cloned() else {
+            return;
+        };
+        self.panel.fraction = None;
+        self.inspection =
+            Some(cx.new(|cx| Lightbox::inspect(self.panel.cover.url.clone(), photo, window, cx)));
+        cx.notify();
+    }
+
+    fn save_cover(&mut self, prompt: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(photo) = self.panel.image.photo() else {
+            return;
+        };
+        let image = photo.original.clone();
+        let stem = self
+            .panel
+            .cover
+            .bvid()
+            .map_or_else(|| "bilibili".to_string(), |id| id.to_string());
+        let name = format!("{stem}-cover.{}", image.format().extension());
+        self.save(Save::Cover { name, image, prompt }, window, cx);
+    }
+
+    fn play(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let cover = &self.panel.cover;
+        window.dispatch_action(Box::new(CloseGallery), cx);
+        if let Some(play) = &cover.play {
+            let play = play.read(cx).clone();
+            window.defer(cx, move |window, cx| play(&Default::default(), window, cx));
+        } else {
+            window
+                .dispatch_action(Box::new(VideoCardAction::Play(cover.link.clone(), cover.anchor)), cx);
+        }
+    }
+
+    fn toggle_later(&mut self, cx: &mut Context<Self>) {
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        if self.panel.later.revision != revision {
+            self.panel.later = Later::new(false, cx);
+        }
+        if self.panel.later.pending {
             return;
         }
         let api = ui_core::services::application(cx);
-        let client = match api.space_client() {
-            Ok(client) => client,
+        let identity = match VideoIdentity::required(&api) {
+            Ok(identity) => identity,
             Err(error) => {
-                panel.later = Later::Failed(error.to_string());
+                self.panel.later.error = Some(error.to_string());
                 cx.notify();
                 return;
             }
         };
-        let id = panel.cover.id.clone();
-        panel.later = Later::Adding;
+        let id = self.panel.cover.link.id.clone();
+        let aid = self.panel.detail().and_then(VideoDetail::aid);
+        let add = !self.panel.later.added;
+        self.panel.later.pending = true;
+        self.panel.later.error = None;
         cx.notify();
-        cx.spawn_in(window, async move |view, cx| {
-            let submitted = id.clone();
+        cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { client.add_watch_later(&id) })
+                .spawn(async move { api.set_watch_later(&id, aid, &identity.account(), add) })
                 .await;
-            let _ = view.update_in(cx, |view, _, cx| {
-                let panel = &mut view.panel;
-                if panel.cover.id == submitted && matches!(panel.later, Later::Adding) {
-                    panel.later = match result {
-                        Ok(()) => Later::Added,
-                        Err(error) => Later::Failed(error.to_string()),
-                    };
+            let _ = view.update(cx, |view, cx| {
+                let later = &mut view.panel.later;
+                if later.revision == revision {
+                    later.pending = false;
+                    match result {
+                        Ok(()) => later.added = add,
+                        Err(error) => later.error = Some(error.to_string()),
+                    }
                     cx.notify();
                 }
             });
@@ -135,116 +384,67 @@ impl Gallery {
         .detach();
     }
 
-    pub(super) fn cover_panel(&self, panel: &Panel, window: &Window, cx: &Context<Self>) -> Div {
-        let viewport = window.viewport_size();
-        let width = (viewport.width - px(32.)).clamp(px(1.), px(720.));
-        let height = (width * 9. / 16.).min(viewport.height * 0.62);
-        let palette = Palette::DARK;
-        let title = panel.cover.title.clone();
-        let link = panel.cover.url.clone();
-        let open = match panel.later {
-            Later::Adding => "正在添加…",
-            _ => "加入稍后再看",
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .track_focus(&self.focus)
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x101218d8))
-            .child(
-                div()
-                    .id("video-cover")
-                    .flex()
-                    .flex_col()
-                    .w(width)
-                    .max_h(viewport.height - px(32.))
-                    .overflow_y_scroll()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.surface))
-                    .text_color(rgb(palette.ink))
-                    .child(
-                        div()
-                            .h(height)
-                            .flex_none()
-                            .child(ui::original_image(&link, ObjectFit::Contain)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .p_4()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SelectableText::new("video-cover-title", title.clone())),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(ui::feedback::copy_button(
-                                        "copy-cover-title",
-                                        "复制标题",
-                                        title,
-                                        |button| button,
-                                    ))
-                                    .child(ui::feedback::copy_button(
-                                        "copy-cover-link",
-                                        "复制封面链接",
-                                        link,
-                                        |button| button,
-                                    ))
-                                    .child(
-                                        Button::new("save-cover")
-                                            .label("保存封面")
-                                            .disabled(self.saving.pending())
-                                            .on_click(cx.listener(|gallery, _, window, cx| {
-                                                gallery.save(
-                                                    Save::Image(gallery.panel.cover.url.clone()),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("cover-watch-later")
-                                            .label(open)
-                                            .disabled(matches!(
-                                                panel.later,
-                                                Later::Adding | Later::Added
-                                            ))
-                                            .on_click(cx.listener(|gallery, _, window, cx| {
-                                                gallery.add_cover_to_watch_later(window, cx)
-                                            })),
-                                    )
-                                    .child(Button::new("close-cover").label("关闭").on_click(
-                                        |_, window, cx| {
-                                            window.dispatch_action(Box::new(CloseGallery), cx)
-                                        },
-                                    )),
-                            )
-                            .children(
-                                self.saving.message().map(|message| ui::notice(palette, message, None)),
-                            )
-                            .when_some(
-                                match &panel.later {
-                                    Later::Failed(error) => Some(error),
-                                    _ => None,
-                                },
-                                |body, error| {
-                                    body.child(ui::notice(palette, "无法加入稍后再看", Some(error)))
-                                },
-                            ),
-                    ),
-            )
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let modifiers = key.modifiers;
+        if modifiers.platform
+            || modifiers.control
+            || modifiers.alt
+            || (matches!(key.key.as_str(), "enter" | "space") && !self.focus.is_focused(window))
+            || ui_core::shortcuts::has_context(window, "PopupMenu")
+        {
+            return;
+        }
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        match (key.key.as_str(), modifiers.shift) {
+            ("escape" | "space", false) => window.dispatch_action(Box::new(CloseGallery), cx),
+            ("enter", false) => self.play(window, cx),
+            ("w", false) => self.toggle_later(cx),
+            ("b", false) => self.copy(CopyKind::Bvid, cx),
+            ("c", false) => self.copy(CopyKind::preferred(cx), cx),
+            ("c", true) => self.copy(CopyKind::Image, cx),
+            ("s", prompt) => self.save_cover(prompt, window, cx),
+            ("z", false) => self.inspect(window, cx),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_uses_the_original_cover_and_preserves_video_coordinates() {
+        let link = VideoLink::parse("https://www.bilibili.com/video/BV1B7411m7LV?p=2&t=12.25").unwrap();
+        let cover =
+            VideoCover::new(&link, "标题", Some("//i0.hdslb.com/test.jpg@160w.webp"), None).unwrap();
+        let url = link.to_url().to_string();
+        assert_eq!(CopyKind::Link.text(&cover), Some(url.clone()));
+        assert_eq!(CopyKind::TitleAndLink.text(&cover), Some(format!("标题\n{url}")));
+        assert_eq!(
+            CopyKind::CoverUrl.text(&cover).as_deref(),
+            Some("https://i0.hdslb.com/test.jpg")
+        );
+        assert_eq!(CopyKind::Bvid.text(&cover).as_deref(), Some("BV1B7411m7LV"));
+        assert_eq!(CopyKind::Image.text(&cover), None);
+    }
+
+    #[test]
+    fn markdown_escapes_brackets_and_handles_av_links() {
+        let link = VideoLink::parse("av64831882").unwrap();
+        let cover =
+            VideoCover::new(&link, "[PV] A\\B", Some("https://i0.hdslb.com/test.png"), None).unwrap();
+        assert_eq!(
+            CopyKind::Markdown.text(&cover),
+            Some(format!(r"[\[PV\] A\\B]({})", link.to_url()))
+        );
+        assert_eq!(
+            CopyKind::Bvid.text(&cover),
+            Some(Bvid::from_aid(64831882.try_into().unwrap()).unwrap().to_string())
+        );
     }
 }

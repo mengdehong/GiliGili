@@ -2619,7 +2619,7 @@ pub fn run(
         });
         bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
-        gallery::bind_lightbox_keys(cx);
+        gallery::bind_keys(cx);
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 local.record_error("无法打开主窗口", &error.to_string());

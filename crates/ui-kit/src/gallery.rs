@@ -9,15 +9,25 @@ use gpui_kit::{Context, FocusHandle, Window, prelude::*};
 
 pub use cover::{CoverActivation, CoverPress, VideoCover};
 use export::{Save, SaveStatus};
-pub use lightbox::{Lightbox, OpenLightbox, PicturePresentation, bind_keys as bind_lightbox_keys};
+pub use lightbox::{Lightbox, OpenLightbox, PicturePresentation};
 pub use video_card::{VideoCardAction, VideoCardMenu, VideoCardWrite, VideoCreator, WriteResult};
 pub use video_tile::VideoTile;
 
 gpui_kit::actions!(gallery, [CloseGallery]);
 
+pub fn bind_keys(cx: &mut gpui_kit::App) {
+    lightbox::bind_keys(cx);
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "escape",
+        CloseGallery,
+        Some("VideoQuickLook && !PopupMenu && !PopoverContent"),
+    )]);
+}
+
 pub struct Gallery {
     panel: cover::Panel,
     saving: SaveStatus,
+    inspection: Option<gpui_kit::Entity<Lightbox>>,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
 }
@@ -28,14 +38,19 @@ impl Gallery {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
-            panel: cover::Panel::new(cover),
+            panel: cover::Panel::new(cover, cx),
             saving: SaveStatus::Ready,
+            inspection: None,
             focus,
             previous_focus,
         }
     }
 
     pub fn close(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(inspection) = self.inspection.take() {
+            inspection.update(cx, |view, cx| view.close(None, cx));
+        }
+        self.panel.release(cx);
         if let (Some(window), Some(focus)) = (window, self.previous_focus.take()) {
             focus.focus(window, cx);
         }
@@ -53,6 +68,20 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(inspection) = &self.inspection {
+            return gpui_kit::div()
+                .absolute()
+                .inset_0()
+                .key_context("Modal InspectCover")
+                .on_action(cx.listener(|gallery, _: &CloseGallery, window, cx| {
+                    if let Some(inspection) = gallery.inspection.take() {
+                        inspection.update(cx, |view, cx| view.close(None, cx));
+                    }
+                    gallery.focus.focus(window, cx);
+                    cx.notify();
+                }))
+                .child(inspection.clone());
+        }
         self.cover_panel(&self.panel, window, cx)
     }
 }

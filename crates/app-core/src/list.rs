@@ -203,6 +203,33 @@ pub trait Library {
 }
 
 impl Application {
+    pub fn set_watch_later(
+        &self,
+        id: &crate::links::VideoId,
+        aid: Option<NonZeroU64>,
+        account: &VideoAccount<'_>,
+        add: bool,
+    ) -> Result<(), RequestError> {
+        let csrf = account.csrf()?;
+        let _guard = self
+            .watch_later_toggle
+            .lock()
+            .map_err(|_| RequestError::Unavailable("稍后再看暂不可用。".into()))?;
+        if add {
+            return self.feed_actions().watch_later(account.cookie, csrf, id);
+        }
+        let aid = match (id, aid) {
+            (crate::links::VideoId::Av(aid), _) => *aid,
+            (_, Some(aid)) => aid,
+            _ => self
+                .catalog()
+                .detail(id)?
+                .aid()
+                .ok_or_else(|| RequestError::InvalidResponse("缺少视频编号。".into()))?,
+        };
+        self.library().delete_watch_later(account.cookie, csrf, &[aid])
+    }
+
     pub fn toggle_watch_later(
         &self,
         target: &VideoTarget,

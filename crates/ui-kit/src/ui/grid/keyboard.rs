@@ -1,6 +1,13 @@
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
-use gpui_kit::{App, Bounds, FocusHandle, Pixels, ScrollHandle, Window, point, px};
+use gpui_kit::{
+    Div, Stateful, HoverListenerMode, prelude::*, App, Bounds, FocusHandle, Pixels, ScrollHandle,
+    Window, point, px,
+};
 
 use ui_core::shortcuts::GridCommand;
 
@@ -29,6 +36,7 @@ impl KeyboardRows {
 
 pub struct GridSelection<K> {
     active: Option<K>,
+    hovered: Rc<RefCell<Option<K>>>,
     keys: Vec<K>,
     segments: Vec<KeyboardRows>,
     card_focus: Vec<(K, FocusHandle)>,
@@ -44,6 +52,7 @@ impl<K> Default for GridSelection<K> {
     fn default() -> Self {
         Self {
             active: None,
+            hovered: Rc::default(),
             keys: Vec::new(),
             segments: Vec::new(),
             card_focus: Vec::new(),
@@ -58,6 +67,35 @@ impl<K: Clone + Eq> GridSelection<K> {
         self.active = self.active.take().filter(|key| self.keys.contains(key));
         self.card_focus.retain(|(key, _)| self.keys.contains(key));
         self.segments.clear();
+    }
+
+    pub fn track_hover(&self, card: Stateful<Div>, key: K) -> Stateful<Div>
+    where
+        K: 'static,
+    {
+        let hovered = self.hovered.clone();
+        let current = hovered.clone();
+        let moving = key.clone();
+        card.on_mouse_move(move |_, _, _| {
+            if current.borrow().as_ref() != Some(&moving) {
+                current.replace(Some(moving.clone()));
+            }
+        })
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+        .on_hover(move |inside, _, _| {
+            if !inside && hovered.borrow().as_ref() == Some(&key) {
+                hovered.take();
+            }
+        })
+    }
+
+    pub fn pointed_or_active(&self) -> Option<K> {
+        self.hovered
+            .borrow()
+            .as_ref()
+            .filter(|key| self.keys.contains(key))
+            .or(self.active())
+            .cloned()
     }
 
     pub fn active(&self) -> Option<&K> {
@@ -93,6 +131,7 @@ impl<K: Clone + Eq> GridSelection<K> {
     }
 
     pub fn clear(&mut self) {
+        self.hovered.take();
         self.active = None;
     }
 
@@ -102,8 +141,15 @@ impl<K: Clone + Eq> GridSelection<K> {
         }
     }
 
+    pub fn focused(&self, window: &Window) -> Option<&K> {
+        self.card_focus
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window))
+            .map(|(key, _)| key)
+    }
+
     pub fn sync_focus(&mut self, window: &Window) {
-        if let Some((key, _)) = self.card_focus.iter().find(|(_, focus)| focus.is_focused(window)) {
+        if let Some(key) = self.focused(window) {
             self.active = Some(key.clone());
         }
     }
@@ -122,6 +168,7 @@ impl<K: Clone + Eq> GridSelection<K> {
     }
 
     pub fn navigate(&mut self, command: GridCommand) -> Option<K> {
+        self.hovered.take();
         let active = self
             .active
             .as_ref()
@@ -333,6 +380,22 @@ mod tests {
         assert_eq!(selection.navigate(GridCommand::Down), Some(4));
         assert_eq!(selection.navigate(GridCommand::Down), Some(6));
         assert_eq!(selection.navigate(GridCommand::Up), Some(4));
+    }
+
+    #[test]
+    fn quick_look_prefers_pointer_until_keyboard_navigation() {
+        let mut selection = GridSelection::default();
+        selection.layout(0..4);
+        track(&mut selection, 0, 4, 2);
+        assert_eq!(selection.pointed_or_active(), None);
+        selection.select(&0);
+        selection.hovered.replace(Some(3));
+        assert_eq!(selection.pointed_or_active(), Some(3));
+        selection.navigate(GridCommand::Right);
+        assert_eq!(selection.pointed_or_active(), Some(1));
+        selection.hovered.replace(Some(3));
+        selection.layout(0..2);
+        assert_eq!(selection.pointed_or_active(), Some(1));
     }
 
     #[test]

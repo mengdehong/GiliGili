@@ -570,6 +570,22 @@ impl SearchView {
                     return false;
                 };
                 let mut keyboard = ready.keyboard.borrow_mut();
+                if command == GridCommand::QuickLook {
+                    let index = if self.results_focused(window) {
+                        keyboard.pointed_or_active()
+                    } else {
+                        keyboard.focused(window).copied()
+                    };
+                    let Some((index, item)) =
+                        index.and_then(|i| ready.items.get(i).map(|item| (i, item)))
+                    else {
+                        return false;
+                    };
+                    return item
+                        .video()
+                        .and_then(|video| Self::video_menu(index, item, video, cx))
+                        .is_some_and(|menu| menu.quick_look(window, cx));
+                }
                 keyboard.sync_focus(window);
                 let Some(index) = keyboard.navigate(command) else {
                     return false;

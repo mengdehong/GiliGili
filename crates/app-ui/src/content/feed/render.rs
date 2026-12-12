@@ -37,6 +37,7 @@ use super::{AppendTrigger, CardFocus, Feed, Status, actions::Feedback};
 
 struct FeedCard<'a> {
     card: &'a Card,
+    keyboard: &'a std::cell::RefCell<super::super::GridSelection<CardTarget>>,
     feed: Feed,
     visit: Weak<PageState>,
     focus: CardFocus,
@@ -106,6 +107,27 @@ impl MainView {
                 return false;
             };
             let mut keyboard = state.keyboard.borrow_mut();
+            if command == GridCommand::QuickLook {
+                let focused = home.focus.borrow();
+                let target = if self.grid_owns_focus(window, cx) {
+                    keyboard.pointed_or_active()
+                } else {
+                    focused
+                        .iter()
+                        .find(|(_, focus)| focus.play.is_focused(window))
+                        .map(|(target, _)| target.clone())
+                };
+                let Some(CardTarget::Video(id)) = &target else {
+                    return false;
+                };
+                let Some(card) = state.cards.iter().find(|card| {
+                    Some(&card.target) == target.as_ref()
+                        && self.home_feeds.allows(&self.settings.feed, feed, card)
+                }) else {
+                    return false;
+                };
+                return Self::feed_video_menu(feed, card, id, cx).quick_look(window, cx);
+            }
             if let Some((target, _)) = home
                 .focus
                 .borrow()
@@ -410,6 +432,7 @@ impl MainView {
                                     view.feed_card(
                                         FeedCard {
                                             card: item,
+                                            keyboard: &state.keyboard,
                                             feed,
                                             visit: visit.clone(),
                                             focus,
@@ -471,9 +494,7 @@ impl MainView {
             })
         };
         match &state.status {
-            Status::Loading { .. } if !any => {
-                body = body.child(self.feed_skeleton(grid, palette, cx))
-            }
+            Status::Loading { .. } if !any => body = body.child(self.feed_skeleton(grid, palette, cx)),
             Status::Loading { visible: true, .. } => {
                 body = body.child(ui::append_loading(cx));
             }
@@ -585,6 +606,7 @@ impl MainView {
     ) -> AnyElement {
         let FeedCard {
             card,
+            keyboard,
             feed,
             visit,
             focus,
@@ -596,16 +618,7 @@ impl MainView {
         let target = card.target.clone();
         let (video, preview, later) = match &card.target {
             CardTarget::Video(id) => {
-                let play = id.clone();
-                let menu = VideoCardMenu::new(
-                    VideoLink { id: id.clone(), part: None, start: None },
-                    &card.title,
-                    card.cover.as_deref(),
-                    VideoCreator::known(card.owner_id, &card.owner),
-                )
-                .on_play(cx.listener(move |view, _, window, cx| {
-                    view.open_feed_video(feed, &play, true, window, cx);
-                }));
+                let menu = Self::feed_video_menu(feed, card, id, cx);
                 let preview = self.home_feeds.preview.as_ref().filter(|preview| preview.id == *id);
                 let id = id.clone();
                 let accounts = super::AccountRevision::read(cx);
@@ -766,7 +779,22 @@ impl MainView {
         let element =
             element.when(selected, |element| element.child(super::super::selection_outline(palette)));
         let menu = self.card_menu_items(feed, card, video.is_none(), cx);
+        let element = keyboard.borrow().track_hover(element, card.target.clone());
         VideoCardMenu::bind_with_menu(element, video, menu)
+    }
+
+    fn feed_video_menu(feed: Feed, card: &Card, id: &VideoId, cx: &Context<Self>) -> VideoCardMenu {
+        let play = id.clone();
+        VideoCardMenu::new(
+            VideoLink { id: id.clone(), part: None, start: None },
+            &card.title,
+            card.cover.as_deref(),
+            VideoCreator::known(card.owner_id, &card.owner),
+        )
+        .metrics(card.duration.map(Duration::from_secs), card.views, card.danmaku)
+        .on_play(cx.listener(move |view, _, window, cx| {
+            view.open_feed_video(feed, &play, true, window, cx);
+        }))
     }
 
     fn card_menu_items(
@@ -776,6 +804,10 @@ impl MainView {
         standalone: bool,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let quick_look = match &card.target {
+            CardTarget::Video(id) if standalone => Some(Self::feed_video_menu(feed, card, id, cx)),
+            _ => None,
+        };
         let view = cx.weak_entity();
         let card = card.clone();
         let ai = self.settings.video.ai_summary;
@@ -794,6 +826,9 @@ impl MainView {
             };
             if let Some(reason) = &card.reason {
                 menu = menu.label(reason.clone()).separator();
+            }
+            if let Some(video) = &quick_look {
+                menu = video.quick_look_item(menu, cx);
             }
             if standalone {
                 let link = match &card.target {

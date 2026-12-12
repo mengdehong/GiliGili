@@ -442,6 +442,21 @@ impl SearchView {
         ui::notice(self.palette, label, Some(message)).child(actions)
     }
 
+    pub(super) fn video_menu(
+        index: usize,
+        item: &SearchItem,
+        video: &SearchVideo,
+        cx: &Context<Self>,
+    ) -> Option<VideoCardMenu> {
+        let target = item.target.clone();
+        let creator = VideoCreator::known(item.uid, video.author.as_deref().unwrap_or_default());
+        let menu = VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator)?;
+        Some(
+            menu.metrics(video.duration, video.views, None)
+                .on_play(cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, cx))),
+        )
+    }
+
     pub(super) fn video_result(
         &self,
         index: usize,
@@ -454,16 +469,7 @@ impl SearchView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
-        let target = item.target.clone();
-        let creator = VideoCreator::known(item.uid, video.author.as_deref().unwrap_or_default());
-        let menu = focus.as_ref().and_then(|_| {
-            VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator).map(|menu| {
-                let target = target.clone();
-                menu.on_play(
-                    cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, cx)),
-                )
-            })
-        });
+        let menu = focus.as_ref().and_then(|_| Self::video_menu(index, item, video, cx));
         let cover = tile.cover(item.cover.as_deref(), None, video.duration);
         let title = tile
             .title_container(tile.title_line * 2., palette)
@@ -508,6 +514,9 @@ impl SearchView {
                     })),
             )
             .when(selected, |card| card.child(selection_outline(palette)));
+        let card = card.when_some(self.results.as_ref(), |card, results| {
+            results.ready.keyboard.borrow().track_hover(card, index)
+        });
         VideoCardMenu::bind(self.open_card(card, index, item, focus, cx), menu)
     }
 

@@ -39,6 +39,14 @@ pub(crate) fn copy_link_menu(
 
 impl MainView {
     pub(crate) fn browse_grid_available(&self, command: GridCommand, cx: &App) -> bool {
+        if command == GridCommand::QuickLook
+            && !matches!(
+                self.history.current(),
+                Route::List(Page::Home(_) | Page::Section(Destination::Search), _)
+            )
+        {
+            return false;
+        }
         if let Some(kind) = self.history.current().pgc_kind() {
             return self.pgc_grid_available(kind, command);
         }
@@ -58,6 +66,9 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if command == GridCommand::QuickLook && !self.browse_grid_available(command, cx) {
+            return false;
+        }
         if let Some(kind) = self.history.current().pgc_kind() {
             return self.navigate_pgc_grid(kind, command, window, cx);
         }
@@ -117,7 +128,8 @@ impl MainView {
             return self.mine_page(tab, state, width, palette, window, cx);
         }
         if matches!(page, Page::Settings(_)) {
-            self.settings_view.update(cx, |settings, cx| settings.set_width(width, cx));
+            self.settings_view
+                .update(cx, |settings, cx| settings.set_width(width, cx));
             return self.settings_view.clone().into_any_element();
         }
         let pgc = page.pgc_kind();

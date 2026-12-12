@@ -83,9 +83,26 @@ impl OpenLightbox {
 }
 
 #[derive(Clone)]
-struct Photo {
-    original: Arc<Image>,
-    pixels: Arc<RenderImage>,
+pub(super) struct Photo {
+    pub(super) original: Arc<Image>,
+    pub(super) pixels: Arc<RenderImage>,
+}
+
+impl Photo {
+    pub(super) fn clipboard_image(self) -> Option<Arc<Image>> {
+        if self.original.format() == ImageFormat::Png {
+            return Some(self.original);
+        }
+        let extent = self.pixels.size(0);
+        let mut pixels = self.pixels.as_bytes(0)?.to_vec();
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        let image = image::RgbaImage::from_raw(extent.width.into(), extent.height.into(), pixels)?;
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())))
+    }
 }
 
 struct Motion {
@@ -95,7 +112,7 @@ struct Motion {
     _updates: Task<()>,
 }
 
-enum Load {
+pub(super) enum Load {
     Loading { _task: Task<()> },
     Ready(Photo),
     Failed(String),
@@ -125,6 +142,48 @@ pub struct Lightbox {
     motion: Option<Result<Motion, String>>,
 }
 
+impl Load {
+    pub(super) fn start<T: 'static>(
+        url: String,
+        cx: &mut Context<T>,
+        finish: impl FnOnce(&mut T, Self) + 'static,
+    ) -> Self {
+        let app = ui_core::services::application(cx);
+        let svg = cx.svg_renderer();
+        let fetch = cx.background_executor().spawn(async move {
+            let bytes = app.catalog().original_cover(&url).map_err(|error| error.to_string())?;
+            let format = image::guess_format(&bytes)
+                .ok()
+                .and_then(|format| ImageFormat::from_mime_type(format.to_mime_type()))
+                .ok_or("图片格式不受支持。")?;
+            let original = Arc::new(Image::from_bytes(format, bytes));
+            let pixels = original.to_image_data(svg).map_err(|error| error.to_string())?;
+            Ok::<_, String>(Photo { original, pixels })
+        });
+        let task = cx.spawn(async move |view, cx| {
+            let result = fetch.await;
+            let _ = view.update(cx, |view, cx| {
+                finish(
+                    view,
+                    match result {
+                        Ok(photo) => Load::Ready(photo),
+                        Err(error) => Load::Failed(error),
+                    },
+                );
+                cx.notify();
+            });
+        });
+        Load::Loading { _task: task }
+    }
+
+    pub(super) fn photo(&self) -> Option<&Photo> {
+        match self {
+            Self::Ready(photo) => Some(photo),
+            _ => None,
+        }
+    }
+}
+
 impl Lightbox {
     pub fn new(open: OpenLightbox, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::with_image(open, None, window, cx)
@@ -142,7 +201,10 @@ impl Lightbox {
         focus.focus(window, cx);
         let (load, rotated) = match initial {
             Some((photo, rotated)) => (Load::Ready(photo), rotated),
-            None => (Self::load(&open.pictures[open.index], window, cx), None),
+            None => (
+                Load::start(open.pictures[open.index].url.clone(), cx, |view, load| view.load = load),
+                None,
+            ),
         };
         Self {
             pictures: open.pictures,
@@ -163,31 +225,27 @@ impl Lightbox {
         }
     }
 
-    fn load(picture: &Picture, window: &Window, cx: &mut Context<Self>) -> Load {
-        let url = picture.url.clone();
-        let app = ui_core::services::application(cx);
-        let svg = cx.svg_renderer();
-        let fetch = cx.background_executor().spawn(async move {
-            let bytes = app.catalog().original_cover(&url).map_err(|error| error.to_string())?;
-            let format = image::guess_format(&bytes)
-                .ok()
-                .and_then(|format| ImageFormat::from_mime_type(format.to_mime_type()))
-                .ok_or("图片格式不受支持。")?;
-            let original = Arc::new(Image::from_bytes(format, bytes));
-            let pixels = original.to_image_data(svg).map_err(|error| error.to_string())?;
-            Ok::<_, String>(Photo { original, pixels })
-        });
-        let task = cx.spawn_in(window, async move |view, cx| {
-            let result = fetch.await;
-            let _ = view.update_in(cx, |view, _, cx| {
-                view.load = match result {
-                    Ok(photo) => Load::Ready(photo),
-                    Err(error) => Load::Failed(error),
-                };
-                cx.notify();
-            });
-        });
-        Load::Loading { _task: task }
+    pub(super) fn inspect(
+        url: String,
+        photo: Photo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let size = photo.pixels.size(0).map(u32::from);
+        let open = OpenLightbox {
+            pictures: [Picture {
+                url,
+                width: size.width,
+                height: size.height,
+                motion: None,
+            }]
+            .into(),
+            index: 0,
+            presentation: PicturePresentation::Overlay,
+        };
+        let mut view = Self::with_image(open, Some((photo, None)), window, cx);
+        view.camera.scale = Some(1.);
+        view
     }
 
     pub fn close(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -220,10 +278,7 @@ impl Lightbox {
     }
 
     fn photo(&self) -> Option<&Photo> {
-        match &self.load {
-            Load::Ready(photo) => Some(photo),
-            _ => None,
-        }
+        self.load.photo()
     }
 
     fn image(&self) -> Option<&Arc<RenderImage>> {
@@ -312,7 +367,7 @@ impl Lightbox {
             self.rotation = None;
             self.camera = Camera::default();
             self.notice = None;
-            self.load = Self::load(&self.pictures[index], window, cx);
+            self.load = Load::start(self.pictures[index].url.clone(), cx, |view, load| view.load = load);
             cx.notify();
         }
     }
@@ -495,17 +550,7 @@ impl Lightbox {
             cx.notify();
             return;
         }
-        let copy = cx.background_executor().spawn(async move {
-            let extent = photo.pixels.size(0);
-            let mut pixels = photo.pixels.as_bytes(0)?.to_vec();
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            let image = image::RgbaImage::from_raw(extent.width.into(), extent.height.into(), pixels)?;
-            let mut png = Cursor::new(Vec::new());
-            image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-            Some(Image::from_bytes(ImageFormat::Png, png.into_inner()))
-        });
+        let copy = cx.background_executor().spawn(async move { photo.clipboard_image() });
         let index = self.index;
         self.copying = Some(cx.spawn_in(window, async move |view, cx| {
             let image = copy.await;
@@ -616,6 +661,9 @@ impl Lightbox {
                 "-" => self.zoom(0.8, None, window, cx),
                 "=" | "+" => self.zoom(1.25, None, window, cx),
                 "r" => self.rotate(window, cx),
+                "z" if !event.is_held && ui_core::shortcuts::has_context(window, "InspectCover") => {
+                    self.dismiss(window, cx);
+                }
                 "0" => {
                     self.camera = Camera::default();
                     cx.notify();
@@ -1009,8 +1057,12 @@ impl Render for Lightbox {
                                 .justify_center()
                                 .child(format!("无法加载原图。{error}"))
                                 .child(control("photo-retry", "重试", "重新加载原图").on_click(
-                                    cx.listener(|view, _, window, cx| {
-                                        view.load = Self::load(&view.pictures[view.index], window, cx);
+                                    cx.listener(|view, _, _, cx| {
+                                        view.load = Load::start(
+                                            view.pictures[view.index].url.clone(),
+                                            cx,
+                                            |view, load| view.load = load,
+                                        );
                                         cx.notify();
                                     }),
                                 )),
