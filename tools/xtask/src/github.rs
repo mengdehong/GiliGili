@@ -14,8 +14,10 @@ use sha2::{Digest, Sha256};
 const WORKFLOW: &str = "release.yml";
 pub const MSIX_NAME: &str = "giligili-windows-x64.msix";
 
+pub(crate) const ARCH_BINARY: &str = "giligili-arch-x64.pkg.tar.zst";
+
 const RELEASE_ARTIFACTS: [(&str, &str); 6] = [
-    ("giligili-arch-x64.pkg.tar.zst", "release"),
+    (ARCH_BINARY, "release"),
     ("giligili-aur.tar.gz", "aur"),
     ("giligili-bin-aur.tar.gz", "aur"),
     ("giligili-linux-x64.AppImage", "release"),
@@ -101,11 +103,29 @@ impl Artifact {
     }
 }
 
-fn valid_commit(commit: &str) -> bool {
+pub(crate) fn valid_commit(commit: &str) -> bool {
     commit.len() == 40
         && commit
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(crate) fn validate_repository(repository: &str) -> Result<()> {
+    let valid_segment = |value: &str| {
+        !value.is_empty()
+            && value != "."
+            && value != ".."
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    ensure!(
+        repository
+            .split_once('/')
+            .is_some_and(|(owner, name)| valid_segment(owner) && valid_segment(name)),
+        "Expected a GitHub repository in owner/name form."
+    );
+    Ok(())
 }
 
 struct GitHub<'a> {
@@ -115,20 +135,7 @@ struct GitHub<'a> {
 
 impl<'a> GitHub<'a> {
     fn new(repository: &'a str, branch: &'a str) -> Result<Self> {
-        let valid_segment = |value: &str| {
-            !value.is_empty()
-                && value != "."
-                && value != ".."
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        };
-        ensure!(
-            repository
-                .split_once('/')
-                .is_some_and(|(owner, name)| valid_segment(owner) && valid_segment(name)),
-            "Expected a GitHub repository in owner/name form."
-        );
+        validate_repository(repository)?;
         ensure!(!branch.is_empty(), "Expected a GitHub branch.");
         Ok(Self { repository, branch })
     }

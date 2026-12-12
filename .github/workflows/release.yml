@@ -176,7 +176,7 @@ jobs:
       - name: Prepare Arch build environment
         shell: bash
         run: |
-          pacman -Syu --noconfirm --needed git
+          pacman -Syu --noconfirm --needed git rust
           useradd --create-home packager
           printf 'packager ALL=(root) NOPASSWD: /usr/bin/pacman\n' > /etc/sudoers.d/packager
           chmod 0440 /etc/sudoers.d/packager
@@ -188,11 +188,11 @@ jobs:
       - name: Install Arch package dependencies
         shell: bash
         run: |
-          version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           install -d -o packager "$BUILDDIR" "$CARGO_HOME" target dist
-          runuser -u packager -- bash scripts/aur/bundle.sh --syncdeps-only "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" "$version" "$PWD/dist"
+          runuser -u packager -- cargo build --locked -p xtask --target-dir "$BUILDDIR/xtask"
+          runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur deps "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
           arch_build_env=$({ pacman -Q; sha256sum /etc/makepkg.conf /etc/makepkg.conf.d/*.conf scripts/aur/PKGBUILD; } | sha256sum)
-          printf 'ARCH_BUILD_ENV=%s\nAUR_PACKAGE_VERSION=%s\nCARGO_TARGET_DIR=%s/target\n' "${arch_build_env%% *}" "$version" "$PWD" >> "$GITHUB_ENV"
+          printf 'ARCH_BUILD_ENV=%s\nCARGO_TARGET_DIR=%s/target\n' "${arch_build_env%% *}" "$PWD" >> "$GITHUB_ENV"
 
       - name: Cache Arch Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -205,9 +205,7 @@ jobs:
         shell: bash
         run: |
           chown -R packager:packager "$CARGO_HOME" "$CARGO_TARGET_DIR"
-          runuser -u packager -- bash scripts/aur/bundle.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" "$AUR_PACKAGE_VERSION" "$PWD/dist"
-          mv -T -- dist/*.pkg.tar.zst "dist/$ARCH_PACKAGE_NAME"
-          runuser -u packager -- bash scripts/aur/bundle-bin.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$AUR_PACKAGE_VERSION" "$PWD/dist/$ARCH_PACKAGE_NAME" "$PWD/dist"
+          runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur build "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -381,11 +379,14 @@ jobs:
 
     steps:
       - name: Install AUR publishing tools
-        run: pacman -Syu --noconfirm --needed git github-cli openssh
+        run: pacman -Syu --noconfirm --needed git github-cli openssh rust
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+
+      - name: Build AUR publisher
+        run: cargo build --locked -p xtask --target-dir "$RUNNER_TEMP/aur-publisher"
 
       - name: Download verified AUR recipes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -415,4 +416,4 @@ jobs:
           printf -v GIT_SSH_COMMAND 'ssh -F /dev/null -i %q -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q' \
             "$ssh_dir/key" "$PWD/scripts/aur/known_hosts"
           export GIT_SSH_COMMAND
-          bash scripts/aur/publish.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$RUNNER_TEMP/giligili-release"
+          "$RUNNER_TEMP/aur-publisher/debug/xtask" aur publish "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$RUNNER_TEMP/giligili-release" "$GITHUB_REF_NAME"
