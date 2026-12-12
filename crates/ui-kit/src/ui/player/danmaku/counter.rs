@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use gpui_kit::{Bounds, Hsla, LineLayout, Pixels, Point, Rgba, Window, fill, point, px, rgb, size};
+use gpui_kit::{Bounds, Hsla, LineLayout, Pixels, Point, Rgba, Window, point, px, rgb, size};
 
 use super::{Cue, Text};
 use crate::ui::theme::player;
@@ -10,7 +10,7 @@ const APPEAR_SECONDS: f64 = 0.18;
 const ACCENT_SECONDS: f64 = 0.42;
 const ACCENT_COUNT: usize = 100;
 const ACTIVE_FRACTION: f64 = 0.7;
-const PADDING_EM: f32 = 0.32;
+const TEXT_GAP_EM: f32 = 0.64;
 const DIGIT_GAP_EM: f32 = 0.08;
 
 struct Step {
@@ -50,8 +50,8 @@ impl Text {
                 count,
             });
         }
-        let gap = px(font_size * PADDING_EM + self.outline);
-        let width = sign.width + digits_width + px(font_size * (PADDING_EM * 2. + DIGIT_GAP_EM));
+        let gap = px(font_size * TEXT_GAP_EM - 2. + self.outline);
+        let width = sign.width + digits_width + px(font_size * DIGIT_GAP_EM);
         let height = px(font_size * 1.4);
         let left = self.width - self.padding_x + gap;
         let top = (self.height - height) * 0.32;
@@ -134,14 +134,11 @@ impl Counter {
         if opacity <= 0. || !bounds.intersects(&window.content_mask().bounds) {
             return;
         }
-        let padding = self.sign.font_size * PADDING_EM;
-        window
-            .paint_quad(fill(bounds, rgb(player::STRIP).opacity(0.56 * opacity)).corner_radii(padding));
         let color: Hsla = self.ink.opacity(0.86 * opacity).into();
         let baseline = local.center().y + (self.sign.ascent - self.sign.descent) / 2.;
         for (line, x) in [
-            (&self.sign, local.left() + padding),
-            (&step.digits, local.right() - padding - step.digits.width),
+            (&self.sign, local.left()),
+            (&step.digits, local.right() - step.digits.width),
         ] {
             for run in &line.runs {
                 for glyph in run.glyphs.iter() {
