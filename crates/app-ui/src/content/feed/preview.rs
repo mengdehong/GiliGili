@@ -1,11 +1,6 @@
 use std::time::Duration;
 
-use app_core::{
-    Application, RequestError,
-    feed::Card,
-    links::VideoId,
-    streams::{AudioQualityPreference, Codec, StreamOptions, VideoQuality, VideoQualityPreference},
-};
+use app_core::{Application, RequestError, feed::Card, links::VideoId, streams::VideoPreview};
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use media_core::{
     playback::{Mode, Phase, Player},
@@ -14,7 +9,7 @@ use media_core::{
 
 use ui_kit::ui::player::frame::VideoFrame;
 
-use ui_core::playback::{SuspendedPlayback, start_muted_preview};
+use ui_core::playback::{PreviewStart, SuspendedPlayback, start_muted_preview};
 
 use crate::{MainView, application};
 
@@ -87,7 +82,7 @@ impl MainView {
                     let Ok((player, mut updates)) = start_muted_preview(
                         source,
                         title,
-                        Mode::Video,
+                        PreviewStart::Play(Mode::Video),
                         [width, width * 9. / 16.],
                         &view.settings.media,
                         window,
@@ -163,23 +158,5 @@ fn preview_source(api: &Application, card: &Card) -> Result<Source, RequestError
             .map(|part| part.cid)
             .ok_or_else(|| RequestError::Unavailable("该视频没有可用的分 P。".into()))?,
     };
-    let account = api.playback_account()?;
-    let catalog = api.streams().stream_catalog(
-        &bvid,
-        cid,
-        None,
-        StreamOptions {
-            guest_1080: false,
-            authenticated: account.authenticated,
-            cookie: account.cookie.as_ref(),
-            translation: None,
-        },
-    )?;
-    let mut selection = catalog.default_selection(
-        VideoQualityPreference::Fixed(VideoQuality::P360),
-        AudioQualityPreference::default(),
-        &[Codec::Avc],
-    );
-    selection.audio = None;
-    Ok(Source::Online(api.vod_media(&catalog, selection, None, false)))
+    api.preview_source(&bvid, cid, VideoPreview::Hover)
 }

@@ -15,7 +15,9 @@ use media_core::{
 };
 
 use super::{PageState, Scope};
-use ui_core::playback::{FrameOutput, SuspendedPlayback, start_muted_preview, update_in_owner_window};
+use ui_core::playback::{
+    FrameOutput, PreviewStart, SuspendedPlayback, start_muted_preview, update_in_owner_window,
+};
 use ui_kit::ui::player::frame::{VideoFrame, render_frame};
 
 use crate::{MainView, application, ui};
@@ -107,7 +109,7 @@ impl MainView {
                     let (player, updates) = start_muted_preview(
                         source,
                         title,
-                        Mode::Live { audio_only: false },
+                        PreviewStart::Play(Mode::Live { audio_only: false }),
                         size,
                         &view.settings.media,
                         window,

@@ -40,6 +40,7 @@ const VIDEO_RENDER_LEAD: Duration = Duration::from_millis(30);
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const BACKWARD_CACHE_MIB: u16 = 16;
+const PREVIEW_READ_AHEAD: Duration = Duration::from_secs(3);
 
 const STATUS_PROPERTIES: &[(&str, Format)] = &[
     ("eof-reached", Format::Flag),
@@ -59,6 +60,13 @@ const STATUS_PROPERTIES: &[(&str, Format)] = &[
 #[derive(Default)]
 pub struct MpvBackend {
     session: Arc<SessionSlot>,
+    preview: Arc<SessionSlot>,
+}
+
+struct PlaybackRequest {
+    media: Source,
+    options: Options,
+    initial_read_ahead: Option<Duration>,
 }
 
 struct MpvPlayer {
@@ -95,6 +103,7 @@ struct PlaybackPause {
     paused: bool,
     waiting_for_audio: bool,
     suspended: Option<CacheReadAhead>,
+    preload: Option<CacheReadAhead>,
 }
 
 impl PlaybackPause {
@@ -102,8 +111,20 @@ impl PlaybackPause {
         self.suspended.is_some()
     }
 
-    fn apply(&self, mpv: &Mpv) -> libmpv2::Result<()> {
-        mpv.set_property("pause", self.paused || self.waiting_for_audio || self.is_suspended())
+    fn new(mpv: &Mpv, paused: bool, initial_read_ahead: Option<Duration>) -> Self {
+        Self {
+            paused,
+            preload: initial_read_ahead.map(|limit| CacheReadAhead::limit(mpv, limit)),
+            ..Self::default()
+        }
+    }
+
+    fn apply(&mut self, mpv: &Mpv) -> libmpv2::Result<()> {
+        let paused = self.paused || self.waiting_for_audio || self.is_suspended();
+        if !paused && let Some(cache) = self.preload.take() {
+            cache.restore(mpv);
+        }
+        mpv.set_property("pause", paused)
     }
 
     fn suspend(&mut self, mpv: &Mpv) -> libmpv2::Result<bool> {
@@ -111,7 +132,7 @@ impl PlaybackPause {
             return Ok(false);
         }
         mpv.set_property("pause", true)?;
-        self.suspended = Some(CacheReadAhead::limit(mpv));
+        self.suspended = Some(CacheReadAhead::limit(mpv, Duration::ZERO));
         Ok(true)
     }
 
@@ -137,10 +158,10 @@ struct CacheReadAhead([Option<f64>; 2]);
 impl CacheReadAhead {
     const PROPERTIES: [&str; 2] = ["options/cache-secs", "options/demuxer-readahead-secs"];
 
-    fn limit(mpv: &Mpv) -> Self {
+    fn limit(mpv: &Mpv, limit: Duration) -> Self {
         Self(Self::PROPERTIES.map(|property| {
-            let value = mpv.get_property(property).ok()?;
-            mpv.set_property(property, 0.0).ok()?;
+            let value: f64 = mpv.get_property(property).ok()?;
+            mpv.set_property(property, value.min(limit.as_secs_f64())).ok()?;
             Some(value)
         }))
     }
@@ -182,30 +203,29 @@ impl SubtitlePlayback {
     }
 }
 
-impl Backend for MpvBackend {
-    fn start(
-        &self,
-        media: Source,
+impl MpvBackend {
+    fn start_in(
+        slot: &Arc<SessionSlot>,
+        request: PlaybackRequest,
         title: String,
-        options: Options,
         user_agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
-        if let Some(trace) = options.startup_trace {
+        if let Some(trace) = request.options.startup_trace {
             trace.mark(StartupStage::BackendStarted);
         }
         let (commands, receiver) = mpsc::channel();
         let (mut updates, reporter) = Updates::channel();
         let audio = AudioGate::default();
         let background_audio = audio.clone();
-        let session = self.session.clone();
-        let worker = self.session.replace(reporter.clone(), || {
+        let session = slot.clone();
+        let worker = slot.replace(reporter.clone(), || {
             thread::Builder::new().name("giligili-player".into()).spawn(move || {
                 let Some(_native) = session.acquire(&reporter) else {
                     return;
                 };
                 reporter.begin_attempt();
                 if let Err(message) =
-                    run(media, &title, options, user_agent, receiver, &reporter, background_audio)
+                    run(request, &title, user_agent, receiver, &reporter, background_audio)
                 {
                     reporter.publish(
                         Some(Status { phase: Phase::Failed(message), ..Status::default() }),
@@ -223,10 +243,43 @@ impl Backend for MpvBackend {
                 audio,
                 viewport: Cell::default(),
                 worker,
-                session: self.session.clone(),
+                session: slot.clone(),
             }),
             updates,
         ))
+    }
+}
+
+impl Backend for MpvBackend {
+    fn start(
+        &self,
+        media: Source,
+        title: String,
+        options: Options,
+        user_agent: &'static str,
+    ) -> io::Result<(Box<dyn Player>, Updates)> {
+        Self::start_in(
+            &self.session,
+            PlaybackRequest { media, options, initial_read_ahead: None },
+            title,
+            user_agent,
+        )
+    }
+
+    fn start_preview(
+        &self,
+        media: Source,
+        title: String,
+        options: Options,
+        user_agent: &'static str,
+    ) -> io::Result<(Box<dyn Player>, Updates)> {
+        let initial_read_ahead = options.start.paused.then_some(PREVIEW_READ_AHEAD);
+        Self::start_in(
+            &self.preview,
+            PlaybackRequest { media, options, initial_read_ahead },
+            title,
+            user_agent,
+        )
     }
 
     fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile> {
@@ -237,6 +290,7 @@ impl Backend for MpvBackend {
 
     fn wait_for_stopped_players(&self) {
         self.session.wait_for_stopped();
+        self.preview.wait_for_stopped();
     }
 }
 
@@ -270,14 +324,14 @@ impl Drop for MpvPlayer {
 }
 
 fn run(
-    media: Source,
+    request: PlaybackRequest,
     title: &str,
-    options: Options,
     user_agent: &str,
     queued_commands: mpsc::Receiver<Command>,
     reporter: &Reporter,
     background_audio: AudioGate,
 ) -> Result<(), String> {
+    let PlaybackRequest { media, options, initial_read_ahead } = request;
     let Options {
         start,
         mode,
@@ -433,7 +487,7 @@ fn run(
         applied: false,
     };
     let mut geometry = VideoGeometry { viewport: [0, 0], mirrored: video.mirrored };
-    let mut pause = PlaybackPause { paused: start.paused, ..PlaybackPause::default() };
+    let mut pause = PlaybackPause::new(&mpv, start.paused, initial_read_ahead);
     let mut exhausted_audio = Vec::new();
     let mut candidates = candidates.into_iter().peekable();
     'candidates: while let Some(candidate) = candidates.next() {

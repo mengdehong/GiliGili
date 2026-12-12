@@ -1,6 +1,8 @@
+mod preview;
 mod render;
 mod scrub;
 
+use preview::Stage;
 use scrub::Scrub;
 
 use std::{rc::Rc, time::Duration};
@@ -18,6 +20,7 @@ use gpui_kit::{
 use ui_core::{
     accounts::{AccountChanges, VideoIdentity},
     actions::OpenSpace,
+    playback::PreviewStart,
     snapshot::Read,
 };
 
@@ -26,6 +29,13 @@ use super::{
     video_card::PlayCard,
 };
 use crate::ui::feedback::Feedback;
+
+fn artwork_size(window: &Window) -> [f32; 2] {
+    let viewport = window.viewport_size();
+    let width = (f32::from(viewport.width) - 32.).clamp(3., 680.) - 2.;
+    let height = (width / crate::ui::player::ASPECT_RATIO).min(f32::from(viewport.height) * 0.58);
+    [width, height]
+}
 
 const HOLD: Duration = Duration::from_millis(500);
 const HOLD_SLOP: f64 = 6.;
@@ -115,6 +125,7 @@ pub(super) struct Panel {
     detail: Read<VideoDetail>,
     image: Load,
     scrub: Scrub,
+    stage: Stage,
     fraction: Option<f32>,
     later: Later,
     copied: Option<(CopyKind, Entity<Feedback>)>,
@@ -141,12 +152,13 @@ impl Later {
 }
 
 impl Panel {
-    pub(super) fn new(cover: VideoCover, cx: &mut Context<Gallery>) -> Self {
+    pub(super) fn new(cover: VideoCover, window: &Window, cx: &mut Context<Gallery>) -> Self {
         let later = Later::new(cover.in_watch_later, cx);
         let image = Self::fetch_image(&cover.url, cx);
         let mut panel = Self {
             image,
             scrub: Scrub::Idle,
+            stage: Stage::Cover,
             fraction: None,
             cover,
             detail: Read::Idle,
@@ -155,7 +167,7 @@ impl Panel {
             copying: None,
             copy_failed: false,
         };
-        panel.fetch_detail(cx);
+        panel.fetch_detail(window, cx);
         panel
     }
 
@@ -164,6 +176,8 @@ impl Panel {
     }
 
     pub(super) fn release(&mut self, cx: &mut Context<Gallery>) {
+        self.detail = Read::Idle;
+        self.stop_preview(cx);
         std::mem::take(&mut self.scrub).release(cx);
         if let Some(photo) = self.image.photo() {
             let image = photo.pixels.clone();
@@ -171,10 +185,10 @@ impl Panel {
         }
     }
 
-    fn fetch_detail(&mut self, cx: &mut Context<Gallery>) {
+    fn fetch_detail(&mut self, window: &Window, cx: &mut Context<Gallery>) {
         let api = ui_core::services::application(cx);
         let id = self.cover.link.id.clone();
-        let task = cx.spawn(async move |gallery, cx| {
+        let task = cx.spawn_in(window, async move |gallery, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -187,9 +201,20 @@ impl Panel {
                     })
                 })
                 .await;
-            let _ = gallery.update(cx, |gallery, cx| {
+            let _ = gallery.update_in(cx, |gallery, window, cx| {
                 gallery.panel.detail = result.into();
-                gallery.panel.seek(cx);
+                if matches!(gallery.panel.stage, Stage::Waiting) {
+                    gallery.panel.prepare_preview(
+                        PreviewStart::Play(media_core::playback::Mode::Video),
+                        window,
+                        cx,
+                    );
+                } else if gallery.inspection.is_none() && matches!(gallery.panel.stage, Stage::Cover) {
+                    gallery.panel.seek(cx);
+                    if window.is_window_active() {
+                        gallery.panel.prepare_preview(PreviewStart::PreloadVideo, window, cx);
+                    }
+                }
                 cx.notify();
             });
         });
@@ -309,6 +334,7 @@ impl Gallery {
         let Some(photo) = self.panel.image.photo().cloned() else {
             return;
         };
+        self.panel.stop_preview(cx);
         self.panel.fraction = None;
         self.inspection =
             Some(cx.new(|cx| Lightbox::inspect(self.panel.cover.url.clone(), photo, window, cx)));
@@ -384,23 +410,61 @@ impl Gallery {
         .detach();
     }
 
+    fn capture_navigation(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.modifiers.modified()
+            || !matches!(key.key.as_str(), "space" | "escape")
+            || self.nested_control(window)
+        {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        if key.key == "space" {
+            self.toggle_preview(window, cx);
+        } else if self.panel.stage.showing_video() {
+            self.stop_preview(window, cx);
+        } else {
+            window.dispatch_action(Box::new(CloseGallery), cx);
+        }
+    }
+
+    fn nested_control(&self, window: &Window) -> bool {
+        window.context_stack().iter().any(|context| {
+            context.contains("PopupMenu")
+                || context.contains("PopoverContent")
+                || context.contains("Input")
+        })
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let modifiers = key.modifiers;
         if modifiers.platform
             || modifiers.control
             || modifiers.alt
-            || (matches!(key.key.as_str(), "enter" | "space") && !self.focus.is_focused(window))
-            || ui_core::shortcuts::has_context(window, "PopupMenu")
+            || (key.key == "enter" && !self.focus.is_focused(window))
+            || self.nested_control(window)
         {
             return;
         }
         cx.stop_propagation();
+        if !modifiers.shift
+            && self.focus.is_focused(window)
+            && matches!(key.key.as_str(), "left" | "right" | "up" | "down")
+            && let Stage::Video(preview) = &self.panel.stage
+        {
+            window.prevent_default();
+            preview.update(cx, |preview, cx| preview.playback_key(&key.key, window, cx));
+            return;
+        }
         if event.is_held {
             return;
         }
         match (key.key.as_str(), modifiers.shift) {
-            ("escape" | "space", false) => window.dispatch_action(Box::new(CloseGallery), cx),
             ("enter", false) => self.play(window, cx),
             ("w", false) => self.toggle_later(cx),
             ("b", false) => self.copy(CopyKind::Bvid, cx),
@@ -408,6 +472,11 @@ impl Gallery {
             ("c", true) => self.copy(CopyKind::Image, cx),
             ("s", prompt) => self.save_cover(prompt, window, cx),
             ("z", false) => self.inspect(window, cx),
+            ("m", false) => {
+                if let Stage::Video(preview) = &self.panel.stage {
+                    preview.update(cx, |preview, cx| preview.playback_key(&key.key, window, cx));
+                }
+            }
             _ => {}
         }
     }

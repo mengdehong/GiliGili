@@ -22,8 +22,7 @@ impl Gallery {
         cx: &Context<Self>,
     ) -> Div {
         let viewport = window.viewport_size();
-        let width = (viewport.width - px(32.)).clamp(px(1.), px(680.));
-        let height = ((width - px(2.)) / ui::player::ASPECT_RATIO).min(viewport.height * 0.58);
+        let [width, height] = artwork_size(window).map(px);
         let palette = Palette::current(window, cx);
         div()
             .absolute()
@@ -31,6 +30,16 @@ impl Gallery {
             .occlude()
             .key_context("Modal VideoQuickLook")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::capture_navigation))
+            .capture_key_up(cx.listener(|gallery, event: &gpui_kit::KeyUpEvent, window, cx| {
+                if event.keystroke.key == "space"
+                    && !event.keystroke.modifiers.modified()
+                    && !gallery.nested_control(window)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .flex()
             .items_center()
@@ -52,7 +61,7 @@ impl Gallery {
                     .occlude()
                     .flex()
                     .flex_col()
-                    .w(width)
+                    .w(width + px(2.))
                     .max_h(viewport.height - px(32.))
                     .overflow_y_scroll()
                     .rounded(px(10.))
@@ -110,8 +119,8 @@ impl Gallery {
                                         .ghost()
                                         .small()
                                         .label("视频信息加载失败，重试")
-                                        .on_click(cx.listener(|gallery, _, _, cx| {
-                                            gallery.panel.fetch_detail(cx);
+                                        .on_click(cx.listener(|gallery, _, window, cx| {
+                                            gallery.panel.fetch_detail(window, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -135,114 +144,51 @@ impl Gallery {
     }
 
     fn artwork(&self, height: Pixels, palette: Palette, cx: &Context<Self>) -> Div {
-        let frame = self.panel.frame(height);
-        let position = frame.as_ref().map(|(_, position, _)| *position);
-        let bounds = Rc::new(std::cell::Cell::new(gpui_kit::Bounds::default()));
-        let measured = bounds.clone();
+        let showing_video = self.panel.stage.showing_video();
+        let body = match &self.panel.stage {
+            Stage::Cover | Stage::Preloading(_) => {
+                self.cover_artwork(height, palette, cx).into_any_element()
+            }
+            Stage::Waiting => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(ui::theme::player::INK))
+                .child("正在加载预览…")
+                .into_any_element(),
+            Stage::Video(preview) => preview.clone().into_any_element(),
+        };
         div()
             .relative()
             .h(height)
             .flex_none()
             .overflow_hidden()
             .bg(rgb(0x08090b))
-            .child(match &self.panel.image {
-                Load::Ready(photo) => {
-                    let size = photo.pixels.size(0).map(u32::from);
-                    div()
-                        .id("quick-look-image")
-                        .absolute()
-                        .inset_0()
-                        .w_full()
-                        .h(height)
-                        .cursor_pointer()
-                        .on_prepaint(move |rect, _, _| measured.set(rect))
-                        .on_mouse_move(cx.listener(
-                            move |gallery, event: &gpui_kit::MouseMoveEvent, _, cx| {
-                                let rect = bounds.get();
-                                if rect.size.width <= px(0.) || event.pressed_button.is_some() {
-                                    return;
-                                }
-                                let fraction =
-                                    ((event.position.x - rect.left()) / rect.size.width).clamp(0., 1.);
-                                if gallery.panel.fraction != Some(fraction) {
-                                    gallery.panel.fraction = Some(fraction);
-                                    gallery.panel.seek(cx);
-                                    cx.notify();
-                                }
-                            },
-                        ))
-                        .on_hover(cx.listener(|gallery, hovered: &bool, _, cx| {
-                            if !*hovered && gallery.panel.fraction.take().is_some() {
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(|gallery, _, window, cx| gallery.inspect(window, cx)))
-                        .child(
-                            img(photo.pixels.clone())
-                                .absolute()
-                                .w_full()
-                                .h(height)
-                                .object_fit(ObjectFit::Contain),
-                        )
-                        .children(frame.map(|(picture, _, fraction)| {
-                            div().absolute().inset_0().child(picture).child(
-                                div()
-                                    .absolute()
-                                    .bottom_0()
-                                    .left_0()
-                                    .w_full()
-                                    .h(px(2.))
-                                    .bg(rgba(0xffffff33))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(gpui_kit::relative(fraction))
-                                            .bg(rgb(palette.accent)),
-                                    ),
-                            )
-                        }))
-                        .child(
-                            div()
-                                .absolute()
-                                .top_2()
-                                .left_2()
-                                .px_1()
-                                .rounded(px(4.))
-                                .text_xs()
-                                .line_height(px(18.))
-                                .font_features(ui::tabular_numbers())
-                                .bg(rgba(ui::theme::COVER_TIME))
-                                .text_color(rgb(ui::theme::player::INK))
-                                .child(format!("{} × {}", size.width, size.height)),
-                        )
-                        .into_any_element()
-                }
-                Load::Loading { .. } => ui::feed_cover(Some(&self.panel.cover.url)).into_any_element(),
-                Load::Failed(error) => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Button::new("cover-retry")
-                            .label("原图加载失败，重试")
-                            .tooltip(error.clone())
-                            .on_click(cx.listener(|gallery, _, _, cx| {
-                                gallery.panel.image = Panel::fetch_image(&gallery.panel.cover.url, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            })
+            .child(body)
             .child(
                 div()
                     .absolute()
                     .top_2()
                     .right_2()
+                    .occlude()
                     .flex()
                     .items_center()
                     .rounded_md()
                     .bg(rgba(ui::theme::COVER_TIME))
+                    .when(showing_video, |controls| {
+                        controls.child(
+                            ui::page::icon_button(
+                                "return-cover",
+                                IconName::Image,
+                                "停止预览并返回封面 (Esc)",
+                            )
+                            .text_color(rgb(ui::theme::player::INK))
+                            .on_click(
+                                cx.listener(|gallery, _, window, cx| gallery.stop_preview(window, cx)),
+                            ),
+                        )
+                    })
                     .child(
                         ui::page::icon_button("inspect-cover", IconName::Search, "查看原图 (Z)")
                             .text_color(rgb(ui::theme::player::INK))
@@ -250,13 +196,112 @@ impl Gallery {
                             .on_click(cx.listener(|gallery, _, window, cx| gallery.inspect(window, cx))),
                     )
                     .child(
-                        ui::page::icon_button("close-cover", IconName::X, "关闭速览 (Esc)")
-                            .text_color(rgb(ui::theme::player::INK))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CloseGallery), cx)
-                            }),
+                        ui::page::icon_button(
+                            "close-cover",
+                            IconName::X,
+                            if showing_video {
+                                "关闭速览"
+                            } else {
+                                "关闭速览 (Esc)"
+                            },
+                        )
+                        .text_color(rgb(ui::theme::player::INK))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseGallery), cx)),
                     ),
             )
+    }
+
+    fn cover_artwork(&self, height: Pixels, palette: Palette, cx: &Context<Self>) -> Div {
+        let frame = self.panel.frame(height);
+        let position = frame.as_ref().map(|frame| frame.position);
+        let bounds = Rc::new(std::cell::Cell::new(gpui_kit::Bounds::default()));
+        let measured = bounds.clone();
+        let playable = self
+            .panel
+            .detail()
+            .is_none_or(|detail| detail.part(self.panel.cover.link.part).is_ok());
+        let artwork = div()
+            .id("quick-look-image")
+            .absolute()
+            .inset_0()
+            .when(playable, |area| {
+                area.cursor_pointer()
+                    .role(gpui_kit::accesskit::Role::Button)
+                    .aria_label("播放预览 (Space)")
+                    .on_click(cx.listener(|gallery, event: &gpui_kit::ClickEvent, window, cx| {
+                        if let gpui_kit::ClickEvent::Mouse(mouse) = event
+                            && (mouse.up.position - mouse.down.position).magnitude() > HOLD_SLOP
+                        {
+                            return;
+                        }
+                        gallery.toggle_preview(window, cx);
+                    }))
+            })
+            .on_prepaint(move |rect, _, _| measured.set(rect))
+            .on_mouse_move(cx.listener(move |gallery, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                let Some(fraction) = Scrub::fraction(bounds.get(), event) else {
+                    return;
+                };
+                if gallery.panel.fraction != Some(fraction) {
+                    gallery.panel.fraction = Some(fraction);
+                    gallery.panel.seek(cx);
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|gallery, hovered: &bool, _, cx| {
+                if !*hovered && gallery.panel.fraction.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(match &self.panel.image {
+                Load::Ready(photo) => img(photo.pixels.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                _ => div()
+                    .absolute()
+                    .inset_0()
+                    .child(ui::feed_cover(Some(&self.panel.cover.url)))
+                    .into_any_element(),
+            })
+            .children(frame.map(|frame| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when_some(frame.picture, |layer, picture| layer.bg(rgb(0x08090b)).child(picture))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .w_full()
+                            .h(px(2.))
+                            .bg(rgba(0xffffff33))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui_kit::relative(frame.fraction))
+                                    .bg(rgb(palette.accent)),
+                            ),
+                    )
+            }))
+            .children(self.panel.image.photo().map(|photo| {
+                let size = photo.pixels.size(0).map(u32::from);
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .px_1()
+                    .rounded(px(4.))
+                    .text_xs()
+                    .line_height(px(18.))
+                    .font_features(ui::tabular_numbers())
+                    .bg(rgba(ui::theme::COVER_TIME))
+                    .text_color(rgb(ui::theme::player::INK))
+                    .child(format!("{} × {}", size.width, size.height))
+            }))
             .children(self.panel.duration().map(|duration| {
                 div()
                     .absolute()
@@ -279,7 +324,22 @@ impl Gallery {
                             )
                         },
                     ))
-            }))
+            }));
+        let root = div().relative().size_full().child(artwork);
+        if let Load::Failed(error) = &self.panel.image {
+            return root.child(
+                div().absolute().bottom_3().left_3().occlude().child(
+                    Button::new("cover-retry")
+                        .label("原图加载失败，重试")
+                        .tooltip(error.clone())
+                        .on_click(cx.listener(|gallery, _, _, cx| {
+                            gallery.panel.image = Panel::fetch_image(&gallery.panel.cover.url, cx);
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        root
     }
 
     fn metadata(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -366,7 +426,7 @@ impl Gallery {
         let ready = self.panel.image.photo().is_some();
         let weak = cx.weak_entity();
         let copy = DropdownButton::new("copy-cover")
-            .outline()
+            .ghost()
             .button(
                 Button::new("copy-default")
                     .icon(if copied.is_some() {
@@ -419,7 +479,7 @@ impl Gallery {
                     .child(copy)
                     .child(
                         Button::new("save-cover")
-                            .outline()
+                            .ghost()
                             .icon(IconName::Download)
                             .label(if self.saving.pending() {
                                 "保存中…"
@@ -460,7 +520,7 @@ impl Gallery {
                     .gap_2()
                     .child(
                         Button::new("cover-watch-later")
-                            .outline()
+                            .ghost()
                             .selected(later.added)
                             .when(later.added, |button| {
                                 button.custom(ui::page::soft_accent_colors(palette, cx))
@@ -489,7 +549,7 @@ impl Gallery {
                         Button::new("cover-play")
                             .primary()
                             .icon(IconName::Play)
-                            .label("播放")
+                            .label("立即播放")
                             .tooltip("立即播放 (Enter)")
                             .on_click(cx.listener(|gallery, _, window, cx| gallery.play(window, cx))),
                     ),

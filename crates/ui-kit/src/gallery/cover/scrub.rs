@@ -13,6 +13,18 @@ pub(super) enum Scrub {
 }
 
 impl Scrub {
+    pub(super) fn fraction(
+        bounds: gpui_kit::Bounds<Pixels>,
+        event: &gpui_kit::MouseMoveEvent,
+    ) -> Option<f32> {
+        if bounds.size.width <= gpui_kit::px(0.)
+            || !matches!(event.pressed_button, None | Some(MouseButton::Left))
+        {
+            return None;
+        }
+        Some(((event.position.x - bounds.left()) / bounds.size.width).clamp(0., 1.))
+    }
+
     fn preview(&mut self) -> Option<&mut SpritePreview> {
         match self {
             Self::Ready(preview) => Some(preview),
@@ -25,6 +37,12 @@ impl Scrub {
             preview.release(cx);
         }
     }
+}
+
+pub(super) struct ScrubFrame {
+    pub(super) picture: Option<gpui_kit::Div>,
+    pub(super) position: Duration,
+    pub(super) fraction: f32,
 }
 
 impl Panel {
@@ -66,13 +84,37 @@ impl Panel {
         }
     }
 
-    pub(super) fn frame(&self, height: Pixels) -> Option<(gpui_kit::Div, Duration, f32)> {
-        let Scrub::Ready(preview) = &self.scrub else {
-            return None;
-        };
+    pub(super) fn frame(&self, height: Pixels) -> Option<ScrubFrame> {
         let fraction = self.fraction?;
         let position = self.duration()?.mul_f64(f64::from(fraction));
-        let picture = preview.picture(position.as_secs_f64(), Some(height))?;
-        Some((picture, position, fraction))
+        let picture = match &self.scrub {
+            Scrub::Ready(preview) => preview.picture(position.as_secs_f64(), Some(height)),
+            Scrub::Loading { .. } => None,
+            Scrub::Idle | Scrub::Unavailable => return None,
+        };
+        Some(ScrubFrame { picture, position, fraction })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Bounds, MouseMoveEvent, point, px, size};
+
+    #[test]
+    fn sweep_maps_the_full_cover_width_at_any_height() {
+        let bounds = Bounds::new(point(px(30.), px(60.)), size(px(640.), px(360.)));
+        for y in [61., 240., 419.] {
+            for pressed_button in [None, Some(MouseButton::Left)] {
+                for (x, fraction) in [(30., 0.), (190., 0.25), (350., 0.5), (670., 1.)] {
+                    let event = MouseMoveEvent {
+                        position: point(px(x), px(y)),
+                        pressed_button,
+                        ..Default::default()
+                    };
+                    assert_eq!(Scrub::fraction(bounds, &event), Some(fraction));
+                }
+            }
+        }
     }
 }

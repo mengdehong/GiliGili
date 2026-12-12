@@ -8,28 +8,46 @@ use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start, Update}
 
 use super::*;
 
-#[test]
-fn suspension_restores_the_configured_read_ahead_and_pause() {
+fn cached_player(paused: bool) -> Mpv {
     let (mpv, configured) = initialize_mpv(|init| {
+        init.set_option("pause", paused)?;
         init.set_option("cache-secs", 37.0)?;
         init.set_option("demuxer-readahead-secs", 2.0)
     })
     .unwrap();
     configured.unwrap();
-    let values = || {
-        (
-            mpv.get_property::<f64>("options/cache-secs").unwrap(),
-            mpv.get_property::<f64>("options/demuxer-readahead-secs").unwrap(),
-            mpv.get_property::<bool>("pause").unwrap(),
-        )
-    };
+    mpv
+}
 
+fn cache_settings(mpv: &Mpv) -> (f64, f64, bool) {
+    (
+        mpv.get_property::<f64>("options/cache-secs").unwrap(),
+        mpv.get_property::<f64>("options/demuxer-readahead-secs").unwrap(),
+        mpv.get_property::<bool>("pause").unwrap(),
+    )
+}
+
+#[test]
+fn preview_limits_read_ahead_until_playback_starts() {
+    let mpv = cached_player(true);
+    let mut pause = PlaybackPause::new(&mpv, true, Some(PREVIEW_READ_AHEAD));
+    assert_eq!(cache_settings(&mpv), (PREVIEW_READ_AHEAD.as_secs_f64(), 2.0, true));
+    pause.set_startup_hold(&mpv, true).unwrap();
+    pause.resume(&mpv, false).unwrap();
+    assert_eq!(cache_settings(&mpv), (PREVIEW_READ_AHEAD.as_secs_f64(), 2.0, true));
+    pause.set_startup_hold(&mpv, false).unwrap();
+    assert_eq!(cache_settings(&mpv), (37.0, 2.0, false));
+}
+
+#[test]
+fn suspension_restores_the_configured_read_ahead_and_pause() {
+    let mpv = cached_player(false);
     let mut pause = PlaybackPause::default();
     pause.suspend(&mpv).unwrap();
     pause.suspend(&mpv).unwrap();
-    assert_eq!(values(), (0.0, 0.0, true));
+    assert_eq!(cache_settings(&mpv), (0.0, 0.0, true));
     pause.resume(&mpv, false).unwrap();
-    assert_eq!(values(), (37.0, 2.0, false));
+    assert_eq!(cache_settings(&mpv), (37.0, 2.0, false));
 }
 
 #[test]
@@ -101,28 +119,77 @@ fn video() -> tempfile::NamedTempFile {
     video
 }
 
+#[test]
+fn preview_volume_and_session_do_not_replace_regular_playback() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let (regular, mut regular_updates) = start(&backend, video.path(), true);
+    next_matching(&mut regular_updates, |update| update.frame.is_some());
+    let mut options = video_options(true);
+    options.output.volume.level = 0;
+    let (preview, mut updates) = backend
+        .start_preview(Source::File(video.path().to_owned()), String::new(), options, "GiliGili test")
+        .unwrap();
+    preview.audio_gate().set_muted(true);
+    let first = next_matching(&mut updates, |update| update.frame.is_some());
+    assert!(
+        first
+            .status
+            .is_some_and(|status| status.phase == Phase::Paused && status.position == 0.)
+    );
+    preview.send(Command::SetPaused(false));
+    next_matching(&mut updates, |update| {
+        update
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == Phase::Playing && status.position > 0.)
+    });
+    assert!(regular.is_running() && !regular.audio_gate().muted());
+    preview.send(Command::SetVolume(28));
+    preview.audio_gate().set_muted(false);
+    next_matching(&mut updates, |update| {
+        update.status.as_ref().is_some_and(|status| status.volume == Some(28))
+    });
+    drop(preview);
+    backend.wait_for_stopped_players();
+    assert!(regular.is_running());
+    regular.send(Command::SetPaused(false));
+    next_matching(&mut regular_updates, |update| {
+        update
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == Phase::Playing)
+    });
+    drop(regular);
+    backend.wait_for_stopped_players();
+}
+
+fn video_options(paused: bool) -> Options {
+    Options {
+        start: Start { position: None, paused },
+        mode: Mode::Video,
+        video: Default::default(),
+        output: OutputOptions {
+            hardware: HardwareDecode::Off,
+            super_resolution: Default::default(),
+            sync: VideoSync::Audio,
+            buffer: Buffer::VOD,
+            volume: Default::default(),
+        },
+        #[cfg(target_os = "macos")]
+        target: Some(media_core::playback::Target::CoreVideo),
+        #[cfg(not(target_os = "macos"))]
+        target: None,
+        startup_trace: None,
+    }
+}
+
 fn start(backend: &MpvBackend, path: &Path, paused: bool) -> (Box<dyn Player>, Updates) {
     backend
         .start(
             Source::File(path.to_owned()),
             String::new(),
-            Options {
-                start: Start { position: None, paused },
-                mode: Mode::Video,
-                video: Default::default(),
-                output: OutputOptions {
-                    hardware: HardwareDecode::Off,
-                    super_resolution: Default::default(),
-                    sync: VideoSync::Audio,
-                    buffer: Buffer::VOD,
-                    volume: Default::default(),
-                },
-                #[cfg(target_os = "macos")]
-                target: Some(media_core::playback::Target::CoreVideo),
-                #[cfg(not(target_os = "macos"))]
-                target: None,
-                startup_trace: None,
-            },
+            video_options(paused),
             "GiliGili test",
         )
         .unwrap()

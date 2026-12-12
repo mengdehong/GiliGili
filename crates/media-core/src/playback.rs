@@ -37,6 +37,14 @@ pub trait Backend: Send + Sync {
         user_agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)>;
 
+    fn start_preview(
+        &self,
+        media: Source,
+        title: String,
+        options: Options,
+        user_agent: &'static str,
+    ) -> io::Result<(Box<dyn Player>, Updates)>;
+
     fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile>;
     fn wait_for_stopped_players(&self);
 }

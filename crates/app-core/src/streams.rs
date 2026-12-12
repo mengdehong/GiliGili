@@ -1,4 +1,5 @@
 mod live;
+mod preview;
 mod quality;
 mod routes;
 
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
+pub use preview::VideoPreview;
 pub use quality::{
     AudioQualityPreference, LiveQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference,
 };

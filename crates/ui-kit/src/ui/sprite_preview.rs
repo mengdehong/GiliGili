@@ -99,6 +99,8 @@ fn sprite(
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
+            let bounds = gpui_kit::ObjectFit::Contain
+                .get_bounds(bounds, size(grid.width.into(), grid.height.into()));
             let width = bounds.size.width;
             let height = bounds.size.height;
             let sheet = Bounds::new(

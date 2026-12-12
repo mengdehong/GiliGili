@@ -14,7 +14,7 @@ use crate::{navigation::Page, services::LocalHistory};
 mod preview;
 mod suspended;
 
-pub use preview::start_muted_preview;
+pub use preview::{PreviewStart, start_muted_preview};
 pub use suspended::{ResumeScope, SuspendedPlayback, SuspendedVisit};
 
 pub fn update_in_owner_window<T: 'static, R>(

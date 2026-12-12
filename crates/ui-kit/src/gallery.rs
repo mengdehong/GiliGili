@@ -17,11 +17,10 @@ gpui_kit::actions!(gallery, [CloseGallery]);
 
 pub fn bind_keys(cx: &mut gpui_kit::App) {
     lightbox::bind_keys(cx);
-    cx.bind_keys([gpui_kit::KeyBinding::new(
-        "escape",
-        CloseGallery,
-        Some("VideoQuickLook && !PopupMenu && !PopoverContent"),
-    )]);
+    let context = Some("VideoQuickLook && !PopupMenu && !PopoverContent && !Input");
+    cx.bind_keys(
+        ["escape", "space"].map(|key| gpui_kit::KeyBinding::new(key, gpui_kit::NoAction, context)),
+    );
 }
 
 pub struct Gallery {
@@ -38,7 +37,7 @@ impl Gallery {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
-            panel: cover::Panel::new(cover, cx),
+            panel: cover::Panel::new(cover, window, cx),
             saving: SaveStatus::Ready,
             inspection: None,
             focus,

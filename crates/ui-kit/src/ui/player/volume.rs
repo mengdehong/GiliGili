@@ -5,7 +5,7 @@ use gpui_kit::{
         button::Button,
         slider::{Slider, SliderEvent, SliderState, SliderValue},
     },
-    div,
+    div, px,
     prelude::*,
 };
 use media_core::playback::Volume;
@@ -145,6 +145,39 @@ impl VolumeControl {
         let level = precise.round();
         self.remainder = precise - level;
         (level != previous || self.muted && delta.abs() >= 1.).then_some(level / limit)
+    }
+
+    pub(crate) fn inline<T: 'static>(
+        &self,
+        volume: Volume,
+        wheel_volume: bool,
+        handle: VolumeHandler<T>,
+        cx: &Context<T>,
+    ) -> Div {
+        let level = self.effective(volume).level;
+        let (icon, label) = if level == 0 {
+            ("sound-off", "取消静音 (M)")
+        } else {
+            ("sound-high", "静音 (M)")
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .font_features(ui::tabular_numbers())
+            .on_scroll(scroll_listener(wheel_volume, handle, cx))
+            .child(super::icon_button("preview-mute", icon, label, cx).on_click(cx.listener(
+                move |view, _, window, cx| {
+                    handle(view, VolumeAction::ToggleMute, window, cx);
+                },
+            )))
+            .child(
+                div()
+                    .w(px(82.))
+                    .child(Slider::new(&self.slider).horizontal().accessibility_label("预览音量")),
+            )
+            .child(div().w(px(38.)).text_right().child(format!("{level}%")))
     }
 
     pub fn menu<T: 'static>(

@@ -112,6 +112,7 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
 }
 
 fn request(connection: &TcpStream) -> io::Result<(String, usize)> {
+    connection.set_nonblocking(false)?;
     connection.set_read_timeout(Some(Duration::from_secs(1)))?;
     let mut lines = BufReader::new(connection).lines();
     let first = lines

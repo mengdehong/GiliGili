@@ -11,27 +11,41 @@ use crate::{
     services::{application, playback_backend},
 };
 
+#[derive(Clone, Copy)]
+pub enum PreviewStart {
+    Play(Mode),
+    PreloadVideo,
+}
+
 pub fn start_muted_preview(
     source: Source,
     title: String,
-    mode: Mode,
+    intent: PreviewStart,
     [width, height]: [f32; 2],
     prefs: &MediaPrefs,
     window: &Window,
     cx: &App,
 ) -> io::Result<(Box<dyn Player>, Updates)> {
+    let (mode, paused) = match intent {
+        PreviewStart::Play(mode) => (mode, false),
+        PreviewStart::PreloadVideo => (Mode::Video, true),
+    };
     let mut output = prefs.output(matches!(mode, Mode::Live { .. }), SuperResolution::Off);
     output.volume.level = 0;
     let options = Options {
-        start: Start::default(),
+        start: Start { paused, position: None },
         mode,
         video: VideoOptions::default(),
         output,
         target: window.video_target(),
         startup_trace: None,
     };
-    let (player, updates) =
-        playback_backend(cx).start(source, title, options, application(cx).catalog().user_agent())?;
+    let (player, updates) = playback_backend(cx).start_preview(
+        source,
+        title,
+        options,
+        application(cx).catalog().user_agent(),
+    )?;
     player.audio_gate().set_muted(true);
     player.resize(width, height, window.scale_factor());
     Ok((player, updates))
