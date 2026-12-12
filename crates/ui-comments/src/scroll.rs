@@ -57,6 +57,12 @@ impl Target {
         }
     }
 
+    fn center_card(&self, card: Bounds<Pixels>) {
+        let viewport = self.bounds();
+        let space = (viewport.size.height - card.size.height).max(Pixels::ZERO);
+        self.shift(viewport.top() + space * 0.5 - card.top());
+    }
+
     pub(super) fn shift(&self, delta: Pixels) {
         match self {
             Self::Area(handle) => {
@@ -150,6 +156,36 @@ impl OpenReveal {
 }
 
 impl CommentsView {
+    pub(super) fn track_selected_card(
+        &self,
+        card: Stateful<Div>,
+        id: super::Id,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let owner = cx.weak_entity();
+        let presentation = self.scroll.presentation;
+        card.on_prepaint(move |bounds, window, _| {
+            window.on_next_frame(move |window, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    if view.scroll.presentation != presentation
+                        || view.pending_reveal != Some(id)
+                        || view.selected != Some(id)
+                    {
+                        return;
+                    }
+                    let target = &view.scroll.active().target;
+                    if target.bounds().is_empty() || bounds.is_empty() {
+                        return;
+                    }
+                    target.center_card(bounds);
+                    view.pending_reveal = None;
+                    window.refresh();
+                    cx.notify();
+                });
+            });
+        })
+    }
+
     pub(super) fn thread_reveal_marker(
         &self,
         thread: &Thread,
@@ -275,6 +311,82 @@ mod tests {
                 });
             }
             assert_eq!(panel_height.get(), expected);
+        }
+    }
+
+    #[test]
+    fn selected_reply_centers_in_the_outer_viewport_after_inner_list_layout() {
+        struct NestedReplies {
+            target: Target,
+            replies: ListState,
+            card: Rc<Cell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for NestedReplies {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let card = self.card.clone();
+                let replies = self.replies.clone();
+                let content = move || {
+                    let card = card.clone();
+                    div()
+                        .w_full()
+                        .pt(px(600.))
+                        .pb(px(600.))
+                        .child(
+                            list(replies.clone(), move |index, _, _| {
+                                let card = card.clone();
+                                div()
+                                    .id(("reply", index))
+                                    .w_full()
+                                    .h(px(60.))
+                                    .when(index == 32, |item| {
+                                        item.on_prepaint(move |bounds, _, _| card.set(Some(bounds)))
+                                    })
+                                    .into_any_element()
+                            })
+                            .w_full()
+                            .h(px(180.)),
+                        )
+                        .into_any_element()
+                };
+                match &self.target {
+                    Target::Area(handle) => div()
+                        .id("outer")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(handle)
+                        .child(content())
+                        .into_any_element(),
+                    Target::List(state) => list(state.clone(), move |_, _, _| content())
+                        .size_full()
+                        .into_any_element(),
+                }
+            }
+        }
+
+        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = cx.add_empty_window();
+        for target in [
+            Target::Area(ScrollHandle::new()),
+            Target::List(ListState::new(1, ListAlignment::Top, px(160.))),
+        ] {
+            let replies = ListState::new(50, ListAlignment::Top, px(100.));
+            replies.scroll_to(ListOffset { item_ix: 32, offset_in_item: px(0.) });
+            let card = Rc::new(Cell::new(None));
+            let view = cx.update(|_, cx| {
+                cx.new(|_| NestedReplies { target: target.clone(), replies, card: card.clone() })
+            });
+            let draw = |cx: &mut gpui_kit::VisualTestContext| {
+                cx.draw(point(px(0.), px(0.)), size(px(480.), px(400.)), |_, _| {
+                    view.clone().into_any_element()
+                });
+                card.take().unwrap()
+            };
+            let bounds = draw(cx);
+            assert!(bounds.top() > target.bounds().bottom());
+            target.center_card(bounds);
+            let visible = draw(cx);
+            assert_eq!(visible.top(), target.bounds().top() + px(170.));
         }
     }
 

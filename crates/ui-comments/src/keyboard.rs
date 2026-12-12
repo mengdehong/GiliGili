@@ -97,17 +97,29 @@ impl CommentsView {
     }
 
     pub(super) fn displayed_feed(&self) -> Vec<&Comment> {
+        if self.sent.active() {
+            return self.sent.rows().iter().collect();
+        }
+        let page = match &self.page {
+            Load::Ready(page) => page.items.as_slice(),
+            Load::Loading | Load::Failed(_) => &[],
+        };
         let thread = self.inline_thread();
-        let sent = self.sent.rows();
-        self.feed_rows()
+        let root = thread.and_then(|thread| match &thread.data {
+            Load::Ready(replies) => Some(&replies.root),
+            Load::Loading | Load::Failed(_) => None,
+        });
+        let mut rows: Vec<_> = root
+            .filter(|root| !page.iter().any(|row| row.id == root.id))
             .into_iter()
-            .filter(|row| {
+            .chain(page.iter().filter(|row| {
                 self.visible(row)
                     || self.selected == Some(row.id)
                     || thread.is_some_and(|thread| thread.root == row.id)
-                    || sent.iter().any(|sent| sent.id == row.id)
-            })
-            .collect()
+            }))
+            .collect();
+        rows.sort_by_key(|row| row.pin != Some(app_core::comments::Pin::Owner));
+        rows
     }
 
     pub(super) fn displayed_replies<'a>(&self, thread: &'a Thread) -> Vec<thread::Row<'a>> {
@@ -304,7 +316,10 @@ impl CommentsView {
         {
             return Some(Section::Replies(thread.root));
         }
-        if next.is_none() && matches!(&self.page, Load::Ready(page) if page.next.is_some()) {
+        if !self.sent.active()
+            && next.is_none()
+            && matches!(&self.page, Load::Ready(page) if page.next.is_some())
+        {
             return Some(Section::Feed);
         }
         None

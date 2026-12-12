@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 mod watched;
+mod sent;
+pub use sent::SentComments;
 
 pub use watched::{
     LocalFileVersion, WatchedCoverage, WatchedHistory, WatchedKey, WatchedMedia, WatchedRevision,
@@ -103,11 +105,10 @@ pub struct SentComment {
     pub created_at: u64,
 }
 
-pub fn sent_comment_roots(links: &[String], subject: Subject, content_url: &Url) -> Vec<NonZeroU64> {
+pub fn sent_comment_anchors(links: &[String], subject: Subject, content_url: &Url) -> Vec<CommentAnchor> {
     let source = Source::from_url(content_url);
     let video = VideoLink::parse(content_url.as_str()).map(|link| link.id);
     let canonical_bvid = Bvid::from_aid(subject.oid).map(VideoId::Bv);
-    let mut seen = HashSet::new();
     links
         .iter()
         .filter_map(|link| {
@@ -121,9 +122,7 @@ pub fn sent_comment_roots(links: &[String], subject: Subject, content_url: &Url)
                             || canonical_bvid.as_ref() == Some(&link.id)
                             || link.id == VideoId::Av(subject.oid)
                     }));
-            let anchor = same.then(|| CommentAnchor::parse(&url)).flatten()?;
-            let root = anchor.root.unwrap_or(anchor.id);
-            seen.insert(root).then_some(root)
+            same.then(|| CommentAnchor::parse(&url)).flatten()
         })
         .collect()
 }

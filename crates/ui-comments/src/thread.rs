@@ -323,11 +323,16 @@ impl CommentsView {
                     .await;
                 let next = view
                     .update(cx, |view, cx| {
+                        let uid = view.uid();
                         let Panel::Thread(thread) = &mut view.panel else {
                             return None;
                         };
                         let next = match result {
                             Ok(replies) => {
+                                view.sent.index.observe(uid, &replies.root);
+                                for row in &replies.items {
+                                    view.sent.index.observe(uid, row);
+                                }
                                 let (next, selection) = thread.receive_page(page, replies);
                                 match selection {
                                     Selection::Found(id) => view.select(id),
@@ -387,6 +392,55 @@ mod tests {
             author_liked: false,
             commercial: false,
         }
+    }
+
+    #[test]
+    fn sent_reply_target_pages_until_the_reply_is_selected() {
+        let root = row(Id::MIN, None);
+        let reply = row(Id::new(3).unwrap(), Some(root.id));
+        let mut sent = crate::sent::Sent::default();
+        sent.index
+            .record(app_core::links::CommentAnchor { id: reply.id, root: reply.root });
+        assert!(sent.reply_target(root.id).is_none());
+        sent.filter = crate::sent::Filter::Ready(vec![root.clone()]);
+        let mut thread = Thread::new(root.id, sent.reply_target(root.id));
+        let first = NonZeroU32::MIN;
+        let second = NonZeroU32::new(2).unwrap();
+        let (request, selection) = thread.receive_page(
+            first,
+            Replies {
+                root: root.clone(),
+                items: vec![row(Id::new(2).unwrap(), Some(root.id))],
+                next: Some(second),
+            },
+        );
+        assert!(matches!(selection, Selection::None));
+        assert_eq!(request, Some(second));
+        let (request, selection) = thread.receive_page(
+            second,
+            Replies {
+                root,
+                items: vec![reply.clone()],
+                next: NonZeroU32::new(3),
+            },
+        );
+        assert!(matches!(selection, Selection::Found(id) if id == reply.id));
+        assert!(request.is_none());
+    }
+
+    #[test]
+    fn only_signed_in_readers_discover_their_own_replies() {
+        let mut sent = app_core::history::SentComments::default();
+        let root = Id::new(1).unwrap();
+        let mut reply = row(Id::new(2).unwrap(), Some(root));
+        sent.observe(None, &reply);
+        reply.author.id = Id::new(3);
+        sent.observe(Id::new(4), &reply);
+        assert!(sent.is_empty());
+        sent.observe(Id::new(3), &reply);
+        assert_eq!(sent.roots(), [root]);
+        sent.remove(root);
+        assert!(sent.is_empty());
     }
 
     #[test]

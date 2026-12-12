@@ -716,6 +716,20 @@ impl CommentsView {
                                 view.notice = Some(format!("已发送评论。无法保存记录。{error}"));
                             }
                         }
+                        if view.uid() == Some(uid) && view.subject() == Some(submission.subject) {
+                            view.sent.index.record(anchor);
+                            if let super::Filter::Ready(rows) = &mut view.sent.filter
+                                && row.root.is_none()
+                                && !rows.iter().any(|item| item.id == row.id)
+                            {
+                                rows.insert(0, row.clone());
+                            } else if matches!(
+                                view.sent.filter,
+                                super::Filter::Loading { .. } | super::Filter::Failed
+                            ) {
+                                view.load_sent(cx);
+                            }
+                        }
                         if view.uid() == Some(uid)
                             && !view.show_sent_comment(row, cx)
                             && view.notice.is_none()

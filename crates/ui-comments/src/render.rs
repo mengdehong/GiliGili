@@ -33,8 +33,8 @@ use url::Url;
 use super::{
     CommentsView, Id, Panel, Thread, ThreadMode,
     compose::{Destination, Editor, MAX_PICTURES, Picker, SendOrigin},
-    format, scroll_to,
-    sent::Sent,
+    format,
+    sent::{Filter, Sent},
 };
 use ui_core::{
     actions::{Dismiss, OpenContentLink, OpenSpace},
@@ -73,10 +73,8 @@ const INLINE_REPLY_LIMIT: usize = 12;
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_toggle_replies = self.sync_keyboard(window).is_some();
-        if self.scroll_to_selected {
-            self.scroll_to_selected = false;
+        if self.pending_reveal.is_some() {
             self.keyboard.clear_reveal();
-            scroll_to(&self.scroll.active().selected, window, cx);
         }
         if self.scroll.presentation == super::CommentsPresentation::PlayerSidebar {
             let frame = self.scroll.latch.frame();
@@ -304,7 +302,7 @@ impl CommentsView {
         self.content = Load::Loading;
         self.page = Load::Loading;
         self.panel = Panel::Comments;
-        self.selected = None;
+        self.clear_selection();
         self.keyboard.reset();
         self.expanded.clear();
         self.notice = None;
@@ -313,7 +311,7 @@ impl CommentsView {
         self.episodes_open = false;
         self.request.take();
         self.thread_request.take();
-        self.sent = Sent::Idle;
+        self.sent = Sent::default();
         self.checks.clear();
         self.composers = super::Composers::new(window, cx);
         self.start(cx);
@@ -331,26 +329,22 @@ impl CommentsView {
                         .last_empty_space(div())
                         .child(Tab::from("热门").disabled(busy))
                         .child(Tab::from("最新").disabled(busy))
-                        .selected_index(usize::from(self.sort == Sort::New))
-                        .on_click(cx.listener(|view, &index: &usize, _, cx| {
-                            view.sort_page(COMMENT_SORTS[index], cx)
+                        .when(self.sent.available(), |tabs| tabs.child(Tab::from("我的").disabled(busy)))
+                        .selected_index(if self.sent.active() {
+                            COMMENT_SORTS.len()
+                        } else {
+                            usize::from(self.sort == Sort::New)
+                        })
+                        .on_click(cx.listener(|view, &index: &usize, window, cx| {
+                            if let Some(&sort) = COMMENT_SORTS.get(index) {
+                                view.sort_page(sort, cx);
+                            } else {
+                                view.select_sent(window, cx);
+                            }
                         })),
                 )
                 .when(!in_sidebar, |controls| {
-                    controls
-                        .child(
-                            ui::chip(
-                                "sent-comments",
-                                "已发送",
-                                !self.sent.rows().is_empty(),
-                                self.palette,
-                            )
-                            .rounded_full()
-                            .toggled(!self.sent.rows().is_empty())
-                            .disabled(busy || matches!(self.sent, Sent::Loading { .. }))
-                            .on_click(cx.listener(|view, _, window, cx| view.sent(window, cx))),
-                        )
-                        .child(div().w(px(1.)).h(rem(14.)).bg(rgb(self.palette.border)))
+                    controls.child(div().w(px(1.)).h(rem(14.)).bg(rgb(self.palette.border)))
                 })
                 .child(
                     ui::page::icon_button("comments-refresh", IconName::RefreshCw, "刷新")
@@ -474,10 +468,19 @@ impl CommentsView {
     }
 
     pub(super) fn sort_page(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        if self.sent.active() {
+            self.sent.filter = Filter::Off;
+            self.thread_request.take();
+            self.panel = Panel::Comments;
+            self.clear_selection();
+            self.keyboard.reset();
+            self.notice = None;
+            cx.notify();
+        }
         if self.sort != sort {
             self.sort = sort;
             if self.inline_thread().is_none() {
-                self.selected = None;
+                self.clear_selection();
             }
             if !self.sync_reader(cx) {
                 self.load_page(true, cx);
@@ -489,53 +492,61 @@ impl CommentsView {
         let thread = self.inline_thread();
         let visible = self.displayed_feed();
         let count = visible.len();
-        let status = match &self.page {
-            Load::Loading => Some(ui::notice(self.palette, "正在加载评论…", None).into_any_element()),
-            Load::Failed(error) if error.needs_sign_in() => Some(
-                ui::status(
-                    self.palette,
-                    ui::Notice::SignIn,
-                    "登录后查看此评论",
-                    Some(&error.to_string()),
-                )
-                .child((self.integrations.login_button)(
-                    "login-comment-list",
-                    Purpose::Main,
-                    cx,
-                    |view, _, cx| {
-                        if !view.sync_reader(cx) {
-                            view.load_page(true, cx);
-                        }
-                    },
-                ))
-                .into_any_element(),
-            ),
-            Load::Failed(error) => Some(
-                self.retry(
-                    "评论加载失败",
-                    error.to_string(),
-                    |view, cx| {
-                        if !view.sync_reader(cx) {
-                            view.load_page(true, cx);
-                        }
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            Load::Ready(page) if count == 0 => Some(
-                ui::notice(
-                    self.palette,
-                    if page.items.is_empty() {
-                        "暂无评论"
-                    } else {
-                        "本页评论已被过滤"
-                    },
-                    None,
-                )
-                .into_any_element(),
-            ),
-            Load::Ready(_) => None,
+        let status = match &self.sent.filter {
+            Filter::Loading { .. } => {
+                Some(ui::notice(self.palette, "正在加载我的评论…", None).into_any_element())
+            }
+            Filter::Ready(_) | Filter::Failed => None,
+            Filter::Off => match &self.page {
+                Load::Loading => {
+                    Some(ui::notice(self.palette, "正在加载评论…", None).into_any_element())
+                }
+                Load::Failed(error) if error.needs_sign_in() => Some(
+                    ui::status(
+                        self.palette,
+                        ui::Notice::SignIn,
+                        "登录后查看此评论",
+                        Some(&error.to_string()),
+                    )
+                    .child((self.integrations.login_button)(
+                        "login-comment-list",
+                        Purpose::Main,
+                        cx,
+                        |view, _, cx| {
+                            if !view.sync_reader(cx) {
+                                view.load_page(true, cx);
+                            }
+                        },
+                    ))
+                    .into_any_element(),
+                ),
+                Load::Failed(error) => Some(
+                    self.retry(
+                        "评论加载失败",
+                        error.to_string(),
+                        |view, cx| {
+                            if !view.sync_reader(cx) {
+                                view.load_page(true, cx);
+                            }
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+                Load::Ready(page) if count == 0 => Some(
+                    ui::notice(
+                        self.palette,
+                        if page.items.is_empty() {
+                            "暂无评论"
+                        } else {
+                            "本页评论已被过滤"
+                        },
+                        None,
+                    )
+                    .into_any_element(),
+                ),
+                Load::Ready(_) => None,
+            },
         };
         div()
             .flex()
@@ -556,7 +567,7 @@ impl CommentsView {
             )
             .children(self.feed_elements(visible, window, cx))
             .children(status)
-            .when(self.history_truncated, |rows| {
+            .when(!self.sent.active() && self.history_truncated, |rows| {
                 rows.child(self.more_button(
                     "reload-cached-comments",
                     "重新加载评论",
@@ -569,19 +580,22 @@ impl CommentsView {
                     cx,
                 ))
             })
-            .when(matches!(&self.page, Load::Ready(page) if page.next.is_some()), |rows| {
-                rows.child(self.more_button(
-                    "more-comments",
-                    "加载更多评论",
-                    self.request.is_some(),
-                    |view, cx| {
-                        if !view.sync_reader(cx) {
-                            view.load_page(false, cx);
-                        }
-                    },
-                    cx,
-                ))
-            })
+            .when(
+                !self.sent.active() && matches!(&self.page, Load::Ready(page) if page.next.is_some()),
+                |rows| {
+                    rows.child(self.more_button(
+                        "more-comments",
+                        "加载更多评论",
+                        self.request.is_some(),
+                        |view, cx| {
+                            if !view.sync_reader(cx) {
+                                view.load_page(false, cx);
+                            }
+                        },
+                        cx,
+                    ))
+                },
+            )
             .into_any_element()
     }
 
@@ -762,7 +776,7 @@ impl CommentsView {
         };
         let rows = self.displayed_replies(thread);
         let rem_size = window.rem_size();
-        thread.layout_rows(&rows, self.keyboard_row_to_reveal(window), rem_size);
+        thread.layout_rows(&rows, self.pending_reveal.or(self.keyboard_row_to_reveal(window)), rem_size);
         let footer_indent = REPLY_TEXT_INDENT.to_pixels(rem_size)
             + tree_text_indent(rows.first().is_some_and(|row| row.depth > 0), rem_size);
         let compact = rows.len() <= INLINE_REPLY_LIMIT;
@@ -992,7 +1006,10 @@ impl CommentsView {
                 card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
             })
             .when(selected, |card| {
-                self.scroll.active().selected.attach(card).bg(rgb(palette.hover))
+                card.rounded_md().bg(rgb(palette.accent).opacity(0.12))
+            })
+            .when(selected && self.pending_reveal == Some(id), |card| {
+                self.track_selected_card(card, id, cx)
             })
             .min_w_0()
             .flex()

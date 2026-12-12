@@ -818,7 +818,7 @@ impl SettingsView {
             row(
                 Card::Comments,
                 "记录已发送评论",
-                "在评论区顶部的「已发送」中查看",
+                "在评论区顶部的「我的」中查看本机发送记录",
                 self.settings_toggle(
                     "record-sent-comments",
                     "记录已发送评论",

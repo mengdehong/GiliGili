@@ -44,7 +44,7 @@ use ui_kit::ui::{
 use compose::Composers;
 use keyboard::KeyboardList;
 use scroll::{Anchor, Position, Target};
-use sent::Sent;
+use sent::{Filter, Sent};
 use thread::{Thread, ThreadMode, ThreadTarget};
 
 type Id = NonZeroU64;
@@ -198,7 +198,6 @@ struct ScrollBinding {
     target: Target,
     viewport_height: Rc<Cell<Pixels>>,
     top: Anchor,
-    selected: Anchor,
     draft: Anchor,
 }
 
@@ -207,7 +206,6 @@ impl ScrollBinding {
         Self {
             viewport_height: Rc::default(),
             top: Anchor::new(&target),
-            selected: Anchor::new(&target),
             draft: Anchor::new(&target),
             target,
         }
@@ -286,7 +284,7 @@ pub struct CommentsView {
     sort: Sort,
     opening: Option<CommentAnchor>,
     selected: Option<Id>,
-    scroll_to_selected: bool,
+    pending_reveal: Option<Id>,
     history_anchor: Option<(Id, f32)>,
     history_pending: bool,
     history_truncated: bool,
@@ -387,6 +385,9 @@ impl CommentsView {
         let Load::Ready(page) = &self.page else {
             return None;
         };
+        if self.sent.active() {
+            return None;
+        }
         let rows = self.displayed_feed();
         let anchor = self.history_anchor.or_else(|| {
             self.feed_layout
@@ -442,7 +443,7 @@ impl CommentsView {
             sort: Sort::Hot,
             opening: anchor,
             selected: None,
-            scroll_to_selected: false,
+            pending_reveal: None,
             history_anchor: None,
             history_pending: history.is_some(),
             history_truncated: false,
@@ -462,7 +463,7 @@ impl CommentsView {
             integrations: *cx.global::<Integrations>(),
             request: None,
             thread_request: None,
-            sent: Sent::Idle,
+            sent: Sent::default(),
             export: None,
             work: None,
             checks: Vec::new(),
@@ -481,6 +482,8 @@ impl CommentsView {
                 view.selected = history.selected;
                 view.expanded.extend(history.expanded.iter().copied());
                 view.opening = None;
+                view.observe_page();
+                view.check_sent(cx);
             }
         } else {
             view.start(cx);
@@ -558,7 +561,17 @@ impl CommentsView {
         cx.notify();
     }
 
+    fn observe_page(&mut self) {
+        let uid = self.uid();
+        if let Load::Ready(page) = &self.page {
+            for row in &page.items {
+                self.sent.index.observe(uid, row);
+            }
+        }
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.check_sent(cx);
         self.history_pending = false;
         if let Some(source) = self.source
             && !matches!(self.content, Load::Ready(_))
@@ -614,12 +627,12 @@ impl CommentsView {
         if changed {
             self.request.take();
             self.thread_request.take();
-            self.sent = Sent::Idle;
+            self.sent = Sent::default();
             self.panel = Panel::Comments;
             self.page = Load::Loading;
             self.history_anchor = None;
             self.history_truncated = false;
-            self.selected = None;
+            self.clear_selection();
             self.keyboard.reset();
             self.row_notice = None;
             self.composers.reset_account();
@@ -669,7 +682,10 @@ impl CommentsView {
             self.keyboard.cancel_advance();
             thread.data = Load::Loading;
             self.load_thread(cx);
+        } else if self.sent.active() {
+            self.load_sent(cx);
         } else {
+            self.check_sent(cx);
             self.load_page(true, cx);
         }
     }
@@ -748,6 +764,11 @@ impl CommentsView {
                     Some(Err(error)) => view.notice = Some(format!("无法定位评论。{error}")),
                     None => {}
                 }
+                let roots = view.sent.active().then(|| view.sent.index.roots());
+                view.observe_page();
+                if roots.is_some_and(|previous| previous != view.sent.index.roots()) {
+                    view.load_sent(cx);
+                }
                 cx.notify();
             });
         }));
@@ -786,13 +807,17 @@ impl CommentsView {
         }
         self.thread_buttons.opener = Some(root);
         let offset = self.scroll.active().target.position();
-        let mut thread = Thread::new(root, None);
+        let target = self.sent.reply_target(root);
+        let reveal_panel = target.is_none();
+        let mut thread = Thread::new(root, target);
         thread.return_to = Some(ReturnToComments {
             presentation: self.scroll.presentation,
             offset,
             selected: self.selected,
         });
-        thread.open_reveal = Some(Rc::new(scroll::OpenReveal::new(offset)));
+        if reveal_panel {
+            thread.open_reveal = Some(Rc::new(scroll::OpenReveal::new(offset)));
+        }
         self.keyboard.clear_reveal();
         self.open_thread(thread, cx);
         if !self.keyboard_focus.is_focused(window) {
@@ -824,8 +849,7 @@ impl CommentsView {
             self.composers.cancel_reply();
         }
         self.panel = Panel::Thread(Box::new(thread));
-        self.selected = None;
-        self.scroll_to_selected = false;
+        self.clear_selection();
         self.notice = None;
         self.load_thread(cx);
     }
@@ -836,8 +860,7 @@ impl CommentsView {
         let previous = std::mem::replace(&mut self.panel, Panel::Comments);
         self.composers.cancel_reply();
         self.notice = None;
-        self.selected = None;
-        self.scroll_to_selected = false;
+        self.clear_selection();
         if self.request.is_none() && matches!(self.page, Load::Loading) {
             self.load_page(true, cx);
         }
@@ -890,11 +913,18 @@ impl CommentsView {
         true
     }
 
+    fn clear_selection(&mut self) {
+        self.selected = None;
+        self.pending_reveal = None;
+    }
+
     fn select(&mut self, id: Id) {
         self.selected = Some(id);
-        self.scroll_to_selected = true;
+        self.pending_reveal = Some(id);
+        self.keyboard.reset();
         self.expanded.insert(id);
-        if let Some(thread) = self.inline_thread() {
+        if let Panel::Thread(thread) = &mut self.panel {
+            thread.open_reveal = None;
             thread.reveal.set(Some(id));
         }
     }
@@ -924,7 +954,7 @@ impl CommentsView {
             Ok(()) => {
                 self.load_blocked(cx);
                 if name.is_some() {
-                    self.selected = None;
+                    self.clear_selection();
                 }
             }
             Err(error) => self.notice = Some(format!("无法保存屏蔽设置。{error}")),
@@ -1060,11 +1090,12 @@ impl CommentsView {
                         removed = page.items.remove(index).reply_count.saturating_add(1);
                     }
                 }
-                if let Sent::Ready(rows) = &mut self.sent
+                if let Filter::Ready(rows) = &mut self.sent.filter
                     && let Some(index) = rows.iter().position(|row| row.id == id)
                 {
                     removed = removed.max(rows.remove(index).reply_count.saturating_add(1));
                 }
+                self.sent.remove(id);
                 let mut parent = None;
                 if let Panel::Thread(thread) = &mut self.panel {
                     if thread.root == id {
@@ -1090,7 +1121,7 @@ impl CommentsView {
                 if let Load::Ready(page) = &mut self.page {
                     clear_owner_pin(&mut page.items, id, pin);
                 }
-                if let Sent::Ready(rows) = &mut self.sent {
+                if let Filter::Ready(rows) = &mut self.sent.filter {
                     clear_owner_pin(rows, id, pin);
                 }
                 if let Panel::Thread(thread) = &mut self.panel
@@ -1142,7 +1173,7 @@ impl CommentsView {
         {
             edit(row);
         }
-        if let Sent::Ready(rows) = &mut self.sent
+        if let Filter::Ready(rows) = &mut self.sent.filter
             && let Some(row) = rows.iter_mut().find(|row| row.id == id)
         {
             edit(row);
