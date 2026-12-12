@@ -520,7 +520,19 @@ impl DetailView {
                                     .relative()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().truncate().child(content.clone()))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .children(row.picture.as_deref().map(|picture| {
+                                                div()
+                                                    .flex_none()
+                                                    .size(px(18.))
+                                                    .child(ui::emote::image(picture.url().as_str()))
+                                            }))
+                                            .child(div().min_w_0().truncate().child(content.clone())),
+                                    )
                                     .when(!blocked && !content.trim().is_empty(), |text| {
                                         text.child(
                                             div()

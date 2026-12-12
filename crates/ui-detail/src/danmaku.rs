@@ -24,7 +24,9 @@ use ui_core::{
     preferences::danmaku::{BlockType, Numeric, Prefs, Rule},
     snapshot::Load,
 };
-use ui_kit::ui::player::danmaku::{Cue, HoverActions, Overlay, Style, Timeline, VideoMask, VideoOverlay};
+use ui_kit::ui::player::danmaku::{
+    Cue, HoverActions, Occurrence, Overlay, Style, Timeline, VideoMask, VideoOverlay,
+};
 
 use super::{DetailView, Phase, Playback, Progress, Status};
 use compose::Composer;
@@ -390,7 +392,7 @@ impl DanmakuState {
             .collect();
         rows.sort_by_key(|row| (row.position, row.id));
         let mut seen = HashSet::new();
-        let mut latest = HashMap::<&str, (Duration, usize)>::new();
+        let mut latest = HashMap::<_, (Duration, usize)>::new();
         let mut cues: Vec<Cue> = Vec::new();
         for row in rows {
             if !seen.insert(row.id) {
@@ -401,22 +403,25 @@ impl DanmakuState {
             }
             let own = uid.is_some() && uid == row.user_hash;
             if merge && !own {
-                if let Some(&(start, index)) = latest.get(row.text.as_str())
+                let key = (row.text.as_str(), row.picture.as_deref());
+                if let Some(&(start, index)) = latest.get(&key)
                     && row.position - start <= MERGE_WINDOW
                 {
-                    cues[index].ids.push(row.id);
+                    cues[index]
+                        .occurrences
+                        .push(Occurrence { id: row.id, delay: row.position - start });
                     continue;
                 }
-                latest.insert(&row.text, (row.position, cues.len()));
+                latest.insert(key, (row.position, cues.len()));
             }
             cues.push(Cue {
-                ids: smallvec::smallvec![row.id],
+                occurrences: smallvec::smallvec![Occurrence { id: row.id, delay: Duration::ZERO }],
                 position: row.position.as_secs_f64(),
                 mode: row.mode,
                 font_size: row.font_size,
                 color: row.color,
                 colorful: row.colorful,
-                text: row.text.clone(),
+                parts: row.parts().collect(),
                 advanced: row.advanced.clone(),
                 own,
             });

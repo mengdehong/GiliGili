@@ -4,7 +4,7 @@ use async_channel::Receiver;
 use http::HeaderValue;
 use url::Url;
 
-use crate::RequestError;
+use crate::{RequestError, danmaku::Part};
 
 pub type Events = Result<LiveEvent, RequestError>;
 
@@ -24,6 +24,40 @@ pub struct LiveDanmaku {
     pub id: Option<String>,
     pub reply_to: Option<DanmakuSender>,
     pub report: Option<DanmakuReport>,
+}
+
+impl LiveDanmaku {
+    pub fn parts(&self) -> impl Iterator<Item = Part> + '_ {
+        let mut image = self.image.as_ref();
+        let mut remaining = self.text.as_str();
+        std::iter::from_fn(move || {
+            if let Some(url) = image.take() {
+                remaining = "";
+                return Some(Part::Emote { label: self.text.clone(), url: url.as_str().into() });
+            }
+            if remaining.is_empty() {
+                return None;
+            }
+            let next = self
+                .emotes
+                .iter()
+                .filter(|(label, _)| !label.is_empty())
+                .filter_map(|(label, url)| Some((remaining.find(label)?, label, url)))
+                .min_by_key(|(index, label, _)| (*index, std::cmp::Reverse(label.len())));
+            match next {
+                Some((0, label, url)) => {
+                    remaining = &remaining[label.len()..];
+                    Some(Part::Emote { label: label.clone(), url: url.as_str().into() })
+                }
+                _ => {
+                    let end = next.map_or(remaining.len(), |(index, _, _)| index);
+                    let (text, tail) = remaining.split_at(end);
+                    remaining = tail;
+                    Some(Part::Text(text.to_owned()))
+                }
+            }
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

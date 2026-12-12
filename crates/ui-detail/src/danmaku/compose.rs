@@ -4,7 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app_core::danmaku::{Danmaku, Draft, Mode, SendColor, SendMode, SendSize, UserHash, segment_index};
+use app_core::danmaku::{
+    Danmaku, Draft, Mode, SendColor, SendMode, SendSize, SentDanmaku, UserHash, segment_index,
+};
 use gpui_kit::{
     Anchor, Context, Div, Entity, FocusHandle, Focusable, IntoElement, Pixels, Stateful, Subscription,
     Window,
@@ -58,6 +60,7 @@ const SIZES: [(SendSize, &str); 2] = [(SendSize::Small, "小号"), (SendSize::St
 
 #[derive(Clone, Copy)]
 pub(crate) enum StyleChoice {
+    Expression,
     Position(SendMode),
     Size(SendSize),
     Color(SendColor),
@@ -78,8 +81,12 @@ impl Composer {
     fn new(window: &mut Window, cx: &mut Context<DetailView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入弹幕…"));
         let color = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(DEFAULT_COLOR)));
-        let input_changed = cx.subscribe(&input, |_, _, event, cx| match event {
-            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        let input_changed = cx.subscribe(&input, |view, _, event, cx| match event {
+            InputEvent::Focus => {
+                view.fetch_danmaku_index(false, cx);
+                cx.notify();
+            }
+            InputEvent::Change | InputEvent::Blur => cx.notify(),
             InputEvent::PressEnter { .. } => {}
         });
         let color_changed = cx.subscribe(&color, |view, _, _, cx| {
@@ -162,6 +169,12 @@ impl DetailView {
             ));
         let unavailable = self.danmaku_unavailable();
         let focused = unavailable.is_none() && composer.input.focus_handle(cx).is_focused(window);
+        let preview = match &self.danmaku.index {
+            Some(Load::Ready(index)) if focused => self
+                .danmaku_position()
+                .and_then(|position| index.preview(composer.input.read(cx).value().trim(), position)),
+            _ => None,
+        };
         let can_send = unavailable.is_none()
             && !composer.input.read(cx).value().trim().is_empty()
             && self.danmaku.write.is_none();
@@ -209,7 +222,13 @@ impl DetailView {
                         } else {
                             white().opacity(0.)
                         })
-                        .child(input),
+                        .child(input)
+                        .children(preview.map(|url| {
+                            div()
+                                .flex_none()
+                                .size(px(22.))
+                                .child(ui_kit::ui::emote::image(url.as_str()))
+                        })),
                 )
                 .child(self.danmaku_send_button(can_send, cx)),
         )
@@ -346,13 +365,45 @@ impl DetailView {
         let index = MODES.iter().position(|(mode, _)| *mode == composer.mode).unwrap_or(0);
         let origin = composer.input.read(cx).focus_handle(cx);
         window.focus(&origin, cx);
-        self.load_danmaku_membership(cx);
+        self.load_danmaku_style_options(cx);
         self.open_keyboard_picker(ControlPanel::DanmakuStyle, index, window, cx);
+    }
+
+    fn expression_choices(&self, cx: &gpui_kit::App) -> impl Iterator<Item = (&str, &url::Url)> {
+        let available = self.danmaku_composer_available()
+            && self
+                .danmaku
+                .composer
+                .as_ref()
+                .is_some_and(|composer| composer.input.read(cx).value().is_empty());
+        let source = match (&self.danmaku.index, self.danmaku_position()) {
+            (Some(Load::Ready(index)), Some(position)) if available => Some((index, position)),
+            _ => None,
+        };
+        source
+            .into_iter()
+            .flat_map(|(index, position)| index.active_expressions(position))
+            .filter_map(|expression| Some((expression.keywords.first()?.as_str(), &expression.url)))
+    }
+
+    fn choose_expression(&mut self, keyword: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.expression_choices(cx).any(|(current, _)| current == keyword) {
+            return;
+        }
+        self.close_control_panel();
+        if let Some(composer) = &self.danmaku.composer {
+            composer.input.update(cx, |input, cx| {
+                input.set_value(keyword.to_owned(), window, cx);
+                input.focus(window, cx);
+            });
+        }
+        cx.notify();
     }
 
     pub(crate) fn danmaku_style_choices(
         &self,
-    ) -> impl Iterator<Item = (StyleChoice, &'static str)> + use<> {
+        cx: &gpui_kit::App,
+    ) -> impl Iterator<Item = (StyleChoice, &str)> {
         MODES
             .map(|(mode, label)| (StyleChoice::Position(mode), label))
             .into_iter()
@@ -362,6 +413,10 @@ impl DetailView {
                 matches!(self.danmaku.membership, Some(Load::Ready(true)))
                     .then_some((StyleChoice::Color(SendColor::Vip), "会员彩色")),
             )
+            .chain(
+                self.expression_choices(cx)
+                    .map(|(keyword, _)| (StyleChoice::Expression, keyword)),
+            )
     }
 
     pub(crate) fn select_danmaku_style(
@@ -370,13 +425,18 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((choice, _)) = self.danmaku_style_choices().nth(index) else {
+        let selected = self
+            .danmaku_style_choices(cx)
+            .nth(index)
+            .map(|(choice, label)| (choice, label.to_owned()));
+        let Some((choice, label)) = selected else {
             return;
         };
         let Some(composer) = &mut self.danmaku.composer else {
             return;
         };
         match choice {
+            StyleChoice::Expression => self.choose_expression(&label, window, cx),
             StyleChoice::Position(mode) => composer.mode = mode,
             StyleChoice::Size(size) => composer.size = size,
             StyleChoice::Color(SendColor::Vip) => composer.vip_color = true,
@@ -389,8 +449,9 @@ impl DetailView {
         }
     }
 
-    pub(crate) fn load_danmaku_membership(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_danmaku_style_options(&mut self, cx: &mut Context<Self>) {
         self.danmaku.refresh_account(&self.api);
+        self.fetch_danmaku_index(false, cx);
         let state = &mut self.danmaku;
         if state.membership_request.is_some() || matches!(state.membership, Some(Load::Ready(_))) {
             return;
@@ -457,10 +518,11 @@ impl DetailView {
         if let Some(picker) = &self.keyboard_picker {
             let color = composer.color(cx);
             return picker.rows(
-                self.danmaku_style_choices()
+                self.danmaku_style_choices(cx)
                     .enumerate()
                     .map(|(index, (choice, label))| {
                         let selected = match choice {
+                            StyleChoice::Expression => false,
                             StyleChoice::Position(mode) => composer.mode == mode,
                             StyleChoice::Size(size) => composer.size == size,
                             StyleChoice::Color(value) => color == value,
@@ -480,7 +542,7 @@ impl DetailView {
                                 ),
                                 _ => None,
                             })
-                            .child(label);
+                            .child(label.to_owned());
                         picker.choice(index, selected, content, self, cx)
                     }),
                 self.content_height,
@@ -543,7 +605,22 @@ impl DetailView {
                         .w(px(125.))
                         .featured_colors(COLORS.iter().map(|&(color, _)| rgb(color).into()).collect()),
                 )
-                .children(membership),
+                .children(membership)
+                .children(self.expression_choices(cx).enumerate().map(|(index, (keyword, url))| {
+                    let label = keyword.to_owned();
+                    ui_kit::ui::chip(
+                        ("danmaku-expression", index),
+                        label.clone(),
+                        false,
+                        self.palette.player(),
+                    )
+                    .child(div().size(px(20.)).child(ui_kit::ui::emote::image(url.as_str())))
+                    .on_click(
+                        cx.listener(move |view, _, window, cx| {
+                            view.choose_expression(&label, window, cx)
+                        }),
+                    )
+                })),
         )
     }
 
@@ -554,7 +631,7 @@ impl DetailView {
         if self.danmaku.refresh_account(&self.api) {
             self.danmaku.notice = Some("主账号已切换，请确认后再操作。".into());
             if self.control_menu.active() == Some(ControlPanel::DanmakuStyle) {
-                self.load_danmaku_membership(cx);
+                self.load_danmaku_style_options(cx);
             }
         } else {
             match &self.danmaku.account {
@@ -643,8 +720,9 @@ impl DetailView {
                 }
                 let state = &mut view.danmaku;
                 match result {
-                    Ok(id) => {
-                        let row = sent_row(id, uid, draft);
+                    Ok(sent) => {
+                        let id = sent.id;
+                        let row = sent_row(sent, uid, draft);
                         let mode = row.mode;
                         let page = state.pages.entry(segment_index(row.position)).or_default();
                         let rows = Arc::make_mut(&mut page.rows);
@@ -666,7 +744,7 @@ impl DetailView {
                             && state.prefs.enabled
                             && style.opacity > 0.
                             && !state.has_closed_danmaku()
-                            && state.cues.iter().any(|cue| cue.ids.contains(&id))
+                            && state.cues.iter().any(|cue| cue.occurrences.iter().any(|entry| entry.id == id))
                             && matches!(&view.playback, Playback::Active { status, .. }
                                 if status.phase != Phase::Ended
                                     && status.danmaku_clock.position(Instant::now()).is_some_and(|(now, _)|
@@ -693,9 +771,10 @@ impl DetailView {
     }
 }
 
-fn sent_row(id: Id, uid: Id, draft: Draft) -> Danmaku {
+fn sent_row(sent: SentDanmaku, uid: Id, draft: Draft) -> Danmaku {
     Danmaku {
-        id,
+        id: sent.id,
+        picture: sent.picture,
         position: draft.position,
         mode: match draft.mode {
             SendMode::Scroll => Mode::Scroll,

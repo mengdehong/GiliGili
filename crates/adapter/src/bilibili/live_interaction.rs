@@ -18,7 +18,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use super::{
     Api, Envelope, LIVE_API, LIVE_SITE, RequestError,
     accounts::{Buvid, Session},
-    http_error, image_url,
+    http_error,
+    danmaku::picture_url,
 };
 use crate::bilibili::network::Request;
 use trace::TraceState;
@@ -162,6 +163,7 @@ impl LiveInteraction for LiveClient {
         #[derive(Deserialize)]
         struct Package {
             pkg_type: Option<u8>,
+            pkg_perm: Option<u8>,
             emoticons: Option<Vec<WireEmote>>,
         }
 
@@ -170,6 +172,8 @@ impl LiveInteraction for LiveClient {
             emoji: String,
             url: Option<String>,
             emoticon_unique: Option<String>,
+            perm: Option<u8>,
+            unlock_show_text: Option<String>,
         }
 
         let data: Packages = self.get(
@@ -187,14 +191,21 @@ impl LiveInteraction for LiveClient {
                     if emote.emoji.is_empty() {
                         return None;
                     }
-                    let action = if inline {
+                    let action = if emote.perm.or(package.pkg_perm) == Some(0) {
+                        EmoteAction::Locked(
+                            emote
+                                .unlock_show_text
+                                .filter(|text| !text.trim().is_empty())
+                                .unwrap_or_else(|| "当前账号尚未解锁此表情".into()),
+                        )
+                    } else if inline {
                         EmoteAction::Insert
                     } else {
                         EmoteAction::Send(emote.emoticon_unique.filter(|value| !value.is_empty())?)
                     };
                     Some(LiveEmote {
                         label: emote.emoji,
-                        image: emote.url.as_deref().and_then(image_url),
+                        image: emote.url.as_deref().and_then(picture_url),
                         action,
                     })
                 })

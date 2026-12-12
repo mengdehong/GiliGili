@@ -509,7 +509,7 @@ impl DetailView {
         let len = match panel {
             ControlPanel::Quality => self.keyboard_quality_count(cx),
             ControlPanel::Speed => self.options.rates.len(),
-            ControlPanel::DanmakuStyle => self.danmaku_style_choices().count(),
+            ControlPanel::DanmakuStyle => self.danmaku_style_choices(cx).count(),
             _ => return,
         };
         let Some(picker) = &mut self.keyboard_picker else {
@@ -691,7 +691,7 @@ impl DetailView {
                 if *opening {
                     view.open_control_panel(panel, window, cx);
                     if panel == ControlPanel::DanmakuStyle {
-                        view.load_danmaku_membership(cx);
+                        view.load_danmaku_style_options(cx);
                     }
                 } else if view.control_menu.is_open_for(panel) {
                     view.dismiss_control_menu(window, cx);

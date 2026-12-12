@@ -383,7 +383,7 @@ impl LiveView {
             .filter(|row| !blocked(&row.message, shields))
             .filter_map(|row| {
                 let position = row.position.filter(|position| *position >= minimum)?;
-                Some(cue(row.message.text.clone(), position))
+                Some(cue(&row.message, position))
             })
             .collect();
         self.messages.cues = Arc::new(cues);
@@ -469,7 +469,7 @@ impl Messages {
             let keep = cues.partition_point(|cue| cue.position < position - 30.);
             let drop_count = keep.max(cues.len().saturating_sub(255));
             cues.drain(..drop_count);
-            cues.push(cue(message.text.clone(), position));
+            cues.push(cue(&message, position));
         }
         if !show_row {
             return;
@@ -532,15 +532,15 @@ fn blocked(message: &LiveDanmaku, shields: Option<&Shields>) -> bool {
     })
 }
 
-fn cue(text: String, position: f64) -> Cue {
+fn cue(message: &LiveDanmaku, position: f64) -> Cue {
     Cue {
-        ids: Default::default(),
+        occurrences: Default::default(),
         position,
         mode: Mode::Scroll,
         font_size: None,
         color: 0xffffff,
         colorful: false,
-        text,
+        parts: message.parts().collect(),
         advanced: None,
         own: false,
     }
@@ -573,6 +573,26 @@ mod tests {
                 kind: 1,
             }),
         }
+    }
+
+    #[test]
+    fn live_overlay_keeps_inline_emotes_and_prioritizes_whole_images() {
+        use app_core::danmaku::Part;
+        let mut message = danmaku("好[妙][妙]！".into());
+        let url = url::Url::parse("https://i0.hdslb.com/test.webp").unwrap();
+        message.emotes = vec![("".into(), url.clone()), ("[妙]".into(), url.clone())];
+        let emote = |label: &str| Part::Emote { label: label.into(), url: url.as_str().into() };
+        assert_eq!(
+            cue(&message, 0.).parts.as_slice(),
+            &[
+                Part::Text("好".into()),
+                emote("[妙]"),
+                emote("[妙]"),
+                Part::Text("！".into())
+            ]
+        );
+        message.image = Some(url.clone());
+        assert_eq!(cue(&message, 0.).parts.as_slice(), &[emote(&message.text)]);
     }
 
     #[test]
@@ -625,7 +645,11 @@ mod tests {
                 .map(|(id, message)| (id, message.text.as_str()))
                 .eq([(0, "old"), (1, "new")])
         );
-        assert!(messages.cues.iter().map(|cue| cue.text.as_str()).eq(["new"]));
+        assert_eq!(messages.cues.len(), 1);
+        assert_eq!(
+            messages.cues[0].parts.as_slice(),
+            &[app_core::danmaku::Part::Text("new".into())]
+        );
 
         messages.stop_events(Some(room));
         assert_eq!(messages.chat(None).count(), 2);

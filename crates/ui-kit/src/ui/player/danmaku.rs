@@ -1,3 +1,4 @@
+mod counter;
 mod hover;
 
 use std::{
@@ -9,32 +10,42 @@ use std::{
 };
 
 use app_core::danmaku::{
-    Advanced, Mode,
+    Advanced, Mode, Part,
     mask::{Coverage, Segment},
 };
 use gpui_kit::{
     AnyElement, App, Bounds, ContentMask, Context, Entity, EntityId, Font, FontWeight, Hsla,
-    IntoElement, LineLayout, ParentElement, Pixels, Point, Rgba, Size, Styled, TextRun, View, Window,
-    canvas, div, point, px, quad, rgb, size,
+    IntoElement, LineLayout, ObjectFit, RenderImage, ParentElement, Pixels, Point, Rgba, Size, Styled,
+    TextRun, View, Window, canvas, div, point, px, quad, rgb, size,
 };
 use media_core::danmaku::Clock;
 use smallvec::SmallVec;
 
+use counter::Counter;
 use hover::Interaction;
+use crate::ui::{Palette, emote};
+
+const EMOTE_LEAD: f64 = 2.;
 
 pub const HOVER_HEIGHT: Pixels = px(30.);
 
 pub type HoverActions = Rc<dyn Fn(NonZeroU64, &App) -> Option<AnyElement>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Occurrence {
+    pub id: NonZeroU64,
+    pub delay: Duration,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Cue {
-    pub ids: SmallVec<[NonZeroU64; 1]>,
+    pub occurrences: SmallVec<[Occurrence; 1]>,
     pub position: f64,
     pub mode: Mode,
     pub font_size: Option<NonZeroU32>,
     pub color: u32,
     pub colorful: bool,
-    pub text: String,
+    pub parts: SmallVec<[Part; 1]>,
     pub advanced: Option<Arc<Advanced>>,
     pub own: bool,
 }
@@ -246,7 +257,7 @@ impl Overlay {
                 if !Arc::ptr_eq(&layout.cues, &cues) {
                     layout.update_cues(cues);
                 }
-                layout.update(position, window);
+                layout.update(position, window, cx);
                 let hover = interaction.hover.filter(|_| interactive);
                 let mut held = None;
                 if interactive {
@@ -310,6 +321,8 @@ struct Layout {
     font: Font,
     position: f64,
     next: usize,
+    warmed: usize,
+    animating_content: bool,
     active: Vec<Item>,
     advanced: Vec<AdvancedEntry>,
     advanced_visible: std::ops::Range<usize>,
@@ -325,6 +338,8 @@ impl Layout {
             font,
             position: f64::NEG_INFINITY,
             next: 0,
+            warmed: 0,
+            animating_content: false,
             active: Vec::new(),
             advanced,
             advanced_visible: 0..0,
@@ -348,18 +363,29 @@ impl Layout {
         }
         self.advanced = advanced_entries(&cues);
         self.advanced_visible = 0..0;
+        self.warmed = 0;
         self.cues = cues;
     }
 
-    fn update(&mut self, position: f64, window: &Window) {
+    fn update(&mut self, position: f64, window: &mut Window, cx: &mut App) {
         let distance = position - self.position;
         if distance < -0.15 || distance > self.history() {
             self.active.clear();
+            self.warmed = 0;
             let from = position - self.history();
             self.next = self.cues.partition_point(|cue| cue.position < from);
         }
         self.position = position;
         let end = self.cues.partition_point(|cue| cue.position <= position);
+        let warm_end = self.cues.partition_point(|cue| cue.position <= position + EMOTE_LEAD);
+        for index in self.warmed.max(end)..warm_end {
+            for part in &self.cues[index].parts {
+                if let Part::Emote { url, .. } = part {
+                    emote::warm(url, cx);
+                }
+            }
+        }
+        self.warmed = warm_end;
         for index in self.next..end {
             let cue = &self.cues[index];
             let mode = match cue.mode {
@@ -368,17 +394,51 @@ impl Layout {
                 Mode::Advanced | Mode::Other(_) => continue,
             };
             self.active.retain(|item| item.motion.end > cue.position);
-            let text = Text::regular(cue, self.style, &self.font, window);
+            let font_size = cue_size(cue, self.style);
+            let mut text = Text::regular(cue, font_size, self.style.outline, |text, size| {
+                shape(text, size, &self.font, window)
+            });
+            if cue.occurrences.len() > 1 {
+                let font = Font {
+                    features: crate::ui::tabular_numbers(),
+                    weight: FontWeight::MEDIUM,
+                    ..self.font.clone()
+                };
+                text.add_counter(cue, font_size, |label, size| shape(label, size, &font, window));
+            }
             let mut motion = Motion::new(cue.position, mode, &text, self.size.width, self.style);
+            if let Some(counter) = &mut text.counter {
+                counter.fit_duration(motion.start, motion.end);
+            }
             if choose_lane(&mut motion, &self.active, self.size.height, self.style, cue.own) {
                 if cue.own && !self.style.massive {
                     self.active.retain(|item| !motion.overlaps(&item.motion));
                 }
-                self.active.push(Item { id: cue.ids.first().copied(), text, motion });
+                self.active.push(Item {
+                    id: cue.occurrences.first().map(|entry| entry.id),
+                    text,
+                    motion,
+                });
             }
         }
         self.next = self.next.max(end);
         self.active.retain(|item| item.motion.end > position - 0.15);
+
+        self.animating_content = false;
+        let mut counter_accent = None;
+        for item in &mut self.active {
+            if let Some(counter) = &mut item.text.counter {
+                let accent = *counter_accent
+                    .get_or_insert_with(|| rgb(Palette::current(window, cx).player().accent));
+                self.animating_content |= counter.update(position, cx.reduce_motion(), accent);
+            }
+            for part in &mut item.text.parts {
+                if let Some(emote) = &mut part.emote {
+                    let elapsed = Duration::from_secs_f64((position - item.motion.start).max(0.));
+                    self.animating_content |= emote.update(elapsed, window, cx);
+                }
+            }
+        }
 
         let first = self.advanced.partition_point(|entry| entry.latest_end <= position);
         let last = self
@@ -431,7 +491,7 @@ impl Layout {
                 let cue = &self.cues[item.cue];
                 let ([x, y], opacity) = item.motion.sample(position - cue.position);
                 Some(DrawCue {
-                    id: cue.ids.first().copied(),
+                    id: cue.occurrences.first().map(|entry| entry.id),
                     placement: Placement {
                         origin: viewport.origin
                             + point(viewport.size.width * x, viewport.size.height * y),
@@ -448,15 +508,23 @@ impl Layout {
             .get(self.next)
             .map(|cue| cue.position)
             .into_iter()
+            .chain(self.cues.get(self.warmed).map(|cue| cue.position - EMOTE_LEAD))
             .chain(self.active.iter().map(|item| item.motion.end))
+            .chain(
+                self.active
+                    .iter()
+                    .filter_map(|item| item.text.counter.as_ref()?.next_change()),
+            )
             .filter(|next| *next > self.position)
             .reduce(f64::min)
     }
 
     fn has_animation(&self) -> bool {
-        self.active
-            .iter()
-            .any(|item| item.motion.velocity != 0. && item.motion.end > self.position)
+        self.animating_content
+            || self
+                .active
+                .iter()
+                .any(|item| item.motion.velocity != 0. && item.motion.end > self.position)
             || self.advanced[self.advanced_visible.clone()]
                 .iter()
                 .any(|item| item.text.is_some())
@@ -612,6 +680,7 @@ fn choose_lane(motion: &mut Motion, active: &[Item], height: Pixels, style: Styl
 }
 
 struct Text {
+    counter: Option<Box<Counter>>,
     parts: Vec<TextPart>,
     width: Pixels,
     height: Pixels,
@@ -625,42 +694,95 @@ struct TextPart {
     offset: Point<Pixels>,
     color: Hsla,
     gradient: bool,
+    emote: Option<Box<Emote>>,
+}
+
+struct Emote {
+    url: Arc<str>,
+    bounds: Bounds<Pixels>,
+    image: Option<Arc<RenderImage>>,
+    frame: usize,
+}
+
+impl Emote {
+    fn update(&mut self, elapsed: Duration, window: &mut Window, cx: &mut App) -> bool {
+        self.image = emote::load(&self.url, window, cx);
+        self.frame = 0;
+        let Some(image) = &self.image else { return false };
+        if image.frame_count() <= 1 || cx.reduce_motion() {
+            return false;
+        }
+        self.frame = emote::frame_at(image, elapsed);
+        true
+    }
+
+    fn paint(&self, origin: Point<Pixels>, window: &mut Window) -> bool {
+        let Some(image) = &self.image else { return false };
+        let bounds = Bounds::new(origin + self.bounds.origin, self.bounds.size);
+        if !bounds.intersects(&window.content_mask().bounds) {
+            return true;
+        }
+        let fit = ObjectFit::Contain.get_bounds(bounds, image.size(self.frame));
+        window
+            .paint_image(bounds, fit, Default::default(), image.clone(), self.frame, false)
+            .is_ok()
+    }
 }
 
 impl Text {
-    fn regular(cue: &Cue, style: Style, font: &Font, window: &Window) -> Self {
-        let font_size = cue_size(cue, style);
-        let text = cue.text.replace(['\n', '\r'], " ");
-        let count = (cue.ids.len() > 1).then(|| format!("({})", cue.ids.len()));
-        let color = rgb(cue.color).into();
-        let body = shape(text, font_size, font, window);
-        let count = count.map(|text| shape(text, font_size * 0.6, font, window));
-        let padding_x = px(style.outline + if cue.own { 2. } else { 0. });
-        let width = body.width + count.as_ref().map_or(px(0.), |line| line.width);
-        let height = (body.ascent + body.descent).max(px(font_size));
-        let baseline = (height + body.ascent - body.descent) / 2. + px(style.outline);
-        let mut parts = Vec::with_capacity(if count.is_some() { 2 } else { 1 });
-        if let Some(count) = count {
-            parts.push(TextPart {
-                line: count,
-                offset: point(px(0.), baseline),
-                color,
-                gradient: false,
-            });
+    fn regular(
+        cue: &Cue,
+        font_size: f32,
+        outline: f32,
+        mut layout: impl FnMut(String, f32) -> Arc<LineLayout>,
+    ) -> Self {
+        let color: Hsla = rgb(cue.color).into();
+        let padding_x = px(outline + if cue.own { 2. } else { 0. });
+        let mut width = px(0.);
+        let mut height = px(font_size);
+        let mut parts = Vec::with_capacity(cue.parts.len());
+        for part in &cue.parts {
+            let (text, url) = match part {
+                Part::Text(text) => (text.as_str(), None),
+                Part::Emote { label, url } if label.is_empty() && cue.parts.len() == 1 => {
+                    ("[表情]", Some(url))
+                }
+                Part::Emote { label, url } => (label.as_str(), Some(url)),
+            };
+            let mut line = layout(text.replace(['\n', '\r'], " "), font_size);
+            let mut offset = point(width, px(0.));
+            let emote = if let Some(url) = url {
+                let side = px(font_size * 1.35);
+                let slot = line.width.clamp(side, side * 1.6);
+                let bounds = Bounds::new(point(width, px(0.)), size(slot, side));
+                if line.width > slot {
+                    line = layout(text.replace(['\n', '\r'], " "), font_size * (slot / line.width));
+                }
+                offset.x += (slot - line.width) / 2.;
+                height = height.max(side);
+                width += slot;
+                Some(Box::new(Emote { url: url.clone(), bounds, image: None, frame: 0 }))
+            } else {
+                width += line.width;
+                None
+            };
+            height = height.max(line.ascent + line.descent);
+            parts.push(TextPart { line, offset, color, gradient: cue.colorful, emote });
         }
-        let leading_width = width - body.width;
-        parts.push(TextPart {
-            line: body,
-            offset: point(leading_width, baseline),
-            color,
-            gradient: cue.colorful,
-        });
+        let center = height / 2. + px(outline);
+        for part in &mut parts {
+            part.offset.y = center + (part.line.ascent - part.line.descent) / 2.;
+            if let Some(emote) = &mut part.emote {
+                emote.bounds.origin.y = center - emote.bounds.size.height / 2.;
+            }
+        }
         Self {
+            counter: None,
             parts,
             width: width + padding_x * 2.,
-            height: height + px(style.outline * 2.),
+            height: height + px(outline * 2.),
             padding_x,
-            outline: style.outline,
+            outline,
             own: cue.own,
         }
     }
@@ -694,7 +816,15 @@ impl Text {
 
     fn paint_text(&self, origin: Point<Pixels>, offset_x: Pixels, opacity: f32, window: &mut Window) {
         let mask = window.content_mask().bounds;
+        if let Some(counter) = &self.counter {
+            counter.paint(origin, offset_x, opacity, window);
+        }
         for part in &self.parts {
+            if let Some(emote) = &part.emote
+                && emote.paint(origin + point(self.padding_x + offset_x, px(0.)), window)
+            {
+                continue;
+            }
             let origin = origin + part.offset + point(self.padding_x, px(0.));
             let line = &part.line;
             if origin.y < mask.top() - line.font_size || origin.y > mask.bottom() + line.font_size {
@@ -813,9 +943,11 @@ impl AdvancedText {
                 offset: point(px(0.), baseline),
                 color,
                 gradient: false,
+                emote: None,
             });
         }
         let text = Text {
+            counter: None,
             parts,
             width,
             height,
@@ -943,5 +1075,57 @@ impl SvgMask {
             color,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_follow_body_and_emotes_and_contribute_to_lane_width() {
+        let cue = Cue {
+            occurrences: [1, 2]
+                .into_iter()
+                .filter_map(NonZeroU64::new)
+                .map(|id| Occurrence { id, delay: Duration::ZERO })
+                .collect(),
+            position: 0.,
+            mode: Mode::Scroll,
+            font_size: None,
+            color: 0xffffff,
+            colorful: false,
+            parts: smallvec::smallvec![
+                Part::Text("妈妈！".into()),
+                Part::Emote {
+                    label: "喵".into(),
+                    url: "https://i0.hdslb.com/cat".into()
+                },
+            ],
+            advanced: None,
+            own: false,
+        };
+        let mut shaped = Vec::new();
+        let mut layout = |label: String, size: f32| {
+            let line = LineLayout {
+                font_size: px(size),
+                width: px(size * label.chars().count() as f32),
+                ascent: px(size * 0.8),
+                descent: px(size * 0.2),
+                runs: Vec::new(),
+                len: label.len(),
+            };
+            shaped.push(label);
+            Arc::new(line)
+        };
+        let mut text = Text::regular(&cue, 20., 1., &mut layout);
+        let body_width = text.width;
+        text.add_counter(&cue, 20., layout);
+        assert_eq!(shaped, ["妈妈！", "喵", "×", "2"]);
+        let image = text.parts[1].emote.as_ref().unwrap();
+        assert_eq!(image.bounds.left(), text.parts[0].line.width);
+        assert!(text.width > body_width);
+        assert_eq!(body_width, image.bounds.right() + px(2.));
+        assert!(text.height >= image.bounds.size.height);
     }
 }

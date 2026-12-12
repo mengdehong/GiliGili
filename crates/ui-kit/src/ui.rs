@@ -31,6 +31,7 @@ use app_core::{CoverSize, RequestError};
 mod auth_gate;
 pub mod browse;
 pub mod cdn;
+pub mod emote;
 mod feed_cover;
 pub mod feedback;
 pub mod grid;
@@ -266,6 +267,7 @@ enum CoverVariant {
     RelatedTile(CoverSize),
     Sized(CoverSize),
     CommentAvatar(CoverSize),
+    Emote,
     Original,
 }
 
@@ -315,6 +317,7 @@ impl Asset for CoverImage {
                     .or_else(|| decode(catalog.original_cover(&source.url)))
                     .map(|picture| fit_cover(picture, size)),
                 CoverVariant::Original => decode(catalog.original_cover(&source.url)),
+                CoverVariant::Emote => return emote::decode(&catalog.original_cover(&source.url).ok()?),
             }?;
             Some(render_cover(picture))
         }

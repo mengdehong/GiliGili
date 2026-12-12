@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use app_core::{
+    danmaku::Part,
     links::SpaceLink,
     live_events::{DanmakuSender, LiveDanmaku},
     live_interaction::{
@@ -11,7 +12,7 @@ use gpui_kit::{
     Animation, AnimationExt, Context, Div, FontWeight, Hsla, ObjectFit, Stateful, Window,
     assets::IconName,
     component::{
-        Icon, Selectable, Sizable,
+        Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
     },
@@ -554,26 +555,32 @@ impl LiveView {
                     .children(emotes.iter().enumerate().map(|(index, emote)| {
                         let label = emote.label.clone();
                         let action = emote.action.clone();
-                        self.chat_button(("live-emote", index), &emote.label, false)
+                        let button = self
+                            .chat_button(("live-emote", index), &emote.label, false)
                             .gap_1()
                             .children(emote.image.as_ref().map(|url| {
                                 div()
                                     .size(px(22.))
                                     .child(ui::original_image(url.as_str(), ObjectFit::Contain))
-                            }))
-                            .on_click(cx.listener(move |view, _, window, cx| match &action {
-                                EmoteAction::Send(unique) => {
+                            }));
+                        match action {
+                            EmoteAction::Locked(reason) => button.disabled(true).tooltip(reason),
+                            EmoteAction::Send(unique) => {
+                                button.on_click(cx.listener(move |view, _, window, cx| {
                                     view.send_chat(Some(unique.clone()), window, cx)
-                                }
-                                EmoteAction::Insert => {
+                                }))
+                            }
+                            EmoteAction::Insert => {
+                                button.on_click(cx.listener(move |view, _, window, cx| {
                                     let draft = view.chat.composer.read(cx).value();
                                     let updated = format!("{draft}{label}");
                                     view.chat.composer.update(cx, |input, cx| {
                                         input.set_value(updated, window, cx);
                                         input.focus(window, cx);
                                     });
-                                }
-                            }))
+                                }))
+                            }
+                        }
                     }))
             }),
             Pane::Shields => self.shields_panel(cx),
@@ -935,30 +942,17 @@ fn sender_label(sender: &DanmakuSender) -> String {
 
 fn message_content(message: &LiveDanmaku) -> Div {
     if let Some(image) = &message.image {
-        return div()
-            .size(px(46.))
-            .child(ui::original_image(image.as_str(), ObjectFit::Contain));
+        return div().size(px(46.)).child(ui::emote::image(image.as_str()));
     }
     if message.emotes.is_empty() {
         return div().child(message.text.clone());
     }
     let mut body = div().flex().flex_wrap().items_center();
-    let mut remaining = message.text.as_str();
-    while let Some((index, label, image)) = message
-        .emotes
-        .iter()
-        .filter_map(|(label, image)| Some((remaining.find(label)?, label, image)))
-        .min_by_key(|(index, label, _)| (*index, std::cmp::Reverse(label.len())))
-    {
-        if index > 0 {
-            body = body.child(remaining[..index].to_owned());
-        }
-        body = body.child(
-            div()
-                .size(px(24.))
-                .child(ui::original_image(image.as_str(), ObjectFit::Contain)),
-        );
-        remaining = &remaining[index + label.len()..];
+    for part in message.parts() {
+        body = match part {
+            Part::Text(text) => body.child(text),
+            Part::Emote { url, .. } => body.child(div().size(px(24.)).child(ui::emote::image(&url))),
+        };
     }
-    body.child(remaining.to_owned())
+    body
 }

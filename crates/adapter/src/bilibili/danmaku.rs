@@ -7,8 +7,8 @@ use std::{
 };
 
 use app_core::danmaku::{
-    Action, ActionResult, Advanced, Danmaku, DanmakuService, Draft, Index, Mode, Segment, SendColor,
-    SendMode, SendSize, UserHash, mask::Track,
+    Action, ActionResult, Advanced, Danmaku, DanmakuService, Draft, Expression, Index, Mode, Picture,
+    Segment, SendColor, SentDanmaku, SendMode, SendSize, UserHash, mask::Track,
 };
 use prost::Message;
 use reqwest::{
@@ -95,7 +95,7 @@ impl DanmakuService for Api {
         draft: &Draft,
         session: &Session,
         buvid: Option<&Buvid>,
-    ) -> Result<NonZeroU64, RequestError> {
+    ) -> Result<SentDanmaku, RequestError> {
         if draft.text.trim().is_empty() {
             return Err(RequestError::Unavailable("请输入弹幕内容。".into()));
         }
@@ -135,7 +135,7 @@ impl DanmakuService for Api {
         }
         let response: Envelope<Sent> =
             self.danmaku_post("/x/v2/dm/post", bvid, fields, session, buvid)?;
-        required_data(response)?.dmid.ok_or_else(invalid_data)
+        required_data(response)?.into_sent()
     }
 
     fn danmaku_action(
@@ -302,6 +302,26 @@ impl Api {
 #[derive(Deserialize)]
 struct Sent {
     dmid: Option<NonZeroU64>,
+    dmid_str: Option<String>,
+    animation: Option<Value>,
+}
+
+impl Sent {
+    fn into_sent(self) -> Result<SentDanmaku, RequestError> {
+        let id = self
+            .dmid
+            .or_else(|| self.dmid_str?.parse().ok())
+            .ok_or_else(invalid_data)?;
+        let animation = match self.animation {
+            Some(Value::String(raw)) => serde_json::from_str(&raw).ok(),
+            Some(value) => serde_json::from_value(value).ok(),
+            None => None,
+        };
+        Ok(SentDanmaku {
+            id,
+            picture: animation.and_then(Animation::picture),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -362,6 +382,12 @@ fn decode_index(bytes: &[u8]) -> Result<Index, prost::DecodeError> {
             .and_then(|config| u64::try_from(config.segments).ok())
             .unwrap_or_default(),
         closed: index.state == 1,
+        expressions: index
+            .expressions
+            .into_iter()
+            .flat_map(|group| group.data)
+            .filter_map(WireExpression::into_expression)
+            .collect(),
     })
 }
 
@@ -383,6 +409,79 @@ struct WireIndex {
     state: i32,
     #[prost(message, optional, tag = "4")]
     config: Option<WireIndexConfig>,
+    #[prost(message, repeated, tag = "12")]
+    expressions: Vec<WireExpressions>,
+}
+
+#[derive(Message)]
+struct WireExpressions {
+    #[prost(message, repeated, tag = "1")]
+    data: Vec<WireExpression>,
+}
+
+#[derive(Message)]
+struct WireExpression {
+    #[prost(string, repeated, tag = "1")]
+    keywords: Vec<String>,
+    #[prost(string, tag = "2")]
+    url: String,
+    #[prost(message, repeated, tag = "3")]
+    periods: Vec<WirePeriod>,
+}
+
+#[derive(Message)]
+struct WirePeriod {
+    #[prost(int64, tag = "1")]
+    start: i64,
+    #[prost(int64, tag = "2")]
+    end: i64,
+}
+
+impl WireExpression {
+    fn into_expression(self) -> Option<Expression> {
+        let url = picture_url(&self.url)?;
+        let keywords: Vec<_> = self.keywords.into_iter().filter(|key| !key.trim().is_empty()).collect();
+        let periods: Vec<_> = self
+            .periods
+            .into_iter()
+            .filter_map(|period| {
+                if period.end == -1 {
+                    return Some(Duration::ZERO..=Duration::MAX);
+                }
+                let start = Duration::from_millis(period.start.try_into().ok()?);
+                let end = Duration::from_millis(period.end.try_into().ok()?);
+                (start <= end).then_some(start..=end)
+            })
+            .collect();
+        (!keywords.is_empty() && !periods.is_empty()).then_some(Expression { keywords, url, periods })
+    }
+}
+
+pub(super) fn picture_url(resource: &str) -> Option<url::Url> {
+    let url = if resource.starts_with("//") || resource.contains("://") {
+        image_url(resource)?
+    } else {
+        image_url(&format!("https://{resource}"))?
+    };
+    (app_core::bili_image_host(&url) && url.port().is_none()).then_some(url)
+}
+
+#[derive(Deserialize)]
+struct Animation {
+    id: u32,
+    resource: String,
+}
+
+impl Animation {
+    fn picture(self) -> Option<Arc<Picture>> {
+        let url = picture_url(&self.resource)?;
+        Some(Arc::new(match self.id {
+            20004 => Picture::Replace(url),
+            20005 => Picture::Prefix(url),
+            20006 => Picture::Suffix(url),
+            _ => return None,
+        }))
+    }
 }
 
 #[derive(Message)]
@@ -421,6 +520,8 @@ struct WireDanmaku {
     id_str: String,
     #[prost(int64, tag = "15")]
     likes: i64,
+    #[prost(string, tag = "22")]
+    animation: String,
     #[prost(int32, tag = "24")]
     colorful: i32,
 }
@@ -433,7 +534,7 @@ impl WireDanmaku {
             .or_else(|| self.id_str.parse().ok())?;
         let position = Duration::from_millis(u64::try_from(self.progress).ok()?);
         let color = self.color.unwrap_or(MAX_RGB);
-        if color > MAX_RGB || self.text.trim().is_empty() {
+        if color > MAX_RGB {
             return None;
         }
 
@@ -445,6 +546,15 @@ impl WireDanmaku {
             7 => Mode::Advanced,
             mode => Mode::Other(mode),
         };
+        let picture = match mode {
+            Mode::Scroll | Mode::Bottom | Mode::Top | Mode::Reverse if !self.animation.is_empty() => {
+                serde_json::from_str(&self.animation).ok().and_then(Animation::picture)
+            }
+            _ => None,
+        };
+        if self.text.trim().is_empty() && !matches!(picture.as_deref(), Some(Picture::Replace(_))) {
+            return None;
+        }
         let advanced = (mode == Mode::Advanced)
             .then(|| parse_advanced(&self.text).map(Arc::new))
             .flatten();
@@ -458,6 +568,7 @@ impl WireDanmaku {
             likes: u64::try_from(self.likes).unwrap_or_default(),
             user_hash: u32::from_str_radix(&self.user_hash, 16).ok().map(UserHash::new),
             text: self.text,
+            picture,
             advanced,
             weight: self.weight,
         })

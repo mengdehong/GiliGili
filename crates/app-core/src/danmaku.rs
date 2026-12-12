@@ -7,6 +7,7 @@ use std::{
 };
 
 use http::HeaderValue;
+use url::Url;
 
 use crate::{
     RequestError,
@@ -14,10 +15,58 @@ use crate::{
     links::Bvid,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {
     pub segments: u64,
     pub closed: bool,
+    pub expressions: Vec<Expression>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expression {
+    pub keywords: Vec<String>,
+    pub url: Url,
+    pub periods: Vec<std::ops::RangeInclusive<Duration>>,
+}
+
+impl Index {
+    pub fn active_expressions(&self, position: Duration) -> impl Iterator<Item = &Expression> {
+        self.expressions
+            .iter()
+            .filter(move |expression| expression.periods.iter().any(|period| period.contains(&position)))
+    }
+
+    pub fn preview(&self, text: &str, position: Duration) -> Option<&Url> {
+        self.active_expressions(position)
+            .find(|expression| expression.keywords.iter().any(|keyword| keyword == text))
+            .map(|expression| &expression.url)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Picture {
+    Replace(Url),
+    Prefix(Url),
+    Suffix(Url),
+}
+
+impl Picture {
+    pub fn url(&self) -> &Url {
+        match self {
+            Self::Replace(url) | Self::Prefix(url) | Self::Suffix(url) => url,
+        }
+    }
+}
+
+pub struct SentDanmaku {
+    pub id: NonZeroU64,
+    pub picture: Option<Arc<Picture>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    Text(String),
+    Emote { label: String, url: Arc<str> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,10 +87,23 @@ pub struct Danmaku {
     pub user_hash: Option<UserHash>,
     pub text: String,
     pub advanced: Option<Arc<Advanced>>,
+    pub picture: Option<Arc<Picture>>,
     pub weight: i32,
 }
 
 impl Danmaku {
+    pub fn parts(&self) -> impl Iterator<Item = Part> {
+        let text = || Part::Text(self.text.clone());
+        let image = |url: &Url, label| Part::Emote { label, url: url.as_str().into() };
+        let (first, second) = match self.picture.as_deref() {
+            None => (text(), None),
+            Some(Picture::Replace(url)) => (image(url, self.text.clone()), None),
+            Some(Picture::Prefix(url)) => (image(url, String::new()), Some(text())),
+            Some(Picture::Suffix(url)) => (text(), Some(image(url, String::new()))),
+        };
+        std::iter::once(first).chain(second)
+    }
+
     pub fn display_text(&self) -> &str {
         self.advanced.as_deref().map_or(&self.text, |motion| &motion.text)
     }
@@ -171,7 +233,7 @@ pub trait DanmakuService {
         draft: &Draft,
         session: &Session,
         buvid: Option<&Buvid>,
-    ) -> Result<NonZeroU64, RequestError>;
+    ) -> Result<SentDanmaku, RequestError>;
 
     fn danmaku_action(
         &self,

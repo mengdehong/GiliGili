@@ -39,6 +39,7 @@ fn decodes_fields_and_preserves_wire_order_at_equal_positions() {
                 user_hash: Some(UserHash::new(0xabc)),
                 text: "弹幕".into(),
                 advanced: None,
+                picture: None,
                 weight: 3,
             },
             Danmaku {
@@ -52,6 +53,7 @@ fn decodes_fields_and_preserves_wire_order_at_equal_positions() {
                 user_hash: None,
                 text: "test".into(),
                 advanced: None,
+                picture: None,
                 weight: 0,
             },
             Danmaku {
@@ -65,6 +67,7 @@ fn decodes_fields_and_preserves_wire_order_at_equal_positions() {
                 user_hash: None,
                 text: "a".into(),
                 advanced: None,
+                picture: None,
                 weight: 0,
             },
         ],
@@ -121,9 +124,16 @@ fn distinguishes_empty_closed_and_malformed_responses() {
 fn decodes_index_segment_count_and_closed_state() {
     assert_eq!(
         decode_index(b"\x22\x06\x08\xc0\xfc\x15\x10\x09").unwrap(),
-        Index { segments: 9, closed: false },
+        Index {
+            segments: 9,
+            closed: false,
+            expressions: Vec::new()
+        },
     );
-    assert_eq!(decode_index(b"\x08\x01").unwrap(), Index { segments: 0, closed: true },);
+    assert_eq!(
+        decode_index(b"\x08\x01").unwrap(),
+        Index { segments: 0, closed: true, expressions: Vec::new() },
+    );
     assert!(decode_index(b"\x22\x02\x10").is_err());
 }
 
@@ -153,4 +163,99 @@ fn decodes_advanced_motion_with_mixed_coordinates_and_alpha() {
     assert_eq!(comment.display_text(), "Move");
     assert_eq!(motion.sample(1.), ([0.625, 0.375], 0.5));
     assert!(motion.outline);
+}
+
+#[test]
+fn maps_picture_positions_without_losing_filter_text() {
+    use app_core::danmaku::Part;
+    let comments = [20004, 20005, 20006]
+        .into_iter()
+        .map(|id| WireDanmaku {
+            id,
+            mode: 1,
+            text: "妙啊".into(),
+            animation: format!(r#"{{"id":{id},"resource":"i0.hdslb.com/emote.png"}}"#),
+            ..WireDanmaku::default()
+        })
+        .collect();
+    let bytes = WireSegment { comments, state: 0 }.encode_to_vec();
+    let segment = decode_segment(&bytes).unwrap();
+    let image = |label: &str| Part::Emote {
+        label: label.into(),
+        url: "https://i0.hdslb.com/emote.png".into(),
+    };
+    let text = || Part::Text("妙啊".into());
+    let parts: Vec<Vec<_>> = segment.comments.iter().map(|row| row.parts().collect()).collect();
+    assert_eq!(parts, [vec![image("妙啊")], vec![image(""), text()], vec![text(), image("")]]);
+    assert!(segment.comments.iter().all(|row| row.display_text() == "妙啊"));
+}
+
+#[test]
+fn ignores_invalid_or_unrelated_animations_and_preserves_plain_text() {
+    for animation in [
+        "invalid",
+        r#"{"id":20004,"resource":"https://i0.hdslb.com.example.org/test"}"#,
+        r#"{"id":20004,"resource":"http://localhost/test"}"#,
+        r#"{"id":20004,"resource":"//i0.hdslb.com:8000/test"}"#,
+        r#"{"id":20025,"resource":"//i0.hdslb.com/test"}"#,
+    ] {
+        let row = WireDanmaku {
+            id: 1,
+            mode: 1,
+            text: "hello".into(),
+            animation: animation.into(),
+            ..WireDanmaku::default()
+        }
+        .into_comment()
+        .unwrap();
+        assert!(row.picture.is_none());
+        assert_eq!(row.display_text(), "hello");
+    }
+}
+
+#[test]
+fn expression_previews_match_whole_keywords_and_inclusive_millisecond_periods() {
+    use super::{WireExpression, WireExpressions, WireIndex, WirePeriod};
+    let expression = |keyword: &str, start, end| WireExpression {
+        keywords: vec![keyword.to_owned()],
+        url: "//i0.hdslb.com/test".into(),
+        periods: vec![WirePeriod { start, end }],
+    };
+    let bytes = WireIndex {
+        expressions: vec![WireExpressions {
+            data: vec![
+                expression("喵", 100, 150),
+                expression("汪", 0, -1),
+                expression("错", 200, 100),
+            ],
+        }],
+        ..WireIndex::default()
+    }
+    .encode_to_vec();
+    let index = decode_index(&bytes).unwrap();
+    let matches = |text, ms| index.preview(text, Duration::from_millis(ms)).is_some();
+    assert!(!matches("喵", 99));
+    assert!(matches("喵", 100));
+    assert!(matches("喵", 150));
+    assert!(!matches("喵", 151));
+    assert!(!matches("喵喵", 120));
+    assert!(matches("汪", 1_000_000));
+    assert!(!matches("错", 150));
+}
+
+#[test]
+fn sends_use_confirmed_picture_metadata_and_require_a_valid_id() {
+    use app_core::danmaku::Picture;
+    let animation = serde_json::json!({"id":20004,"resource":"//i0.hdslb.com/emote.webp"});
+    for value in [animation.clone(), animation.to_string().into()] {
+        let response = serde_json::json!({"dmid_str":"42", "animation":value});
+        let sent = serde_json::from_value::<super::Sent>(response)
+            .unwrap()
+            .into_sent()
+            .unwrap();
+        assert_eq!(sent.id.get(), 42);
+        assert!(matches!(sent.picture.as_deref(), Some(Picture::Replace(_))));
+    }
+    let malformed: super::Sent = serde_json::from_str(r#"{"dmid_str":"0"}"#).unwrap();
+    assert!(malformed.into_sent().is_err());
 }

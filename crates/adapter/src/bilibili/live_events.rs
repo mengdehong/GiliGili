@@ -27,7 +27,7 @@ use tokio_tungstenite::{
 };
 use url::Host;
 
-use super::{Api, LIVE_API, LIVE_SITE, RequestError, USER_AGENT, image_url};
+use super::{Api, LIVE_API, LIVE_SITE, RequestError, USER_AGENT, danmaku::picture_url};
 
 const AUTH: u32 = 7;
 const AUTH_REPLY: u32 = 8;
@@ -431,14 +431,14 @@ fn danmaku(info: &[&RawValue]) -> Option<LiveDanmaku> {
         uid,
         name: nonempty(&extra["reply_uname"]).unwrap_or_default().into(),
     });
-    let image = nonempty(&header[13]["url"]).and_then(image_url);
+    let image = nonempty(&header[13]["url"]).and_then(picture_url);
     let emotes = extra["emots"]
         .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(label, value)| {
             (!label.is_empty()).then_some(())?;
-            Some((label.clone(), image_url(nonempty(&value["url"])?)?))
+            Some((label.clone(), picture_url(nonempty(&value["url"])?)?))
         })
         .collect::<Vec<_>>();
     if text.trim().is_empty() && image.is_none() {

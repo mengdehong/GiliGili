@@ -11,6 +11,7 @@ pub struct LiveEmote {
 
 #[derive(Clone)]
 pub enum EmoteAction {
+    Locked(String),
     Insert,
     Send(String),
 }
