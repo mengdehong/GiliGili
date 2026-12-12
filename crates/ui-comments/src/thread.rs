@@ -5,13 +5,40 @@ use std::{
     rc::Rc,
 };
 
-use app_core::comments::{Comment, Replies, Sort};
+use app_core::comments::{Comment, Replies, ReplyWindow, Sort};
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Pixels, px};
 
-use super::{CommentsView, Id, Panel, ReturnToComments, append_unique};
+use super::{CommentsView, Id, Panel, ReturnToComments};
 use ui_core::snapshot::Load;
 
-const AUTO_REPLY_PAGES: u8 = 2;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Request {
+    Page(NonZeroU32),
+    Seek(usize),
+}
+
+impl Request {
+    fn page(self) -> Option<NonZeroU32> {
+        match self {
+            Self::Page(page) => Some(page),
+            Self::Seek(index) => ReplyWindow::page_at(index),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DisplayRow {
+    pub id: Id,
+    pub index: usize,
+    pub depth: usize,
+    pub branch: bool,
+}
+
+struct Layout {
+    rows: Rc<[DisplayRow]>,
+    selected: Option<Id>,
+    dirty: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ThreadMode {
@@ -34,16 +61,16 @@ enum Selection {
 pub(super) struct Thread {
     pub root: Id,
     pub(super) return_to: Option<ReturnToComments>,
-    pub data: Load<Replies>,
+    pub data: Load<ReplyWindow>,
     pub sort: Sort,
     pub mode: ThreadMode,
     pub open_branches: HashSet<Id>,
-    pub(super) paginated: bool,
-    pub(super) page_error: Option<String>,
+    pub(super) page_error: Option<(Request, String)>,
     target: Option<ThreadTarget>,
-    auto_pages_left: u8,
+
+    pub scroll: super::scroll::ReplyScroll,
     pub(super) list: ListState,
-    list_order: RefCell<Vec<Id>>,
+    layout: RefCell<Layout>,
     list_rem_size: Cell<Option<Pixels>>,
     pub(super) reveal: Cell<Option<Id>>,
     pub(super) open_reveal: Option<Rc<super::scroll::OpenReveal>>,
@@ -64,83 +91,147 @@ impl Thread {
             sort: Sort::New,
             mode: ThreadMode::List,
             open_branches: HashSet::new(),
-            paginated: false,
             page_error: None,
             target,
-            auto_pages_left: AUTO_REPLY_PAGES,
+
+            scroll: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(320.)),
-            list_order: RefCell::new(Vec::new()),
+            layout: RefCell::new(Layout { rows: Rc::default(), dirty: true, selected: None }),
             list_rem_size: Cell::new(None),
             reveal: Cell::new(None),
             open_reveal: None,
         }
     }
 
-    pub(super) fn automatic_page(&self) -> Option<NonZeroU32> {
-        if self.auto_pages_left == 0
-            || self.page_error.is_some()
-            || self.sort != Sort::New
-            || self.mode != ThreadMode::List
-            || self.target.is_some()
-        {
-            return None;
-        }
-        match &self.data {
-            Load::Ready(replies) => replies.next,
-            _ => None,
-        }
+    pub fn invalidate(&mut self) {
+        self.layout.get_mut().dirty = true;
     }
 
-    fn begin_automatic_page(&mut self, expected: NonZeroU32) -> bool {
-        if self.automatic_page() != Some(expected) {
-            return false;
+    pub fn time_list(&self) -> bool {
+        self.sort == Sort::New && self.mode == ThreadMode::List && self.target.is_none()
+    }
+
+    pub(super) fn reset_order(&mut self) {
+        self.invalidate();
+        self.page_error = None;
+        self.scroll = Default::default();
+        if self.time_list()
+            && let Load::Ready(data) = &mut self.data
+        {
+            data.limit_to_first_window();
         }
-        self.auto_pages_left -= 1;
-        true
+        self.layout.get_mut().rows = Rc::default();
+        self.list.reset(0);
+    }
+
+    fn next_request(&self) -> Option<Request> {
+        if let Some((retry, _)) = &self.page_error
+            && matches!(self.data, Load::Ready(_))
+        {
+            return Some(*retry);
+        }
+        match &self.data {
+            Load::Ready(data) => {
+                if (self.sort == Sort::Hot || self.mode != ThreadMode::List)
+                    && let Some(page) = data.previous()
+                {
+                    return Some(Request::Page(page));
+                }
+                data.replies.next.map(Request::Page)
+            }
+            _ => Some(Request::Page(NonZeroU32::MIN)),
+        }
     }
 
     fn receive_page(
         &mut self,
+        request: Request,
         page: NonZeroU32,
-        mut replies: Replies,
-    ) -> (Option<NonZeroU32>, Selection) {
-        replies.next = replies.next.filter(|next| *next > page);
-        self.paginated |= replies.next.is_some();
-        if let Load::Ready(current) = &mut self.data {
-            append_unique(&mut current.items, replies.items);
-            current.next = replies.next;
+        replies: Replies,
+    ) -> (Option<Request>, Selection) {
+        self.invalidate();
+        let retain_all = self.sort == Sort::Hot || self.mode != ThreadMode::List;
+        if let Load::Ready(data) = &mut self.data
+            && matches!(request, Request::Page(_))
+        {
+            data.extend(page, replies, retain_all);
         } else {
-            self.data = Load::Ready(replies);
+            self.data = Load::Ready(ReplyWindow::new(page, replies));
         }
         let Load::Ready(data) = &mut self.data else {
             unreachable!()
         };
+        if let Request::Seek(index) = request {
+            let offset = index
+                .saturating_sub(data.start())
+                .min(data.replies.items.len().saturating_sub(1));
+            self.reveal.set(data.replies.items.get(offset).map(|row| row.id));
+        }
         let selection = match self.target.take() {
             Some(ThreadTarget::Posted(row)) => {
                 let id = row.id;
-                if !data.items.iter().any(|reply| reply.id == id) {
-                    data.items.push(*row);
-                }
+                data.insert_posted(*row);
                 Selection::Found(id)
             }
-            Some(ThreadTarget::Link(id))
-                if data.root.id == id || data.items.iter().any(|row| row.id == id) =>
-            {
+            Some(ThreadTarget::Link(id)) if data.replies.root.id == id || data.contains(id) => {
                 Selection::Found(id)
             }
-            Some(ThreadTarget::Link(id)) if data.next.is_some() => {
+            Some(ThreadTarget::Link(id)) if data.replies.next.is_some() => {
                 self.target = Some(ThreadTarget::Link(id));
                 Selection::None
             }
             Some(ThreadTarget::Link(_)) => Selection::Missing,
             None => Selection::None,
         };
-        let scan = self.target.is_some() || self.sort == Sort::Hot || self.mode != ThreadMode::List;
-        Sort::New.sort_replies(&mut data.items);
-        (data.next.filter(|_| scan), selection)
+        let next = if retain_all || self.target.is_some() {
+            self.next_request()
+        } else {
+            None
+        };
+        (next, selection)
     }
 
-    pub(super) fn layout_rows(&self, rows: &[Row<'_>], keyboard_reveal: Option<Id>, rem_size: Pixels) {
+    pub fn display_rows(&self, view: &CommentsView) -> Rc<[DisplayRow]> {
+        let mut layout = self.layout.borrow_mut();
+        if layout.dirty || layout.selected != view.selected {
+            let Load::Ready(data) = &self.data else {
+                return Rc::default();
+            };
+            let items = &data.replies.items;
+            let rows: Rc<[DisplayRow]> = if self.time_list() {
+                items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| view.visible(row) || view.selected == Some(row.id))
+                    .map(|(index, row)| DisplayRow { id: row.id, index, depth: 0, branch: false })
+                    .collect()
+            } else {
+                let indices: HashMap<_, _> =
+                    items.iter().enumerate().map(|(i, row)| (row.id, i)).collect();
+                self.rows(usize::from(view.prefs.fold_depth), |row| {
+                    view.visible(row) || view.selected == Some(row.id)
+                })
+                .into_iter()
+                .map(|row| DisplayRow {
+                    id: row.comment.id,
+                    index: indices[&row.comment.id],
+                    depth: row.depth,
+                    branch: row.branch,
+                })
+                .collect()
+            };
+            self.replace_rows(&layout.rows, &rows);
+            *layout = Layout { rows, dirty: false, selected: view.selected };
+        }
+        layout.rows.clone()
+    }
+
+    pub fn layout_rows(
+        &self,
+        view: &CommentsView,
+        keyboard_reveal: Option<Id>,
+        rem_size: Pixels,
+    ) -> Rc<[DisplayRow]> {
         if self
             .list_rem_size
             .replace(Some(rem_size))
@@ -148,20 +239,10 @@ impl Thread {
         {
             self.list.remeasure();
         }
-        let mut order = self.list_order.borrow_mut();
-        let unchanged = order
-            .iter()
-            .zip(rows)
-            .take_while(|(id, row)| **id == row.comment.id)
-            .count();
-        if unchanged != order.len() || unchanged != rows.len() {
-            self.list.splice(unchanged..order.len(), rows.len() - unchanged);
-            order.truncate(unchanged);
-            order.extend(rows[unchanged..].iter().map(|row| row.comment.id));
-        }
-        let selected = self.reveal.take();
+        let rows = self.display_rows(view);
+        let selected = self.reveal.take().or(view.pending_reveal);
         if let Some(id) = selected.or(keyboard_reveal)
-            && let Some(item_ix) = order.iter().position(|row| *row == id)
+            && let Some(item_ix) = rows.iter().position(|row| row.id == id)
         {
             if selected.is_none() && self.list.bounds_for_item(item_ix).is_some() {
                 self.list.scroll_to_reveal_item(item_ix);
@@ -169,12 +250,52 @@ impl Thread {
                 self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
             }
         }
+        rows
+    }
+
+    fn replace_rows(&self, old: &[DisplayRow], new: &[DisplayRow]) {
+        let top = self.list.logical_scroll_top();
+        let anchor = old.get(top.item_ix).map(|row| row.id);
+        let same =
+            |a: &DisplayRow, b: &DisplayRow| a.id == b.id && a.depth == b.depth && a.branch == b.branch;
+        let old_start = new
+            .first()
+            .and_then(|first| old.iter().position(|row| same(row, first)))
+            .unwrap_or(0);
+        let new_start = old
+            .first()
+            .and_then(|first| new.iter().position(|row| same(row, first)))
+            .unwrap_or(0);
+        let shared = old[old_start..]
+            .iter()
+            .zip(&new[new_start..])
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        if shared == 0 {
+            self.list.splice(0..old.len(), new.len());
+        } else {
+            if old_start + shared < old.len() || new_start + shared < new.len() {
+                self.list
+                    .splice(old_start + shared..old.len(), new.len() - new_start - shared);
+            }
+            if old_start != 0 || new_start != 0 {
+                self.list.splice(0..old_start, new_start);
+            }
+        }
+        if !(old_start..old_start + shared).contains(&top.item_ix)
+            && let Some(id) = anchor
+            && let Some(item_ix) = new.iter().position(|row| row.id == id)
+        {
+            self.list
+                .scroll_to(ListOffset { item_ix, offset_in_item: top.offset_in_item });
+        }
     }
 
     pub fn rows(&self, fold_depth: usize, visible: impl Fn(&Comment) -> bool) -> Vec<Row<'_>> {
         let Load::Ready(replies) = &self.data else {
             return Vec::new();
         };
+        let replies = &replies.replies;
         let context = matches!(self.mode, ThreadMode::Context(_));
         let mut items: Vec<_> = replies.items.iter().filter(|row| context || visible(row)).collect();
         if self.sort == Sort::Hot {
@@ -243,35 +364,32 @@ impl Thread {
 }
 
 impl CommentsView {
-    pub(super) fn prefetch_replies(
-        &mut self,
-        root: Id,
-        page: NonZeroU32,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.thread_request.is_some()
-            || self.work.is_some()
-            || self.sync_reader(cx)
-            || self.subject().is_none()
-        {
-            return false;
+    pub(super) fn prefetch_replies(&mut self, root: Id, request: Request, cx: &mut Context<Self>) {
+        if self.thread_request.is_some() || self.work.is_some() || self.sync_reader(cx) {
+            return;
         }
-        if let Panel::Thread(thread) = &mut self.panel
+        if let Some(thread) = self.inline_thread()
             && thread.root == root
-            && thread.begin_automatic_page(page)
+            && thread.time_list()
+            && thread.page_error.is_none()
+            && let Load::Ready(data) = &thread.data
+            && match request {
+                Request::Page(page) => data.replies.next == Some(page) || data.previous() == Some(page),
+                Request::Seek(index) => ReplyWindow::page_at(index).is_some(),
+            }
         {
-            self.load_thread(cx);
-            return true;
+            self.request_replies(request, cx);
         }
-        false
     }
 
     pub(super) fn sort_thread(&mut self, sort: Sort, cx: &mut Context<Self>) {
         if let Panel::Thread(thread) = &mut self.panel
             && thread.sort != sort
         {
+            self.thread_request.take();
             thread.sort = sort;
-            if sort == Sort::Hot {
+            thread.reset_order();
+            if !thread.time_list() {
                 self.load_thread(cx);
             }
             cx.notify();
@@ -281,6 +399,7 @@ impl CommentsView {
     pub(super) fn thread_mode(&mut self, mode: ThreadMode, cx: &mut Context<Self>) {
         if let Panel::Thread(thread) = &mut self.panel {
             thread.mode = mode;
+            thread.reset_order();
             if let ThreadMode::Context(id) = mode {
                 self.select(id);
             }
@@ -292,29 +411,30 @@ impl CommentsView {
     }
 
     pub(super) fn load_thread(&mut self, cx: &mut Context<Self>) {
-        let Some(subject) = self.subject() else {
-            return;
-        };
+        if let Some(request) = self.inline_thread().and_then(Thread::next_request) {
+            self.request_replies(request, cx);
+        }
+    }
+
+    fn request_replies(&mut self, mut request: Request, cx: &mut Context<Self>) {
+        let Some(subject) = self.subject() else { return };
         let Panel::Thread(thread) = &mut self.panel else {
             return;
         };
-        let mut page = match &thread.data {
-            Load::Ready(replies) => match replies.next {
-                Some(page) => page,
-                None => return,
-            },
-            Load::Loading | Load::Failed(_) => {
-                thread.data = Load::Loading;
-                NonZeroU32::MIN
-            }
-        };
+        if !matches!(thread.data, Load::Ready(_)) {
+            thread.data = Load::Loading;
+        }
+
+        if let Request::Seek(index) = request {
+            thread.scroll.begin_seek(index);
+        }
         let root = thread.root;
         thread.page_error = None;
         self.notice = None;
         let api = self.api.clone();
         let cookie = self.cookie();
         self.thread_request = Some(cx.spawn(async move |view, cx| {
-            loop {
+            while let Some(page) = request.page() {
                 let api = api.clone();
                 let cookie = cookie.clone();
                 let result = cx
@@ -327,13 +447,16 @@ impl CommentsView {
                         let Panel::Thread(thread) = &mut view.panel else {
                             return None;
                         };
+                        if matches!(request, Request::Seek(_)) {
+                            thread.scroll.finish_seek();
+                        }
                         let next = match result {
                             Ok(replies) => {
                                 view.sent.index.observe(uid, &replies.root);
                                 for row in &replies.items {
                                     view.sent.index.observe(uid, row);
                                 }
-                                let (next, selection) = thread.receive_page(page, replies);
+                                let (next, selection) = thread.receive_page(request, page, replies);
                                 match selection {
                                     Selection::Found(id) => view.select(id),
                                     Selection::Missing => {
@@ -345,7 +468,7 @@ impl CommentsView {
                             }
                             Err(error) => {
                                 if matches!(thread.data, Load::Ready(_)) {
-                                    thread.page_error = Some(error.to_string());
+                                    thread.page_error = Some((request, error.to_string()));
                                 } else {
                                     thread.data = Load::Failed(error);
                                 }
@@ -354,14 +477,14 @@ impl CommentsView {
                         };
                         if next.is_none() {
                             view.thread_request.take();
+                            cx.notify();
                         }
-                        cx.notify();
                         next
                     })
                     .ok()
                     .flatten();
                 let Some(next) = next else { break };
-                page = next;
+                request = next;
             }
         }));
         cx.notify();
@@ -407,6 +530,7 @@ mod tests {
         let first = NonZeroU32::MIN;
         let second = NonZeroU32::new(2).unwrap();
         let (request, selection) = thread.receive_page(
+            Request::Page(first),
             first,
             Replies {
                 root: root.clone(),
@@ -415,8 +539,9 @@ mod tests {
             },
         );
         assert!(matches!(selection, Selection::None));
-        assert_eq!(request, Some(second));
+        assert_eq!(request, Some(Request::Page(second)));
         let (request, selection) = thread.receive_page(
+            request.unwrap(),
             second,
             Replies {
                 root,
@@ -444,36 +569,78 @@ mod tests {
     }
 
     #[test]
-    fn automatic_pagination_checks_the_current_cursor_and_stops_after_two_pages() {
+    fn failed_seek_keeps_loaded_replies_and_retries_the_requested_page() {
         let root = row(Id::MIN, None);
         let mut thread = Thread::new(root.id, None);
-        let second = NonZeroU32::MIN.checked_add(1).unwrap();
-        let third = second.checked_add(1).unwrap();
-        let fourth = third.checked_add(1).unwrap();
-        for (page, next) in [(NonZeroU32::MIN, second), (second, third), (third, fourth)] {
-            thread.receive_page(
-                page,
-                Replies {
-                    root: root.clone(),
-                    items: Vec::new(),
-                    next: Some(next),
-                },
-            );
-            assert!(!thread.begin_automatic_page(page));
-            assert_eq!(thread.begin_automatic_page(next), next != fourth);
-        }
+        let page = NonZeroU32::MIN;
+        let reply = row(Id::new(2).unwrap(), Some(root.id));
+        thread.receive_page(
+            Request::Page(page),
+            page,
+            Replies {
+                root: root.clone(),
+                items: vec![reply.clone()],
+                next: NonZeroU32::new(2),
+            },
+        );
+        let seek = Request::Seek(120);
+        thread.page_error = Some((seek, "加载失败".into()));
+        assert_eq!(thread.next_request(), Some(seek));
+        assert_eq!(thread.rows(0, |_| true)[0].comment.id, reply.id);
+        thread.page_error = None;
+        let page = seek.page().unwrap();
+        let target = row(Id::new(122).unwrap(), Some(root.id));
+        thread.receive_page(seek, page, Replies { root, items: vec![target.clone()], next: None });
+        assert_eq!(thread.reveal.get(), Some(target.id));
+        assert_eq!(thread.next_request(), None);
+        let Load::Ready(data) = thread.data else {
+            unreachable!()
+        };
+        assert_eq!(data.previous(), NonZeroU32::new(6));
+        assert_eq!(data.replies.items, vec![target]);
     }
 
     #[test]
-    fn automatic_pagination_leaves_a_failed_page_available_for_manual_retry() {
+    fn time_paging_continues_beyond_two_pages_and_preserves_anchor() {
         let root = row(Id::MIN, None);
         let mut thread = Thread::new(root.id, None);
-        let second = NonZeroU32::MIN.checked_add(1).unwrap();
-        thread.receive_page(NonZeroU32::MIN, Replies { root, items: Vec::new(), next: Some(second) });
-        assert!(thread.begin_automatic_page(second));
-        thread.page_error = Some("加载失败".into());
-        assert!(!thread.begin_automatic_page(second));
-        assert!(matches!(&thread.data, Load::Ready(replies) if replies.next == Some(second)));
+        let mut old = Vec::new();
+        for n in 1..=5u32 {
+            let page = NonZeroU32::new(n).unwrap();
+            assert_eq!(thread.next_request(), Some(Request::Page(page)));
+            let next = NonZeroU32::new(n + 1);
+            let item = row(Id::new(u64::from(n) + 1).unwrap(), Some(root.id));
+            let (scan, _) = thread.receive_page(
+                Request::Page(page),
+                page,
+                Replies { root: root.clone(), items: vec![item], next },
+            );
+            assert!(scan.is_none());
+            let new = thread
+                .rows(0, |_| true)
+                .into_iter()
+                .enumerate()
+                .map(|(index, r)| DisplayRow { id: r.comment.id, index, depth: 0, branch: false })
+                .collect::<Vec<_>>();
+            thread.replace_rows(&old, &new);
+            let offset = ListOffset { item_ix: 0, offset_in_item: px(13.) };
+            if n == 1 {
+                thread.list.scroll_to(offset);
+            }
+            assert_eq!(thread.list.logical_scroll_top(), offset);
+            old = new;
+        }
+
+        thread
+            .list
+            .scroll_to(ListOffset { item_ix: 1, offset_in_item: px(17.) });
+        let mut new = old.clone();
+        new.remove(0);
+        thread.replace_rows(&old, &new);
+        assert_eq!(
+            thread.list.logical_scroll_top(),
+            ListOffset { item_ix: 0, offset_in_item: px(17.) }
+        );
     }
 
     #[test]
@@ -483,6 +650,7 @@ mod tests {
         let mut thread = Thread::new(root.id, Some(ThreadTarget::Posted(Box::new(posted.clone()))));
 
         let (_, selection) = thread.receive_page(
+            Request::Page(NonZeroU32::MIN),
             NonZeroU32::MIN,
             Replies {
                 root: root.clone(),
@@ -494,6 +662,7 @@ mod tests {
         assert_eq!(thread.rows(0, |_| true)[0].comment, &posted);
 
         thread.receive_page(
+            Request::Page(NonZeroU32::new(2).unwrap()),
             NonZeroU32::new(2).unwrap(),
             Replies { root, items: vec![posted], next: None },
         );

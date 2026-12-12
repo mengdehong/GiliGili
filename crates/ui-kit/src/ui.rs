@@ -174,15 +174,14 @@ pub fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {
 pub fn nested_list(
     state: &ListState,
     list: List,
+    scrollbar: &(impl ScrollbarHandle + Clone),
     routing: Option<scroll_latch::NestedListRouting<'_>>,
 ) -> Div {
     let viewport = div().w_full().min_h_0().flex().flex_col();
     let viewport = match routing {
-        Some(routing) => {
-            routing
-                .frame
-                .chain_list(routing.id, state, viewport, list, routing.on_near_end)
-        }
+        Some(routing) => routing
+            .frame
+            .chain_list(routing.id, state, viewport, list, routing.pending),
         None => {
             let state = state.clone();
             viewport.child(list.with_scroll_routing(move |event, hit, window, cx| {
@@ -195,7 +194,7 @@ pub fn nested_list(
             }))
         }
     };
-    with_vertical_scrollbar(viewport, state, None)
+    with_vertical_scrollbar(viewport, scrollbar, None)
 }
 
 #[track_caller]

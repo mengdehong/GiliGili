@@ -136,7 +136,7 @@ impl CommentsView {
     fn export_snapshot<'a>(&'a self, row: &Comment) -> (Sort, Option<&'a Replies>, u64) {
         let thread = self.inline_thread().filter(|thread| thread.root == row.id);
         let loaded = thread.and_then(|thread| match &thread.data {
-            Load::Ready(replies) => Some(replies),
+            Load::Ready(data) => Some(&data.replies),
             _ => None,
         });
         let sort = thread.map_or(Sort::New, |thread| thread.sort);

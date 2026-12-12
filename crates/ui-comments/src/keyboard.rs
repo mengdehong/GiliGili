@@ -6,7 +6,7 @@ use ui_core::{
     snapshot::Load,
 };
 
-use super::{CommentsView, Id, Panel, Thread, thread};
+use super::{CommentsView, Id, Panel, thread};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -97,35 +97,7 @@ impl CommentsView {
     }
 
     pub(super) fn displayed_feed(&self) -> Vec<&Comment> {
-        if self.sent.active() {
-            return self.sent.rows().iter().collect();
-        }
-        let page = match &self.page {
-            Load::Ready(page) => page.items.as_slice(),
-            Load::Loading | Load::Failed(_) => &[],
-        };
-        let thread = self.inline_thread();
-        let root = thread.and_then(|thread| match &thread.data {
-            Load::Ready(replies) => Some(&replies.root),
-            Load::Loading | Load::Failed(_) => None,
-        });
-        let mut rows: Vec<_> = root
-            .filter(|root| !page.iter().any(|row| row.id == root.id))
-            .into_iter()
-            .chain(page.iter().filter(|row| {
-                self.visible(row)
-                    || self.selected == Some(row.id)
-                    || thread.is_some_and(|thread| thread.root == row.id)
-            }))
-            .collect();
-        rows.sort_by_key(|row| row.pin != Some(app_core::comments::Pin::Owner));
-        rows
-    }
-
-    pub(super) fn displayed_replies<'a>(&self, thread: &'a Thread) -> Vec<thread::Row<'a>> {
-        thread.rows(usize::from(self.prefs.fold_depth), |row| {
-            self.visible(row) || self.selected == Some(row.id)
-        })
+        self.feed_entries().into_iter().map(|(_, row)| row).collect()
     }
 
     fn keyboard_rows(&self) -> Vec<(Row, thread::Row<'_>)> {
@@ -139,14 +111,17 @@ impl CommentsView {
                 Row { id: comment.id, section: Section::Feed },
                 thread::Row { comment, depth: 0, branch: false },
             ));
-            if let Some(thread) = thread.filter(|thread| thread.root == comment.id) {
-                rows.extend(self.displayed_replies(thread).into_iter().map(|reply| {
+            if let Some(thread) = thread.filter(|thread| thread.root == comment.id)
+                && let Load::Ready(data) = &thread.data
+            {
+                rows.extend(thread.display_rows(self).iter().map(|row| {
                     (
-                        Row {
-                            id: reply.comment.id,
-                            section: Section::Replies(thread.root),
+                        Row { id: row.id, section: Section::Replies(thread.root) },
+                        thread::Row {
+                            comment: &data.replies.items[row.index],
+                            depth: row.depth,
+                            branch: row.branch,
                         },
-                        reply,
                     )
                 }));
             }
@@ -312,7 +287,7 @@ impl CommentsView {
         if let (Some(row), Some(thread)) = (current, self.inline_thread())
             && (row.id == thread.root || row.section == Section::Replies(thread.root))
             && next.is_none_or(|row| row.section != Section::Replies(thread.root))
-            && matches!(&thread.data, Load::Ready(replies) if replies.next.is_some())
+            && matches!(&thread.data, Load::Ready(data) if data.replies.next.is_some())
         {
             return Some(Section::Replies(thread.root));
         }

@@ -517,7 +517,14 @@ impl CommentsView {
         {
             self.width = width;
             self.palette = palette;
-            self.prefs = prefs.clone();
+            if self.prefs != *prefs {
+                self.feed_layout.invalidate_filter();
+                if let Panel::Thread(thread) = &mut self.panel {
+                    thread.invalidate();
+                    thread.list.remeasure();
+                }
+                self.prefs = prefs.clone();
+            }
             self.interactions = interactions;
             cx.notify();
         }
@@ -681,6 +688,7 @@ impl CommentsView {
         } else if let Panel::Thread(thread) = &mut self.panel {
             self.keyboard.cancel_advance();
             thread.data = Load::Loading;
+            thread.reset_order();
             self.load_thread(cx);
         } else if self.sent.active() {
             self.load_sent(cx);
@@ -737,6 +745,7 @@ impl CommentsView {
                     }
                     (Ok(page), _) => {
                         view.history_truncated = false;
+                        view.feed_layout = feed::FeedLayout::default();
                         view.page = Load::Ready(page);
                         view.keyboard.request_reveal();
                     }
@@ -792,10 +801,11 @@ impl CommentsView {
     }
 
     fn toggle_reply_branch(&mut self, id: Id, cx: &mut Context<Self>) {
-        if let Panel::Thread(thread) = &mut self.panel
-            && !thread.open_branches.remove(&id)
-        {
-            thread.open_branches.insert(id);
+        if let Panel::Thread(thread) = &mut self.panel {
+            if !thread.open_branches.remove(&id) {
+                thread.open_branches.insert(id);
+            }
+            thread.invalidate();
         }
         cx.notify();
     }
@@ -935,7 +945,13 @@ impl CommentsView {
             .store()
             .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
         {
-            Ok(blocked) => self.blocked = blocked,
+            Ok(blocked) => {
+                self.blocked = blocked;
+                self.feed_layout.invalidate_filter();
+                if let Panel::Thread(thread) = &mut self.panel {
+                    thread.invalidate();
+                }
+            }
             Err(error) => self.notice = Some(format!("无法读取已屏蔽作者。{error}")),
         }
     }
@@ -1099,13 +1115,14 @@ impl CommentsView {
                 let mut parent = None;
                 if let Panel::Thread(thread) = &mut self.panel {
                     if thread.root == id {
-                        if let Load::Ready(replies) = &thread.data {
-                            removed = removed.max(replies.root.reply_count.saturating_add(1));
+                        if let Load::Ready(data) = &thread.data {
+                            removed = removed.max(data.replies.root.reply_count.saturating_add(1));
                         }
                         self.thread_request.take();
                         self.panel = Panel::Comments;
-                    } else if let Load::Ready(replies) = &mut thread.data {
-                        replies.items.retain(|row| row.id != id);
+                    } else if let Load::Ready(data) = &mut thread.data {
+                        data.remove(id);
+                        thread.invalidate();
                         parent = Some(thread.root);
                     }
                 }
@@ -1125,9 +1142,9 @@ impl CommentsView {
                     clear_owner_pin(rows, id, pin);
                 }
                 if let Panel::Thread(thread) = &mut self.panel
-                    && let Load::Ready(replies) = &mut thread.data
+                    && let Load::Ready(data) = &mut thread.data
                 {
-                    clear_owner_pin(std::slice::from_mut(&mut replies.root), id, pin);
+                    clear_owner_pin(std::slice::from_mut(&mut data.replies.root), id, pin);
                 }
                 self.edit_comment(id, |row| {
                     if pin {
@@ -1179,12 +1196,13 @@ impl CommentsView {
             edit(row);
         }
         if let Panel::Thread(thread) = &mut self.panel
-            && let Load::Ready(replies) = &mut thread.data
+            && let Load::Ready(data) = &mut thread.data
         {
-            if replies.root.id == id {
-                edit(&mut replies.root);
-            } else if let Some(row) = replies.items.iter_mut().find(|row| row.id == id) {
+            if data.replies.root.id == id {
+                edit(&mut data.replies.root);
+            } else if let Some(row) = data.replies.items.iter_mut().find(|row| row.id == id) {
                 edit(row);
+                thread.invalidate();
             }
         }
     }

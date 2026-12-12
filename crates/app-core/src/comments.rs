@@ -1,3 +1,6 @@
+mod window;
+pub use window::{REPLY_PAGE_SIZE, ReplyWindow};
+
 use crate::{
     RequestError,
     dynamics::AlbumId,
@@ -211,7 +214,7 @@ mod reply_export_tests {
             author: Author::default(),
             message: String::new(),
             posted_at: id,
-            likes: 200 - id,
+            likes: 200u64.saturating_sub(id),
             vote: Vote::None,
             reply_count,
             pictures: Vec::new(),
@@ -223,6 +226,43 @@ mod reply_export_tests {
             author_liked: false,
             commercial: false,
         }
+    }
+
+    #[test]
+    fn time_window_bounds_storage_and_reloads_in_both_directions() {
+        let page = |number: u32| {
+            let start = u64::from(number - 1) * u64::from(REPLY_PAGE_SIZE) + 2;
+            Replies {
+                root: comment(1, 2000),
+                items: (start..start + u64::from(REPLY_PAGE_SIZE))
+                    .rev()
+                    .map(|id| comment(id, 0))
+                    .collect(),
+                next: NonZeroU32::new(number + 1),
+            }
+        };
+        let mut window = ReplyWindow::new(NonZeroU32::MIN, page(1));
+        for n in 2..=100 {
+            window.extend(window.replies.next.unwrap(), page(n), false);
+        }
+        let count = window.replies.items.len();
+        assert!(count < 2000);
+        assert_eq!(window.start() + count, 2000);
+        assert!(!window.contains(NonZeroU64::new(2).unwrap()));
+        while let Some(n) = window.previous() {
+            window.extend(n, page(n.get()), false);
+            assert_eq!(window.replies.items.len(), count);
+        }
+        assert_eq!(window.start(), 0);
+        assert!(
+            window
+                .replies
+                .items
+                .iter()
+                .enumerate()
+                .all(|(ix, row)| row.id.get() == ix as u64 + 2)
+        );
+        assert_eq!(window.replies.next, ReplyWindow::page_at(count));
     }
 
     #[test]

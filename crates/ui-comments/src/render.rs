@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    ops::Range,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use app_core::{
     accounts::Purpose,
@@ -59,6 +55,7 @@ const REPLY_AVATAR_SIZE: f32 = 24.;
 const COMMENT_GAP: f32 = 12.;
 const COMMENT_PADDING: f32 = 14.;
 const REPLY_INDENT: Rems = rem(AVATAR_SIZE + COMMENT_GAP);
+#[cfg(test)]
 const REPLY_TEXT_INDENT: Rems = rem(REPLY_AVATAR_SIZE + COMMENT_GAP);
 const TREE_INDENT: Rems = rem(60.);
 const TREE_PADDING: Rems = rem(12.);
@@ -68,7 +65,7 @@ const PAGE_PADDING: Rems = rems(1.);
 const COMMENTS_MAX_WIDTH: Pixels = px(900.);
 const BODY_MAX_WIDTH: Rems = rem(720.);
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
-const INLINE_REPLY_LIMIT: usize = 12;
+pub(super) const INLINE_REPLY_LIMIT: usize = 12;
 
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -490,7 +487,7 @@ impl CommentsView {
 
     fn main_rows(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let thread = self.inline_thread();
-        let visible = self.displayed_feed();
+        let visible = self.feed_entries();
         let count = visible.len();
         let status = match &self.sent.filter {
             Filter::Loading { .. } => {
@@ -553,7 +550,7 @@ impl CommentsView {
             .flex_col()
             .children(
                 thread
-                    .filter(|thread| visible.iter().all(|row| row.id != thread.root))
+                    .filter(|thread| visible.iter().all(|(_, row)| row.id != thread.root))
                     .map(|thread| {
                         self.thread_panel(
                             thread.root,
@@ -679,7 +676,7 @@ impl CommentsView {
     ) -> Stateful<Div> {
         let expanded = thread.is_some();
         let total = match thread.map(|thread| &thread.data) {
-            Some(Load::Ready(replies)) if reply_count == 0 => replies.root.reply_count,
+            Some(Load::Ready(data)) if reply_count == 0 => data.replies.root.reply_count,
             _ => reply_count,
         };
         let label = match (expanded, total) {
@@ -761,7 +758,7 @@ impl CommentsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let body = div().min_w_0().min_h_0().flex().flex_col().px(THREAD_PADDING).pb_2();
-        let replies = match &thread.data {
+        let data = match &thread.data {
             Load::Loading => {
                 return body
                     .child(ui::notice(self.palette, "正在加载楼中楼…", None))
@@ -774,61 +771,40 @@ impl CommentsView {
             }
             Load::Ready(replies) => replies,
         };
-        let rows = self.displayed_replies(thread);
+        let replies = &data.replies;
         let rem_size = window.rem_size();
-        thread.layout_rows(&rows, self.pending_reveal.or(self.keyboard_row_to_reveal(window)), rem_size);
-        let footer_indent = REPLY_TEXT_INDENT.to_pixels(rem_size)
-            + tree_text_indent(rows.first().is_some_and(|row| row.depth > 0), rem_size);
-        let compact = rows.len() <= INLINE_REPLY_LIMIT;
-        let frame = self.scroll.frame.as_ref();
-        let can_prefetch = self.scroll.page_frame.is_some()
-            || self.scroll.presentation == super::CommentsPresentation::PlayerSidebar;
-        let automatic_page = if !rows.is_empty() && can_prefetch && (!compact || thread.paginated) {
-            thread.automatic_page()
-        } else {
-            None
-        };
-        let show_more = automatic_page.is_none() || compact;
-        let rows = (!rows.is_empty()).then(|| {
-            let indices: HashMap<_, _> = replies
-                .items
-                .iter()
-                .enumerate()
-                .map(|(index, row)| (row.id, index))
-                .collect();
-            let rows: Vec<_> = rows
-                .iter()
-                .map(|row| (indices[&row.comment.id], row.depth, row.branch))
-                .collect();
+        let rows = thread.layout_rows(self, self.keyboard_row_to_reveal(window), rem_size);
+        let compact =
+            rows.len() <= INLINE_REPLY_LIMIT && data.previous().is_none() && replies.next.is_none();
+        let empty = rows.is_empty();
+        let automatic = thread.time_list() && thread.page_error.is_none();
+        let loading = self.thread_request.is_some();
+        let scrollbar = super::scroll::ReplyScrollbar::new(thread, data, rem_size);
+        let rows = (!empty).then(|| {
             let owner = cx.weak_entity();
             let root = thread.root;
-            let routing = frame.map(|frame| NestedListRouting {
+            let routing = self.scroll.frame.as_ref().map(|frame| NestedListRouting {
                 frame,
                 id: ("inline-replies", root.get()).into(),
-                on_near_end: if let Some(page) = automatic_page {
-                    let owner = owner.clone();
-                    Some(Box::new(move |cx| {
-                        owner
-                            .update(cx, |view, cx| view.prefetch_replies(root, page, cx))
-                            .unwrap_or(false)
-                    }))
-                } else {
-                    None
+                pending: ui_kit::ui::scroll_latch::PendingEdges {
+                    before: automatic && data.previous().is_some(),
+                    after: automatic && replies.next.is_some(),
                 },
             });
             let rows = list(thread.list.clone(), move |index, window, cx| {
                 owner
                     .update(cx, |view, cx| {
-                        let Some((index, depth, branch)) = rows.get(index).copied() else {
+                        let Some(row) = rows.get(index) else {
                             return div().into_any_element();
                         };
                         if let Some(thread) = view.inline_thread()
                             && thread.root == root
-                            && let Load::Ready(replies) = &thread.data
-                            && let Some(comment) = replies.items.get(index)
+                            && let Load::Ready(data) = &thread.data
+                            && let Some(comment) = data.replies.items.get(row.index)
+                            && comment.id == row.id
                         {
                             reply_row(width, |card_width| {
-                                view.card(comment, depth, branch, card_width, window, cx)
+                                view.card(comment, row.depth, row.branch, card_width, window, cx)
                             })
                         } else {
                             div().into_any_element()
@@ -844,7 +820,10 @@ impl CommentsView {
             } else {
                 rows.h(height)
             };
-            ui::nested_list(&thread.list, rows, routing)
+            ui::nested_list(&thread.list, rows, &scrollbar, routing)
+                .when(automatic && !loading && self.work.is_none(), |list| {
+                    list.child(scrollbar.prefetch(root, cx).absolute().inset_0())
+                })
         });
         body.when(matches!(thread.mode, ThreadMode::Context(_)), |body| {
             body.child(
@@ -855,82 +834,66 @@ impl CommentsView {
                     .child("回复上下文"),
             )
         })
-        .when(
-            replies.next.is_some() && self.thread_request.is_some() && thread.mode != ThreadMode::List,
-            |body| {
-                body.child(
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .text_color(rgb(self.palette.muted))
-                        .child("正在加载全部回复…"),
-                )
-            },
-        )
         .children(rows)
-        .when(replies.items.is_empty(), |body| {
-            body.child(ui::notice(self.palette, "暂无回复", None))
+        .when(empty && automatic && !loading && self.work.is_none(), |body| {
+            body.relative()
+                .child(scrollbar.prefetch(thread.root, cx).absolute().inset_0())
         })
-        .when(
-            replies.next.is_some() && (show_more || self.thread_request.is_some()),
-            |body| {
-                let remaining = replies.root.reply_count.saturating_sub(replies.items.len() as u64);
-                let loading = self.thread_request.is_some();
-                let failed = thread.page_error.is_some();
-                body.child(
-                    flow()
-                        .flex_none()
-                        .pl(footer_indent)
-                        .pt_1()
-                        .when_some(thread.page_error.clone(), |footer, error| {
-                            footer.child(
-                                div()
-                                    .id("reply-page-error")
-                                    .text_xs()
-                                    .text_color(rgb(self.palette.muted))
-                                    .child("加载回复失败")
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(error.clone()).build(window, cx)
-                                    }),
-                            )
-                        })
-                        .child(
-                            self.row_button("more-replies")
-                                .px_0()
-                                .text_xs()
-                                .text_color(rgb(self.palette.accent))
-                                .disabled(loading || self.work.is_some())
-                                .child(if loading {
-                                    "正在加载回复…"
-                                } else if failed {
-                                    "重试"
-                                } else {
-                                    "展开更多回复"
-                                })
-                                .when(!loading && !failed && remaining > 0, |button| {
-                                    button.child(
-                                        div()
-                                            .text_color(rgb(self.palette.muted))
-                                            .font_features(ui::tabular_numbers())
-                                            .child(format!(
-                                                "（还有 {} 条）",
-                                                ui::grouped_count(remaining)
-                                            )),
-                                    )
-                                })
-                                .when(!loading && !failed, |button| {
-                                    button.child(Icon::new(IconName::ChevronDown).size(rem(12.)))
-                                })
-                                .on_click(cx.listener(|view, _, _, cx| view.load_thread(cx))),
-                        ),
-                )
-            },
-        )
+        .when(empty && !loading && thread.page_error.is_none(), |body| {
+            body.child(ui::notice(
+                self.palette,
+                if replies.items.is_empty() {
+                    "暂无回复"
+                } else {
+                    "本页回复已被过滤"
+                },
+                None,
+            ))
+        })
+        .when(loading, |body| {
+            body.relative().child(
+                div()
+                    .when(!empty, |status| status.absolute().bottom_0().right_3())
+                    .rounded_sm()
+                    .px_2()
+                    .bg(rgb(self.palette.surface))
+                    .text_xs()
+                    .text_color(rgb(self.palette.muted))
+                    .child(if thread.time_list() {
+                        "正在加载回复…"
+                    } else {
+                        "正在加载全部回复…"
+                    }),
+            )
+        })
+        .when_some(thread.page_error.clone(), |body, (_, error)| {
+            body.child(
+                flow()
+                    .flex_none()
+                    .child(
+                        div()
+                            .id("reply-page-error")
+                            .text_xs()
+                            .text_color(rgb(self.palette.muted))
+                            .child("加载回复失败")
+                            .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx)),
+                    )
+                    .child(
+                        self.row_button("retry-replies")
+                            .px_0()
+                            .text_xs()
+                            .text_color(rgb(self.palette.accent))
+                            .disabled(self.work.is_some())
+                            .child("重试")
+                            .on_click(cx.listener(|view, _, _, cx| view.load_thread(cx))),
+                    ),
+            )
+        })
         .into_any_element()
     }
 
     fn thread_sort(&self, thread: &Thread, cx: &Context<Self>) -> impl IntoElement {
-        let busy = self.thread_request.is_some() || self.work.is_some();
+        let busy = self.work.is_some();
         ui::page::segmented_filter("thread-sort")
             .last_empty_space(div())
             .child(Tab::from("热度").disabled(busy))

@@ -765,9 +765,8 @@ impl CommentsView {
                 && thread.root == root
                 && let Load::Ready(replies) = &mut thread.data
             {
-                if !replies.items.iter().any(|row| row.id == id) {
-                    replies.items.insert(0, row);
-                }
+                replies.insert_posted(row);
+                thread.invalidate();
                 thread.mode = super::ThreadMode::List;
                 self.select(id);
             } else {

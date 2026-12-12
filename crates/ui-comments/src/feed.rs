@@ -4,7 +4,8 @@ use std::{
     rc::Rc,
 };
 
-use app_core::comments::Comment;
+use app_core::comments::{Comment, Pin};
+use ui_core::snapshot::Load;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, Pixels, Size, TextStyle, WeakEntity, Window, div,
@@ -16,11 +17,12 @@ use super::{CommentsPresentation, CommentsView, Id};
 #[derive(Default)]
 pub(super) struct FeedLayout {
     rows: RefCell<HashMap<Id, CachedRow>>,
+    visibility: RefCell<Vec<(Id, bool)>>,
     relayout_pending: Rc<Cell<bool>>,
 }
 
 struct CachedRow {
-    comment: Rc<Comment>,
+    retained: bool,
     focus: FocusHandle,
     layout: Rc<Layout>,
     presentation: Presentation,
@@ -35,6 +37,8 @@ struct Presentation {
     expanded: bool,
     separated: bool,
     has_thread: bool,
+    has_replies: bool,
+    pinned: bool,
     replying: bool,
     notice: Option<String>,
 }
@@ -48,7 +52,8 @@ struct Layout {
 
 pub(super) struct ViewportRow {
     owner: WeakEntity<CommentsView>,
-    comment: Rc<Comment>,
+    id: Id,
+    source: RowSource,
     focus: FocusHandle,
     layout: Rc<Layout>,
     relayout_pending: Rc<Cell<bool>>,
@@ -60,6 +65,10 @@ pub(super) struct ViewportRow {
 }
 
 impl FeedLayout {
+    pub(super) fn invalidate_filter(&mut self) {
+        self.visibility.get_mut().clear();
+    }
+
     pub(super) fn history_anchor(
         &self,
         rows: &[&Comment],
@@ -75,10 +84,79 @@ impl FeedLayout {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RowSource {
+    Page(usize),
+    Sent(usize),
+    Thread,
+}
+
+impl RowSource {
+    fn get(self, view: &CommentsView) -> Option<&Comment> {
+        match self {
+            Self::Page(index) => match &view.page {
+                Load::Ready(page) => page.items.get(index),
+                _ => None,
+            },
+            Self::Sent(index) => view.sent.rows().get(index),
+            Self::Thread => match &view.inline_thread()?.data {
+                Load::Ready(data) => Some(&data.replies.root),
+                _ => None,
+            },
+        }
+    }
+}
+
 impl CommentsView {
+    pub(super) fn feed_entries(&self) -> Vec<(RowSource, &Comment)> {
+        if self.sent.active() {
+            return self
+                .sent
+                .rows()
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (RowSource::Sent(i), row))
+                .collect();
+        }
+        let rows = match &self.page {
+            Load::Ready(page) => page.items.as_slice(),
+            _ => &[],
+        };
+        let root = self.inline_thread().map(|thread| thread.root);
+        let mut entries = Vec::with_capacity(rows.len() + usize::from(root.is_some()));
+        if let Some(row) = RowSource::Thread.get(self)
+            && !rows.iter().any(|item| item.id == row.id)
+        {
+            entries.push((RowSource::Thread, row));
+        }
+        let mut visibility = self.feed_layout.visibility.borrow_mut();
+        visibility.truncate(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            let visible = match visibility.get_mut(index) {
+                Some((id, visible)) if *id == row.id => *visible,
+                entry => {
+                    let visible = self.visible(row);
+                    if let Some(entry) = entry {
+                        *entry = (row.id, visible);
+                    } else {
+                        visibility.push((row.id, visible));
+                    }
+                    visible
+                }
+            };
+            if visible || self.selected == Some(row.id) || root == Some(row.id) {
+                entries.push((RowSource::Page(index), row));
+            }
+        }
+        if let Some(index) = entries.iter().position(|(_, row)| row.pin == Some(Pin::Owner)) {
+            entries[..=index].rotate_right(1);
+        }
+        entries
+    }
+
     pub(super) fn feed_elements(
         &self,
-        visible: Vec<&Comment>,
+        visible: Vec<(RowSource, &Comment)>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<ViewportRow> {
@@ -87,12 +165,11 @@ impl CommentsView {
         let root = self.inline_thread().map(|thread| thread.root);
         let keyboard_target = self.keyboard_row_to_reveal(window);
         let mut cached = self.feed_layout.rows.borrow_mut();
-        let mut current = HashMap::with_capacity(visible.len());
         let count = visible.len();
         let rows = visible
             .into_iter()
             .enumerate()
-            .map(|(index, row)| {
+            .map(|(index, (source, row))| {
                 let id = row.id;
                 let separated = index + 1 < count;
                 let has_thread = root == Some(id);
@@ -104,6 +181,8 @@ impl CommentsView {
                     expanded: self.expanded.contains(&id),
                     separated,
                     has_thread,
+                    has_replies: row.reply_count > 0,
+                    pinned: row.pin.is_some(),
                     replying: self.composers.replying_to(id),
                     notice: self
                         .row_notice
@@ -111,23 +190,21 @@ impl CommentsView {
                         .filter(|(target, _)| *target == id)
                         .map(|(_, notice)| notice.clone()),
                 };
-                let mut entry = cached.remove(&id).unwrap_or_else(|| CachedRow {
-                    comment: Rc::new(row.clone()),
+                let entry = cached.entry(id).or_insert_with(|| CachedRow {
+                    retained: true,
                     layout: Rc::default(),
                     focus: cx.focus_handle(),
                     presentation: presentation.clone(),
                 });
-                if entry.comment.as_ref() != row {
-                    entry.comment = Rc::new(row.clone());
-                    entry.layout = Rc::default();
-                }
+                entry.retained = true;
                 if entry.presentation != presentation {
                     entry.presentation = presentation;
                     entry.layout = Rc::default();
                 }
-                let element = ViewportRow {
+                ViewportRow {
                     owner: cx.weak_entity(),
-                    comment: entry.comment.clone(),
+                    id,
+                    source,
                     focus: entry.focus.clone(),
                     layout: entry.layout.clone(),
                     relayout_pending: self.feed_layout.relayout_pending.clone(),
@@ -139,12 +216,10 @@ impl CommentsView {
                         .history_anchor
                         .filter(|(anchor, _)| *anchor == id)
                         .map(|(_, top)| top),
-                };
-                current.insert(id, entry);
-                element
+                }
             })
             .collect();
-        *cached = current;
+        cached.retain(|_, entry| std::mem::take(&mut entry.retained));
         rows
     }
 }
@@ -152,7 +227,12 @@ impl CommentsView {
 impl ViewportRow {
     fn build(&self, window: &Window, cx: &mut App) -> AnyElement {
         self.owner
-            .update(cx, |view, cx| view.feed_row(&self.comment, self.separated, window, cx))
+            .update(cx, |view, cx| {
+                let Some(row) = self.source.get(view).filter(|row| row.id == self.id) else {
+                    return div().into_any_element();
+                };
+                view.feed_row(row, self.separated, window, cx)
+            })
             .unwrap_or_else(|_| div().into_any_element())
     }
 
@@ -172,7 +252,7 @@ impl Element for ViewportRow {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        Some(("comment-feed-row", self.comment.id.get()).into())
+        Some(("comment-feed-row", self.id.get()).into())
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -218,7 +298,7 @@ impl Element for ViewportRow {
         self.layout.bounds.set(Some(bounds));
         if let Some(top) = self.history_top {
             let owner = self.owner.clone();
-            let id = self.comment.id;
+            let id = self.id;
             let current_top = bounds.top();
             let presentation = self.scroll_presentation;
             window.on_next_frame(move |window, cx| {

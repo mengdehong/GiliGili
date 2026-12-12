@@ -208,20 +208,27 @@ impl Comments for Api {
         page: NonZeroU32,
         cookie: Option<&HeaderValue>,
     ) -> Result<Replies, RequestError> {
-        const SIZE: u32 = 20;
         let params = subject_params(subject).into_iter().chain([
             ("root", root.to_string()),
             ("pn", page.to_string()),
-            ("ps", SIZE.to_string()),
+            ("ps", REPLY_PAGE_SIZE.to_string()),
         ]);
         let envelope = self.comment_get("/x/v2/reply/reply", params, SITE, cookie)?;
         let value = required_data(envelope)?;
-        let root = reply(&value["root"]).ok_or_else(comment_unavailable)?;
+        let requested_root = root;
+        let mut root = reply(&value["root"]).ok_or_else(comment_unavailable)?;
+        if root.id != requested_root {
+            return Err(RequestError::InvalidResponse("楼中楼主评论不匹配。".into()));
+        }
         let items: Vec<_> = list(&value["replies"]).iter().filter_map(reply).collect();
         let pagination = &value["page"];
         let current = number(&pagination["num"]).unwrap_or(u64::from(page.get()));
-        let size = number(&pagination["size"]).unwrap_or(u64::from(SIZE));
+        let size = number(&pagination["size"]).unwrap_or(u64::from(REPLY_PAGE_SIZE));
         let count = number(&pagination["count"]).unwrap_or(root.reply_count);
+        root.reply_count = count;
+        if current != u64::from(page.get()) || size == 0 {
+            return Err(RequestError::InvalidResponse("楼中楼分页信息有误。".into()));
+        }
         let next = (!items.is_empty() && current.saturating_mul(size) < count)
             .then(|| page.checked_add(1))
             .flatten();

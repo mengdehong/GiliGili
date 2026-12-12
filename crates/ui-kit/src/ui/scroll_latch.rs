@@ -46,7 +46,6 @@ struct Gesture<Id> {
     position: Point<Pixels>,
     last: Instant,
     check_edge: bool,
-    notified_near_end: bool,
 }
 
 impl<Id> Gesture<Id> {
@@ -144,14 +143,6 @@ impl<Id: Clone + Eq> Latch<Id> {
         elapsed
     }
 
-    fn notify_near_end(&mut self, notify: impl FnOnce() -> bool) {
-        if let Some(gesture) = self.gesture.as_mut()
-            && !gesture.notified_near_end
-        {
-            gesture.notified_near_end = notify();
-        }
-    }
-
     fn update(
         &mut self,
         event: &ScrollEvent,
@@ -191,7 +182,6 @@ impl<Id: Clone + Eq> Latch<Id> {
                 position: event.position,
                 last: now,
                 check_edge: matches!(input, Input::Contact | Input::Wheel),
-                notified_near_end: false,
             });
         let vertical_motion = !horizontal && delta.y != Pixels::ZERO;
         if vertical_motion
@@ -217,7 +207,9 @@ impl<Id: Clone + Eq> Latch<Id> {
                         gesture.target = Target::Outer;
                     }
                     Some(EdgeHandoff::AfterDwell) => {
-                        if self.dwell_elapsed(id, delta.y, now) {
+                        if (matches!(input, Input::Contact) && gesture.check_edge)
+                            || (matches!(input, Input::Wheel) && self.dwell_elapsed(id, delta.y, now))
+                        {
                             gesture.target = Target::OuterAfterEdge(id.clone());
                         }
                     }
@@ -269,10 +261,6 @@ impl<Id: Eq> Route<Id> {
         matches!(self, Self::Latched(Target::Inner(target)) if target == id)
     }
 
-    fn handed_off_from(&self, id: &Id) -> bool {
-        matches!(self, Self::Latched(Target::OuterAfterEdge(target)) if target == id)
-    }
-
     fn forwards_to(&self, id: &Id, region: Option<VisibleRegion>, position: Point<Pixels>) -> bool {
         self.owns_inner(id) && region.is_some_and(|region| !region.bounds.contains(&position))
     }
@@ -293,12 +281,22 @@ struct Frame<Id> {
 #[derive(Clone)]
 pub struct ScrollFrame<Id>(Rc<Frame<Id>>);
 
-type NearEndCallback = Box<dyn Fn(&mut App) -> bool>;
+#[derive(Clone, Copy, Default)]
+pub struct PendingEdges {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl PendingEdges {
+    fn contains(self, delta: Pixels) -> bool {
+        delta < Pixels::ZERO && self.after || delta > Pixels::ZERO && self.before
+    }
+}
 
 pub struct NestedListRouting<'a> {
     pub frame: &'a ScrollFrame<ElementId>,
     pub id: ElementId,
-    pub on_near_end: Option<NearEndCallback>,
+    pub pending: PendingEdges,
 }
 
 impl<Id> ScrollLatch<Id> {
@@ -351,12 +349,6 @@ pub(super) fn list_can_scroll(list: &ListState, delta: Pixels) -> bool {
                 .is_scrolled_to_end()
                 .map_or_else(|| list_remaining_distance(list) != Some(Pixels::ZERO), |at_end| !at_end)
     }
-}
-
-fn approaches_list_end(remaining: Option<Pixels>, viewport_height: Pixels, delta: Pixels) -> bool {
-    delta < Pixels::ZERO
-        && viewport_height > Pixels::ZERO
-        && remaining.is_some_and(|remaining| remaining + delta <= viewport_height / 2.)
 }
 
 fn nested_motion<Id: Eq>(
@@ -456,12 +448,12 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
         state: &ListState,
         viewport: Div,
         list: List,
-        on_near_end: Option<NearEndCallback>,
+        pending: PendingEdges,
     ) -> Div {
         let scroll = state.clone();
         let state = state.clone();
         let visible = self.register_region(id.clone(), move |delta| {
-            if list_can_scroll(&state, delta) {
+            if pending.contains(delta) || list_can_scroll(&state, delta) {
                 None
             } else if state.scroll_px_offset_for_scrollbar().y == Pixels::ZERO
                 && list_remaining_distance(&state) == Some(Pixels::ZERO)
@@ -489,21 +481,9 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
                 } else {
                     route.forwards_to(&id, region.get(), event.position)
                 };
-                let at_handoff = hit && route.handed_off_from(&id);
                 drop(route);
                 if accepts {
                     stop_vertical_scroll_propagation(event, window, cx);
-                }
-                if (owns_scroll || at_handoff)
-                    && let Some(callback) = &on_near_end
-                {
-                    frame.latch.borrow_mut().notify_near_end(|| {
-                        approaches_list_end(
-                            list_remaining_distance(&scroll),
-                            scroll.viewport_bounds().size.height,
-                            delta,
-                        ) && callback(cx)
-                    });
                 }
                 accepts
             }))
@@ -703,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn trackpad_replies_hold_the_edge_for_300_ms_across_contact_and_momentum() {
+    fn trackpad_replies_keep_momentum_until_the_next_contact() {
         use ScrollSource::{Trackpad, TrackpadMomentum};
         use TouchPhase::{Ended, Moved, Started};
 
@@ -716,39 +696,19 @@ mod tests {
         gesture.wait(299);
         assert_eq!(gesture.send(TrackpadMomentum, Started, 0., -5.), REPLIES);
         gesture.wait(1);
-        assert_eq!(gesture.send(TrackpadMomentum, Moved, 0., -5.), AFTER_EDGE);
+        assert_eq!(gesture.send(TrackpadMomentum, Moved, 0., -5.), REPLIES);
+        assert_eq!(gesture.send(Trackpad, Started, 0., -5.), AFTER_EDGE);
     }
 
     #[test]
-    fn near_end_requires_downward_motion_and_a_measured_end() {
-        assert!(!approaches_list_end(None, px(400.), px(-100.)));
-        assert!(!approaches_list_end(Some(px(0.)), px(400.), px(10.)));
-        assert!(!approaches_list_end(Some(px(250.)), px(400.), px(-49.)));
-        assert!(approaches_list_end(Some(px(250.)), px(400.), px(-50.)));
-    }
-
-    #[test]
-    fn near_end_notifies_once_across_contact_and_momentum() {
-        use ScrollSource::{Trackpad, TrackpadMomentum};
-        use TouchPhase::{Ended, Moved, Started};
-
-        let mut gesture = GestureTest::new(Some(List::Replies));
-        gesture.drawn = gesture.hit;
-        let mut requests = 0;
-        let mut request = || {
-            requests += 1;
-            true
-        };
-        assert_eq!(gesture.send(Trackpad, Started, 0., -10.), REPLIES);
-        gesture.latch.notify_near_end(|| false);
-        gesture.latch.notify_near_end(&mut request);
-        gesture.latch.notify_near_end(&mut request);
-        assert_eq!(gesture.send(Trackpad, Ended, 0., 0.), REPLIES);
-        assert_eq!(gesture.send(TrackpadMomentum, Moved, 0., -10.), REPLIES);
-        gesture.latch.notify_near_end(&mut request);
-        assert_eq!(gesture.send(Trackpad, Started, 0., -10.), REPLIES);
-        gesture.latch.notify_near_end(&mut request);
-        assert_eq!(requests, 2);
+    fn pending_reply_pages_hold_only_their_own_edge() {
+        let pending = PendingEdges { before: false, after: true };
+        assert!(pending.contains(px(-1.)));
+        assert!(!pending.contains(px(1.)));
+        let pending = PendingEdges { before: true, after: false };
+        assert!(pending.contains(px(1.)));
+        assert!(!pending.contains(px(-1.)));
+        assert!(!PendingEdges::default().contains(px(-1.)));
     }
 
     #[test]
