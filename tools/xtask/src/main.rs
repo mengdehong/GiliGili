@@ -1,4 +1,6 @@
+mod bundle;
 mod github;
+mod process;
 mod store;
 
 use std::{env, path::Path};
@@ -8,6 +10,10 @@ use anyhow::{Result, bail};
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [operation, rest @ ..] if operation == "bundle" => bundle::run(rest),
+        [operation, dir] if operation == "build-libmpv" => {
+            bundle::macos::build_mpv(Path::new(dir)).map(drop)
+        }
         [operation] if operation == "store" => store::run(),
         [operation, repository, branch, commit, destination] if operation == "stage" => {
             let (Some(repository), Some(branch), Some(commit)) =
@@ -17,6 +23,8 @@ fn main() -> Result<()> {
             };
             github::stage(repository, branch, commit, Path::new(destination))
         }
-        _ => bail!("Usage: xtask stage <repository> <branch> <commit> <destination> | xtask store"),
+        _ => bail!(
+            "Usage: xtask stage <repository> <branch> <commit> <destination> | xtask store | xtask bundle ... | xtask build-libmpv <directory>"
+        ),
     }
 }

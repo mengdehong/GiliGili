@@ -19,3 +19,6 @@ sha2.workspace = true
 tempfile.workspace = true
 toml = "1"
 zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

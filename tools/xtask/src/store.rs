@@ -113,6 +113,22 @@ fn run_number(name: &str) -> Result<Option<NonZeroU64>> {
     Ok(Some(value.parse().with_context(|| format!("Invalid {name}."))?))
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn package_manifest(version: &semver::Version) -> Result<String> {
+    let version = MsixVersion::from_version(version)?;
+    let document = Document::parse(MANIFEST_TEMPLATE)?;
+    let range = document
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name((APPX_NAMESPACE, "Identity")))
+        .and_then(|node| node.attribute_node("Version"))
+        .context("Missing MSIX version")?
+        .range_value();
+    let mut xml = MANIFEST_TEMPLATE.to_owned();
+    xml.replace_range(range, &version.to_string());
+    Ok(xml)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct MsixVersion([u16; 4]);
 
@@ -132,7 +148,10 @@ impl MsixVersion {
         }
 
         let manifest: Manifest = toml::from_str(str::from_utf8(bytes)?)?;
-        let version = semver::Version::parse(&manifest.workspace.package.version)?;
+        Self::from_version(&semver::Version::parse(&manifest.workspace.package.version)?)
+    }
+
+    fn from_version(version: &semver::Version) -> Result<Self> {
         let major = u16::try_from(version.major)?
             .checked_add(1)
             .context("MSIX major version overflow.")?;
@@ -551,7 +570,7 @@ version = "0.12.3-rc.1+ci.4""#;
 
         let staging = tempfile::tempdir()?;
         let template = ManifestIdentity::parse(MANIFEST_TEMPLATE)?;
-        let xml = MANIFEST_TEMPLATE.replace("Version=\"1.0.0.0\"", "Version=\"1.2.0.0\"");
+        let xml = package_manifest(&"0.2.0".parse()?)?;
         let version = "1.2.0.0".parse()?;
         let package = |filename: &str, xml: &str, signed| -> Result<_> {
             let path = staging.path().join(filename);
@@ -572,6 +591,16 @@ version = "0.12.3-rc.1+ci.4""#;
         assert!(template.verify_package(&wrong_identity, version).is_err());
         let signed = package("signed.msix", &xml, true)?;
         assert!(template.verify_package(&signed, version).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn package_version_matches_store_validation() -> Result<()> {
+        let xml = package_manifest(&"0.2.3-beta.1".parse()?)?;
+        let manifest = ManifestIdentity::parse(&xml)?;
+        assert_eq!(manifest.get("Version"), Some("1.2.3.0"));
+        assert_eq!(manifest.get("ProcessorArchitecture"), Some("x64"));
+        assert!(package_manifest(&"65535.0.0".parse()?).is_err());
         Ok(())
     }
 }

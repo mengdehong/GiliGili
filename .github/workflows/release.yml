@@ -115,14 +115,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          sh scripts/linux/bundle.sh "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          cargo run --locked -p xtask -- bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Build Apple Silicon DMG
         if: runner.os == 'macOS'
         shell: bash
         run: |
           mkdir -p dist
-          sh scripts/macos/bundle.sh "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          cargo run --locked -p xtask -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Build Windows packages
         if: runner.os == 'Windows'
@@ -141,8 +141,7 @@ jobs:
           if ($install.ExitCode -ne 0) {
             throw "Inno Setup installation exited with code $($install.ExitCode)."
           }
-          $binaryDir = [System.IO.Path]::GetDirectoryName($env:RELEASE_BINARY)
-          ./scripts/windows/bundle.ps1 -BinaryDir $binaryDir -ResourcesDir $env:RELEASE_RESOURCES -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME" -MsixOutputPath "dist/$env:WINDOWS_MSIX_NAME"
+          cargo run --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" "dist/$env:WINDOWS_MSIX_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
