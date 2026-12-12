@@ -11,10 +11,10 @@ use app_core::{
     links::{CommentAnchor, SpaceLink},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior, MouseButton,
-    ObjectFit, Pixels, Rems, Stateful, Window,
+    AnyElement, App, Context, Div, Entity, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior,
+    MouseButton, ObjectFit, Pixels, Rems, Stateful, Window,
     assets::IconName,
-    base::{Button as RowButton, GlobalState, SelectableText, TextSelection},
+    base::{Button as RowButton, GlobalState, SelectableText, TextSelection, input::TextareaState},
     component::{
         Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -24,7 +24,7 @@ use gpui_kit::{
         tab::Tab,
         tooltip::Tooltip,
     },
-    div, list,
+    div, img, list,
     prelude::*,
     px, rems, rgb,
 };
@@ -32,7 +32,7 @@ use url::Url;
 
 use super::{
     CommentsView, Id, Panel, Thread, ThreadMode,
-    compose::{Destination, Editor, Picker, SendOrigin},
+    compose::{Destination, Editor, MAX_PICTURES, Picker, SendOrigin},
     format, scroll_to,
     sent::Sent,
 };
@@ -46,7 +46,13 @@ use ui_core::{
         SendComment,
     },
 };
-use ui_kit::ui::{self, keycaps::shortcut_keycaps, rem, scroll_latch::NestedListRouting};
+use ui_kit::ui::{
+    self,
+    keycaps::shortcut_keycaps,
+    picture_input::{PictureInput, PictureSource},
+    rem,
+    scroll_latch::NestedListRouting,
+};
 
 const AVATAR_SIZE: f32 = 32.;
 const REPLY_AVATAR_SIZE: f32 = 24.;
@@ -1413,8 +1419,8 @@ impl CommentsView {
             || !composer.input.read(cx).content().text().is_empty()
             || editor == Editor::Reply
             || composer.picker.is_some()
-            || !composer.paths.is_empty()
-            || composer.picking_files.is_some();
+            || !composer.pictures.is_empty()
+            || composer.picture_import.is_some();
         let platform = cx.platform_info();
         let keys = cx
             .global::<CurrentSettings>()
@@ -1432,13 +1438,15 @@ impl CommentsView {
         } else {
             "LaTeX 转 Unicode"
         };
-        let field = Textarea::new(&composer.input)
-            .appearance(false)
-            .disabled(busy)
-            .accessibility_id(match editor {
-                Editor::Main => "comment-editor",
-                Editor::Reply => "comment-reply-editor",
-            });
+        let owner = cx.weak_entity();
+        let field = comment_input(&composer.input, move |inputs, cx| {
+            let _ = owner.update(cx, |view, cx| view.paste_pictures(editor, inputs, cx));
+        })
+        .disabled(busy)
+        .accessibility_id(match editor {
+            Editor::Main => "comment-editor",
+            Editor::Reply => "comment-reply-editor",
+        });
         let draft = div()
             .id("comment-draft")
             .when(editor == Editor::Main, |element| self.scroll.active().draft.attach(element))
@@ -1478,29 +1486,50 @@ impl CommentsView {
                             .label("取消回复")
                             .disabled(busy)
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                view.composers.target = None;
+                                view.composers.cancel_reply();
                                 cx.notify();
                             })),
                     )
             }))
-            .when(!composer.paths.is_empty(), |draft| {
-                draft.child(flow().p_2().children(composer.paths.iter().enumerate().map(
-                    |(index, path)| {
-                        let name = path
-                            .file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned();
-                        Button::new(("remove-picture", index))
-                            .secondary()
-                            .label(format!("{name} ×"))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if index < view.composers[editor].paths.len() {
-                                    view.composers[editor].paths.remove(index);
-                                }
-                                cx.notify();
-                            }))
+            .when(!composer.pictures.is_empty(), |draft| {
+                draft.child(flow().p_2().children(composer.pictures.iter().enumerate().map(
+                    |(index, picture)| {
+                        let label = match picture {
+                            PictureSource::File(path) => path
+                                .file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                                .into_owned(),
+                            PictureSource::Clipboard(_) => format!("剪贴板图片 {}", index + 1),
+                        };
+                        let remove = format!("移除{label}");
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                img(picture.path().to_owned())
+                                    .size(rem(44.))
+                                    .rounded_sm()
+                                    .object_fit(ObjectFit::Cover),
+                            )
+                            .child(
+                                Button::new(("remove-picture", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label(remove.clone())
+                                    .tooltip(remove)
+                                    .disabled(busy || composer.picture_import.is_some())
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        let composer = &mut view.composers[editor];
+                                        if index < composer.pictures.len() {
+                                            composer.pictures.remove(index);
+                                            composer.notice = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
                     },
                 )))
             });
@@ -1512,8 +1541,11 @@ impl CommentsView {
             .border_t_1()
             .border_color(rgb(self.palette.border))
             .child(
-                self.action_icon("pick-pictures", "image", "添加图片", false)
-                    .disabled(busy || composer.picking_files.is_some() || composer.paths.len() >= 9)
+                self.action_icon("pick-pictures", "image", "添加图片，也可直接粘贴", false)
+                    .disabled(
+                        busy || composer.picture_import.is_some()
+                            || composer.pictures.len() >= MAX_PICTURES,
+                    )
                     .on_click(cx.listener(move |view, _, _, cx| view.choose_pictures(editor, cx))),
             )
             .child(
@@ -1565,7 +1597,7 @@ impl CommentsView {
                     },
                     busy || self.request.is_some()
                         || self.thread_request.is_some()
-                        || composer.picking_files.is_some(),
+                        || composer.picture_import.is_some(),
                 )
                 .small()
                 .on_click(cx.listener(move |view, _, window, cx| {
@@ -1848,6 +1880,19 @@ impl CommentsView {
     }
 }
 
+fn comment_input(
+    input: &Entity<TextareaState>,
+    add_pictures: impl Fn(Vec<PictureInput>, &mut App) + 'static,
+) -> Textarea {
+    Textarea::new(input).appearance(false).on_paste(move |item, _, cx| {
+        let Some(inputs) = PictureInput::from_clipboard(item) else {
+            return false;
+        };
+        add_pictures(inputs, cx);
+        true
+    })
+}
+
 fn flow() -> Div {
     div().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
 }
@@ -1908,5 +1953,61 @@ fn bangumi_source(source: Source) -> Option<download::Source> {
         Source::Season(id) => Some(download::Source::Season(id)),
         Source::Media(id) => Some(download::Source::Media(id)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        ClipboardEntry, ClipboardItem, ClipboardString, Image, TestAppContext, TestDispatcher,
+        component::{Root, input::Paste},
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn paste_action_routes_images_to_attachments_and_leaves_text_editable() {
+        struct EditorView {
+            input: Entity<TextareaState>,
+            images: Rc<Cell<usize>>,
+        }
+
+        impl Render for EditorView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let images = self.images.clone();
+                comment_input(&self.input, move |inputs, _| images.set(images.get() + inputs.len()))
+            }
+        }
+
+        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+        cx.update(gpui_kit::init);
+        let images = Rc::new(Cell::new(0));
+        let mut state = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| TextareaState::new(window, cx));
+            state = Some(input.clone());
+            let editor = cx.new(|_| EditorView { input, images: images.clone() });
+            Root::new(editor, window, cx)
+        });
+        let input = state.unwrap();
+        cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+        cx.run_until_parked();
+        for item in [
+            ClipboardItem::new_string("保留文字".into()),
+            ClipboardItem {
+                entries: vec![
+                    ClipboardEntry::Image(Image::empty()),
+                    ClipboardEntry::String(ClipboardString::new("图片说明".into())),
+                ],
+            },
+        ] {
+            cx.update(|window, cx| {
+                cx.write_to_clipboard(item);
+                window.dispatch_action(Box::new(Paste), cx);
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(images.get(), 1);
+        cx.update(|_, cx| assert_eq!(input.read(cx).content().text(), "保留文字"));
     }
 }

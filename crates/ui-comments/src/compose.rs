@@ -1,9 +1,8 @@
-use app_core::accounts::LoginTarget;
-use std::{num::NonZeroU32, path::PathBuf};
+use std::num::NonZeroU32;
 
 use app_core::{
     RequestError,
-    accounts::Purpose,
+    accounts::{LoginTarget, Purpose},
     comments::{Action, Comment, Emote, NewComment, Subject},
     history::SentComment,
     links::CommentAnchor,
@@ -18,9 +17,12 @@ use gpui_kit::{
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
 use ui_core::{services::LocalHistory, snapshot::Load};
-use ui_kit::ui::{ConfirmAction, confirm};
+use ui_kit::ui::{
+    ConfirmAction, confirm,
+    picture_input::{PictureInput, PictureSource},
+};
 
-const MAX_PICTURES: usize = 9;
+pub(super) const MAX_PICTURES: usize = 9;
 const MAX_LENGTH: usize = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,8 +98,14 @@ impl Composers {
         }
     }
 
-    pub fn reset_account(&mut self) {
+    pub fn cancel_reply(&mut self) {
         self.target = None;
+        self.inline.picture_import.take();
+        self.inline.pictures.clear();
+    }
+
+    pub fn reset_account(&mut self) {
+        self.cancel_reply();
         self.report = None;
         self.main.reset_account();
         self.inline.reset_account();
@@ -151,16 +159,21 @@ pub(super) struct Report {
     pub reason: Option<u32>,
 }
 
+pub(super) struct PictureImport {
+    _task: Task<()>,
+    queued: Vec<PictureInput>,
+}
+
 pub(super) struct Composer {
     pub input: Entity<TextareaState>,
     pub focus: FocusHandle,
     pub user_input: Entity<InputState>,
     pub notice: Option<String>,
-    pub paths: Vec<PathBuf>,
+    pub pictures: Vec<PictureSource>,
     pub picker: Option<Picker>,
     pub emotes: Option<Load<Vec<Emote>>>,
     pub users: Option<Load<Vec<SearchItem>>>,
-    pub picking_files: Option<Task<()>>,
+    pub picture_import: Option<PictureImport>,
     lookup: Option<Task<()>>,
     formula: Option<(InputContent, InputContent)>,
     input_blurs: u64,
@@ -184,7 +197,7 @@ struct Submission {
     input: InputContent,
     draft: NewComment,
     return_to_list: Option<ComposerFocus>,
-    paths: Vec<PathBuf>,
+    pictures: Vec<PictureSource>,
 }
 
 impl Composer {
@@ -217,11 +230,11 @@ impl Composer {
             focus,
             user_input: cx.new(|cx| InputState::new(window, cx).placeholder("搜索用户名")),
             notice: None,
-            paths: Vec::new(),
+            pictures: Vec::new(),
             picker: None,
             emotes: None,
             users: None,
-            picking_files: None,
+            picture_import: None,
             lookup: None,
             formula: None,
             input_blurs: 0,
@@ -249,6 +262,28 @@ impl Composer {
             .as_ref()
             .is_some_and(|(_, converted)| self.input.read(cx).content() == *converted)
     }
+}
+
+fn prepare_pictures(
+    existing: &[PictureSource],
+    inputs: Vec<PictureInput>,
+) -> (Vec<PictureSource>, Option<String>) {
+    let mut pictures = Vec::new();
+    let mut notice = None;
+    for input in inputs {
+        if existing.len() + pictures.len() >= MAX_PICTURES {
+            notice = Some(format!("最多添加 {MAX_PICTURES} 张图片。"));
+            break;
+        }
+        match input.prepare() {
+            Ok(source) if !existing.contains(&source) && !pictures.contains(&source) => {
+                pictures.push(source);
+            }
+            Ok(_) => {}
+            Err(error) => notice = Some(error),
+        }
+    }
+    (pictures, notice)
 }
 
 impl CommentsView {
@@ -430,53 +465,88 @@ impl CommentsView {
     }
 
     pub(super) fn choose_pictures(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        if self.composers[editor].picking_files.is_some()
-            || self.composers[editor].paths.len() >= MAX_PICTURES
+        let composer = &mut self.composers[editor];
+        if self.work.is_some()
+            || composer.picture_import.is_some()
+            || composer.pictures.len() >= MAX_PICTURES
         {
             return;
         }
+        composer.notice = None;
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: Some("添加评论图片".into()),
         });
-        self.composers[editor].picking_files = Some(cx.spawn(async move |view, cx| {
-            let result = prompt.await;
+        self.import_pictures(
+            editor,
+            async move {
+                match prompt.await {
+                    Ok(Ok(Some(paths))) => Ok(paths.into_iter().map(PictureInput::File).collect()),
+                    Ok(Err(error)) => Err(format!("无法选择图片。{error}")),
+                    _ => Ok(Vec::new()),
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn paste_pictures(
+        &mut self,
+        editor: Editor,
+        inputs: Vec<PictureInput>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.work.is_some() {
+            return;
+        }
+        let composer = &mut self.composers[editor];
+        if let Some(import) = &mut composer.picture_import {
+            let remaining = MAX_PICTURES.saturating_sub(composer.pictures.len() + import.queued.len());
+            if inputs.len() > remaining {
+                composer.notice = Some(format!("最多添加 {MAX_PICTURES} 张图片。"));
+                cx.notify();
+            }
+            import.queued.extend(inputs.into_iter().take(remaining));
+        } else {
+            composer.notice = None;
+            self.import_pictures(editor, std::future::ready(Ok(inputs)), cx);
+        }
+    }
+
+    fn import_pictures(
+        &mut self,
+        editor: Editor,
+        selection: impl Future<Output = Result<Vec<PictureInput>, String>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = &mut self.composers[editor];
+        let existing = composer.pictures.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let (pictures, notice) = match selection.await {
+                Ok(inputs) => {
+                    cx.background_executor()
+                        .spawn(async move { prepare_pictures(&existing, inputs) })
+                        .await
+                }
+                Err(error) => (Vec::new(), Some(error)),
+            };
             let _ = view.update(cx, |view, cx| {
-                view.composers[editor].picking_files.take();
-                match result {
-                    Ok(Ok(Some(paths))) => {
-                        let mut skipped = false;
-                        for path in paths {
-                            let valid =
-                                path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                                    matches!(
-                                        ext.to_ascii_lowercase().as_str(),
-                                        "png" | "jpg" | "jpeg" | "webp"
-                                    )
-                                });
-                            if valid && view.composers[editor].paths.len() < MAX_PICTURES {
-                                if !view.composers[editor].paths.contains(&path) {
-                                    view.composers[editor].paths.push(path);
-                                }
-                            } else {
-                                skipped = true;
-                            }
-                        }
-                        if skipped {
-                            view.composers[editor].notice =
-                                Some("最多添加 9 张 PNG、JPEG 或 WebP 图片。".into());
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        view.composers[editor].notice = Some(format!("无法选择图片。{error}"))
-                    }
-                    _ => {}
+                let composer = &mut view.composers[editor];
+                composer.pictures.extend(pictures);
+                if notice.is_some() {
+                    composer.notice = notice;
+                }
+                if let Some(import) = composer.picture_import.take()
+                    && !import.queued.is_empty()
+                {
+                    view.import_pictures(editor, std::future::ready(Ok(import.queued)), cx);
                 }
                 cx.notify();
             });
-        }));
+        });
+        composer.picture_import = Some(PictureImport { _task: task, queued: Vec::new() });
         cx.notify();
     }
 
@@ -491,7 +561,7 @@ impl CommentsView {
         if self.request.is_some()
             || self.thread_request.is_some()
             || self.work.is_some()
-            || self.composers[editor].picking_files.is_some()
+            || self.composers[editor].picture_import.is_some()
         {
             return;
         }
@@ -502,7 +572,7 @@ impl CommentsView {
         }
         let draft = self.composers[editor].input.read(cx).content();
         let message = draft.text().trim();
-        if message.is_empty() && self.composers[editor].paths.is_empty() {
+        if message.is_empty() && self.composers[editor].pictures.is_empty() {
             self.composers[editor].notice = Some("请输入评论或添加图片。".into());
             cx.notify();
             return;
@@ -524,7 +594,7 @@ impl CommentsView {
                 subject,
                 input: draft,
                 draft: comment,
-                paths: self.composers[editor].paths.clone(),
+                pictures: self.composers[editor].pictures.clone(),
                 return_to_list: match origin {
                     SendOrigin::Button => None,
                     SendOrigin::Shortcut => self.composers[editor].active_input(window, cx),
@@ -580,11 +650,11 @@ impl CommentsView {
                 .background_executor()
                 .spawn(async move {
                     let result = (|| {
-                        for path in submission.paths.iter().skip(submission.draft.pictures.len()) {
+                        for picture in submission.pictures.iter().skip(submission.draft.pictures.len()) {
                             submission
                                 .draft
                                 .pictures
-                                .push(api.comments().upload_comment_picture(path, &account)?);
+                                .push(api.comments().upload_comment_picture(picture.path(), &account)?);
                         }
                         api.comments().post_comment(
                             submission.subject,
@@ -607,7 +677,7 @@ impl CommentsView {
                         if view.composers.for_editor(editor).map(ReplyTo::address)
                             == submission.draft.reply_to
                             && view.composers[editor].input.read(cx).content() == submission.input
-                            && view.composers[editor].paths == submission.paths
+                            && view.composers[editor].pictures == submission.pictures
                         {
                             view.composers[editor]
                                 .input
@@ -615,7 +685,7 @@ impl CommentsView {
                             if editor == Editor::Reply {
                                 view.composers.target = None;
                             }
-                            view.composers[editor].paths.clear();
+                            view.composers[editor].pictures.clear();
                             view.composers[editor].formula = None;
                             view.composers[editor].picker = None;
                         }
@@ -804,6 +874,52 @@ fn convert_formula(original: &InputContent) -> InputContent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat};
+
+    fn screenshot() -> Image {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 3)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        Image::from_bytes(ImageFormat::Png, bytes.into_inner())
+    }
+
+    #[test]
+    fn image_paste_uses_the_remaining_comment_slots_and_skips_caption_text() {
+        let item = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new("图片说明".into())),
+                ClipboardEntry::Image(screenshot()),
+                ClipboardEntry::Image(screenshot()),
+            ],
+        };
+        let existing = (0..MAX_PICTURES - 1)
+            .map(|_| PictureInput::Image(screenshot()).prepare().unwrap())
+            .collect::<Vec<_>>();
+        let inputs = PictureInput::from_clipboard(&item).unwrap();
+        assert_eq!(inputs.len(), 2);
+        let (added, notice) = prepare_pictures(&existing, inputs);
+        assert_eq!(added.len(), 1);
+        assert!(notice.is_some());
+    }
+
+    #[test]
+    fn file_selection_and_paste_share_deduplication_and_keep_valid_images_on_error() {
+        let file = PictureInput::Image(screenshot()).prepare().unwrap();
+        let path = file.path().to_owned();
+        let inputs = vec![
+            PictureInput::File(path.clone()),
+            PictureInput::File(path.clone()),
+            PictureInput::Image(Image::empty()),
+            PictureInput::File("invalid.txt".into()),
+        ];
+        let (added, notice) = prepare_pictures(&[], inputs);
+        assert_eq!(added.len(), 1);
+        assert!(notice.is_some());
+        let (duplicates, notice) = prepare_pictures(&added, vec![PictureInput::File(path)]);
+        assert!(duplicates.is_empty());
+        assert!(notice.is_none());
+    }
 
     fn target(root: u64, id: u64) -> ReplyTo {
         ReplyTo {

@@ -1,8 +1,4 @@
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::PathBuf;
 
 use app_core::{
     Application, RequestError,
@@ -16,8 +12,7 @@ use app_core::{
 };
 use chrono::{Local, TimeDelta};
 use gpui_kit::{
-    AppContext, ClipboardEntry, Context, Div, Entity, ExternalPaths, FontWeight, Image, ImageFormat,
-    ObjectFit, PathPromptOptions, Window,
+    AppContext, Context, Div, Entity, ExternalPaths, FontWeight, ObjectFit, PathPromptOptions, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -30,53 +25,17 @@ use gpui_kit::{
     px, rgb,
 };
 use http::HeaderValue;
-use tempfile::NamedTempFile;
-use url::Url;
 
 use super::{ComposerView, caption, date_input, date_value, field, flow, icon_button, new_date};
-use ui_kit::ui::{self, Palette};
+use ui_kit::ui::{
+    self, Palette,
+    picture_input::{PictureInput, PictureSource, supported_picture},
+};
 
 #[derive(Clone)]
 pub(super) enum PictureDraft {
     Local(PictureSource),
     Uploaded { picture: Picture, source: Option<PictureSource> },
-}
-
-#[derive(Clone)]
-pub(super) enum PictureSource {
-    File(PathBuf),
-    Clipboard(Arc<NamedTempFile>),
-}
-
-impl PictureSource {
-    fn path(&self) -> &Path {
-        match self {
-            Self::File(path) => path,
-            Self::Clipboard(file) => file.path(),
-        }
-    }
-
-    fn from_clipboard(image: Image) -> Result<Self, String> {
-        let (format, bytes) = match image.format {
-            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Webp => (image.format, image.bytes),
-            _ => {
-                let decoded = image::load_from_memory(&image.bytes)
-                    .map_err(|error| format!("无法读取剪贴板图片。{error}"))?;
-                let mut output = std::io::Cursor::new(Vec::new());
-                decoded
-                    .write_to(&mut output, image::ImageFormat::Png)
-                    .map_err(|error| format!("无法转换剪贴板图片。{error}"))?;
-                (ImageFormat::Png, output.into_inner())
-            }
-        };
-        let save_error = |error| format!("无法保存剪贴板图片。{error}");
-        let mut file = tempfile::Builder::new()
-            .suffix(&format!(".{}", format.extension()))
-            .tempfile()
-            .map_err(save_error)?;
-        file.write_all(&bytes).map_err(save_error)?;
-        Ok(Self::Clipboard(Arc::new(file)))
-    }
 }
 
 impl PictureDraft {
@@ -337,7 +296,7 @@ impl ComposerView {
         match target {
             Target::Post => {
                 for path in paths {
-                    self.add_picture(PictureSource::File(path));
+                    self.add_picture(PictureInput::File(path));
                 }
             }
             Target::VoteOption(index) => {
@@ -354,31 +313,19 @@ impl ComposerView {
         }
     }
 
-    fn add_picture(&mut self, source: PictureSource) {
-        let path = source.path();
-        if self
-            .pictures
-            .iter()
-            .any(|draft| draft.source().is_some_and(|source| source.path() == path))
-        {
-            return;
-        }
-        if self.picture_limit_reached() {
-            return;
-        }
-        if !supported_picture(path) || !path.is_file() {
-            self.message = Some("请选择 PNG、JPEG 或 WebP 图片文件。".into());
-            return;
-        }
-        self.pictures.push(PictureDraft::Local(source));
-    }
-
-    fn picture_limit_reached(&mut self) -> bool {
+    fn add_picture(&mut self, input: PictureInput) {
         if self.pictures.len() >= PICTURE_LIMIT {
             self.message = Some(format!("最多添加 {PICTURE_LIMIT} 张图片。"));
-            return true;
+            return;
         }
-        false
+        match input.prepare() {
+            Ok(source) => {
+                if !self.pictures.iter().any(|draft| draft.source() == Some(&source)) {
+                    self.pictures.push(PictureDraft::Local(source));
+                }
+            }
+            Err(error) => self.message = Some(error),
+        }
     }
 
     fn picture_input_busy(&self) -> bool {
@@ -399,33 +346,12 @@ impl ComposerView {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
-        let has_images_or_files = item
-            .entries()
-            .iter()
-            .any(|entry| matches!(entry, ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)));
-        if !has_images_or_files {
-            let Some(paths) = item.text().as_deref().and_then(clipboard_image_paths) else {
-                return false;
-            };
-            self.apply_pictures(Target::Post, paths);
-        } else {
-            self.message = None;
-            for entry in item.into_entries() {
-                match entry {
-                    ClipboardEntry::Image(image) if !self.picture_limit_reached() => {
-                        match PictureSource::from_clipboard(image) {
-                            Ok(source) => self.add_picture(source),
-                            Err(error) => self.message = Some(error),
-                        }
-                    }
-                    ClipboardEntry::ExternalPaths(paths) => {
-                        for path in paths.0 {
-                            self.add_picture(PictureSource::File(path));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        let Some(pictures) = PictureInput::from_clipboard(&item) else {
+            return false;
+        };
+        self.message = None;
+        for picture in pictures {
+            self.add_picture(picture);
         }
         cx.notify();
         true
@@ -880,31 +806,6 @@ fn attachment_time(
         return Err(format!("{label}需晚于定时发布时间。"));
     }
     Ok(time)
-}
-
-fn clipboard_image_paths(text: &str) -> Option<Vec<PathBuf>> {
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).peekable();
-    if matches!(lines.peek(), Some(&"copy" | &"cut")) {
-        lines.next();
-    }
-    let paths = lines
-        .map(|line| {
-            let path = Url::parse(line)
-                .ok()
-                .and_then(|url| url.to_file_path().ok())
-                .unwrap_or_else(|| PathBuf::from(line));
-            (path.is_absolute() && path.is_file() && supported_picture(&path)).then_some(path)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!paths.is_empty()).then_some(paths)
-}
-
-fn supported_picture(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
-        })
 }
 
 fn thumbnail(picture: &PictureDraft, palette: Palette) -> Div {

@@ -821,7 +821,7 @@ impl CommentsView {
             .as_ref()
             .is_some_and(|reply| reply.root != thread.root)
         {
-            self.composers.target = None;
+            self.composers.cancel_reply();
         }
         self.panel = Panel::Thread(Box::new(thread));
         self.selected = None;
@@ -834,7 +834,7 @@ impl CommentsView {
         self.keyboard.cancel_advance();
         self.thread_request.take();
         let previous = std::mem::replace(&mut self.panel, Panel::Comments);
-        self.composers.target = None;
+        self.composers.cancel_reply();
         self.notice = None;
         self.selected = None;
         self.scroll_to_selected = false;
