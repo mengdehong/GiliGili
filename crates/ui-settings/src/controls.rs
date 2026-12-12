@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Context, Div, Entity, IntoElement, Window,
+    App, Context, Div, ElementId, Entity, IntoElement, SharedString, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -16,12 +16,40 @@ use gpui_kit::{
 use crate::{
     SettingsView,
     preferences::Settings,
-    ui::settings::{CONTROL_RADIUS, LABEL_SIZE, control_border, hint, inset_input, settings_switch},
+    ui::{
+        self, Palette,
+        settings::{
+            CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, action_flow, control_border, hint, inset_input,
+            settings_switch,
+        },
+    },
 };
 
 pub(super) use ui_kit::ui::settings::{
     Choice, SELECT_WIDTH, choice, segmented_control, segmented_control_with_clicks,
 };
+
+pub(super) fn toggle_group() -> Div {
+    action_flow().min_w_0().max_w_full().justify_end().gap_1()
+}
+
+pub(super) fn toggle_chip(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    accessible_label: impl Into<SharedString>,
+    selected: bool,
+    palette: Palette,
+) -> Button {
+    ui::chip(id, label, selected, palette)
+        .secondary()
+        .outline()
+        .h(CONTROL_HEIGHT)
+        .flex_none()
+        .accessibility_label(accessible_label)
+        .toggled(selected)
+        .when(selected, |button| button.icon(IconName::Check))
+}
+
 pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: &App) -> Input {
     inset_input(state, cx).suffix(hint(unit, cx).pr_2())
 }

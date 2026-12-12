@@ -23,7 +23,7 @@ use crate::{
         danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Rule, RuleKind},
     },
     ui::{
-        self, Palette,
+        Palette,
         page::{icon_button, interactive_row},
         settings::{
             CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, control_border, hint,
@@ -34,7 +34,7 @@ use crate::{
 
 use super::{
     Card,
-    controls::{choice, step_control},
+    controls::{choice, step_control, toggle_chip, toggle_group},
 };
 
 const RULE_KINDS: [RuleKind; 3] = [RuleKind::Keyword, RuleKind::Regex, RuleKind::User];
@@ -278,33 +278,26 @@ impl SettingsView {
 
     fn danmaku_default_types(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
         let blocked = &self.settings.danmaku.blocked;
-        div()
+        toggle_group()
             .id("danmaku-default-types")
-            .min_w_0()
-            .max_w_full()
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .gap_1()
             .children(BLOCK_TYPES.map(|(kind, label)| {
                 let shown = !blocked.contains(&kind);
-                ui::chip(("danmaku-default-type", kind as usize), label, shown, palette)
-                    .secondary()
-                    .outline()
-                    .h(CONTROL_HEIGHT)
-                    .w(rems(4.5))
-                    .flex_none()
-                    .accessibility_label(format!("显示{label}弹幕"))
-                    .toggled(shown)
-                    .when(shown, |button| button.icon(IconName::Check))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            let blocked = &mut settings.danmaku.blocked;
-                            if !blocked.remove(&kind) {
-                                blocked.insert(kind);
-                            }
-                        });
-                    }))
+                toggle_chip(
+                    ("danmaku-default-type", kind as usize),
+                    label,
+                    format!("显示{label}弹幕"),
+                    shown,
+                    palette,
+                )
+                .w(rems(4.5))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        let blocked = &mut settings.danmaku.blocked;
+                        if !blocked.remove(&kind) {
+                            blocked.insert(kind);
+                        }
+                    });
+                }))
             }))
     }
 

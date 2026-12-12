@@ -35,7 +35,9 @@ use crate::ui::settings::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border, hint, 
 
 use super::{
     Card,
-    controls::{choice, numeric_input, segmented, segmented_control, step_control},
+    controls::{
+        choice, numeric_input, segmented, segmented_control, step_control, toggle_chip, toggle_group,
+    },
 };
 
 type Row = (Card, &'static str, &'static str, AnyElement);
@@ -398,26 +400,17 @@ impl SettingsView {
                 Card::PlaybackFullscreen,
                 "全屏附加按钮",
                 "",
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
+                toggle_group()
                     .gap_2()
                     .children(buttons.map(|(id, label, name, selected, field)| {
-                        ui::chip(id, label, selected, palette)
-                            .secondary()
-                            .outline()
-                            .h(CONTROL_HEIGHT)
-                            .w(rems(5.))
-                            .accessibility_label(name)
-                            .toggled(selected)
-                            .when(selected, |button| button.icon(IconName::Check))
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                        toggle_chip(id, label, name, selected, palette).w(rems(5.)).on_click(
+                            cx.listener(move |view, _, _, cx| {
                                 view.edit_player_options(cx, |options| {
                                     let enabled = field(options);
                                     *enabled = !*enabled;
                                 });
-                            }))
+                            }),
+                        )
                     }))
                     .into_any_element(),
             ),
