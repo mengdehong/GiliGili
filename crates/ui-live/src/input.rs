@@ -228,11 +228,10 @@ impl LiveView {
         match shortcut {
             Shortcut::PlayPause => self.active().is_some(),
             Shortcut::Fullscreen => !self.audio_only,
-            Shortcut::VolumeUp
-            | Shortcut::VolumeDown
-            | Shortcut::Mute
-            | Shortcut::Danmaku
-            | Shortcut::ComposeDanmaku => true,
+            Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute | Shortcut::ComposeDanmaku => {
+                true
+            }
+            Shortcut::Danmaku => !self.audio_only,
             Shortcut::Screenshot => !self.audio_only && self.frame.read(cx).current.is_some(),
             Shortcut::Pip => self.can_open_pip(window) && self.active().is_some(),
             Shortcut::Theater => self.theater_shortcut_available(window),

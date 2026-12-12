@@ -23,6 +23,7 @@ use ui_kit::ui::{
     self,
     browse::ghost_colors,
     page::soft_accent_colors,
+    player,
     settings::{CONTROL_HEIGHT, more_settings_button},
 };
 
@@ -66,16 +67,10 @@ impl DetailView {
                     .children(appearance)
                     .child(self.danmaku_area(cx)),
             )
-            .child(divider().flex().flex_col().gap_1().child("弹幕类型显示").child(
-                div().flex().gap_1().children(BLOCK_TYPES.map(|(kind, label)| {
+            .child(divider().child(player::danmaku_setting("显示类型").child(
+                player::danmaku_presets(palette).children(BLOCK_TYPES.map(|(kind, label)| {
                     let shown = !state.blocks_type(kind);
-                    ui::chip(("block-danmaku", kind as usize), "", shown, palette)
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(26.))
-                        .px_0()
-                        .rounded_full()
-                        .toggled(shown)
+                    player::danmaku_preset(("block-danmaku", kind as usize), "", shown, palette)
                         .accessibility_label(format!("显示{label}弹幕"))
                         .child(
                             div().child(label).when(!shown, |label| {
@@ -90,7 +85,7 @@ impl DetailView {
                             }
                         }))
                 })),
-            ))
+            )))
             .child(
                 divider()
                     .flex()
@@ -261,12 +256,8 @@ impl DetailView {
             format(value)
         };
         let palette = self.palette.player();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
+        player::danmaku_setting(label)
             .h(px(28.))
-            .child(div().w(px(74.)).flex_none().child(label))
             .child(
                 div()
                     .flex_1()
@@ -284,48 +275,29 @@ impl DetailView {
         let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
         let NumericSetting { label, format, .. } = setting;
         let palette = self.palette.player();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h_8()
-            .child(div().w(px(74.)).flex_none().flex().flex_col().child(label).children(
-                (!AREA_PRESETS.contains(&value)).then(|| {
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette.muted))
-                        .child(format(value))
-                }),
-            ))
-            .child(
+        player::danmaku_setting(div().flex().flex_col().child(label).children(
+            (!AREA_PRESETS.contains(&value)).then(|| {
                 div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded_md()
-                    .bg(rgb(palette.surface))
-                    .children(AREA_PRESETS.map(|area| {
-                        let display = format(area);
-                        let accessibility_label = format!("{label} {display}");
-                        ui::chip(
-                            ("danmaku-area-preset", usize::from(area)),
-                            display,
-                            value == area,
-                            palette,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .px_0()
-                        .h(px(24.))
-                        .toggled(value == area)
-                        .accessibility_label(accessibility_label)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.set_danmaku_quick_number(kind, area, cx);
-                        }))
-                    })),
+                    .text_size(px(11.))
+                    .text_color(rgb(palette.muted))
+                    .child(format(value))
+            }),
+        ))
+        .h_8()
+        .child(player::danmaku_presets(palette).children(AREA_PRESETS.map(|area| {
+            let display = format(area);
+            let accessibility_label = format!("{label} {display}");
+            player::danmaku_preset(
+                ("danmaku-area-preset", usize::from(area)),
+                display,
+                value == area,
+                palette,
             )
+            .accessibility_label(accessibility_label)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.set_danmaku_quick_number(kind, area, cx);
+            }))
+        })))
     }
 
     fn danmaku_cloud(&self, cx: &Context<Self>) -> Div {

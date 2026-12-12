@@ -87,6 +87,85 @@ pub mod vod {
     }
 }
 
+const DANMAKU_RADIUS: Pixels = px(6.);
+
+pub fn danmaku_toolbar() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(vod::CONTROL_SIZE))
+        .flex_none()
+        .min_w_0()
+        .rounded(DANMAKU_RADIUS)
+        .bg(white().opacity(0.05))
+}
+
+pub fn danmaku_toggle(button: Button, enabled: bool, palette: Palette, cx: &App) -> Div {
+    const TOGGLE_FILL_INSET: Pixels = px(2.);
+    let ink = rgb(color::INK);
+    let accent = rgb(palette.accent);
+    let toggle_style = if enabled {
+        ButtonCustomVariant::new(cx).foreground(accent.into())
+    } else {
+        ButtonCustomVariant::new(cx)
+            .foreground(ink.opacity(0.52).into())
+            .hover(ink.opacity(0.08).into())
+            .active(ink.opacity(0.12).into())
+    };
+    div()
+        .relative()
+        .flex_none()
+        .when(enabled, |slot| {
+            slot.child(
+                div()
+                    .absolute()
+                    .inset(TOGGLE_FILL_INSET)
+                    .rounded(DANMAKU_RADIUS - TOGGLE_FILL_INSET)
+                    .bg(accent.opacity(0.14)),
+            )
+        })
+        .child(
+            button
+                .rounded(DANMAKU_RADIUS)
+                .custom(toggle_style)
+                .selected(enabled)
+                .toggled(enabled),
+        )
+}
+
+pub fn danmaku_setting(label: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().w(px(74.)).flex_none().child(label))
+}
+
+pub fn danmaku_presets(palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded_md()
+        .bg(rgb(palette.surface))
+}
+
+pub fn danmaku_preset(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    palette: Palette,
+) -> Button {
+    super::chip(id, label, selected, palette)
+        .flex_1()
+        .min_w_0()
+        .px_0()
+        .h(px(24.))
+        .toggled(selected)
+}
+
 pub fn control_delay(long: bool) -> Duration {
     Duration::from_secs(if long { 30 } else { 2 })
 }

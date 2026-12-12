@@ -801,9 +801,9 @@ impl DetailView {
             return None;
         }
         let label = if self.media.audio_only {
-            "返回视频"
+            "恢复画面"
         } else {
-            "仅听音频"
+            "仅播放音频"
         };
         Some(
             ui::button("audio-mode", label, false).on_click(cx.listener(|view, _, window, cx| {

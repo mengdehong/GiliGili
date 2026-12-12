@@ -496,23 +496,19 @@ impl LiveView {
                     },
                 )),
             )
-            .child(
-                live_icon(
-                    "live-toggle-danmaku",
-                    "chat-lines",
-                    if danmaku { "关闭弹幕" } else { "开启弹幕" },
-                    Some(Shortcut::Danmaku),
-                    cx,
+            .when(self.audio_only, |group| {
+                group.child(
+                    player::vod::text_button("live-return-video", "恢复画面", cx)
+                        .px_2()
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.set_audio_only(false, window, cx);
+                        })),
                 )
-                .selected(danmaku)
-                .when(danmaku, |button| button.text_color(rgb(palette.accent)))
-                .on_click(cx.listener(|view, event, window, cx| {
-                    focus_after_pointer(event, &view.focus, window, cx);
-                    view.toggle_danmaku(cx);
-                })),
-            );
+            });
         let trailing = player::control_group()
-            .children(self.stream_popover(available, palette, compact, cx))
+            .when(!self.audio_only, |group| {
+                group.children(self.stream_popover(available, palette, compact, cx))
+            })
             .child(self.volume_popover(available, palette, cx))
             .child(self.tools_popover(available, fullscreen || theater, palette, cx))
             .when(self.theater_available(window), |group| {
@@ -574,6 +570,33 @@ impl LiveView {
                     .min_w_0()
                     .gap(px(if compact { 2. } else { 8. }))
                     .child(leading.when(compact, |group| group.gap_0()))
+                    .when(self.audio_only, |row| {
+                        row.children(self.stream_popover(available, palette, compact, cx))
+                    })
+                    .when(!self.audio_only, |row| {
+                        row.child(
+                            player::danmaku_toolbar()
+                                .child(player::danmaku_toggle(
+                                    live_icon(
+                                        "live-toggle-danmaku",
+                                        if danmaku { "chat-lines" } else { "chat-lines-off" },
+                                        if danmaku { "关闭弹幕" } else { "开启弹幕" },
+                                        Some(Shortcut::Danmaku),
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
+                                            view.toggle_danmaku(cx);
+                                        },
+                                    )),
+                                    danmaku,
+                                    palette,
+                                    cx,
+                                ))
+                                .child(self.danmaku_popover(available, palette, cx)),
+                        )
+                    })
                     .child(trailing.when(compact, |group| group.gap_0())),
             )
     }
@@ -587,12 +610,14 @@ impl LiveView {
     ) -> Stateful<Div> {
         let id = match panel {
             Panel::Stream | Panel::Lines => "live-stream-menu",
+            Panel::Danmaku | Panel::SuperChat => "live-danmaku-menu",
             Panel::Volume => "player-volume",
             Panel::Tools(_) => "live-tools-menu",
         };
         let popover = self
             .control_menu
             .popover(id, panel, trigger)
+            .when(self.audio_only, |popover| popover.anchor(gpui_kit::Anchor::TopCenter))
             .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
                 if *opening {
                     view.open_control_panel(panel, window, cx);
@@ -617,11 +642,19 @@ impl LiveView {
 
     fn open_control_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
         self.control_menu.open(panel);
-        if panel == Panel::Lines {
-            self.start_cdn_probe(cx);
-        }
+        self.prepare_stream_panel(panel, cx);
         self.show_controls(window, cx);
         cx.notify();
+    }
+
+    fn prepare_stream_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        let content = panel.for_audio_mode(self.audio_only);
+        if content != panel {
+            self.control_menu.replace_content(content);
+        }
+        if content == Panel::Lines {
+            self.start_cdn_probe(cx);
+        }
     }
 
     pub(super) fn dismiss_control_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -652,13 +685,19 @@ impl LiveView {
             })
             .is_some()
         {
+            self.prepare_stream_panel(panel, cx);
             self.show_controls(window, cx);
             cx.notify();
         }
     }
 
-    fn player_menu_scroll(id: &'static str, width: f32, available: [f32; 2]) -> Stateful<Div> {
-        player::popover_scroll(id, width.min((available[0] - 40.).max(1.)), available[1] * 0.55)
+    fn player_menu_scroll(&self, id: &'static str, width: f32, available: [f32; 2]) -> Stateful<Div> {
+        let height = if self.audio_only {
+            (self.height - available[1] - ROOM_INFORMATION_SPACE).max(CONTROLS_HEIGHT)
+        } else {
+            available[1] * 0.55
+        };
+        player::popover_scroll(id, width.min((available[0] - 40.).max(1.)), height)
     }
 
     fn tools_popover(
@@ -673,13 +712,12 @@ impl LiveView {
                 let (width, body) = match page {
                     ToolPage::Menu => (224., self.live_tools(fullscreen, palette, cx)),
                     ToolPage::Picture => (224., self.picture_panel(palette, cx)),
-                    ToolPage::Display => (420., self.display_panel(palette, cx)),
                     ToolPage::Timer => (300., div().child(self.timer.clone())),
                     ToolPage::Info => (player::statistics::WIDTH, self.info_panel(palette)),
                     ToolPage::Share => (330., self.share_panel(palette, cx)),
                 };
                 Some(
-                    Self::player_menu_scroll("live-tool-options", width, available).child(
+                    self.player_menu_scroll("live-tool-options", width, available).child(
                         div()
                             .flex()
                             .flex_col()
@@ -722,29 +760,16 @@ impl LiveView {
             .flex()
             .flex_col()
             .gap_1()
-            .children((active || self.audio_only).then(|| {
-                player::menu_row(
-                    Button::new("live-audio").label("仅播放音频").selected(self.audio_only),
-                    "sound-high",
-                )
-                .on_click(cx.listener(|view, _, window, cx| {
-                    if !view.audio_only && view.is_theater(window) {
-                        view.toggle_theater(window, cx);
-                    }
-                    view.audio_only = !view.audio_only;
-                    if view.audio_only && view.is_player_fullscreen(window) {
-                        view.toggle_fullscreen(window, cx);
-                    }
-                    view.dismiss_control_menu(window, cx);
-                    view.load(window, cx);
-                }))
-            }))
-            .children(
-                active.then(|| {
-                    self.tool_page(ToolPage::Picture, "resize-corner", "画面比例", palette, cx)
-                }),
-            )
-            .child(self.tool_page(ToolPage::Display, "sliders-horizontal", "显示设置", palette, cx))
+            .when(active && !self.audio_only, |tools| {
+                tools
+                    .child(
+                        player::menu_row(Button::new("live-audio").label("仅播放音频"), "sound-high")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.set_audio_only(true, window, cx);
+                            })),
+                    )
+                    .child(self.tool_page(ToolPage::Picture, "resize-corner", "画面比例", palette, cx))
+            })
             .child(self.tool_page(ToolPage::Timer, "clock", &self.timer.read(cx).label(), palette, cx))
             .children(
                 active.then(|| self.tool_page(ToolPage::Info, "info-circle", "播放信息", palette, cx)),
@@ -799,7 +824,11 @@ impl LiveView {
             .iter()
             .find(|(code, _)| *code == streams.quality)
             .map_or("清晰度", |(_, label)| label.as_str());
-        let trigger = if compact {
+        let trigger = if self.audio_only {
+            player::vod::text_button("live-stream", "线路", cx)
+                .px_2()
+                .accessibility_label("播放线路")
+        } else if compact {
             player::vod::icon_control("live-stream", "network", "线路与清晰度", cx)
         } else {
             player::vod::text_button("live-stream", label.to_owned(), cx)
@@ -808,16 +837,20 @@ impl LiveView {
                 .accessibility_label("线路与清晰度")
         }
         .when(self.control_menu.active().is_none(), |trigger| {
-            trigger.tooltip(format!("线路与清晰度 · {label}"))
+            if self.audio_only {
+                trigger.tooltip("播放线路")
+            } else {
+                trigger.tooltip(format!("线路与清晰度 · {label}"))
+            }
         });
         let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale().max(1.);
         let content = match self.control_menu.active() {
             Some(Panel::Stream) => Some(
-                Self::player_menu_scroll("live-stream-options", 232. * scale, available)
+                self.player_menu_scroll("live-stream-options", 232. * scale, available)
                     .child(self.quality_panel(streams, palette, cx)),
             ),
             Some(Panel::Lines) => Some(
-                Self::player_menu_scroll("live-line-options", 320. * scale, available)
+                self.player_menu_scroll("live-line-options", 320. * scale, available)
                     .child(self.line_panel(streams, palette, cx)),
             ),
             _ => None,
@@ -846,12 +879,16 @@ impl LiveView {
             cx,
         );
         let content = content.map(|content| {
-            Self::player_menu_scroll("live-volume-options", MENU_WIDTH, available).child(content)
+            self.player_menu_scroll("live-volume-options", MENU_WIDTH, available)
+                .child(content)
         });
         self.playback_popover(Panel::Volume, trigger, content, cx)
     }
 
     pub fn keyboard_quality_choices(&self) -> Vec<(Option<u32>, String)> {
+        if self.audio_only {
+            return Vec::new();
+        }
         self.streams.as_ref().map_or_else(Vec::new, |streams| {
             streams
                 .qualities
@@ -940,20 +977,29 @@ impl LiveView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(
-                player::menu_row(Button::new("live-lines-back").label("返回清晰度"), "arrow-left")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.open_control_panel(Panel::Stream, window, cx);
-                    })),
-            )
+            .when(!self.audio_only, |panel| {
+                panel.child(
+                    player::menu_row(Button::new("live-lines-back").label("返回清晰度"), "arrow-left")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.open_control_panel(Panel::Stream, window, cx);
+                        })),
+                )
+            })
             .child(choose(
                 player::menu_choice(
                     "live-cdn-auto",
                     selected.is_none(),
                     palette,
-                    div().child("自动选择线路"),
+                    div().flex().items_center().child("自动选择线路").child(
+                        div()
+                            .ml_2()
+                            .text_xs()
+                            .text_color(rgb(palette.muted))
+                            .child("按服务端顺序"),
+                    ),
                 )
-                .accessibility_label("自动选择线路"),
+                .accessibility_label("自动选择线路，按服务端顺序尝试")
+                .tooltip("按服务端顺序尝试，探测耗时仅供参考"),
                 CdnChoice::Automatic,
             ))
             .children(
@@ -975,7 +1021,37 @@ impl LiveView {
         }))
     }
 
-    fn display_panel(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    fn danmaku_popover(
+        &self,
+        available: [f32; 2],
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let focus = self.danmaku_settings_focus.clone();
+        let trigger =
+            player::vod::icon_control("live-danmaku-settings", "sliders-horizontal", "弹幕设置", cx)
+                .track_focus(&focus)
+                .capture_any_mouse_down(move |event, window, cx| {
+                    if event.button == MouseButton::Left {
+                        window.focus(&focus, cx);
+                    }
+                })
+                .when(self.control_menu.active().is_none(), |button| button.tooltip("弹幕设置"));
+        let content = self.control_menu.is_open_for(Panel::Danmaku).then(|| {
+            let style = self.control_menu.active() == Some(Panel::SuperChat);
+            let id = if style {
+                "live-super-chat-options"
+            } else {
+                "live-danmaku-options"
+            };
+            let width = (available[0] - 40.).clamp(1., 292.);
+            let height = (available[1] - CONTROLS_HEIGHT - 24.).max(96.);
+            player::popover_scroll(id, width, height).child(self.display_panel(style, palette, cx))
+        });
+        self.playback_popover(Panel::Danmaku, trigger, content, cx)
+    }
+
+    fn display_panel(&self, style: bool, palette: Palette, cx: &Context<Self>) -> Div {
         let prefs = self.prefs.live_display;
         let values = |id: &'static str,
                       label: &'static str,
@@ -983,30 +1059,88 @@ impl LiveView {
                       current: u16,
                       choices: [u16; 4],
                       set: fn(&mut LiveDisplay, u16)| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(label)
-                .children(choices.map(|value| {
-                    ui::button((id, value as usize), &format!("{value}{suffix}"), value == current)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_display(|prefs| set(prefs, value), cx)
-                        }))
-                }))
+            player::danmaku_setting(label).child(player::danmaku_presets(palette).children(choices.map(
+                |value| {
+                    let display = format!("{value}{suffix}");
+                    player::danmaku_preset(
+                        (id, usize::from(value)),
+                        display.clone(),
+                        current == value,
+                        palette,
+                    )
+                    .accessibility_label(format!("{label} {display}"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit_display(|prefs| set(prefs, value), cx);
+                    }))
+                },
+            )))
         };
-        div()
+        let panel = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .children(
-                self.message_error()
-                    .map(|error| div().text_sm().text_color(rgb(palette.muted)).child(error.to_owned())),
-            )
+            .gap_1()
+            .text_size(px(13.))
+            .line_height(px(16.))
+            .font_features(ui::tabular_numbers());
+        if style {
+            return panel
+                .child(
+                    player::menu_row(
+                        Button::new("live-danmaku-back").label("返回弹幕设置"),
+                        "arrow-left",
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_control_panel(Panel::Danmaku, window, cx)
+                    })),
+                )
+                .child(values(
+                    "superchat-scale",
+                    "留言缩放",
+                    "%",
+                    prefs.super_chat_scale,
+                    [75, 100, 125, 150],
+                    |prefs, value| prefs.super_chat_scale = value,
+                ))
+                .child(player::danmaku_setting("全屏显示").child(
+                    player::danmaku_presets(palette).children([(true, "开启"), (false, "关闭")].map(
+                        |(enabled, label)| {
+                            player::danmaku_preset(
+                                ("superchat-fullscreen", usize::from(enabled)),
+                                label,
+                                prefs.super_chat_fullscreen == enabled,
+                                palette,
+                            )
+                            .accessibility_label(format!("{label}全屏醒目留言"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit_display(|prefs| prefs.super_chat_fullscreen = enabled, cx);
+                            }))
+                        },
+                    )),
+                ))
+                .when(prefs.super_chat_fullscreen, |panel| {
+                    panel
+                        .child(values(
+                            "superchat-width",
+                            "全屏宽度",
+                            "",
+                            prefs.super_chat_width,
+                            [200, 280, 360, 420],
+                            |prefs, value| prefs.super_chat_width = value,
+                        ))
+                        .child(values(
+                            "superchat-opacity",
+                            "不透明度",
+                            "%",
+                            prefs.super_chat_opacity,
+                            [30, 60, 90, 100],
+                            |prefs, value| prefs.super_chat_opacity = value,
+                        ))
+                });
+        }
+        panel
             .child(values(
                 "live-dm-opacity",
-                "弹幕不透明度",
+                "不透明度",
                 "%",
                 prefs.danmaku_opacity,
                 [25, 50, 80, 100],
@@ -1021,70 +1155,56 @@ impl LiveView {
                 |prefs, value| prefs.danmaku_size = value,
             ))
             .child(values(
+                "live-dm-duration",
+                "滚动时长",
+                "秒",
+                prefs.danmaku_duration,
+                [4, 7, 10, 14],
+                |prefs, value| prefs.danmaku_duration = value,
+            ))
+            .child(values(
                 "live-dm-area",
-                "弹幕显示区域",
+                "显示区域",
                 "%",
                 prefs.danmaku_area,
                 [25, 50, 75, 100],
                 |prefs, value| prefs.danmaku_area = value,
             ))
-            .child(values(
-                "live-dm-duration",
-                "弹幕滚动时长",
-                " 秒",
-                prefs.danmaku_duration,
-                [4, 7, 10, 14],
-                |prefs, value| prefs.danmaku_duration = value,
-            ))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child("SuperChat")
-                    .children(SuperChatDisplay::ALL.map(|(mode, label)| {
-                        ui::button(("superchat-mode", mode as usize), label, prefs.super_chat == mode)
+                player::danmaku_setting("醒目留言")
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(palette.border))
+                    .child(player::danmaku_presets(palette).children(SuperChatDisplay::ALL.map(
+                        |(mode, label)| {
+                            player::danmaku_preset(
+                                ("superchat-mode", mode as usize),
+                                label,
+                                prefs.super_chat == mode,
+                                palette,
+                            )
+                            .accessibility_label(format!("SuperChat {label}"))
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                view.edit_display(|prefs| prefs.super_chat = mode, cx)
+                                view.edit_display(|prefs| prefs.super_chat = mode, cx);
                             }))
-                    }))
+                        },
+                    )))
                     .child(
-                        ui::button("superchat-fullscreen", "全屏显示", prefs.super_chat_fullscreen)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.edit_display(
-                                    |prefs| {
-                                        prefs.super_chat_fullscreen = !prefs.super_chat_fullscreen;
-                                    },
-                                    cx,
-                                )
-                            })),
+                        ui::page::icon_button(
+                            "live-super-chat-style",
+                            IconName::SlidersHorizontal,
+                            "醒目留言样式",
+                        )
+                        .disabled(prefs.super_chat == SuperChatDisplay::Hidden)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.open_control_panel(Panel::SuperChat, window, cx)
+                        })),
                     ),
             )
-            .child(values(
-                "superchat-width",
-                "SuperChat 全屏宽度",
-                "",
-                prefs.super_chat_width,
-                [200, 280, 360, 420],
-                |prefs, value| prefs.super_chat_width = value,
-            ))
-            .child(values(
-                "superchat-opacity",
-                "SuperChat 全屏不透明度",
-                "%",
-                prefs.super_chat_opacity,
-                [30, 60, 90, 100],
-                |prefs, value| prefs.super_chat_opacity = value,
-            ))
-            .child(values(
-                "superchat-scale",
-                "SuperChat 缩放",
-                "%",
-                prefs.super_chat_scale,
-                [75, 100, 125, 150],
-                |prefs, value| prefs.super_chat_scale = value,
-            ))
+            .children(
+                self.message_error()
+                    .map(|error| div().text_sm().text_color(rgb(palette.muted)).child(error.to_owned())),
+            )
     }
 
     fn info_panel(&self, palette: Palette) -> Div {

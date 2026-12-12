@@ -1,9 +1,9 @@
 use gpui_kit::{
-    Anchor, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, SharedString,
+    App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, SharedString,
     WeakEntity, Window,
     base::{ElementExt, actions::Cancel},
     component::{
-        Disableable, Icon, Selectable,
+        Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
         popover::Popover,
@@ -159,6 +159,7 @@ pub(super) struct ControlStrip {
     owner: WeakEntity<DetailView>,
     fullscreen: bool,
     pub(super) width: f32,
+    stage_height: f32,
     pub(super) progress: ProgressViews,
 }
 
@@ -173,11 +174,13 @@ impl ControlStrip {
             owner,
             fullscreen: false,
             width: 0.,
+            stage_height: 0.,
             progress: ProgressViews::new(slider, focus, cx),
         }
     }
 
-    pub(super) fn layout(&mut self, width: f32, fullscreen: bool) {
+    pub(super) fn layout(&mut self, width: f32, stage_height: f32, fullscreen: bool) {
+        self.stage_height = stage_height;
         self.width = width;
         self.fullscreen = fullscreen;
     }
@@ -191,7 +194,7 @@ impl Render for ControlStrip {
                     Playback::Active { status, .. } => Some(status),
                     _ => None,
                 };
-                detail.controls(active, &self.progress, self.width, self.fullscreen, window, cx)
+                detail.controls(active, self, window, cx)
             })
             .unwrap_or_else(|_| div())
     }
@@ -259,12 +262,13 @@ impl DetailView {
     fn controls(
         &self,
         active: Option<&Status>,
-        progress: &ProgressViews,
-        width: f32,
-        fullscreen: bool,
+        controls: &ControlStrip,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let progress = &controls.progress;
+        let width = controls.width;
+        let fullscreen = controls.fullscreen;
         let idle = Status::default();
         let status = active.unwrap_or(&idle);
         let (icon, label) = match active.map(|status| &status.phase) {
@@ -284,12 +288,23 @@ impl DetailView {
         let compact = layout == ControlLayout::Compact;
         progress.set_compact(compact, cx);
         let danmaku_open = self.control_menu.active() == Some(ControlPanel::DanmakuSettings);
-        let strip_bounds = (self.has_danmaku_toolbar() && !compact)
+        let strip_bounds = self
+            .has_danmaku_toolbar()
             .then(|| window.use_keyed_state(("danmaku-strip", cx.entity_id()), cx, |_, _| None));
-        let bounds = strip_bounds.as_ref().and_then(|bounds| *bounds.read(cx));
+        let boundary =
+            strip_bounds
+                .as_ref()
+                .and_then(|bounds| *bounds.read(cx))
+                .map(|strip: Bounds<Pixels>| {
+                    let top = (strip.bottom() - px(controls.stage_height)).max(px(0.));
+                    Bounds::from_corners(
+                        point(strip.left() + DANMAKU_POPOVER_INSET, top),
+                        point(strip.right() - DANMAKU_POPOVER_INSET, strip.top() - DANMAKU_POPOVER_GAP),
+                    )
+                });
         let danmaku = self
             .has_danmaku_toolbar()
-            .then(|| self.danmaku_toolbar(popup_width, layout, fullscreen, bounds, window, cx));
+            .then(|| self.danmaku_toolbar(popup_width, layout, fullscreen, boundary, window, cx));
         let strip = if video {
             div()
                 .w_full()
@@ -344,6 +359,9 @@ impl DetailView {
                             ),
                     )
                     .children(danmaku)
+                    .when(!video, |row| {
+                        row.children(self.audio_mode_button(cx).map(|button| button.ghost().small()))
+                    })
                     .child(
                         player::control_group()
                             .when(docked || layout == ControlLayout::Medium, |row| row.gap(px(2.)))
@@ -638,9 +656,6 @@ impl DetailView {
         let track_focus = keyboard || panel == ControlPanel::DanmakuStyle;
         let popover = self
             .control_popup(id, panel, trigger, cx)
-            .when(panel == ControlPanel::DanmakuStyle, |popover| {
-                popover.anchor(Anchor::BottomLeft)
-            })
             .when(
                 panel == ControlPanel::Tools && self.control_menu.active() == Some(ControlPanel::Info),
                 |popover| popover.offset(INFO_POPOVER_OFFSET),
@@ -706,11 +721,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Popover {
         self.control_popup("danmaku-settings-popover", ControlPanel::DanmakuSettings, trigger, cx)
-            .when_some(content, |popover, (strip, content)| {
-                let boundary = Bounds::from_corners(
-                    point(strip.left() + DANMAKU_POPOVER_INSET, px(0.)),
-                    point(strip.right() - DANMAKU_POPOVER_INSET, strip.top() - DANMAKU_POPOVER_GAP),
-                );
+            .when_some(content, |popover, (boundary, content)| {
                 let max_height =
                     boundary.size.height - 2. * DANMAKU_POPOVER_PADDING - DANMAKU_POPOVER_GAP;
                 popover

@@ -33,10 +33,9 @@ use ui_kit::ui::{
     self, ConfirmAction,
     player::{
         self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, danmaku::HOVER_HEIGHT, sidebar_tool_button,
-        sidebar_toolbar, vod,
+        sidebar_toolbar,
     },
     scroll_latch::ScrollFrame,
-    theme::player as color,
 };
 
 const REPORT_REASONS: [(i32, &str); 13] = [
@@ -56,8 +55,6 @@ const REPORT_REASONS: [(i32, &str); 13] = [
 ];
 
 const HOVER_BUTTON_HEIGHT: Pixels = px(24.);
-const TOOLBAR_RADIUS: Pixels = px(6.);
-const TOGGLE_FILL_INSET: Pixels = px(2.);
 const INACTIVE_OPACITY: f32 = 0.74;
 
 #[derive(Clone, Copy)]
@@ -124,58 +121,36 @@ impl DetailView {
         width: f32,
         layout: ControlLayout,
         fullscreen: bool,
-        strip: Option<Bounds<Pixels>>,
+        boundary: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let enabled = self.danmaku.prefs.enabled;
-        let ink = rgb(color::INK);
-        let accent = rgb(self.palette.player().accent);
-        let toggle_style = if enabled {
-            ButtonCustomVariant::new(cx).foreground(accent.into())
+        let toggle = player::danmaku_toggle(
+            self.control_icon(
+                "danmaku-toggle",
+                if enabled { "chat-lines" } else { "chat-lines-off" },
+                self.danmaku_toggle_label(),
+                Some(Shortcut::Danmaku),
+                cx,
+            )
+            .on_click(cx.listener(|view, event, window, cx| {
+                player::input::focus_after_pointer(event, &view.focus, window, cx);
+                view.toggle_danmaku(cx);
+            })),
+            enabled,
+            self.palette.player(),
+            cx,
+        );
+        let toggle = if layout == ControlLayout::Compact {
+            self.floating_danmaku_editor(toggle, width, window, cx)
+                .into_any_element()
         } else {
-            ButtonCustomVariant::new(cx)
-                .foreground(ink.opacity(0.52).into())
-                .hover(ink.opacity(0.08).into())
-                .active(ink.opacity(0.12).into())
+            toggle.into_any_element()
         };
-        let toggle = div()
-            .relative()
-            .flex_none()
-            .when(enabled, |slot| {
-                slot.child(
-                    div()
-                        .absolute()
-                        .inset(TOGGLE_FILL_INSET)
-                        .rounded(TOOLBAR_RADIUS - TOGGLE_FILL_INSET)
-                        .bg(accent.opacity(0.14)),
-                )
-            })
-            .child(
-                self.control_icon(
-                    "danmaku-toggle",
-                    if enabled { "chat-lines" } else { "chat-lines-off" },
-                    self.danmaku_toggle_label(),
-                    Some(Shortcut::Danmaku),
-                    cx,
-                )
-                .rounded(TOOLBAR_RADIUS)
-                .custom(toggle_style)
-                .selected(enabled)
-                .toggled(enabled)
-                .on_click(cx.listener(|view, event, window, cx| {
-                    ui_kit::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
-                    view.toggle_danmaku(cx);
-                })),
-            );
-        if layout == ControlLayout::Compact {
-            return div()
-                .flex_none()
-                .child(self.floating_danmaku_editor(toggle, width, window, cx));
-        }
-        let settings = strip
+        let settings = boundary
             .filter(|_| self.control_menu.active() == Some(ControlPanel::DanmakuSettings))
-            .map(|strip| (strip, self.render_danmaku_settings(fullscreen, window, cx)));
+            .map(|bounds| (bounds, self.render_danmaku_settings(fullscreen, window, cx)));
         let settings_focus = window
             .use_keyed_state(("danmaku-settings-trigger", cx.entity_id()), cx, |_, cx| cx.focus_handle())
             .read(cx)
@@ -190,17 +165,10 @@ impl DetailView {
             }),
             ControlLayout::Compact => None,
         };
-        div()
-            .flex()
-            .items_center()
-            .h(px(vod::CONTROL_SIZE))
-            .flex_none()
-            .min_w_0()
+        player::danmaku_toolbar()
             .when(layout == ControlLayout::Wide && editor.is_some(), |toolbar| {
                 toolbar.flex_1().max_w(px(440.))
             })
-            .rounded(TOOLBAR_RADIUS)
-            .bg(white().opacity(0.05))
             .child(toggle)
             .child(
                 self.danmaku_settings_popover(

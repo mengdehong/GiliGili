@@ -98,13 +98,25 @@ enum Panel {
     Stream,
     Lines,
     Volume,
+    Danmaku,
+    SuperChat,
     Tools(ToolPage),
+}
+
+impl Panel {
+    fn for_audio_mode(self, audio_only: bool) -> Self {
+        match self {
+            Self::Stream if audio_only => Self::Lines,
+            panel => panel,
+        }
+    }
 }
 
 impl MenuPanel for Panel {
     fn trigger(self) -> Self {
         match self {
             Self::Lines => Self::Stream,
+            Self::SuperChat => Self::Danmaku,
             Self::Tools(_) => Self::Tools(ToolPage::Menu),
             panel => panel,
         }
@@ -115,7 +127,6 @@ impl MenuPanel for Panel {
 enum ToolPage {
     Menu,
     Picture,
-    Display,
     Timer,
     Info,
     Share,
@@ -166,6 +177,7 @@ pub struct LiveView {
     overlay: ControlsOverlay,
     controls_focus: FocusHandle,
     long_controls: bool,
+    danmaku_settings_focus: FocusHandle,
     fullscreen_button_focus: FocusHandle,
     fullscreen_focus: Option<FocusHandle>,
     hint: Hint,
@@ -279,6 +291,7 @@ impl LiveView {
             overlay: ControlsOverlay::default(),
             controls_focus,
             long_controls: false,
+            danmaku_settings_focus: cx.focus_handle().tab_stop(true),
             fullscreen_button_focus: cx.focus_handle().tab_stop(true),
             fullscreen_focus: None,
             hint: Default::default(),
@@ -509,6 +522,22 @@ impl LiveView {
         if self.mini_player_toggle().is_some() {
             self.toggle_pause(cx);
         }
+    }
+
+    fn set_audio_only(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.audio_only == enabled {
+            return;
+        }
+        if enabled && self.is_theater(window) {
+            self.toggle_theater(window, cx);
+        }
+        if enabled && self.is_player_fullscreen(window) {
+            self.toggle_fullscreen(window, cx);
+        }
+        self.audio_only = enabled;
+        self.dismiss_control_menu(window, cx);
+        window.focus(&self.focus, cx);
+        self.load(window, cx);
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -986,6 +1015,17 @@ mod tests {
     use media_core::playback::{CdnEndpoint, PlaybackInfo, PlaybackStats, VideoStreamInfo};
 
     use super::*;
+
+    #[test]
+    fn live_audio_opens_lines_with_the_same_trigger_as_video_quality() {
+        let mut menu = ControlMenu::default();
+        menu.open(Panel::Stream.for_audio_mode(false));
+        assert!(menu.active() == Some(Panel::Stream));
+        menu.open(Panel::Stream.for_audio_mode(true));
+        assert!(menu.active() == Some(Panel::Lines));
+        assert!(menu.is_open_for(Panel::Stream));
+        assert!(Panel::Volume.for_audio_mode(true) == Panel::Volume);
+    }
 
     #[test]
     fn each_live_start_requires_layout_for_its_first_two_frames() {

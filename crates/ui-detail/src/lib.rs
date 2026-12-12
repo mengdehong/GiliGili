@@ -2564,7 +2564,7 @@ impl DetailView {
             .filter(|_| !self.media.audio_only)
             .map_or(size[0], |layout| layout.dock_width());
         self.controls
-            .update(cx, |controls, _| controls.layout(controls_width, fullscreen));
+            .update(cx, |controls, _| controls.layout(controls_width, size[1], fullscreen));
         self.sync_progress(false, window, cx);
         let stage = player::stage(size[1], embedded)
             .id("player-stage")

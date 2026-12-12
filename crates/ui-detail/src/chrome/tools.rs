@@ -2,6 +2,7 @@ use gpui_kit::{
     AnyElement, Context, Div, Window,
     component::{
         Disableable, Icon, Selectable, Sizable, Size,
+        button::ButtonVariants,
         menu::{ContextMenuExt, PopupMenuItem},
     },
     div,
@@ -120,11 +121,6 @@ impl DetailView {
             Some(ControlPanel::Subtitles) if compact => {
                 (ControlPanel::Subtitles, 298., Some(self.subtitle_options(cx)))
             }
-            Some(ControlPanel::DanmakuSettings) if compact => (
-                ControlPanel::DanmakuSettings,
-                316.,
-                Some(self.render_danmaku_settings(fullscreen, window, cx)),
-            ),
             _ => tools(tools_width, None),
         };
         let content = content.map(|body| {
@@ -194,6 +190,7 @@ impl DetailView {
                                 copy.clone().unwrap_or_default(),
                                 move |button| {
                                     button
+                                        .ghost()
                                         .small()
                                         .h(px(26.))
                                         .px_1()
@@ -260,6 +257,9 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_1()
+            .when(video, |panel| {
+                panel.children(self.audio_mode_button(cx).map(|button| row(button, "sound-high", None)))
+            })
             .when(compact, |panel| {
                 panel.child(self.overflow_tools(status.is_some(), fullscreen, theater_available, cx))
             })
@@ -298,7 +298,6 @@ impl DetailView {
                 "repeat",
                 Some(Shortcut::Repeat),
             ))
-            .children(self.audio_mode_button(cx).map(|button| row(button, "sound-high", None)))
             .when(self.media.audio_only, |panel| {
                 panel.child(row(
                     button("audio-playlist", "音频播放列表").on_click(cx.listener(
@@ -417,14 +416,7 @@ impl DetailView {
                 ))
             })
             .when(self.has_danmaku_toolbar(), |menu| {
-                menu.child(submenu(
-                    "overflow-danmaku-settings",
-                    "弹幕设置",
-                    "sliders-horizontal",
-                    None,
-                    ControlPanel::DanmakuSettings,
-                ))
-                .child(
+                menu.child(
                     self.menu_row(
                         ui::button("overflow-compose-danmaku", "输入弹幕", false)
                             .disabled(self.danmaku_compose_trigger().is_none())

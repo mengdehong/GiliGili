@@ -477,11 +477,8 @@ pub enum SuperChatDisplay {
 }
 
 impl SuperChatDisplay {
-    pub const ALL: [(Self, &'static str); 3] = [
-        (Self::Active, "有效时间内显示"),
-        (Self::Keep, "常驻显示"),
-        (Self::Hidden, "不显示"),
-    ];
+    pub const ALL: [(Self, &'static str); 3] =
+        [(Self::Active, "限时"), (Self::Keep, "常驻"), (Self::Hidden, "关闭")];
 }
 
 #[cfg(test)]
