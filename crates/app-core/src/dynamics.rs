@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, ops::RangeInclusive, path::Path, time::Duration};
+use std::{collections::BTreeSet, num::NonZeroU64, ops::RangeInclusive, path::Path, time::Duration};
 
 use chrono::Utc;
 use http::HeaderValue;
@@ -82,6 +82,8 @@ impl Topic {
 pub enum Source {
     All,
     Video,
+    TextAndImage,
+    Forward,
     Pgc,
     Followed(NonZeroU64),
     User(NonZeroU64),
@@ -199,9 +201,33 @@ pub enum MediaKind {
         views: Option<String>,
         danmaku: Option<String>,
     },
+    GameShare,
+    Attachment(AttachmentKind),
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
     Game,
     Product,
-    Other,
+    SupporterLottery,
+    Common,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Filters {
+    pub hide_commercial: bool,
+    pub hidden_cards: BTreeSet<AttachmentKind>,
+}
+
+impl Filters {
+    pub fn visible_media<'a>(&self, post: &'a Post) -> Option<&'a Media> {
+        post.media.as_ref().filter(|media| {
+            !matches!(media.kind, MediaKind::Attachment(kind) if self.hidden_cards.contains(&kind))
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

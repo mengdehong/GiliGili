@@ -534,7 +534,13 @@ mod tests {
     #[test]
     fn reselecting_dynamic_tabs_scrolls_without_replacing_the_feed() {
         let offset = ListOffset { item_ix: 1, offset_in_item: px(36.) };
-        for tab in [FeedTab::All, FeedTab::Video, FeedTab::Pgc] {
+        for tab in [
+            FeedTab::All,
+            FeedTab::Video,
+            FeedTab::TextAndImage,
+            FeedTab::Forward,
+            FeedTab::Pgc,
+        ] {
             let mut feed = Feed::new(tab, None);
             let other = if tab == FeedTab::All {
                 FeedTab::Video
@@ -559,7 +565,7 @@ mod tests {
 
         feed.set_owner(Some(NonZeroU64::MIN));
         assert!(feed.shows_followed());
-        for tab in [FeedTab::Video, FeedTab::Pgc] {
+        for tab in [FeedTab::Video, FeedTab::TextAndImage, FeedTab::Forward, FeedTab::Pgc] {
             assert!(feed.select_tab(tab));
             assert!(!feed.shows_followed());
             assert_eq!(feed.active.listing.source, tab.source());
@@ -707,6 +713,33 @@ mod tests {
             default_sort: None,
             update_baseline: Some(id.to_string()),
         }
+    }
+
+    #[test]
+    fn filtered_tabs_pause_empty_pagination_and_keep_independent_cursors() {
+        let mut feed = Feed::new(FeedTab::Forward, Some(NonZeroU64::MIN));
+        let listing = &mut feed.active.listing;
+        for n in 0..Listing::EMPTY_PAGE_LIMIT {
+            let mut empty = page(1, &(n + 1).to_string());
+            empty.items.clear();
+            let previous = n.to_string();
+            assert!(!listing.pagination_paused());
+            listing.receive(Ok(empty), (n > 0).then_some(previous.as_str()));
+        }
+        assert!(listing.pagination_paused());
+        let cursor = listing.posts.next.clone();
+        assert!(feed.select_tab(FeedTab::TextAndImage));
+        feed.active.replace(page(12, "image"), Instant::now(), false);
+        assert!(!feed.active.listing.pagination_paused());
+        assert!(feed.select_tab(FeedTab::Forward));
+        let listing = &mut feed.active.listing;
+        assert_eq!(listing.posts.next, cursor);
+        assert!(listing.pagination_paused());
+        listing.receive(Ok(page(7, "forward")), cursor.as_deref());
+        assert!(!listing.pagination_paused());
+        assert_eq!(listing.posts.rows.len(), 1);
+        assert!(feed.select_tab(FeedTab::TextAndImage));
+        assert_eq!(feed.active.listing.posts.next.as_deref(), Some("image"));
     }
 
     #[test]
@@ -1094,6 +1127,39 @@ mod tests {
         assert!(
             matches!(detail, Body::Post(_, super::super::Load::Ready(post), _) if post.stats.comments == 1)
         );
+    }
+
+    #[test]
+    fn hiding_attachments_keeps_posts_and_reposts_until_whole_post_blocking_is_enabled() {
+        use app_core::dynamics::{AttachmentKind, Media, MediaKind};
+        use super::super::{DynamicsPrefs, allows_post};
+
+        let mut original = post(20);
+        original.commercial = true;
+        original.media = Some(Media {
+            label: "商品".into(),
+            target: None,
+            cover: None,
+            owner: None,
+            kind: MediaKind::Attachment(AttachmentKind::Product),
+        });
+        let mut reshare = post(11);
+        reshare.original = Some(Box::new(original));
+        let quoted = reshare.original.as_deref().unwrap();
+        let blocked = Default::default();
+        let mut prefs = DynamicsPrefs::default();
+        prefs.filters.hidden_cards.insert(AttachmentKind::Game);
+        assert!(prefs.filters.visible_media(quoted).is_some());
+        prefs.filters.hidden_cards.insert(AttachmentKind::Product);
+        assert!(prefs.filters.visible_media(quoted).is_none());
+        assert!(allows_post(&prefs, &blocked, quoted));
+        assert!(allows_post(&prefs, &blocked, &reshare));
+        prefs.filters.hide_commercial = true;
+        assert!(!allows_post(&prefs, &blocked, quoted));
+        assert!(!allows_post(&prefs, &blocked, &reshare));
+        prefs.filters.hidden_cards.clear();
+        assert!(prefs.filters.visible_media(quoted).is_some());
+        assert!(!allows_post(&prefs, &blocked, &reshare));
     }
 
     #[test]

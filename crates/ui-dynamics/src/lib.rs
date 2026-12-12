@@ -105,6 +105,8 @@ pub enum DynamicsEvent {
 pub enum FeedTab {
     All,
     Video,
+    TextAndImage,
+    Forward,
     Pgc,
 }
 
@@ -113,6 +115,8 @@ impl FeedTab {
         match self {
             Self::All => Source::All,
             Self::Video => Source::Video,
+            Self::TextAndImage => Source::TextAndImage,
+            Self::Forward => Source::Forward,
             Self::Pgc => Source::Pgc,
         }
     }
@@ -334,15 +338,19 @@ impl FeedRows {
 struct Listing {
     source: Source,
     posts: Paged<FeedRows>,
+    empty_pages: usize,
     sorts: Vec<TopicSort>,
     viewport: viewport::Viewport,
 }
 
 impl Listing {
+    const EMPTY_PAGE_LIMIT: usize = 3;
+
     fn new(source: Source) -> Self {
         Self {
             source,
             posts: Paged::default(),
+            empty_pages: 0,
             sorts: Vec::new(),
             viewport: viewport::Viewport::default(),
         }
@@ -367,7 +375,22 @@ impl Listing {
             self.posts.rows.clear();
             self.viewport.invalidate();
         }
+        let previous = self.posts.rows.len();
         self.posts.rows.extend(items);
+        if matches!(self.source, Source::TextAndImage | Source::Forward) {
+            if offset.is_none() || self.pagination_paused() {
+                self.empty_pages = 0;
+            }
+            if previous == self.posts.rows.len() {
+                self.empty_pages += 1;
+            } else {
+                self.empty_pages = 0;
+            }
+        }
+    }
+
+    fn pagination_paused(&self) -> bool {
+        self.empty_pages >= Self::EMPTY_PAGE_LIMIT && self.posts.next.is_some()
     }
 
     fn sync(&mut self, allows: impl Fn(&Post) -> bool) {
@@ -543,7 +566,7 @@ fn allows_post(prefs: &DynamicsPrefs, blocked_authors: &HashSet<NonZeroU64>, pos
         .author
         .as_ref()
         .is_some_and(|author| blocked_authors.contains(&author.id));
-    let commercial = prefs.hide_commercial && post.commercial;
+    let commercial = prefs.filters.hide_commercial && post.commercial;
     let keywords = &prefs.keywords;
     let keyword = !keywords.is_empty()
         && (contains_keyword(keywords, &post.title)
@@ -705,7 +728,7 @@ impl DynamicsView {
         self.column_width = column_width;
         self.scale = scale;
         self.palette = palette;
-        if self.prefs.hide_commercial != settings.dynamics.hide_commercial
+        if self.prefs.filters.hide_commercial != settings.dynamics.filters.hide_commercial
             || self.prefs.keywords != settings.dynamics.keywords
         {
             self.body.for_each_listing(|listing| listing.viewport.invalidate());

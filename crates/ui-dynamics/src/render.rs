@@ -316,6 +316,8 @@ impl DynamicsView {
         vec![
             feed_tab(FeedTab::All, "全部"),
             feed_tab(FeedTab::Video, "投稿"),
+            feed_tab(FeedTab::TextAndImage, "图文"),
+            feed_tab(FeedTab::Forward, "转发"),
             feed_tab(FeedTab::Pgc, "番剧"),
         ]
     }
@@ -734,8 +736,10 @@ impl DynamicsView {
         .size_full();
         let owner = cx.weak_entity();
         let cursor = listing.posts.next.clone();
-        let can_append =
-            cursor.is_some() && listing.posts.request.is_none() && listing.posts.error.is_none();
+        let can_append = cursor.is_some()
+            && !listing.pagination_paused()
+            && listing.posts.request.is_none()
+            && listing.posts.error.is_none();
         div().flex().flex_col().flex_1().min_h_0().w_full().child(
             div()
                 .relative()
@@ -780,22 +784,33 @@ impl DynamicsView {
 
     fn listing_status(&self, listing: &Listing, empty: bool, cx: &Context<Self>) -> Div {
         let state = &listing.posts;
+        let loading = state.request.is_some()
+            || matches!(&self.body, Body::Feed(feed) if feed.active.loading_head());
         div()
             .w_full()
             .min_h(px(1.))
             .when(
-                empty
-                    && state.loaded
-                    && state.request.is_none()
-                    && state.error.is_none()
-                    && state.next.is_none(),
-                |body| body.child(ui::notice(self.palette, "暂无动态", None)),
+                empty && state.loaded && !loading && state.error.is_none() && state.next.is_none(),
+                |body| {
+                    let title = match listing.source {
+                        Source::TextAndImage => "暂无图文动态",
+                        Source::Forward => "暂无转发动态",
+                        Source::Pgc => "暂无追番或追剧更新",
+                        _ => "暂无动态",
+                    };
+                    body.child(ui::notice(self.palette, title, None))
+                },
             )
-            .when(
-                state.request.is_some()
-                    || matches!(&self.body, Body::Feed(feed) if feed.active.loading_head()),
-                |body| body.child(ui::notice(self.palette, "正在加载动态…", None)),
-            )
+            .when(!loading && state.error.is_none() && listing.pagination_paused(), |body| {
+                body.child(
+                    ui::notice(self.palette, "这几页没有匹配的动态", None).child(
+                        Button::new("dynamic-continue")
+                            .label("查看更早的动态")
+                            .on_click(cx.listener(|view, _, _, cx| view.load_feed(true, cx))),
+                    ),
+                )
+            })
+            .when(loading, |body| body.child(ui::notice(self.palette, "正在加载动态…", None)))
             .children(state.error.as_ref().map(|error| {
                 let append = error.append;
                 let retry = if error.error.needs_sign_in() {

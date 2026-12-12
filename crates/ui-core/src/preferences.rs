@@ -423,7 +423,8 @@ impl Default for MessagePrefs {
 #[serde(default)]
 pub struct DynamicsPrefs {
     pub keywords: Vec<String>,
-    pub hide_commercial: bool,
+    #[serde(flatten)]
+    pub filters: app_core::dynamics::Filters,
     pub feed_width: Option<BrowseWidth>,
     pub detail_width: Option<BrowseWidth>,
 }
@@ -700,6 +701,27 @@ mod tests {
         AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, LightTheme, NavigationPrefs,
         Settings,
     };
+
+    #[test]
+    fn dynamics_filters_keep_legacy_settings_and_round_trip_card_choices() {
+        use app_core::dynamics::AttachmentKind;
+
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "dynamics": {"hide_commercial": true, "keywords": ["旧关键词"]}
+        }))
+        .unwrap();
+        let filters = &mut settings.dynamics.filters;
+        assert!(filters.hide_commercial);
+        assert!(filters.hidden_cards.is_empty());
+        filters
+            .hidden_cards
+            .extend([AttachmentKind::Game, AttachmentKind::Product]);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["dynamics"]["hide_commercial"], true);
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.dynamics, settings.dynamics);
+        assert_eq!(restored.dynamics.keywords, ["旧关键词"]);
+    }
 
     #[test]
     fn legacy_ranking_keeps_its_placement_and_film_moves_to_destinations() {

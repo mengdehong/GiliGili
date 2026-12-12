@@ -6,6 +6,7 @@ mod controls;
 mod danmaku;
 mod data;
 mod desktop;
+mod dynamics;
 mod feed;
 mod keywords;
 mod maintenance;
@@ -194,7 +195,7 @@ impl Card {
             Self::SearchBlacklist => "本地搜索黑名单",
             Self::Interactions => "互动与通用",
             Self::Comments => "评论",
-            Self::Dynamics => "动态",
+            Self::Dynamics => "动态屏蔽",
             Self::WindowAndSystem => "窗口与系统",
             Self::AboutAndUpdates => "关于与更新",
             Self::Diagnostics => "诊断",
@@ -215,7 +216,7 @@ impl Card {
             } else {
                 "作用于推荐、热门与分区"
             }),
-            Self::SearchOptions => Some("修改后立即生效"),
+            Self::SearchOptions | Self::Dynamics => Some("修改后立即生效"),
             Self::DanmakuDefaults => Some("播放器弹幕设置面板中的调整只影响当前分 P。"),
             Self::DanmakuFilters => Some("避开人物仅在支持的视频中生效"),
             Self::PlaybackQuality | Self::PlaybackAdvanced => Some("修改后下次播放生效"),
@@ -448,6 +449,7 @@ impl SettingsView {
                     || card == Card::Theme && appearance::matches_theme(title, &query)
                     || card == Card::ProxyAndRetry && MaintenanceSettings::proxy_matches(&query)
                     || card == Card::FeedFilters && FeedSettings::matches(&query)
+                    || card == Card::Dynamics && dynamics::matches(title, &query)
                     || card == Card::PlaybackBehavior && playback::matches_layout(title, &query)
                     || card == Card::PlaybackSpeed
                         && title == CUSTOM_RATE_TITLE
@@ -877,6 +879,25 @@ impl SettingsView {
                 )
                 .into_any_element(),
             ),
+            row(
+                Card::Dynamics,
+                dynamics::COMMERCIAL,
+                dynamics::COMMERCIAL_HINT,
+                self.settings_toggle(
+                    "hide-commercial-dynamics",
+                    dynamics::COMMERCIAL,
+                    settings.dynamics.filters.hide_commercial,
+                    |settings| &mut settings.dynamics.filters.hide_commercial,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Dynamics,
+                dynamics::ATTACHMENTS,
+                dynamics::ATTACHMENTS_HINT,
+                self.hidden_card_types(palette, cx).into_any_element(),
+            ),
             group(
                 Card::Dynamics,
                 "动态关键词过滤",
@@ -884,19 +905,6 @@ impl SettingsView {
                 self.dynamic_keywords
                     .render("dynamic-keywords", &settings.dynamics.keywords, cx)
                     .into_any_element(),
-            ),
-            row(
-                Card::Dynamics,
-                "屏蔽带货动态",
-                "",
-                self.settings_toggle(
-                    "hide-commercial-dynamics",
-                    "屏蔽带货动态",
-                    settings.dynamics.hide_commercial,
-                    |settings| &mut settings.dynamics.hide_commercial,
-                    cx,
-                )
-                .into_any_element(),
             ),
             #[cfg(not(target_os = "macos"))]
             row(

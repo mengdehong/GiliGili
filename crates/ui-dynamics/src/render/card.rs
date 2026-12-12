@@ -1,7 +1,7 @@
 use app_core::{
     dynamics::{
-        Access, DetailTarget, DynamicAction, DynamicId, MediaKind, MediaTarget, Post, Reservation,
-        ReservationControl,
+        Access, AttachmentKind, DetailTarget, DynamicAction, DynamicId, MediaKind, MediaTarget, Post,
+        Reservation, ReservationControl,
     },
     links::{LinkTarget, SpaceLink},
 };
@@ -428,7 +428,7 @@ impl DynamicsView {
             );
             content = content.child(pictures);
         }
-        if let Some(media) = &post.media
+        if let Some(media) = self.prefs.filters.visible_media(post)
             && !matches!(&media.target, Some(MediaTarget::Dynamic(id))
                 if self.is_screen(&Screen::Post(DetailTarget::Dynamic(*id))))
         {
@@ -456,9 +456,11 @@ impl DynamicsView {
                     .join(" · ");
                     (*duration, (!details.is_empty()).then_some(details))
                 }
-                MediaKind::Game => (None, Some("游戏".into())),
-                MediaKind::Product => (None, Some("商品".into())),
-                MediaKind::Other => (None, None),
+                MediaKind::GameShare | MediaKind::Attachment(AttachmentKind::Game) => {
+                    (None, Some("游戏".into()))
+                }
+                MediaKind::Attachment(AttachmentKind::Product) => (None, Some("商品".into())),
+                MediaKind::Attachment(_) | MediaKind::Other => (None, None),
             };
             let linked = target.is_some();
             let palette = self.palette;

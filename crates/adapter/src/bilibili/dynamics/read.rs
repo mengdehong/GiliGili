@@ -30,7 +30,7 @@ struct FeedUpdate {
 
 fn feed_type(source: Source) -> Option<&'static str> {
     match source {
-        Source::All => Some("all"),
+        Source::All | Source::TextAndImage | Source::Forward => Some("all"),
         Source::Video => Some("video"),
         Source::Pgc => Some("pgc"),
         Source::Followed(_) | Source::User(_) | Source::Topic { .. } | Source::FoldedTopic { .. } => {
@@ -98,7 +98,7 @@ impl Api {
             request = request.header(header::COOKIE, cookie);
         }
         let data: Value = Envelope::read(request.call().map_err(http_error)?)?.into_data()?;
-        Ok(feed_page(&data, offset, false))
+        Ok(feed_page(&data, offset, Source::User(id)))
     }
 
     fn dynamic_detail_response(
@@ -208,7 +208,12 @@ impl DynamicRead for Api {
     ) -> Result<FeedPage, RequestError> {
         let mut query = Vec::new();
         let endpoint = match source {
-            Source::All | Source::Video | Source::Pgc | Source::Followed(_) => {
+            Source::All
+            | Source::Video
+            | Source::TextAndImage
+            | Source::Forward
+            | Source::Pgc
+            | Source::Followed(_) => {
                 query.push(("features", FEATURES.into()));
                 if let Some(typ) = feed_type(source) {
                     query.push(("type", typ.into()));
@@ -242,19 +247,10 @@ impl DynamicRead for Api {
         }
         let response: Envelope<Value> = self.get_envelope(endpoint, REFERER, query, cookie)?;
         if response.code == 4101132 {
-            return Ok(feed_page(&Value::Null, offset, false));
+            return Ok(feed_page(&Value::Null, offset, source));
         }
         let data = response.checked()?.unwrap_or_default();
-        let topic = matches!(source, Source::Topic { .. } | Source::FoldedTopic { .. });
-        let mut page = if topic {
-            feed_page(&data["topic_card_list"], offset, true)
-        } else {
-            feed_page(&data, offset, false)
-        };
-        if matches!(source, Source::FoldedTopic { .. }) {
-            page.next = None;
-        }
-        Ok(page)
+        Ok(feed_page(&data, offset, source))
     }
 
     fn has_dynamic_feed_updates(

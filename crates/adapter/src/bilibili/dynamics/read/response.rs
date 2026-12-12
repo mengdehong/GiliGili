@@ -2,7 +2,10 @@ use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
     comments::Source as CommentSource,
-    dynamics::{MediaKind, MediaTarget, Reservation, ReservationControl, ReservationToggle},
+    dynamics::{
+        AttachmentKind, MediaKind, MediaTarget, Reservation, ReservationControl, ReservationToggle,
+        Source,
+    },
     links::{CommentAnchor, LinkTarget},
 };
 use chrono::{DateTime, Local};
@@ -23,7 +26,24 @@ pub(super) fn missing_post() -> RequestError {
     RequestError::Retryable("哔哩哔哩未返回此动态的正文。".into())
 }
 
-pub(super) fn feed_page(data: &Value, offset: Option<&str>, topic_feed: bool) -> FeedPage {
+fn matches_source(source: Source, entry: &Value) -> bool {
+    let kind = entry["type"].as_str();
+    match source {
+        Source::TextAndImage => matches!(kind, Some("DYNAMIC_TYPE_WORD" | "DYNAMIC_TYPE_DRAW")),
+        Source::Forward => kind == Some("DYNAMIC_TYPE_FORWARD"),
+        Source::Video => matches!(kind, Some("DYNAMIC_TYPE_AV" | "DYNAMIC_TYPE_UGC_SEASON")),
+        Source::Pgc => kind == Some("DYNAMIC_TYPE_PGC"),
+        _ => true,
+    }
+}
+
+pub(super) fn feed_page(data: &Value, offset: Option<&str>, source: Source) -> FeedPage {
+    let topic_feed = matches!(source, Source::Topic { .. } | Source::FoldedTopic { .. });
+    let data = if topic_feed {
+        &data["topic_card_list"]
+    } else {
+        data
+    };
     let entries = array(&data["items"]);
     let items = entries
         .iter()
@@ -34,7 +54,7 @@ pub(super) fn feed_page(data: &Value, offset: Option<&str>, topic_feed: bool) ->
                 }
                 return post(&entry["dynamic_card_item"]).map(Box::new).map(FeedItem::Post);
             }
-            if entry["visible"] == false {
+            if entry["visible"] == false || !matches_source(source, entry) {
                 return None;
             }
             post(entry).map(Box::new).map(FeedItem::Post)
@@ -43,7 +63,10 @@ pub(super) fn feed_page(data: &Value, offset: Option<&str>, topic_feed: bool) ->
     let sort = &data["topic_sort_by_conf"];
     FeedPage {
         items,
-        next: next(data, offset),
+        next: match source {
+            Source::FoldedTopic { .. } => None,
+            _ => next(data, offset),
+        },
         update_baseline: text(&data["update_baseline"]).map(str::to_owned),
         sorts: array(&sort["all_sort_by"])
             .iter()
@@ -420,25 +443,36 @@ fn media(major: &Value, extra: &Value, author: Option<&Person>) -> Option<Media>
     }) {
         return Some(live);
     }
-    for card in [
-        &extra["ugc"],
-        &extra["common"],
-        &extra["match"]["match_info"],
-        &extra["upower_lottery"],
-        &extra["vote"],
-    ] {
-        if let Some(mut media) = media_card(card, None) {
-            if extra["type"] == "ADDITIONAL_TYPE_UGC" {
-                media.kind = video_kind(card);
-            }
-            return Some(media);
-        }
+    additional_media(extra)
+}
+
+fn additional_media(extra: &Value) -> Option<Media> {
+    if let Some(mut media) = media_card(&extra["ugc"], None) {
+        media.kind = video_kind(&extra["ugc"]);
+        return Some(media);
+    }
+    if let Some(mut media) = media_card(&extra["common"], None) {
+        media.kind = MediaKind::Attachment(match media.kind {
+            MediaKind::GameShare => AttachmentKind::Game,
+            _ => AttachmentKind::Common,
+        });
+        return Some(media);
+    }
+    if let Some(media) = media_card(&extra["match"]["match_info"], None) {
+        return Some(media);
+    }
+    if let Some(mut media) = media_card(&extra["upower_lottery"], None) {
+        media.kind = MediaKind::Attachment(AttachmentKind::SupporterLottery);
+        return Some(media);
+    }
+    if let Some(media) = media_card(&extra["vote"], None) {
+        return Some(media);
     }
     if let Some(mut media) = array(&extra["goods"]["items"])
         .iter()
         .find_map(|card| media_card(card, None))
     {
-        media.kind = MediaKind::Product;
+        media.kind = MediaKind::Attachment(AttachmentKind::Product);
         return Some(media);
     }
     None
@@ -487,7 +521,11 @@ fn media_card(card: &Value, fallback: Option<Url>) -> Option<Media> {
         label: label.into(),
         target: url.map(MediaTarget::Content),
         cover: asset(&card["cover"]).or_else(|| array(&card["covers"]).iter().find_map(asset)),
-        kind: if game { MediaKind::Game } else { MediaKind::Other },
+        kind: if game {
+            MediaKind::GameShare
+        } else {
+            MediaKind::Other
+        },
     })
 }
 
@@ -619,14 +657,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tabs_classify_only_the_outer_publication() {
+        let data = json!({"items": [
+            {"id_str": "1", "type": "DYNAMIC_TYPE_AV"},
+            {"id_str": "2", "type": "DYNAMIC_TYPE_UGC_SEASON"},
+            {"id_str": "3", "type": "DYNAMIC_TYPE_WORD", "modules": {
+                "module_dynamic": {"additional": {"type": "ADDITIONAL_TYPE_UGC", "ugc": {"title": "视频"}}}
+            }},
+            {"id_str": "4", "type": "DYNAMIC_TYPE_DRAW"},
+            {"id_str": "5", "type": "DYNAMIC_TYPE_FORWARD",
+                "orig": {"id_str": "1", "type": "DYNAMIC_TYPE_AV"}},
+            {"id_str": "6", "type": "DYNAMIC_TYPE_FORWARD", "orig": null},
+            {"id_str": "7", "type": "DYNAMIC_TYPE_PGC"},
+            {"id_str": "8", "type": "DYNAMIC_TYPE_ARTICLE"},
+            {"id_str": "9", "type": "DYNAMIC_TYPE_WORD", "visible": false}
+        ]});
+        let ids = |source| {
+            feed_page(&data, None, source)
+                .items
+                .into_iter()
+                .map(|item| match item {
+                    FeedItem::Post(post) => post.id.0.get(),
+                    FeedItem::Folded(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Source::All), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(ids(Source::Video), [1, 2]);
+        assert_eq!(ids(Source::TextAndImage), [3, 4]);
+        assert_eq!(ids(Source::Forward), [5, 6]);
+        assert_eq!(ids(Source::Pgc), [7]);
+    }
+
+    #[test]
+    fn filtered_pages_preserve_the_cursor_and_baseline_without_matches() {
+        let data = json!({
+            "items": [{"id_str": "1", "type": "DYNAMIC_TYPE_AV"}],
+            "has_more": true, "offset": "next", "update_baseline": "123"
+        });
+        for source in [Source::TextAndImage, Source::Forward] {
+            assert_eq!(super::super::feed_type(source), Some("all"));
+            let page = feed_page(&data, None, source);
+            assert!(page.items.is_empty());
+            assert_eq!(page.next.as_deref(), Some("next"));
+            assert_eq!(page.update_baseline.as_deref(), Some("123"));
+        }
+    }
+
+    #[test]
     fn feed_keeps_only_a_nonblank_update_baseline() {
         let data = json!({"update_baseline": "1277816349013311539"});
         assert_eq!(
-            feed_page(&data, None, false).update_baseline.as_deref(),
+            feed_page(&data, None, Source::All).update_baseline.as_deref(),
             Some("1277816349013311539"),
         );
         for data in [json!({}), json!({"update_baseline": " "})] {
-            assert_eq!(feed_page(&data, None, false).update_baseline, None);
+            assert_eq!(feed_page(&data, None, Source::All).update_baseline, None);
         }
     }
 
@@ -638,7 +724,7 @@ mod tests {
             {"id_str": "3", "visible": false},
             {"id_str": "4"},
         ], "has_more": true, "offset": "same"});
-        let page = feed_page(&data, Some("same"), false);
+        let page = feed_page(&data, Some("same"), Source::All);
         let [FeedItem::Post(fold), FeedItem::Post(other)] = page.items.as_slice() else {
             panic!("expected only the visible items");
         };
@@ -646,6 +732,50 @@ mod tests {
         assert_eq!(other.id.0.get(), 4);
         assert!(!other.private);
         assert_eq!(page.next, None);
+    }
+
+    #[test]
+    fn distinguishes_optional_cards_from_primary_and_interactive_content() {
+        let attachment = |extra| {
+            let card = media(&Value::Null, &extra, None).unwrap();
+            match card.kind {
+                MediaKind::Attachment(kind) => Some(kind),
+                _ => None,
+            }
+        };
+        for (common, expected) in [
+            (json!({"title":"游戏名", "desc1":"游戏"}), AttachmentKind::Game),
+            (
+                json!({"title":"游戏名", "button":{"jump_url":"//www.biligame.com/game"}}),
+                AttachmentKind::Game,
+            ),
+            (
+                json!({"title":"网页", "jump_url":"https://notbiligame.com"}),
+                AttachmentKind::Common,
+            ),
+        ] {
+            assert_eq!(attachment(json!({"common": common})), Some(expected));
+        }
+        assert_eq!(
+            attachment(json!({"goods":{"items":[{"name":"周边"}]}})),
+            Some(AttachmentKind::Product)
+        );
+        assert_eq!(
+            attachment(json!({"upower_lottery":{"title":"充电抽奖"}})),
+            Some(AttachmentKind::SupporterLottery)
+        );
+        for extra in [
+            json!({"match":{"match_info":{"title":"比赛"}}}),
+            json!({"vote":{"title":"投票"}}),
+            json!({"ugc":{"title":"关联视频"}}),
+        ] {
+            assert_eq!(attachment(extra), None);
+        }
+        let major = json!({"common":{"title":"分享", "jump_url":"https://www.biligame.com"}});
+        let extra = json!({"common":{"title":"推广", "desc1":"游戏"}});
+        let primary = media(&major, &extra, None).unwrap();
+        assert_eq!(primary.label, "分享");
+        assert!(matches!(primary.kind, MediaKind::GameShare));
     }
 
     #[test]
