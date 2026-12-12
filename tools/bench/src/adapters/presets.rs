@@ -15,30 +15,20 @@ pub const INSTALLED_PRESETS: [TargetName; 5] = [
 ];
 
 pub trait TargetAdapter {
-    fn resolve(
-        &self,
-        platform: &impl AppController,
-        path: Option<&Path>,
-        bundle_id: Option<&str>,
-    ) -> Result<AppTarget>;
+    fn resolve(&self, platform: &impl AppController, path: Option<&Path>) -> Result<AppTarget>;
 }
 
 impl TargetAdapter for TargetName {
-    fn resolve(
-        &self,
-        platform: &impl AppController,
-        path: Option<&Path>,
-        bundle_id: Option<&str>,
-    ) -> Result<AppTarget> {
+    fn resolve(&self, platform: &impl AppController, path: Option<&Path>) -> Result<AppTarget> {
         if let Some(path) = path {
-            return platform.inspect_target(*self, path, bundle_id);
+            return platform.inspect_target(*self, path, None);
         }
         let (bundle, id) = match self {
             Self::Giligili => ("GiliGili.app", "io.github.wenmou.giligili"),
             Self::Bilibili => ("哔哩哔哩.app", "com.bilibili.bilibiliPC"),
             Self::Chrome => ("Google Chrome.app", "com.google.Chrome"),
             Self::Safari => ("Safari.app", "com.apple.Safari"),
-            Self::Piliplus => (super::piliplus::BUNDLE, super::piliplus::BUNDLE_ID),
+            Self::Piliplus => ("PiliPlus.app", "com.example.piliplus"),
             Self::Custom => return Err(anyhow!("custom requires --target-override custom=PATH")),
         };
         let path = [
@@ -59,19 +49,22 @@ pub fn resolve_targets(
     platform: &impl AppController,
     names: &[TargetName],
     paths: &[(TargetName, PathBuf)],
-    bundle_ids: &[(TargetName, String)],
 ) -> Result<Vec<AppTarget>> {
-    let paths = overrides(names, paths, "--target-override")?;
-    let bundle_ids = overrides(names, bundle_ids, "--target-bundle-id")?;
+    let mut overrides = HashMap::new();
+    for (name, path) in paths {
+        ensure!(
+            names.contains(name),
+            "--target-override provided for unselected target {name}"
+        );
+        ensure!(
+            overrides.insert(*name, path.as_path()).is_none(),
+            "duplicate --target-override for {name}"
+        );
+    }
     let mut targets = Vec::<AppTarget>::new();
     for name in names {
-        let id = bundle_ids.get(name).map(|id| id.as_str());
-        ensure!(
-            id.is_none() || paths.contains_key(name),
-            "--target-bundle-id requires --target-override for {name}"
-        );
         let target = name
-            .resolve(platform, paths.get(name).map(|path| path.as_path()), id)
+            .resolve(platform, overrides.get(name).copied())
             .with_context(|| format!("resolve target {name}"))?;
         ensure!(
             !targets.iter().any(|other| other.name == *name
@@ -82,19 +75,6 @@ pub fn resolve_targets(
         targets.push(target);
     }
     Ok(targets)
-}
-
-fn overrides<'a, T>(
-    names: &[TargetName],
-    entries: &'a [(TargetName, T)],
-    flag: &str,
-) -> Result<HashMap<TargetName, &'a T>> {
-    let mut values = HashMap::new();
-    for (name, value) in entries {
-        ensure!(names.contains(name), "{flag} provided for unselected target {name}");
-        ensure!(values.insert(*name, value).is_none(), "duplicate {flag} for {name}");
-    }
-    Ok(values)
 }
 
 #[cfg(test)]
@@ -115,13 +95,11 @@ mod tests {
         )?;
         fs::write(&executable, b"")?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
-        let targets = resolve_targets(
-            &Macos,
-            &[TargetName::Piliplus],
-            &[(TargetName::Piliplus, bundle.clone())],
-            &[],
-        )?;
-        let [target] = targets.as_slice() else { panic!("expected exactly one resolved target") };
+        let targets =
+            resolve_targets(&Macos, &[TargetName::Piliplus], &[(TargetName::Piliplus, bundle.clone())])?;
+        let [target] = targets.as_slice() else {
+            panic!("expected exactly one resolved target")
+        };
         assert_eq!(target.name, TargetName::Piliplus);
         assert_eq!(target.kind, TargetKind::Bundle);
         assert_eq!(target.path, bundle.canonicalize()?);

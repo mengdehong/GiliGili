@@ -1,4 +1,3 @@
-use super::cookies::Cookies;
 use crate::platform::macos::{interrupted, native::host_clock_ns};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -44,21 +43,6 @@ pub struct VideoState {
     pub seeking: bool,
     pub width: u32,
     pub height: u32,
-    pub quality: Option<u16>,
-    pub buffered_ahead: f64,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Default)]
-pub struct WebAccount {
-    pub logged_in: Option<bool>,
-    pub premium: Option<bool>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-pub struct QualityOption {
-    pub code: u16,
-    pub disabled: bool,
-    pub premium: bool,
 }
 
 impl Browser {
@@ -99,6 +83,40 @@ impl Browser {
         }
     }
 
+    pub fn home_timings(&mut self, launched: Instant) -> Result<(f64, f64)> {
+        let first = self.page(super::HOME_PAGE)?;
+        self.wait_for_home_shell(&first)?;
+        let cold = launched.elapsed().as_secs_f64();
+
+        self.navigate(&first, "about:blank")?;
+        self.page("about:blank")?;
+        let started = Instant::now();
+        let target = self.request(None, "Target.createTarget", json!({"url": super::HOME_PAGE}))?;
+        let tab = self.attach(target["targetId"].as_str().context("Chrome 未返回新标签页")?)?;
+        self.wait_for_home_shell(&tab)?;
+        Ok((cold, started.elapsed().as_secs_f64()))
+    }
+
+    fn wait_for_home_shell(&mut self, page: &Page) -> Result<()> {
+        let deadline = Instant::now() + NAVIGATION_TIMEOUT;
+        loop {
+            let visible = self.evaluate(page, r#"(() => {
+                if (location.origin !== 'https://www.bilibili.com' || location.pathname !== '/' ||
+                    document.visibilityState !== 'visible' ||
+                    !performance.getEntriesByName('first-contentful-paint').length) return false;
+                return [...document.querySelectorAll('header, #biliMainHeader, .bili-header, .bili-header__bar, .bili-feed4-layout')].some(node => {
+                    const rect = node.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
+                });
+            })()"#, false, false)?;
+            if visible.as_bool() == Some(true) {
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "等待 B 站首页框架显示超时");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn active_player_page(&mut self) -> Result<Page> {
         let deadline = Instant::now() + NAVIGATION_TIMEOUT;
         let mut candidates = Vec::<(String, Page)>::new();
@@ -125,17 +143,6 @@ impl Browser {
             ensure!(Instant::now() < deadline, "official client did not expose its video page");
             thread::sleep(Duration::from_millis(200));
         }
-    }
-
-    pub fn desktop_logged_in(&mut self, page: &Page) -> Result<Option<bool>> {
-        let value = self.evaluate(page, r#"(() => {
-            for (const root of document.querySelectorAll('[data-v-app], #app')) {
-                const account = root.__vue_app__?.config.globalProperties.$pinia?.state.value.UserInfoStore?.userInfo;
-                if (typeof account?.isLogin === 'boolean') return account.isLogin;
-            }
-            return null;
-        })()"#, false, false)?;
-        Ok(value.as_bool())
     }
 
     pub fn open_desktop_video(&mut self, bvid: &str, title: &str) -> Result<()> {
@@ -214,15 +221,6 @@ impl Browser {
         ))
     }
 
-    pub fn open_with_cookies(&mut self, url: &str, cookies: &Cookies) -> Result<()> {
-        let url = super::startup_url(Some(url), true)?;
-        let page = self.page("about:blank")?;
-        self.request(Some(&page), "Network.setCookies", json!({ "cookies": cookies.entries() }))
-            .map_err(|_| anyhow::anyhow!("Chrome could not import the supplied Bilibili cookies"))?;
-        self.navigate(&page, url.as_str())?;
-        Ok(())
-    }
-
     pub fn navigate(&mut self, page: &Page, url: &str) -> Result<u64> {
         let method = "Page.navigate";
         let (id, t0) = self.send(Some(page), method, json!({ "url": url }))?;
@@ -248,40 +246,12 @@ impl Browser {
             if (!v) return null;
             {action}
             if (!v.videoWidth || !v.videoHeight) return null;
-            const item = document.querySelector('.bpx-player-ctrl-quality-menu-item.bpx-state-active');
-            const value = Number(item?.dataset.value);
-            let ahead = 0;
-            for (let i = 0; i < v.buffered.length; i++) {{
-                if (v.buffered.start(i) <= v.currentTime && v.currentTime <= v.buffered.end(i)) {{
-                    ahead = v.buffered.end(i) - v.currentTime;
-                    break;
-                }}
-            }}
-            return {{ time: v.currentTime, paused: v.paused, seeking: v.seeking, width: v.videoWidth, height: v.videoHeight,
-                quality: Number.isInteger(value) && value > 0 && value < 256 ? value : null, buffered_ahead: ahead }};
+            return {{ time: v.currentTime, paused: v.paused, seeking: v.seeking, width: v.videoWidth, height: v.videoHeight }};
         }})()"#
         );
         let answer = self.evaluate(page, &expression, attempt_play, false)?;
         serde_json::from_value(answer)
             .map_err(|_| anyhow::anyhow!("invalid Chrome playback observation"))
-    }
-
-    pub(crate) fn click_point(&mut self, page: &Page, x: f64, y: f64) -> Result<()> {
-        self.request(
-            Some(page),
-            "Input.dispatchMouseEvent",
-            json!({ "type": "mouseMoved", "x": x, "y": y }),
-        )?;
-        for event in ["mousePressed", "mouseReleased"] {
-            self.request(
-                Some(page),
-                "Input.dispatchMouseEvent",
-                json!({
-                    "type": event, "x": x, "y": y, "button": "left", "clickCount": 1
-                }),
-            )?;
-        }
-        Ok(())
     }
 
     fn reveal_quality_menu(&mut self, page: &Page) -> Result<bool> {
@@ -304,20 +274,6 @@ impl Browser {
             json!({ "type": "mouseMoved", "x": x, "y": y }),
         )?;
         Ok(true)
-    }
-
-    pub fn quality_options(&mut self, page: &Page) -> Result<Vec<QualityOption>> {
-        self.reveal_quality_menu(page)?;
-        let options = self.evaluate(page, r#"(() => {
-            return Array.from(document.querySelectorAll('.bpx-player-ctrl-quality-menu-item[data-value]'), option => ({
-                code: Number(option.dataset.value),
-                disabled: option.matches('[aria-disabled=true], .bpx-state-disabled') ||
-                    Boolean(option.querySelector('.bpx-player-ctrl-quality-badge-needlogin')),
-                premium: Boolean(option.querySelector('.bpx-player-ctrl-quality-badge-bigvip')),
-            })).filter(option => Number.isInteger(option.code) && option.code > 0 && option.code < 256);
-        })()"#, false, false)?;
-        serde_json::from_value(options)
-            .map_err(|_| anyhow::anyhow!("invalid Chrome quality menu observation"))
     }
 
     pub fn select_quality(&mut self, page: &Page, code: u16) -> Result<bool> {
@@ -376,45 +332,27 @@ impl Browser {
     }
 
     pub fn web_logged_in(&mut self, page: &Page) -> Result<Option<bool>> {
-        Ok(self.web_account(page)?.logged_in)
-    }
-
-    pub fn web_account(&mut self, page: &Page) -> Result<WebAccount> {
-        let value = self.evaluate(page, r#"(async () => {
-            if (location.origin !== 'https://www.bilibili.com') return {};
+        let value = self.evaluate(
+            page,
+            r#"(async () => {
+            if (location.origin !== 'https://www.bilibili.com') return null;
             try {
                 const response = await fetch('https://api.bilibili.com/x/web-interface/nav', {
                     credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(2500)
                 });
                 const answer = await response.json();
                 if (typeof answer?.data?.isLogin === 'boolean') {
-                    const vip = answer.data.vip?.status ?? answer.data.vipStatus;
-                    return { logged_in: answer.data.isLogin, premium: typeof vip === 'number' ? vip === 1 : null };
+                    return answer.data.isLogin;
                 }
-                if (answer?.code === -101) return { logged_in: false };
+                if (answer?.code === -101) return false;
             } catch {}
-            if (document.querySelector('.header-login-entry, .login-entry')) return { logged_in: false };
-            return {};
-        })()"#, false, true)?;
-        serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid Chrome login observation"))
-    }
-
-    pub fn fullscreen_video(&mut self, page: &Page) -> Result<()> {
-        let activated = self.evaluate(
-            page,
-            r#"(async () => {
-                const decoded = [...document.querySelectorAll('video')]
-                    .filter(video => video.videoWidth > 0);
-                const video = decoded.find(video => !video.paused) ?? decoded[0];
-                if (!video) return false;
-                await video.requestFullscreen();
-                return document.fullscreenElement === video;
-            })()"#,
-            true,
+            if (document.querySelector('.header-login-entry, .login-entry')) return false;
+            return null;
+        })()"#,
+            false,
             true,
         )?;
-        ensure!(activated.as_bool() == Some(true), "Chrome did not enter video fullscreen");
-        Ok(())
+        serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid Chrome login observation"))
     }
 
     pub(crate) fn evaluate(
@@ -509,59 +447,4 @@ fn matches_page(observed: &str, expected: &str) -> bool {
         && expected
             .query_pairs()
             .all(|pair| observed.query_pairs().any(|candidate| pair == candidate))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::BufRead;
-
-    #[test]
-    fn imports_cookies_before_opening_the_measured_website() -> Result<()> {
-        let (client, server) = UnixStream::pair()?;
-        let worker = thread::spawn(move || -> Result<()> {
-            let mut channel = BufReader::new(server);
-            for (index, (method, response)) in [
-                (
-                    "Target.getTargets",
-                    json!({"targetInfos":[{"targetId":"setup","type":"page","url":"about:blank"}]}),
-                ),
-                ("Target.attachToTarget", json!({"sessionId":"private"})),
-                ("Network.setCookies", json!({})),
-                ("Page.navigate", json!({"frameId":"website"})),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let mut bytes = Vec::new();
-                channel.read_until(0, &mut bytes)?;
-                assert_eq!(bytes.pop(), Some(0));
-                let request: Value = serde_json::from_slice(&bytes)?;
-                assert_eq!(request["method"], method);
-                if index == 2 {
-                    assert_eq!(request["sessionId"], "private");
-                    assert_eq!(request["params"]["cookies"][0]["domain"], ".bilibili.com");
-                    assert_eq!(request["params"]["cookies"][0]["value"], "synthetic");
-                } else if index == 3 {
-                    assert_eq!(request["params"]["url"], super::super::HOME_PAGE);
-                }
-                serde_json::to_writer(
-                    channel.get_mut(),
-                    &json!({"id":request["id"],"result":response}),
-                )?;
-                channel.get_mut().write_all(&[0])?;
-            }
-            Ok(())
-        });
-        let mut file = tempfile::NamedTempFile::new()?;
-        file.write_all(b"Cookie: fixture=synthetic")?;
-        let cookies = Cookies::read(file.path())?;
-        client.set_read_timeout(Some(IO_TIMEOUT))?;
-        let mut browser = Browser { channel: BufReader::new(client), sequence: 0 };
-        browser.open_with_cookies(super::super::HOME_PAGE, &cookies)?;
-        worker
-            .join()
-            .map_err(|_| anyhow::anyhow!("protocol test worker failed"))??;
-        Ok(())
-    }
 }

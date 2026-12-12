@@ -1,4 +1,4 @@
-use super::{FootprintCheck, Phase, ProcessSample, Sample, Summary, median};
+use super::{Phase, ProcessSample, Sample};
 use std::{collections::HashMap, time::Duration};
 
 #[cfg(target_os = "macos")]
@@ -67,37 +67,6 @@ fn cpu_percent(previous: &Sample, elapsed_ms: f64, current: &[ProcessSample]) ->
     Some(time_ns as f64 / (wall_ms * 1_000_000.0) * 100.0)
 }
 
-pub fn summarize(
-    time_to_process_ms: f64,
-    time_to_window_ms: f64,
-    samples: &[Sample],
-    footprint: Option<&FootprintCheck>,
-) -> Summary {
-    let steady = || samples.iter().filter(|s| s.phase == Phase::Steady);
-    let steady_cpu = || {
-        samples
-            .windows(2)
-            .filter(|pair| pair.iter().all(|s| s.phase == Phase::Steady))
-            .filter_map(|pair| pair[1].cpu_percent)
-    };
-    let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
-    Summary {
-        time_to_process_ms: Some(time_to_process_ms),
-        time_to_window_ms: Some(time_to_window_ms),
-        peak_footprint_mb: samples.iter().filter_map(|s| s.tree_footprint_bytes).max().map(mb),
-        idle_steady_footprint_mb: median(steady().filter_map(|s| s.tree_footprint_bytes.map(mb))),
-        footprint_dedup_mb: footprint.and_then(|check| Some(mb(check.reading.as_ref()?.dedup_bytes))),
-        peak_rss_mb: samples.iter().filter_map(|s| s.tree_rss_bytes).max().map(mb),
-        idle_steady_rss_mb: median(steady().filter_map(|s| s.tree_rss_bytes.map(mb))),
-        idle_cpu_median_percent: median(steady_cpu()),
-        idle_cpu_peak_percent: steady_cpu().max_by(f64::total_cmp),
-        peak_process_count: samples.iter().map(|s| s.process_count).max().unwrap_or_default(),
-        peak_thread_count: samples.iter().filter_map(|s| s.thread_count).max(),
-        complete_footprint_samples: samples.iter().filter(|s| s.tree_footprint_bytes.is_some()).count(),
-        steady_cpu_samples: steady_cpu().count(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,9 +99,8 @@ mod tests {
             vec![process(1, 0, 40 << 20, 0), process(2, 0, 20 << 20, 0)],
             Some(&first),
         );
-        let summary = summarize(0.0, 1.0, &[first, second], None);
-        assert_eq!(summary.peak_footprint_mb, Some(60.0));
-        assert_eq!(summary.idle_steady_footprint_mb, Some(60.0));
+        assert_eq!(first.tree_footprint_bytes, Some(40 << 20));
+        assert_eq!(second.tree_footprint_bytes, Some(60 << 20));
     }
 
     #[test]

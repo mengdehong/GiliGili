@@ -1,54 +1,41 @@
-use super::{cookies::Cookies, super::ChromeLoginSource};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
     io,
     os::{fd::AsRawFd, unix::fs::DirBuilderExt},
     path::{Component, Path, PathBuf},
-    sync::Arc,
 };
-use tempfile::TempDir;
 
 const DEFAULT: &str = "Default";
-const TEST_PROFILE: &str = "outputs/bench/chrome-test-profile";
+const TEST_PROFILE: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../outputs/bench/chrome-test-profile");
 const SINGLETON_FILES: &[&str] = &["SingletonLock", "SingletonSocket", "SingletonCookie"];
 
-pub enum Source {
-    CookieFile(Arc<Cookies>),
-    TestProfile(TestProfile),
-}
-
-impl Source {
-    pub fn resolve(
-        reuse: bool,
-        path: Option<&Path>,
-        name: Option<&str>,
-        cookies: Option<&Path>,
-    ) -> Result<Option<Self>> {
-        if let Some(path) = cookies {
-            return Ok(Some(Self::CookieFile(Arc::new(Cookies::read(path)?))));
-        }
-        let path = path.or(reuse.then(|| Path::new(TEST_PROFILE)));
-        path.map(|path| TestProfile::new(path, name.unwrap_or(DEFAULT)).map(Self::TestProfile))
-            .transpose()
-    }
-
-    pub fn kind(&self) -> ChromeLoginSource {
-        match self {
-            Self::CookieFile(_) => ChromeLoginSource::CookieFile,
-            Self::TestProfile(_) => ChromeLoginSource::TestProfile,
-        }
-    }
-}
-
-pub struct TestProfile {
+pub struct Profile {
     root: PathBuf,
     name: String,
     _lease: File,
 }
 
-impl TestProfile {
-    fn new(path: &Path, name: &str) -> Result<Self> {
+impl Profile {
+    pub fn benchmark_profile() -> Result<Self> {
+        let path = Path::new(TEST_PROFILE);
+        ensure!(
+            path.join(DEFAULT).is_dir(),
+            "找不到已登录的 Chrome 测试 Profile · {TEST_PROFILE}"
+        );
+        Self::new(path, DEFAULT)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn new(path: &Path, name: &str) -> Result<Self> {
         ensure!(valid_name(name), "invalid Chrome test profile directory name");
         let home = std::env::home_dir().context("cannot locate the Chrome data directory")?;
         let root = resolve_root(path)?;
@@ -58,7 +45,7 @@ impl TestProfile {
         );
         ensure!(
             !root.join("Preferences").is_file(),
-            "--chrome-profile expects a test user-data directory, not its profile subdirectory"
+            "Expected a Chrome test user-data root directory"
         );
         fs::DirBuilder::new()
             .recursive(true)
@@ -153,51 +140,6 @@ pub fn verify_not_running(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub struct Profile {
-    root: PathBuf,
-    name: String,
-    ephemeral: Option<TempDir>,
-    pub(super) cookies: Option<Arc<Cookies>>,
-}
-
-impl Profile {
-    pub fn new(directory: &Path, source: Option<&Source>) -> Result<Self> {
-        if let Some(Source::TestProfile(profile)) = source {
-            return Ok(Self {
-                root: profile.root.clone(),
-                name: profile.name.clone(),
-                ephemeral: None,
-                cookies: None,
-            });
-        }
-        let profile = tempfile::Builder::new()
-            .prefix("chrome-profile-")
-            .tempdir_in(directory)?;
-        let cookies = match source {
-            Some(Source::CookieFile(cookies)) => Some(cookies.clone()),
-            _ => None,
-        };
-        Ok(Self {
-            root: profile.path().to_owned(),
-            name: DEFAULT.into(),
-            ephemeral: Some(profile),
-            cookies,
-        })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.root
-    }
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn close(self) -> Result<()> {
-        self.ephemeral
-            .map_or(Ok(()), |root| root.close().context("remove temporary Chrome profile"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,14 +161,30 @@ mod tests {
     }
 
     #[test]
+    fn repeated_launches_reuse_the_same_profile_without_importing_cookies() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("chrome-test-profile");
+        fs::create_dir_all(root.join(DEFAULT))?;
+        let marker = root.join(DEFAULT).join("Preferences");
+        fs::write(&marker, "{}")?;
+        for _ in 0..2 {
+            let profile = Profile::new(&root, DEFAULT)?;
+            assert_eq!(profile.path(), root.canonicalize()?);
+            assert_eq!(profile.name(), DEFAULT);
+            assert!(marker.is_file());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_browser_lock_and_a_second_benchmark_are_not_adopted() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("sandboxed-test");
-        let profile = TestProfile::new(&root, "Profile 3")?;
-        assert!(TestProfile::new(&root, "Default").is_err());
+        let profile = Profile::new(&root, "Profile 3")?;
+        assert!(Profile::new(&root, "Default").is_err());
         drop(profile);
         symlink("/private/tmp/nonexistent-placeholder", root.join("SingletonLock"))?;
-        assert!(TestProfile::new(&root, DEFAULT).is_err());
+        assert!(Profile::new(&root, DEFAULT).is_err());
         for invalid in ["..", "../Default", "Default/", "", "/Default", "A\\B"] {
             assert!(!valid_name(invalid));
         }

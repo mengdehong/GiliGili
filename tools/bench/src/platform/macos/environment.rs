@@ -10,39 +10,14 @@ use crate::{
     platform::{Environment, EnvironmentProbe, Gpu, WindowObserver},
 };
 use anyhow::{Result, ensure};
+use objc2_application_services::AXIsProcessTrusted;
 use serde_json::Value;
 use std::{
-    ffi::CStr,
     process::{Command, Output},
     time::Duration,
 };
 
-pub(crate) fn account_home() -> Option<std::path::PathBuf> {
-    use std::{ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt, ptr};
-    let size = usize::try_from(unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) }).ok()?;
-    let mut buffer = vec![0; size];
-    let mut user = MaybeUninit::uninit();
-    let mut record = ptr::null_mut();
-    let status = unsafe {
-        libc::getpwuid_r(libc::getuid(), user.as_mut_ptr(), buffer.as_mut_ptr(), size, &mut record)
-    };
-    if status != 0 || record.is_null() {
-        return None;
-    }
-    let directory = unsafe { user.assume_init() }.pw_dir;
-    if directory.is_null() {
-        return None;
-    }
-    let bytes = unsafe { CStr::from_ptr(directory) }.to_bytes();
-    Some(OsStr::from_bytes(bytes).into())
-}
-
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn AXIsProcessTrusted() -> bool;
-}
 
 impl EnvironmentProbe for Macos {
     fn snapshot(&self) -> Environment {
@@ -67,7 +42,7 @@ impl EnvironmentProbe for Macos {
 }
 
 pub fn doctor(platform: &Macos) {
-    println!("bench doctor — macOS");
+    println!("bench diagnostics doctor — macOS");
     let environment = platform.snapshot();
     println!(
         "Host: {} · {} · macOS {} ({})",
@@ -94,7 +69,11 @@ pub fn doctor(platform: &Macos) {
         unsafe { AXIsProcessTrusted() },
         "not required for startup",
     );
-    permission("ScreenCapture", screen_capture_access(), "window probe uses geometry only");
+    permission(
+        "ScreenCapture",
+        screen_capture_access(),
+        "used for native video motion and text recognition",
+    );
     show(
         "CGWindowList",
         platform
@@ -107,46 +86,11 @@ pub fn doctor(platform: &Macos) {
         .and_then(|id| platform.footprint(&[id]))
         .map(|_| "/usr/bin/footprint --noCategories --format bytes (self PID verified)".into());
     show("footprint", footprint_probe);
-    show(
-        "xctrace",
-        probe("/usr/bin/xctrace", &["version"]).map(|out| status_detail(&out)),
-    );
-    show(
-        "xctrace templates",
-        probe("/usr/bin/xctrace", &["list", "templates"]).and_then(|out| {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let names = text
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty() && !line.starts_with("=="))
-                .collect::<Vec<_>>();
-            ensure!(!names.is_empty(), "no xctrace templates listed");
-            Ok(format!("{} available · {}", names.len(), names.join(", ")))
-        }),
-    );
-    for utility in ["ffmpeg", "ffprobe"] {
-        show(utility, probe(utility, &["-version"]).map(|out| status_detail(&out)));
-    }
-    show(
-        "ioreg AGXAccelerator",
-        probe("/usr/sbin/ioreg", &["-r", "-c", "AGXAccelerator", "-d", "1", "-w", "0"]).and_then(
-            |out| {
-                let line = first_line(&out.stdout).filter(|line| line.contains("AGXAccelerator"));
-                line.ok_or_else(|| anyhow::anyhow!("no AGXAccelerator service found"))
-            },
-        ),
-    );
-    show(
-        "sudo -n powermetrics",
-        probe("/usr/bin/sudo", &["-n", "/usr/bin/powermetrics", "-n", "1", "-i", "1000"])
-            .map(|_| "one noninteractive sample succeeded".into()),
-    );
-    show("IOReport", ioreport());
     println!("Targets:");
     for name in INSTALLED_PRESETS {
         show(
             &name.to_string(),
-            name.resolve(platform, None, None).map(|target| {
+            name.resolve(platform, None).map(|target| {
                 format!(
                     "{} · {} · {} · {}",
                     target.path.display(),
@@ -251,16 +195,7 @@ fn physical_pixels(value: &str) -> Option<crate::viewport::Pixels> {
 }
 
 pub fn active_displays() -> Result<Vec<crate::viewport::Display>> {
-    let tmp = tempfile::tempdir()?;
-    let helper = tmp.path().join("display-probe");
-    super::native::compile(
-        "swiftc",
-        &["-O", "-parse-as-library"],
-        &[&std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/platform/macos/native/displays.swift")],
-        &helper,
-    )?;
-    let output = bounded(&mut Command::new(&helper), PROBE_TIMEOUT)?;
+    let output = bounded(Command::new(std::env::current_exe()?).arg("display-probe"), PROBE_TIMEOUT)?;
     ensure!(output.status.success(), "display probe: {}", status_detail(&output));
     let mut displays: Vec<crate::viewport::Display> = serde_json::from_slice(&output.stdout)?;
     ensure!(!displays.is_empty(), "no active macOS desktop displays found");
@@ -286,26 +221,6 @@ pub fn active_displays() -> Result<Vec<crate::viewport::Display>> {
         }
     }
     Ok(displays)
-}
-
-fn ioreport() -> Result<String> {
-    let library = unsafe {
-        libc::dlopen(c"/usr/lib/libIOReport.dylib".as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL)
-    };
-    ensure!(!library.is_null(), "libIOReport.dylib not loadable");
-    let symbols = [
-        c"IOReportCopyChannelsInGroup",
-        c"IOReportCreateSubscription",
-        c"IOReportCreateSamples",
-    ];
-    let missing = symbols
-        .into_iter()
-        .filter(|symbol| unsafe { libc::dlsym(library, symbol.as_ptr()) }.is_null())
-        .map(CStr::to_string_lossy)
-        .collect::<Vec<_>>();
-    unsafe { libc::dlclose(library) };
-    ensure!(missing.is_empty(), "missing symbols: {}", missing.join(", "));
-    Ok("dylib + channel/subscription/sample symbols (not sampled)".into())
 }
 
 #[cfg(test)]

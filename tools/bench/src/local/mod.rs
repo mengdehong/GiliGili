@@ -1,19 +1,9 @@
 pub mod vision;
 
-#[cfg(target_os = "macos")]
-mod greybox;
-#[cfg(target_os = "macos")]
-mod http;
-
-#[cfg(target_os = "macos")]
-mod runner;
-#[cfg(target_os = "macos")]
-pub use runner::run;
-
 use crate::fixtures::Media;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, str::FromStr};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -86,22 +76,6 @@ impl WindowSize {
 impl std::fmt::Display for WindowSize {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}x{}", self.width_pt, self.height_pt)
-    }
-}
-
-impl FromStr for WindowSize {
-    type Err = &'static str;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let error = "expected WxH in logical points, each between 1 and 16384";
-        let (width, height) = value.split_once('x').ok_or(error)?;
-        let parse = |text: &str| {
-            text.parse::<u32>()
-                .ok()
-                .filter(|v| (1..=16384).contains(v))
-                .ok_or(error)
-        };
-        Ok(Self { width_pt: parse(width)?, height_pt: parse(height)? })
     }
 }
 

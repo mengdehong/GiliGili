@@ -13,14 +13,36 @@ anyhow = "1"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
-url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-chrono.workspace = true
+block2 = "0.6"
 libc = "0.2"
 mach2 = "0.6"
-httparse = "1"
-objc2-app-kit = { workspace = true, features = ["NSRunningApplication", "libc"] }
-quick-xml.workspace = true
+objc2 = "0.6.4"
+objc2-app-kit = { workspace = true, features = [
+    "NSRunningApplication", "NSApplication", "NSResponder", "NSScreen", "NSGraphics",
+    "objc2-core-foundation", "libc",
+] }
+objc2-application-services = { version = "0.3.2", default-features = false, features = [
+    "HIServices", "AXError", "AXUIElement", "AXValue", "libc",
+] }
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "CGError", "CGImage", "CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation",
+    "CGColorSpace", "CGContext", "CGBitmapContext", "CGDirectDisplay", "CGDisplayConfiguration", "libc",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSValue", "NSString", "NSEnumerator",
+] }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = [
+    "SCShareableContent", "SCScreenshotManager", "SCStream", "block2",
+    "objc2-core-graphics", "objc2-core-foundation", "libc",
+] }
+objc2-vision = { version = "0.3.2", default-features = false, features = [
+    "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation",
+    "objc2-core-graphics", "objc2-core-foundation",
+] }
+regex.workspace = true
+reqwest.workspace = true
+url.workspace = true

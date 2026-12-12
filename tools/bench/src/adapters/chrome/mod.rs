@@ -1,38 +1,18 @@
-mod cookies;
 mod devtools;
 mod profile;
 
-pub use devtools::{Browser, Page, VideoState, WebAccount};
-pub use profile::{Profile, Source};
+pub use devtools::{Browser, Page, VideoState};
+pub use profile::Profile;
 
 use anyhow::{Result, ensure};
-use cookies::Cookies;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    time::{Duration, Instant},
 };
-use url::Url;
 
 pub const HOME_PAGE: &str = "https://www.bilibili.com/";
-
-pub fn startup_url(value: Option<&str>, seeded: bool) -> Result<Url> {
-    let url =
-        Url::parse(value.unwrap_or(HOME_PAGE)).map_err(|_| anyhow::anyhow!("invalid --chrome-url"))?;
-    ensure!(
-        url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none(),
-        "--chrome-url requires an HTTPS URL without user information"
-    );
-    ensure!(
-        !seeded || (url.host_str() == Some("www.bilibili.com") && url.port().is_none()),
-        "a Chrome login source is only used on the Bilibili website"
-    );
-    Ok(url)
-}
 
 pub fn verify_login_browser(target: &super::AppTarget) -> Result<()> {
     let status = Command::new("/usr/bin/codesign").args([
@@ -49,23 +29,15 @@ pub fn verify_login_browser(target: &super::AppTarget) -> Result<()> {
 pub struct Launch {
     profile: PathBuf,
     name: String,
-    page: InitialPage,
-    cookies: Option<Arc<Cookies>>,
-}
-
-#[derive(Clone)]
-pub enum InitialPage {
-    LocalPlayer(String),
-    Website(String),
+    page: String,
 }
 
 impl Launch {
-    pub fn new(profile: &Profile, page: InitialPage) -> Self {
+    pub fn new(profile: &Profile, page: String) -> Self {
         Self {
             profile: profile.path().to_owned(),
             name: profile.name().to_owned(),
             page,
-            cookies: profile.cookies.clone(),
         }
     }
 
@@ -77,24 +49,29 @@ impl Launch {
         Ok((command, browser))
     }
 
-    pub fn open_initial_page(&self, browser: &mut Browser) -> Result<()> {
-        if let Some(cookies) = &self.cookies {
-            let InitialPage::Website(url) = &self.page else {
-                anyhow::bail!("cookie input is only used for the Bilibili website")
-            };
-            browser.open_with_cookies(url, cookies)?;
+    pub fn verify_login(&self, browser: &mut Browser) -> Result<()> {
+        let page = browser.page(&self.page)?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if browser.page_ready(&page)? {
+                match browser.web_logged_in(&page)? {
+                    Some(true) => return Ok(()),
+                    Some(false) => {
+                        anyhow::bail!("B 站网页处于未登录状态，请在 Chrome 测试 Profile 重新扫码登录")
+                    }
+                    None => {}
+                }
+            }
+            ensure!(Instant::now() < deadline, "B 站网页登录状态校验超时");
+            crate::platform::macos::observation::wait_until(
+                Instant::now() + Duration::from_millis(250),
+            )?;
         }
-        Ok(())
     }
 
     fn arguments(&self) -> Vec<OsString> {
         let mut profile = OsString::from("--user-data-dir=");
         profile.push(&self.profile);
-        let page = match &self.page {
-            InitialPage::LocalPlayer(url) => format!("--app={url}"),
-            InitialPage::Website(_) if self.cookies.is_some() => "about:blank".into(),
-            InitialPage::Website(url) => url.clone(),
-        };
         let mut args: Vec<OsString> = [
             profile,
             format!("--profile-directory={}", self.name).into(),
@@ -108,10 +85,7 @@ impl Launch {
             "--remote-debugging-pipe".into(),
         ]
         .into();
-        if self.cookies.is_some() {
-            args.push("--incognito".into());
-        }
-        args.push(page.into());
+        args.push(self.page.clone().into());
         args
     }
 }
@@ -123,10 +97,9 @@ mod tests {
     #[test]
     fn chrome_command_is_direct_and_scoped_without_disabling_gpu() -> Result<()> {
         let out = tempfile::tempdir()?;
-        let profile = Profile::new(out.path(), None)?;
+        let profile = Profile::new(out.path(), "Default")?;
         let path = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-        let (command, _) =
-            Launch::new(&profile, InitialPage::Website(HOME_PAGE.into())).command(path)?;
+        let (command, _) = Launch::new(&profile, HOME_PAGE.into()).command(path)?;
         assert_eq!(command.get_program(), path.as_os_str());
         let args = command.get_args().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
         assert_eq!(args[0], format!("--user-data-dir={}", profile.path().display()));
@@ -141,27 +114,6 @@ mod tests {
                 .iter()
                 .any(|arg| arg.contains("disable-gpu") || arg.contains("disable-accelerated"))
         );
-        let image = profile.path().to_owned();
-        profile.close()?;
-        assert!(!image.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn startup_overrides_do_not_send_cloned_state_to_other_domains() -> Result<()> {
-        assert_eq!(startup_url(None, true)?.as_str(), HOME_PAGE);
-        assert!(startup_url(Some("https://example.org/"), false).is_ok());
-        for url in [
-            "https://www.bilibili.com.example.org/",
-            "https://www.bilibili.com:8080/",
-            "https://user:secret@www.bilibili.com/",
-            "file:///tmp/profile",
-        ] {
-            let error = startup_url(Some(url), true)
-                .err()
-                .ok_or_else(|| anyhow::anyhow!("accepted unsafe URL"))?;
-            assert!(!error.to_string().contains(url));
-        }
         Ok(())
     }
 }

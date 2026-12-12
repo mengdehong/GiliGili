@@ -2,20 +2,7 @@ use crate::local::TraceMode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[cfg(any(target_os = "macos", test))]
-mod density;
-#[cfg(target_os = "macos")]
-pub(crate) mod diagnostics;
-#[cfg(target_os = "macos")]
-pub(crate) mod probe;
-
-#[cfg(target_os = "macos")]
-pub const DEFAULT_BVID: &str = "BV1yt4y1Q7SS";
-#[cfg(target_os = "macos")]
-pub const DEFAULT_CID: u64 = 210738676;
 pub const DEFAULT_START: u64 = 16;
-#[cfg(target_os = "macos")]
-const PRESET_PORTRAIT_END: u64 = 138;
 pub const DEFAULT_PLAY: u64 = 12;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -67,47 +54,6 @@ pub struct Window {
     pub start_secs: u64,
     pub end_secs: u64,
     pub count: u64,
-}
-
-#[cfg(target_os = "macos")]
-impl Config {
-    pub fn new(
-        bvid: &str,
-        start: Option<u64>,
-        play: u64,
-        cache: Option<&std::path::Path>,
-        xctrace: TraceMode,
-        greybox: bool,
-        mode: Mode,
-    ) -> anyhow::Result<Self> {
-        let preset_cid = (bvid == DEFAULT_BVID).then_some(DEFAULT_CID);
-        let density = density::load(cache, bvid, preset_cid)?;
-        let portrait_safe_end_secs = preset_cid.map(|_| PRESET_PORTRAIT_END);
-        let start_secs = start
-            .or_else(|| (preset_cid.is_some() && play == DEFAULT_PLAY).then_some(DEFAULT_START))
-            .or_else(|| density.as_ref().map(|d| d.sample_start(play, portrait_safe_end_secs)))
-            .or(preset_cid.map(|_| DEFAULT_START.min(PRESET_PORTRAIT_END.saturating_sub(play))))
-            .unwrap_or_default();
-        let end = start_secs
-            .checked_add(play)
-            .ok_or_else(|| anyhow::anyhow!("sample end overflow"))?;
-        if let Some(duration) = density.as_ref().and_then(|d| d.duration_ms) {
-            anyhow::ensure!(
-                end.saturating_mul(1000) <= duration,
-                "the requested sample extends beyond the cached media duration"
-            );
-        }
-        Ok(Self {
-            start_secs,
-            interval_count: density.as_ref().and_then(|d| d.count_window(start_secs, end)),
-            density,
-            preset_cid,
-            portrait_safe_end_secs,
-            xctrace,
-            greybox,
-            mode,
-        })
-    }
 }
 
 impl Config {

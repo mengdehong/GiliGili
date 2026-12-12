@@ -1,4 +1,5 @@
 use super::Macos;
+use objc2_core_foundation::CGRect;
 use crate::{
     metrics::ProcessIdentity,
     platform::{Display, WindowObserver},
@@ -14,28 +15,10 @@ const CF_NUMBER_SINT32: isize = 3;
 pub const MIN_WINDOW_WIDTH: f64 = 320.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 200.0;
 
-#[repr(C)]
-struct Point {
-    x: f64,
-    y: f64,
-}
-
-#[repr(C)]
-struct Size {
-    width: f64,
-    height: f64,
-}
-
-#[repr(C)]
-struct Rect {
-    origin: Point,
-    size: Size,
-}
-
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> CfRef;
-    fn CGRectMakeWithDictionaryRepresentation(dictionary: CfRef, rect: *mut Rect) -> bool;
+    fn CGRectMakeWithDictionaryRepresentation(dictionary: CfRef, rect: *mut CGRect) -> bool;
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayCopyDisplayMode(display: u32) -> CfRef;
@@ -44,6 +27,7 @@ unsafe extern "C" {
     fn CGDisplayModeGetPixelWidth(mode: CfRef) -> usize;
     fn CGDisplayModeGetPixelHeight(mode: CfRef) -> usize;
     fn CGDisplayModeGetRefreshRate(mode: CfRef) -> f64;
+    static kCGWindowNumber: CfRef;
     static kCGWindowOwnerPID: CfRef;
     static kCGWindowLayer: CfRef;
     static kCGWindowBounds: CfRef;
@@ -81,37 +65,42 @@ impl WindowObserver for Macos {
         if members.is_empty() {
             return Ok(false);
         }
-        let windows = window_list()?;
-        let count = unsafe { CFArrayGetCount(windows.0) };
-        for i in 0..count {
-            let window = unsafe { CFArrayGetValueAtIndex(windows.0, i) };
-            let Some(pid) = integer(window, unsafe { kCGWindowOwnerPID }) else {
-                continue;
-            };
-            if !members.iter().any(|process| process.pid == pid)
-                || integer(window, unsafe { kCGWindowLayer }) != Some(0)
-            {
-                continue;
-            }
-            let bounds = unsafe { CFDictionaryGetValue(window, kCGWindowBounds) };
-            if bounds.is_null() {
-                continue;
-            }
-            let mut rect = std::mem::MaybeUninit::<Rect>::uninit();
-            if unsafe { CGRectMakeWithDictionaryRepresentation(bounds, rect.as_mut_ptr()) } {
-                let size = unsafe { rect.assume_init() }.size;
-                if size.width >= MIN_WINDOW_WIDTH
-                    && size.height >= MIN_WINDOW_HEIGHT
-                    && members.iter().any(|process| {
-                        process.pid == pid && super::processes::identity(pid) == Some(*process)
-                    })
-                {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        Ok(visible_windows(|pid| members.iter().any(|m| m.pid == pid))?
+            .into_iter()
+            .any(|(pid, _, _)| {
+                members.iter().any(|process| {
+                    process.pid == pid && super::processes::identity(pid) == Some(*process)
+                })
+            }))
     }
+}
+
+pub(super) fn visible_windows(accept: impl Fn(i32) -> bool) -> Result<Vec<(i32, u32, CGRect)>> {
+    let windows = window_list()?;
+    let mut result = Vec::new();
+    for i in 0..unsafe { CFArrayGetCount(windows.0) } {
+        let window = unsafe { CFArrayGetValueAtIndex(windows.0, i) };
+        let Some(pid) = integer(window, unsafe { kCGWindowOwnerPID }) else {
+            continue;
+        };
+        if !accept(pid) || integer(window, unsafe { kCGWindowLayer }) != Some(0) {
+            continue;
+        }
+        let Some(id) = integer(window, unsafe { kCGWindowNumber }).and_then(|id| u32::try_from(id).ok())
+        else {
+            continue;
+        };
+        let bounds = unsafe { CFDictionaryGetValue(window, kCGWindowBounds) };
+        let mut rect = CGRect::default();
+        if !bounds.is_null()
+            && unsafe { CGRectMakeWithDictionaryRepresentation(bounds, &mut rect) }
+            && rect.size.width >= MIN_WINDOW_WIDTH
+            && rect.size.height >= MIN_WINDOW_HEIGHT
+        {
+            result.push((pid, id, rect));
+        }
+    }
+    Ok(result)
 }
 
 fn window_list() -> Result<OwnedCf> {

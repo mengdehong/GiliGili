@@ -1,23 +1,16 @@
 mod app;
 pub mod native;
-pub mod network;
 pub mod observation;
 pub mod commands;
 pub mod capture;
-pub mod power;
-pub mod trace;
 mod environment;
 mod footprint;
 mod processes;
 mod windows;
-pub mod viewport;
 
 pub use environment::{active_displays, doctor};
-pub(crate) use environment::account_home;
 
 pub struct Macos;
-
-pub use windows::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

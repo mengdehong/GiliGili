@@ -14,12 +14,6 @@ use serde::{Deserialize, Serialize};
 use std::{fs::File, io::BufReader, path::Path};
 pub use human::{Format, Input, render, render_comparison, render_suite, write};
 
-#[cfg(target_os = "macos")]
-mod output;
-
-#[cfg(target_os = "macos")]
-pub use output::*;
-
 const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -50,12 +44,6 @@ pub struct Metadata {
     pub chrome_startup: Option<ChromeStartup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_window_size: Option<crate::local::WindowSize>,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-pub struct RunSet {
-    pub warmups: Vec<RunRecord>,
-    pub runs: Vec<RunRecord>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -256,4 +244,9 @@ mod privacy_tests {
         );
         Ok(())
     }
+}
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct RunSet {
+    pub warmups: Vec<RunRecord>,
+    pub runs: Vec<RunRecord>,
 }

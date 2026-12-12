@@ -74,7 +74,11 @@ pub struct Summary {
 mod sampling;
 
 #[cfg(target_os = "macos")]
-pub use sampling::{millis, sample, summarize, unix_micros};
+pub use sampling::{sample, unix_micros};
+
+pub fn megabytes(bytes: u64) -> f64 {
+    bytes as f64 / 1_000_000.0
+}
 
 pub fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     let mut values = values.collect::<Vec<_>>();

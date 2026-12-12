@@ -14,29 +14,6 @@ pub enum Scenario {
     Local4kPlay,
 }
 
-#[cfg(target_os = "macos")]
-impl Scenario {
-    pub fn cache_semantics(self) -> &'static str {
-        match self {
-            Self::DanmakuMask => {
-                "Same BV and requested media interval, online streams and user filters may differ. Cache is read-only density input. A visible overlay or an available track does not alone verify masking."
-            }
-            Self::OnlinePlay => {
-                "Online playback. Network, server/CDN, login, selected quality and codec are uncontrolled; not comparable with local-4k-play."
-            }
-            Self::ColdStart => {
-                "Process-cold: warm-up launches excluded, no cache purge; OS file pages and native app caches may already be warm; Chrome opens the configured website with an isolated profile each round."
-            }
-            Self::Local4kPlay => {
-                "Target restarted, then window ready and idle before local open. OS/media caches not purged."
-            }
-            Self::WarmStart => {
-                "Process restart with warm caches: one launch and steady observation per target before its first timed restart; caches are preserved and the process fully exits; Chrome opens the configured website and retains only the isolated profile created for this benchmark."
-            }
-        }
-    }
-}
-
 impl fmt::Display for Scenario {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -62,9 +39,3 @@ pub struct Parameters {
     pub min_window_width_pt: f64,
     pub min_window_height_pt: f64,
 }
-
-#[cfg(target_os = "macos")]
-mod runner;
-
-#[cfg(target_os = "macos")]
-pub use runner::{BenchmarkRunner, Options};
