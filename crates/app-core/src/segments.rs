@@ -153,6 +153,15 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub const DEFAULT_SERVER: &'static str = "https://bsb.prts.cc";
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if enabled && !self.enabled && self.server.trim().is_empty() {
+            self.server = Self::DEFAULT_SERVER.to_owned();
+        }
+        self.enabled = enabled;
+    }
+
     pub fn configured_server(&self) -> Option<Url> {
         server_url(&self.server).ok()
     }
@@ -381,6 +390,34 @@ mod tests {
         for preferences in [Preferences::default(), stored_preferences([])] {
             assert_eq!(preferences.server, "");
             assert!(preferences.configured_server().is_none());
+        }
+    }
+
+    #[test]
+    fn enabling_community_segments_configures_an_empty_server() {
+        for mut prefs in [
+            Preferences::default(),
+            stored_preferences([("server", "  ")]),
+            stored_preferences([("server", "https://bsbsb.top")]),
+        ] {
+            assert!(!prefs.enabled);
+            prefs.set_enabled(true);
+            assert!(prefs.enabled);
+            assert_eq!(prefs.server, Preferences::DEFAULT_SERVER);
+            assert!(prefs.configured_server().is_some());
+            prefs.set_enabled(false);
+            assert!(!prefs.enabled);
+            assert_eq!(prefs.server, Preferences::DEFAULT_SERVER);
+        }
+    }
+
+    #[test]
+    fn toggling_community_segments_preserves_a_custom_server() {
+        let server = "https://custom.example/sponsorblock";
+        let mut prefs = stored_preferences([("server", server)]);
+        for enabled in [true, false, true] {
+            prefs.set_enabled(enabled);
+            assert_eq!(prefs.server, server);
         }
     }
 

@@ -16,6 +16,7 @@ use gpui_kit::{
         Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         switch::Switch,
+        tooltip::Tooltip,
     },
     div,
     prelude::*,
@@ -39,6 +40,9 @@ use super::{
 use crate::{SettingsView, sponsor};
 
 pub(super) const SPONSOR_BLOCK_TITLE: &str = "空降助手 · SponsorBlock";
+const COMMUNITY: &str = "社区服务";
+const COMMUNITY_HELP: &str =
+    "社区提供的片段标记，自动跳过赞助、推广等内容。\n启用后会向社区服务器发送视频标识。";
 const SERVER: &str = "服务器地址";
 const SERVER_HELP: &str = "公共社区服务器可能随时变更或停服，可自行填写社区镜像或自建服务地址。";
 const USER_ID: &str = "私人用户 ID";
@@ -71,6 +75,7 @@ pub(super) fn matches(query: &str) -> bool {
     [
         Disclosure::Categories.title(),
         Disclosure::Server.title(),
+        COMMUNITY,
         SERVER,
         USER_ID,
         MIN_DURATION,
@@ -117,7 +122,7 @@ impl Probe {
 impl SegmentSettings {
     pub(crate) fn new(prefs: &Preferences, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let server = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("https://your-sponsorblock-server");
+            let mut input = InputState::new(window, cx).placeholder(Preferences::DEFAULT_SERVER);
             input.set_value(prefs.server.clone(), window, cx);
             input
         });
@@ -214,7 +219,14 @@ impl SettingsView {
             cx,
         )
         .on_change(cx.listener(|view, &enabled, window, cx| {
-            view.edit_settings(window, cx, |settings| settings.segments.enabled = enabled);
+            let previous = view.settings.segments.server.clone();
+            view.edit_settings(window, cx, |settings| settings.segments.set_enabled(enabled));
+            let server = &view.settings.segments.server;
+            if *server != previous {
+                view.segment_settings.server.update(cx, |input, cx| {
+                    input.set_value(server.clone(), window, cx);
+                });
+            }
             if !view.settings.segments.enabled {
                 view.segment_settings.expanded.clear();
                 view.segment_settings.probe = Probe::Idle;
@@ -240,18 +252,29 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .child(div().text_size(LABEL_SIZE).child(SPONSOR_BLOCK_TITLE))
                     .child(
                         div()
+                            .id("sponsor-community-info")
                             .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x_2()
-                            .child(div().text_size(LABEL_SIZE).child(SPONSOR_BLOCK_TITLE))
-                            .child(hint("社区服务", cx).px_2().rounded_full().bg(rgb(palette.hover))),
-                    )
-                    .children(prefs.enabled.then(|| {
-                        hint("连接第三方社区服务器，自动标记或跳过赞助、推广与片头片尾片段。", cx)
-                    })),
+                            .items_start()
+                            .gap_0p5()
+                            .text_color(rgb(palette.muted))
+                            .hover(|style| style.text_color(rgb(palette.ink)))
+                            .child(hint(COMMUNITY, cx).px_2().rounded_full().bg(rgb(palette.hover)))
+                            .child(Icon::new(IconName::Info).size(rems(0.85)))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(COMMUNITY_HELP)
+                                    .text_center()
+                                    .py_1()
+                                    .max_w(window.viewport_size().width - px(32.))
+                                    .build(window, cx)
+                            }),
+                    ),
             )
             .child(self.sponsor_block_switch(cx).flex_none());
         let mut rows = vec![header];
@@ -445,6 +468,21 @@ impl SettingsView {
                                         .accessibility_id("sponsor-block-server")
                                         .w_full(),
                                 ),
+                            )
+                            .child(
+                                Button::new("restore-sponsor-server")
+                                    .ghost()
+                                    .small()
+                                    .label("恢复默认地址")
+                                    .disabled(
+                                        fields.server.read(cx).value().trim()
+                                            == Preferences::DEFAULT_SERVER,
+                                    )
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.segment_settings.server.update(cx, |input, cx| {
+                                            input.set_value(Preferences::DEFAULT_SERVER, window, cx);
+                                        });
+                                    })),
                             )
                             .child(
                                 Button::new("test-sponsor-server")
