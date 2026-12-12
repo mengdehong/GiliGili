@@ -79,8 +79,16 @@ impl<'a> BenchmarkRunner<'a> {
             && targets.iter().any(|target| target.name == TargetName::Chrome))
         .then(|| chrome::Profile::new(directory, self.options.source))
         .transpose()?;
-        for round in 1..=self.parameters.runs {
-            if round > 1 {
+        let cold_warmups = if self.scenario == Scenario::ColdStart {
+            self.parameters.warmup_runs
+        } else {
+            0
+        };
+        let rounds = (1..=cold_warmups)
+            .map(|_| None)
+            .chain((1..=self.parameters.runs).map(Some));
+        for (index, round) in rounds.enumerate() {
+            if index > 0 {
                 let deadline = Instant::now() + Duration::from_secs(self.parameters.cooldown_secs);
                 while Instant::now() < deadline {
                     ensure!(!cancelled(), "benchmark interrupted");
@@ -102,17 +110,22 @@ impl<'a> BenchmarkRunner<'a> {
                 } else {
                     None
                 };
-                if round == 1 && self.scenario == Scenario::WarmStart {
+                if round == Some(1) && self.scenario == Scenario::WarmStart {
                     eprintln!("Warm-up · {}", target.name);
                     results.warmups.push(
                         self.run_one(target, None, chrome, &cancelled)
                             .with_context(|| format!("warm-up for {}", target.name))?,
                     );
                 }
-                eprintln!("Round {round}/{} · {}", self.parameters.runs, target.name);
-                results.runs.push(
-                    self.run_one(target, Some(round), chrome, &cancelled)
-                        .with_context(|| format!("round {round} for {}", target.name))?,
+                let (records, label) = if let Some(round) = round {
+                    (&mut results.runs, format!("Round {round}/{}", self.parameters.runs))
+                } else {
+                    (&mut results.warmups, format!("First-Run {}/{cold_warmups}", index + 1))
+                };
+                eprintln!("{label} · {}", target.name);
+                records.push(
+                    self.run_one(target, round, chrome, &cancelled)
+                        .with_context(|| format!("{label} for {}", target.name))?,
                 );
                 if let Some(profile) = cold_chrome {
                     profile.close()?;

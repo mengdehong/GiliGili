@@ -1,8 +1,17 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnsetMethod {
+    CrcBarcodePts,
+    SustainedWindowMotionPts,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Visual {
-    pub onset_method: String,
+    pub onset_method: OnsetMethod,
     pub first_presentation_host_ns: u64,
     pub time_to_first_frame_ms: Option<f64>,
     pub first_observed_frame: Option<u16>,
@@ -216,11 +225,10 @@ pub fn summarize(
     let stamped = sequence.is_some();
     let visual = Visual {
         onset_method: if stamped {
-            "crc_barcode_pts"
+            OnsetMethod::CrcBarcodePts
         } else {
-            "sustained_window_motion_pts"
-        }
-        .into(),
+            OnsetMethod::SustainedWindowMotionPts
+        },
         first_presentation_host_ns: first,
         time_to_first_frame_ms: t0.filter(|t| *t <= first).map(|t| interval(t, first) / NS_PER_MS),
         first_observed_frame,

@@ -13,6 +13,7 @@ mod windows;
 pub mod viewport;
 
 pub use environment::{active_displays, doctor};
+pub(crate) use environment::account_home;
 
 pub struct Macos;
 

@@ -25,7 +25,7 @@ impl Scenario {
                 "Online playback. Network, server/CDN, login, selected quality and codec are uncontrolled; not comparable with local-4k-play."
             }
             Self::ColdStart => {
-                "Process-cold: no deliberate priming or cache purge; OS file pages and native app caches may already be warm; Chrome opens the configured website with an isolated profile each round."
+                "Process-cold: warm-up launches excluded, no cache purge; OS file pages and native app caches may already be warm; Chrome opens the configured website with an isolated profile each round."
             }
             Self::Local4kPlay => {
                 "Target restarted, then window ready and idle before local open. OS/media caches not purged."
@@ -52,6 +52,8 @@ impl fmt::Display for Scenario {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Parameters {
     pub runs: u32,
+    #[serde(default)]
+    pub warmup_runs: u32,
     pub settle_secs: u64,
     pub cooldown_secs: u64,
     pub sample_ms: u64,

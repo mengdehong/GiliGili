@@ -28,12 +28,12 @@ pub(super) fn render(page: &Page<'_>) -> String {
     notes(&mut out, "共用口径", &page.shared_scope);
     for (index, panel) in page.panels.iter().enumerate() {
         if page.panel_heading(index) {
-            let heading = if page.kind == PageKind::Suite {
-                format!("{} · {}", panel.title, panel.targets())
-            } else {
-                panel.title.clone()
-            };
-            let _ = writeln!(out, "## {}\n", escape(&heading));
+            let _ = writeln!(out, "## {}\n", escape(&panel.title));
+            if page.kind == PageKind::Suite
+                && let Some(link) = panel.columns[0].input.scene_link()
+            {
+                let _ = writeln!(out, "[单场报告]({link})\n");
+            }
             let line = panel.environment.without(&page.environment);
             if !line.is_empty() {
                 let _ = writeln!(out, "{}\n", escape(&line));
@@ -81,7 +81,11 @@ fn table(out: &mut String, table: &Table) {
     for row in &table.rows {
         let _ = write!(out, "| {} |", escape(&row.label));
         for cell in &row.values {
-            let _ = write!(out, " {}", escape(&cell.text));
+            if let Some(link) = &cell.link {
+                let _ = write!(out, " [{}]({link})", escape(&cell.text));
+            } else {
+                let _ = write!(out, " {}", escape(&cell.text));
+            }
             if let Some(relative) = &cell.relative {
                 let _ = write!(out, " {}", escape(relative));
             }
@@ -96,10 +100,12 @@ fn details(out: &mut String, panel: &Panel<'_>) {
     let _ = writeln!(out, "<details>\n<summary>{DETAIL_LABEL}</summary>\n");
     for column in panel.sources() {
         let label = column.version.map_or("原始结果", |_| column.label());
+        let path = column.input.source();
         let _ = writeln!(
             out,
-            "{label} <code>{}</code>\n",
-            html::escape(&column.input.path.display().to_string())
+            "{label} [<code>{}</code>]({})\n",
+            html::escape(&path),
+            super::paths::href(&path)
         );
         let _ = writeln!(out, "{}\n", escape(super::scope::cache_summary(column.input.result)));
     }
@@ -115,6 +121,16 @@ fn details(out: &mut String, panel: &Panel<'_>) {
     for item in panel.secondary() {
         let _ = writeln!(out, "**{}**\n", escape(&item.label));
         table(out, &item.table);
+    }
+    for round in rounds {
+        if round.warmup.is_some() || round.run.playback.is_some() || round.run.online.is_some() {
+            let _ = writeln!(
+                out,
+                "<details><summary>{}</summary>\n<pre>{}</pre>\n</details>\n",
+                html::escape(&round.label()),
+                html::escape(&round.evidence())
+            );
+        }
     }
     out.push_str("</details>\n\n");
 }

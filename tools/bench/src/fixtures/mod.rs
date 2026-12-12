@@ -34,9 +34,12 @@ impl Codec {
         }
     }
 
-    fn encoder_args(self) -> &'static [&'static str] {
+    fn encoder_args(self, hdr10: bool) -> &'static [&'static str] {
         match self {
             Self::H264 => &["-c:v", "h264_videotoolbox", "-profile:v", "high", "-tag:v", "avc1"],
+            Self::Hevc if hdr10 => {
+                &["-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-tag:v", "hvc1"]
+            }
             Self::Hevc => &["-c:v", "hevc_videotoolbox", "-profile:v", "main", "-tag:v", "hvc1"],
             Self::Av1 => &["-c:v", "libsvtav1", "-preset", "9", "-tag:v", "av01"],
         }
@@ -77,6 +80,10 @@ pub struct Manifest {
     pub sidecar_audio: Option<Value>,
     pub video_filter: String,
     pub requested_duration_secs: u32,
+    #[serde(default)]
+    pub start_secs: f64,
+    #[serde(default)]
+    pub hdr10: bool,
     pub frame_count: u32,
     pub source_rate: Rate,
     pub geometry: barcode::Geometry,
@@ -162,6 +169,24 @@ fn digest(path: &Path) -> Result<String> {
 }
 
 impl Media {
+    pub fn stream_label(&self) -> Option<String> {
+        let stream = video(&self.ffprobe).ok()?;
+        let codec = match stream["codec_name"].as_str()? {
+            "hevc" => "HEVC",
+            "h264" => "H.264",
+            "av1" => "AV1",
+            _ => return None,
+        };
+        let range = match stream["color_transfer"].as_str() {
+            Some("bt709") => " SDR",
+            Some("smpte2084") if is_hdr10(stream) => " HDR10",
+            Some("smpte2084") => " PQ",
+            Some("arib-std-b67") => " HLG",
+            _ => "",
+        };
+        Some(format!("{codec}{range}"))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let named_path = path;
         let path = path.canonicalize()?;
@@ -223,7 +248,73 @@ pub fn output_dir(path: &Path) -> Result<PathBuf> {
     Ok(parent)
 }
 
-pub fn prepare(source: &Path, codecs: &[Codec], duration: u32, out: &Path) -> Result<PathBuf> {
+pub fn start_seconds(input: &str) -> Result<f64, &'static str> {
+    input
+        .parse::<f64>()
+        .ok()
+        .filter(|secs| secs.is_finite() && *secs >= 0.0)
+        .ok_or("expected a finite nonnegative start time")
+}
+
+fn is_hdr10(stream: &Value) -> bool {
+    stream["pix_fmt"] == "yuv420p10le"
+        && stream["color_transfer"] == "smpte2084"
+        && stream["color_space"] == "bt2020nc"
+        && stream["color_primaries"] == "bt2020"
+}
+
+fn selected_codecs(codecs: &[Codec], hdr10: bool) -> Result<&[Codec]> {
+    if codecs.is_empty() {
+        return Ok(if hdr10 {
+            &[Codec::Hevc]
+        } else {
+            &[Codec::H264, Codec::Hevc]
+        });
+    }
+    ensure!(!hdr10 || !codecs.contains(&Codec::H264), "--hdr10 requires hevc or av1");
+    ensure!(
+        codecs.iter().collect::<HashSet<_>>().len() == codecs.len(),
+        "select distinct fixture codecs"
+    );
+    Ok(codecs)
+}
+
+fn filter(stream: &Value, fps: &str, geometry: &barcode::Geometry, hdr10: bool) -> Result<String> {
+    let (x, y) = (geometry.x, geometry.y);
+    if hdr10 {
+        ensure!(is_hdr10(stream), "--hdr10 requires a 10-bit PQ BT.2020 source");
+        return Ok(format!(
+            "[0:v]fps={fps},setsar=1,format=yuv420p10le[v];[v][1:v]overlay={x}:{y}:shortest=1:format=yuv420p10"
+        ));
+    }
+    let color = if requires_tonemap(stream) {
+        ensure!(
+            cfg!(target_os = "macos"),
+            "HDR fixture preparation requires FFmpeg's macOS scale_vt filter"
+        );
+        "scale_vt=color_matrix=bt709:color_primaries=bt709:color_transfer=bt709,hwdownload,format=p010le,"
+    } else {
+        ""
+    };
+    let clear_hdr = "sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,sidedata=mode=delete:type=CONTENT_LIGHT_LEVEL,";
+    Ok(format!(
+        "[0:v]{color}{clear_hdr}fps={fps},setsar=1,format=yuv420p[v];[v][1:v]overlay={x}:{y}:shortest=1,format=yuv420p"
+    ))
+}
+
+fn requires_tonemap(stream: &Value) -> bool {
+    matches!(stream["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67"))
+}
+
+pub fn prepare(
+    source: &Path,
+    codecs: &[Codec],
+    duration: u32,
+    start_secs: f64,
+    hdr10: bool,
+    out: &Path,
+) -> Result<PathBuf> {
+    let codecs = selected_codecs(codecs, hdr10)?;
     let source = source.canonicalize()?;
     let source_ffprobe = probe(&source)?;
     let stream = video(&source_ffprobe)?;
@@ -237,10 +328,9 @@ pub fn prepare(source: &Path, codecs: &[Codec], duration: u32, out: &Path) -> Re
         (1..=u32::from(u16::MAX) + 1).contains(&frame_count),
         "segment exceeds the 16-bit barcode range"
     );
-    ensure!(
-        !codecs.is_empty() && codecs.iter().collect::<HashSet<_>>().len() == codecs.len(),
-        "select distinct fixture codecs"
-    );
+    let fps = source_rate.ratio();
+    let geometry = barcode::Geometry::default();
+    let video_filter = filter(stream, &fps, &geometry, hdr10)?;
     let out = output_dir(out)?;
     let destination = out.join("manifest.json");
     ensure!(!destination.exists(), "fixture manifest already exists in {}", out.display());
@@ -252,7 +342,6 @@ pub fn prepare(source: &Path, codecs: &[Codec], duration: u32, out: &Path) -> Re
         );
     }
     let staging = tempfile::tempdir_in(&out)?;
-    let geometry = barcode::Geometry::default();
     let raw = staging.path().join("barcode.gray");
     {
         let mut writer = BufWriter::new(File::create_new(&raw)?);
@@ -263,22 +352,6 @@ pub fn prepare(source: &Path, codecs: &[Codec], duration: u32, out: &Path) -> Re
         }
         writer.flush()?;
     }
-    let fps = source_rate.ratio();
-    let is_hdr = matches!(stream["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67"));
-    let color = if is_hdr {
-        ensure!(
-            cfg!(target_os = "macos"),
-            "HDR fixture preparation requires FFmpeg's macOS scale_vt filter"
-        );
-        "scale_vt=color_matrix=bt709:color_primaries=bt709:color_transfer=bt709,hwdownload,format=p010le,"
-    } else {
-        ""
-    };
-    let clear_hdr = "sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,sidedata=mode=delete:type=CONTENT_LIGHT_LEVEL,";
-    let video_filter = format!(
-        "[0:v]{color}{clear_hdr}fps={fps},setsar=1,format=yuv420p[v];[v][1:v]overlay={}:{}:shortest=1,format=yuv420p",
-        geometry.x, geometry.y,
-    );
     let mut files = Vec::new();
     let size = format!("{}x{}", barcode::WIDTH, barcode::HEIGHT);
     let count = frame_count.to_string();
@@ -288,23 +361,44 @@ pub fn prepare(source: &Path, codecs: &[Codec], duration: u32, out: &Path) -> Re
         let path = staging.path().join(&relative);
         let mut command = Command::new("ffmpeg");
         command.args(["-nostdin", "-v", "error", "-n"]);
-        if is_hdr {
+        if start_secs > 0.0 {
+            command.arg("-ss").arg(format!("{start_secs:.6}"));
+        }
+        if !hdr10 && requires_tonemap(stream) {
             command.args(["-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld"]);
         }
-        let mut encoder_args = codec.encoder_args().to_vec();
+        let mut encoder_args = codec.encoder_args(hdr10).to_vec();
         if codec == Codec::Av1 {
             encoder_args.extend(["-crf", "21", "-maxrate", "36M", "-svtav1-params", "lp=6"]);
         } else {
             encoder_args.extend(["-b:v", "24M", "-maxrate", "36M", "-bufsize", "48M"]);
         }
-        encoder_args.extend([
-            "-color_primaries",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-colorspace",
-            "bt709",
-        ]);
+        if hdr10 {
+            let format = if codec == Codec::Hevc {
+                "p010le"
+            } else {
+                "yuv420p10le"
+            };
+            encoder_args.extend([
+                "-pix_fmt",
+                format,
+                "-color_primaries",
+                "bt2020",
+                "-color_trc",
+                "smpte2084",
+                "-colorspace",
+                "bt2020nc",
+            ]);
+        } else {
+            encoder_args.extend([
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+            ]);
+        }
         let gop = (source_rate.fps().round() as u32 * 2).to_string();
         encoder_args.extend(["-g", &gop, "-movflags", "+faststart"]);
         let status = command
@@ -344,7 +438,11 @@ pub fn prepare(source: &Path, codecs: &[Codec], duration: u32, out: &Path) -> Re
                 && actual["width"] == WIDTH
                 && actual["height"] == HEIGHT
                 && rate(actual)? == source_rate
-                && actual["pix_fmt"] == "yuv420p",
+                && if hdr10 {
+                    is_hdr10(actual)
+                } else {
+                    actual["pix_fmt"] == "yuv420p"
+                },
             "encoded fixture does not match requested video specification"
         );
         let verification = [(960, 540), (640, 360)]
@@ -380,6 +478,8 @@ pub fn prepare(source: &Path, codecs: &[Codec], duration: u32, out: &Path) -> Re
         source_ffprobe,
         video_filter,
         requested_duration_secs: duration,
+        start_secs,
+        hdr10,
         frame_count,
         source_rate,
         geometry,
@@ -445,4 +545,24 @@ fn verify(
     let result = result?;
     ensure!(status.success(), "fixture verification decode failed ({status})");
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hdr_overlay_preserves_pq_and_ten_bit_and_rejects_sdr_or_h264() -> Result<()> {
+        let stream = serde_json::json!({"pix_fmt":"yuv420p10le","color_transfer":"smpte2084","color_space":"bt2020nc","color_primaries":"bt2020"});
+        let geometry = barcode::Geometry::default();
+        let graph = filter(&stream, "60000/1001", &geometry, true)?;
+        assert!(graph.ends_with("overlay=48:48:shortest=1:format=yuv420p10"));
+        assert!(!graph.contains("bt709") && !graph.contains("delete"));
+        assert!(Codec::Hevc.encoder_args(true).contains(&"main10"));
+        assert_eq!(selected_codecs(&[], true)?, &[Codec::Hevc]);
+        assert_eq!(selected_codecs(&[], false)?, &[Codec::H264, Codec::Hevc]);
+        assert!(selected_codecs(&[Codec::H264], true).is_err());
+        assert!(filter(&Value::Null, "60", &geometry, true).is_err());
+        Ok(())
+    }
 }

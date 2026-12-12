@@ -1,6 +1,5 @@
 use super::{Cell, Panel, Table, TableRow};
 use crate::danmaku_mask::{MaskVerification, Snapshot};
-use std::path::Component;
 
 pub(super) fn table(panel: &Panel<'_>) -> Option<Table> {
     let rows = panel
@@ -20,16 +19,8 @@ pub(super) fn table(panel: &Panel<'_>) -> Option<Table> {
             let image = evidence
                 .steady_screenshot
                 .as_ref()
-                .filter(|path| path.components().all(|part| matches!(part, Component::Normal(_))))
-                .map(|path| {
-                    round
-                        .column
-                        .input
-                        .path
-                        .parent()
-                        .unwrap_or(std::path::Path::new(""))
-                        .join(path)
-                });
+                .filter(|path| path.extension().is_some_and(|ext| ext == "png"))
+                .map(|path| round.column.input.artifact(path));
             let dm = [&evidence.before, &evidence.middle, &evidence.after]
                 .map(|snapshot| toggle(snapshot.danmaku_enabled))
                 .join(" / ");
@@ -41,7 +32,19 @@ pub(super) fn table(panel: &Panel<'_>) -> Option<Table> {
                 values: vec![
                     Cell::new(dm),
                     Cell::new({
-                        let middle = activity(&evidence.middle);
+                        let middle = evidence.rendering.as_ref().map_or_else(
+                            || activity(&evidence.middle),
+                            |data| {
+                                format!(
+                                    "稳态均值 {:.1} 条 · 峰值 {} 条 · 遮罩命中 {:.1}%（{}/{} 帧）",
+                                    data.rendered_mean,
+                                    data.rendered_peak,
+                                    data.mask_hit_ratio * 100.0,
+                                    data.mask_hit_frames,
+                                    data.frames
+                                )
+                            },
+                        );
                         let delta = evidence
                             .before
                             .cumulative_danmaku_exposures
@@ -53,7 +56,11 @@ pub(super) fn table(panel: &Panel<'_>) -> Option<Table> {
                     Cell::new(evidence.mask_status().label().into()),
                     Cell::new(size),
                     Cell::new(window),
-                    image.map_or_else(Cell::missing, |path| Cell::new(path.display().to_string())),
+                    image.map_or_else(Cell::missing, |text| Cell {
+                        link: Some(super::paths::href(&text)),
+                        text,
+                        relative: None,
+                    }),
                 ],
             })
         })
@@ -62,7 +69,7 @@ pub(super) fn table(panel: &Panel<'_>) -> Option<Table> {
         headers: [
             "轮次",
             "弹幕 开始/中段/末尾",
-            "中段弹幕证据",
+            "弹幕渲染证据",
             "蒙版开关 开始/中段/末尾",
             "生效核验",
             "解码尺寸",

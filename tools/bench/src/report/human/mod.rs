@@ -2,6 +2,7 @@ mod danmaku;
 mod html;
 mod markdown;
 mod metrics;
+mod paths;
 mod scope;
 mod svg;
 
@@ -24,7 +25,7 @@ use std::{
 
 const CORE_LIMIT: usize = 8;
 const DETAIL_LABEL: &str = "逐轮与采集明细";
-const METHOD: &str = "常规指标取各轮中位数，峰值取最大值。倍数以首列为基准，— 表示无数据。";
+const METHOD: &str = "常规指标取各轮中位数，峰值取各轮峰值中位数。CPU 占比以单核满载为 100%，按实际墙钟时间归一化。倍数以首列为基准，— 表示无数据。";
 const MISSING: &str = "—";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -38,11 +39,12 @@ pub enum Format {
 pub struct Input<'a> {
     pub result: &'a ResultFile,
     pub path: &'a Path,
+    pub output: Option<&'a Path>,
 }
 
 pub fn render(input: Input<'_>, format: Format) -> String {
     let panel = Panel::single(input);
-    let subjects = danmaku::statuses(&panel).unwrap_or_else(|| panel.targets());
+    let subjects = panel.targets();
     let title = format!("{} · {subjects}", panel.title);
     render_page(Page::new(title, vec![panel], PageKind::Single), format)
 }
@@ -191,6 +193,31 @@ impl Scene {
         }
     }
 
+    fn panel_title(self, result: &ResultFile) -> String {
+        let Some(playback) = &result.metadata.playback else {
+            return self.title().into();
+        };
+        let Some(label) = playback.media.stream_label() else {
+            return self.title().into();
+        };
+        let mode = result
+            .metadata
+            .viewport
+            .as_ref()
+            .map_or(crate::viewport::Mode::Windowed, |p| p.viewport_mode);
+        let trace = match playback.xctrace {
+            crate::local::TraceMode::Metal => " · Metal",
+            crate::local::TraceMode::Hitches => " · Animation Hitches",
+            _ => "",
+        };
+        let viewport = if mode == crate::viewport::Mode::Fullscreen {
+            "真全屏"
+        } else {
+            mode.label()
+        };
+        format!("{label} · 4K{:.0} {viewport}{trace}", playback.media.source_rate.fps())
+    }
+
     fn family(self) -> Family {
         match self {
             Self::Cold | Self::Warm | Self::ChromeCold | Self::ChromeResident => Family::Startup,
@@ -244,6 +271,21 @@ impl<'a> Column<'a> {
             .filter(move |run| run.target == self.target())
     }
 
+    fn traced(self) -> bool {
+        use crate::local::TraceMode;
+        let metadata = &self.input.result.metadata;
+        let mode = metadata
+            .playback
+            .as_ref()
+            .map(|p| p.xctrace)
+            .or_else(|| Some(metadata.online.as_ref()?.danmaku_mask.as_ref()?.xctrace));
+        matches!(mode, Some(TraceMode::Metal | TraceMode::Hitches))
+            || self.runs().any(|run| {
+                run.playback.as_ref().is_some_and(|p| p.xctrace.is_some())
+                    || run.online.as_ref().is_some_and(|p| p.xctrace.is_some())
+            })
+    }
+
     fn incomplete(self) -> Option<String> {
         let failed = self.runs().filter(|run| failure(run).is_some()).count();
         let measured = self.aggregate.run_count.saturating_sub(failed);
@@ -292,17 +334,7 @@ impl<'a> Panel<'a> {
             .collect();
         Self::new(
             scene,
-            input
-                .result
-                .metadata
-                .online
-                .as_ref()
-                .and_then(|p| {
-                    p.danmaku_mask.as_ref().map(|mask| {
-                        format!("{} · {}", scene.title(), mask.caption(p.video.bvid(), p.play_secs))
-                    })
-                })
-                .unwrap_or_else(|| scene.title().into()),
+            scene.panel_title(input.result),
             columns,
             scope::EnvironmentLine::from_result(input.result),
             None,
@@ -344,7 +376,7 @@ impl<'a> Panel<'a> {
         baseline: Option<Scene>,
     ) -> Self {
         let comparison = baseline.is_some();
-        let has = |spec: &MetricSpec| columns.iter().any(|column| spec.value(*column).is_some());
+        let has = |spec: &MetricSpec| columns.iter().copied().any(|column| spec.value(column).is_some());
         let collect = |choices: &mut dyn Iterator<Item = MetricSpec>, limit| {
             let mut selected: Vec<MetricSpec> = Vec::new();
             for spec in choices.filter(has) {
@@ -572,7 +604,7 @@ impl<'a> Panel<'a> {
                 } else {
                     self.multiple(spec, i, value)
                 };
-                Cell { text: spec.format(value), relative }
+                Cell { text: spec.format(value), relative, link: None }
             })
             .collect();
         TableRow { label: spec.label.into(), values }
@@ -682,11 +714,12 @@ struct Card {
 struct Cell {
     text: String,
     relative: Option<String>,
+    link: Option<String>,
 }
 
 impl Cell {
     fn new(text: String) -> Self {
-        Self { text, relative: None }
+        Self { text, relative: None, link: None }
     }
 
     fn missing() -> Self {
@@ -726,7 +759,7 @@ impl Panel<'_> {
                         let data: Vec<_> = self
                             .columns
                             .iter()
-                            .map(|column| row.lookup(column.aggregate).and_then(finite))
+                            .map(|column| metrics::recorded(row, *column))
                             .collect();
                         data.iter().any(Option::is_some).then(|| TableRow {
                             label: row.label.into(),
@@ -734,7 +767,10 @@ impl Panel<'_> {
                                 .into_iter()
                                 .map(|value| {
                                     value.map_or_else(Cell::missing, |v| {
-                                        Cell::new(metrics::decimal(v, row.precision))
+                                        Cell::new(metrics::decimal(
+                                            v,
+                                            row.precision.max(usize::from(v.fract() != 0.0)),
+                                        ))
                                     })
                                 })
                                 .collect(),
@@ -750,6 +786,41 @@ impl Panel<'_> {
                     table: Table { headers: self.headers(), rows: displayed },
                 })
             })
+            .chain(self.peak_maxima())
+    }
+
+    fn peak_maxima(&self) -> Option<DetailTable> {
+        let rows = table::groups(self.columns[0].input.result.metadata.scenario)
+            .iter()
+            .flat_map(|(group, rows)| rows.iter().map(move |row| (group, row)))
+            .filter(|(_, row)| row.is_peak())
+            .filter_map(|(group, row)| {
+                let maxima = self
+                    .columns
+                    .iter()
+                    .map(|column| finite(row.stats(column.aggregate)?.max))
+                    .collect::<Vec<_>>();
+                maxima.iter().any(Option::is_some).then(|| TableRow {
+                    label: if group.is_empty() {
+                        row.label.into()
+                    } else {
+                        format!("{group} · {}", row.label)
+                    },
+                    values: maxima
+                        .into_iter()
+                        .map(|v| {
+                            v.map_or_else(Cell::missing, |v| {
+                                Cell::new(metrics::decimal(v, row.precision))
+                            })
+                        })
+                        .collect(),
+                })
+            })
+            .collect::<Vec<_>>();
+        (!rows.is_empty()).then(|| DetailTable {
+            label: "各轮峰值的全局最大值（Max across runs）".into(),
+            table: Table { headers: self.headers(), rows },
+        })
     }
 
     fn rounds(&self) -> Vec<Round<'_>> {
@@ -764,11 +835,14 @@ impl Panel<'_> {
                     .warmups
                     .iter()
                     .filter(|run| run.target == column.target())
-                    .map(|run| Round { column: *column, run, warmup: true })
-                    .chain(column.runs().map(|run| Round { column: *column, run, warmup: false }))
+                    .enumerate()
+                    .map(|(i, run)| Round { column: *column, run, warmup: Some(i + 1) })
+                    .chain(column.runs().map(|run| Round { column: *column, run, warmup: None }))
             })
             .collect();
-        runs.sort_by_key(|round| (round.column.version, !round.warmup, round.run.round));
+        runs.sort_by_key(|round| {
+            (round.column.version, round.warmup.is_none(), round.warmup, round.run.round)
+        });
         runs
     }
 
@@ -817,13 +891,13 @@ impl Panel<'_> {
 struct Round<'a> {
     column: Column<'a>,
     run: &'a RunRecord,
-    warmup: bool,
+    warmup: Option<usize>,
 }
 
 impl Round<'_> {
     fn label(&self) -> String {
-        let name = if self.warmup {
-            "预热".into()
+        let name = if let Some(index) = self.warmup {
+            format!("First-Run 预热 {index}")
         } else {
             self.run.round.map_or("未编号".into(), |round| format!("Round {round}"))
         };
@@ -854,6 +928,9 @@ impl Round<'_> {
 
     fn evidence(&self) -> String {
         let run = self.run;
+        if self.warmup.is_some() {
+            return self.render_evidence(serde_json::json!({"warmup": run}));
+        }
         let mut details = serde_json::Map::new();
         fn add<T: serde::Serialize>(
             details: &mut serde_json::Map<String, serde_json::Value>,
@@ -898,6 +975,7 @@ impl Round<'_> {
             add(&mut details, "resources", Some(&p.resources));
             add(&mut details, "visual", p.visual.as_ref());
             add(&mut details, "capture", p.capture.as_ref());
+            add(&mut details, "frame_observations", p.frame_observations.as_ref());
             add(&mut details, "greybox", p.greybox.as_ref());
             add(&mut details, "decoder", p.decoder.as_ref());
             add(&mut details, "offline", p.offline.as_ref());
@@ -906,6 +984,11 @@ impl Round<'_> {
             add(&mut details, "failure", p.failure.as_ref());
         }
         add(&mut details, "online", run.online.as_ref());
+        self.render_evidence(serde_json::Value::Object(details))
+    }
+
+    fn render_evidence(&self, mut details: serde_json::Value) -> String {
+        self.column.input.rebase_evidence(&mut details);
         serde_json::to_string_pretty(&details).unwrap_or_else(|_| "逐轮采集证据不可用。".into())
     }
 }

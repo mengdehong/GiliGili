@@ -259,9 +259,9 @@ pub(super) fn observed_4k(result: &ResultFile) -> bool {
 pub(super) fn cache_summary(result: &ResultFile) -> &'static str {
     match Scene::detect(result) {
         Scene::Cold if result.metadata.chrome_startup.is_some() => {
-            "缓存口径：仅重启进程，不预热、不清缓存。Chrome 每轮使用隔离的浏览器配置。"
+            "缓存口径：重启进程，不清缓存。Chrome 每轮使用隔离的浏览器配置。"
         }
-        Scene::Cold => "缓存口径：仅重启进程，不预热、不清缓存。",
+        Scene::Cold => "缓存口径：重启进程，不清缓存。",
         Scene::Warm if result.metadata.chrome_startup.is_some() => {
             "缓存口径：预热一轮后退出进程再重启，保留缓存。Chrome 仅沿用本次测试的隔离配置。"
         }
@@ -386,7 +386,16 @@ pub(super) fn notes(scene: Scene, baseline: Option<Scene>, columns: &[Column<'_>
             {
                 add(&config.caption(p.video.bvid(), p.play_secs));
             }
-            add("防挡蒙版只在观察到生效证据时标为已验证。开关、远端轨道、画面截图均分别记录。");
+            if columns.iter().flat_map(|c| c.runs()).any(|run| {
+                run.online
+                    .as_ref()
+                    .and_then(|p| p.danmaku_mask.as_ref())
+                    .is_some_and(|d| d.rendering.is_some())
+            }) {
+                add("原生防挡核验要求同帧有弹幕且遮罩生效、像素数大于零。命中比例按稳态诊断帧统计。");
+            } else {
+                add("防挡蒙版只在观察到生效证据时标为已验证。开关、远端轨道、画面截图均分别记录。");
+            }
             match trace {
                 TraceMode::Metal => {
                     add("Metal 引擎时长可重叠，WindowServer 是系统合成工作，不能归给单个应用。")
@@ -458,7 +467,41 @@ pub(super) fn notes(scene: Scene, baseline: Option<Scene>, columns: &[Column<'_>
             notes.push("实测外窗尺寸不一致或记录不全，窗口设定不代表实际视口。".into());
         }
     }
-    notes.truncate(4);
+    if columns.iter().flat_map(|c| c.runs()).any(|run| {
+        run.playback
+            .as_ref()
+            .map(|p| &p.power)
+            .or_else(|| run.online.as_ref().map(|p| &p.power))
+            .is_some_and(|power| power.baseline_quiet == Some(false))
+    }) {
+        notes.push("部分轮次的空载基线未完全静默，增量功耗仅供核查。".into());
+    }
+    if columns.iter().copied().any(metrics::motion_onset) {
+        notes.push("未用条码确认出画时，静帧或黑场会推迟运动检测，稳态窗口锁定点仅列入明细。".into());
+    }
+    if after.metadata.scenario == crate::scenarios::Scenario::ColdStart {
+        for column in columns {
+            let count = column
+                .input
+                .result
+                .measurements
+                .warmups
+                .iter()
+                .filter(|r| r.target == column.target())
+                .count();
+            if count > 0 {
+                let prefix = if column.version.is_some() {
+                    format!("{} · ", column.label())
+                } else {
+                    String::new()
+                };
+                let note = format!("{prefix}含 {count} 轮未计入的首次预热。");
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        }
+    }
     notes
 }
 

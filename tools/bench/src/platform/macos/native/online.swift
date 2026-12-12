@@ -379,21 +379,35 @@ func giligiliDecode(_ pid: pid_t, id: CGWindowID) async throws -> NativeDecodeIn
     try await Task.sleep(for: .milliseconds(180))
     key(34, to: pid, flags: .maskShift)
     defer { key(34, to: pid, flags: .maskShift) }
-    try await Task.sleep(for: .milliseconds(450))
     let labels = ["视频流"]
-    let rows = visit([window]).flatMap { node -> [(CGRect, String)] in
-        guard let bounds = axBounds(node), bounds.height < 60 else { return [] }
-        return axName(node).map { (bounds, $0) }
+    var size: NativeVideoSize?
+    var codec: String?
+    var hardware: String?
+    func observe(_ rows: [(CGRect, String)]) {
+        let found = decoderLabels(rows.map(\.1))
+        size = videoSize(rows, labels: labels) ?? size
+        codec = codec ?? found.0
+        hardware = hardware ?? found.1
     }
-    let (codec, hardware) = decoderLabels(rows.map(\.1))
-    if let size = videoSize(rows, labels: labels), codec != nil, hardware != nil {
-        return NativeDecodeInfo(width: size.width, height: size.height, codec: codec, hardware_decoder: hardware)
+    let deadline = timeNS() + 4_000_000_000
+    for attempt in 0..<6 {
+        try await Task.sleep(for: .milliseconds(150))
+        if let current = appWindow(app) {
+            observe(visit([current]).flatMap { node -> [(CGRect, String)] in
+                guard let bounds = axBounds(node), bounds.height < 60 else { return [] }
+                return axName(node).map { (bounds, $0) }
+            })
+        }
+        if size != nil && codec != nil && hardware != nil { break }
+        if attempt >= 2 {
+            let windows = cgWindows(pid)
+            let observed = windows.first { $0.0 == id } ?? windows.first { $0.1 == bounds }
+            if let observed { observe(await visualTextRows(pid, id: observed.0)) }
+        }
+        if size != nil && codec != nil && hardware != nil || timeNS() >= deadline { break }
     }
-    let visual = await visualTextRows(pid, id: id)
-    let (visualCodec, visualHardware) = decoderLabels(visual.map(\.1))
-    guard let size = videoSize(rows, labels: labels) ?? videoSize(visual, labels: labels) else { return nil }
-    return NativeDecodeInfo(width: size.width, height: size.height,
-        codec: codec ?? visualCodec, hardware_decoder: hardware ?? visualHardware)
+    guard let size else { return nil }
+    return NativeDecodeInfo(width: size.width, height: size.height, codec: codec, hardware_decoder: hardware)
 }
 
 @MainActor

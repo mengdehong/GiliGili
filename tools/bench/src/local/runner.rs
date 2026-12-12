@@ -1,6 +1,6 @@
 use super::{
     Config, DecodeEvidence, Greybox, OfflineEvidence, OpenMethod, OpenPreference, Playback, Power,
-    PowerBackend, Resources, http, vision,
+    PowerBackend, Resources, greybox::read_greybox, http, vision,
 };
 use crate::{
     adapters::{AppTarget, TargetKind, TargetName, chrome, piliplus},
@@ -114,7 +114,8 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 fullscreen,
             } = execution.measure(target, &mut session, *open_method, open_method_reason.clone());
             let mut saved = fullscreen.is_none().then(|| save_trace(recorder.as_mut())).flatten();
-            if playback.failure.is_none()
+            let probe_decoder = config.greybox && target.name == TargetName::Giligili;
+            if (playback.failure.is_none() || (probe_decoder && playback.viewport.is_some()))
                 && let Some((pid, window)) = playback.target_pid.zip(playback.window)
             {
                 let evidence = match target.name {
@@ -134,7 +135,7 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                     _ => Ok(None),
                 };
                 match evidence {
-                    Ok(info) => playback.decoder = info,
+                    Ok(info) => playback.retain_decoder(info),
                     Err(error) => eprintln!("  decoder evidence unavailable · {error:#}"),
                 }
             }
@@ -144,6 +145,17 @@ pub fn run(metadata: &Metadata, directory: &Path) -> Result<RunSet> {
                 let message = format!("fullscreen cleanup: {error:#}");
                 warn_geometry(&mut playback, message.clone());
                 playback.failure.get_or_insert(message);
+            }
+            if probe_decoder
+                && !playback.decoder_confirmed()
+                && let Some(viewport) =
+                    playback.viewport.as_ref().filter(|v| v.fullscreen_exited == Some(true))
+                && let Some((pid, id)) = playback.target_pid.zip(viewport.initial_window_id)
+            {
+                match capture::giligili_decode(&helpers.window, pid, id) {
+                    Ok(info) => playback.retain_decoder(info),
+                    Err(error) => eprintln!("  restored decoder evidence unavailable · {error:#}"),
+                }
             }
             let after_run = platform.ensure_stopped(&mut session).context("post-playback cleanup")?;
             if let Some(profile) = profile {
@@ -215,6 +227,7 @@ struct Observation<'a> {
     playback: Playback,
     samples: Vec<Sample>,
     idle_samples: Vec<Sample>,
+    baseline: Option<power::Baseline>,
     frames: Vec<vision::Frame>,
     footprint: Option<FootprintCheck>,
     start_ns: u64,
@@ -280,6 +293,7 @@ impl<'a> RunContext<'a> {
             },
             samples: Vec::new(),
             idle_samples: Vec::new(),
+            baseline: None,
             frames: Vec::new(),
             footprint: None,
             start_ns: host_clock_ns(),
@@ -296,12 +310,8 @@ impl<'a> RunContext<'a> {
             state.playback.failure = Some(format!("{error:#}"));
         }
         if let Some(power) = power {
-            let baseline = state
-                .playback
-                .baseline_start_host_ns
-                .zip(state.playback.baseline_end_host_ns);
             let steady = state.steady.as_ref().map(|steady| (steady.start, steady.end));
-            state.playback.power = match power.finish(baseline, steady) {
+            state.playback.power = match power.finish(state.baseline, steady) {
                 Ok(power) => power,
                 Err(error) => Power {
                     unavailable_reason: Some(format!("{error:#}")),
@@ -434,17 +444,6 @@ impl<'a> RunContext<'a> {
             piliplus::prepare_offline(&self.helpers.window, pid, cache)?;
         }
         state.playback.application_ready_host_ns = Some(host_clock_ns());
-        let (hardware_trace, trace_result) = trace::begin(
-            self.config.xctrace,
-            self.directory,
-            self.config.baseline_secs
-                + self.parameters.startup_timeout_secs
-                + self.config.play_warmup_secs
-                + self.config.play_secs
-                + 15,
-        );
-        *recorder = hardware_trace;
-        state.playback.xctrace = trace_result;
         *power = power::start(
             &self.helpers.power,
             self.config.power_backend,
@@ -462,20 +461,38 @@ impl<'a> RunContext<'a> {
                     .page(&server.idle_url())
             })
             .transpose()?;
-        let baseline_start = host_clock_ns();
-        let baseline_end = baseline_start + self.config.baseline_secs * vision::NS_PER_SEC;
-        state.playback.baseline_start_host_ns = Some(baseline_start);
-        state.playback.baseline_end_host_ns = Some(baseline_end);
         let period = self.parameters.sample_ms * 1_000_000;
-        let mut next = baseline_start;
-        while host_clock_ns() < baseline_end {
-            check_interrupted()?;
+        let mut next = host_clock_ns();
+        let baseline = power::baseline(power.as_ref(), self.config.baseline_secs, || {
             drain(&capture, state)?;
             if host_clock_ns() >= next {
                 take_sample(session, &mut state.idle_samples, state.start_ns, Phase::Steady)?;
                 next = next_tick(next, period);
             }
-            thread::sleep(POLL);
+            Ok(())
+        })?;
+        state.baseline = Some(baseline);
+        state.playback.baseline_start_host_ns = Some(baseline.start);
+        state.playback.baseline_end_host_ns = Some(baseline.end);
+        state.idle_samples.retain(|sample| {
+            let at = state.start_ns + (sample.elapsed_ms * vision::NS_PER_MS).round() as u64;
+            (baseline.start..baseline.end).contains(&at)
+        });
+        if let Some(first) = state.idle_samples.first_mut() {
+            first.cpu_percent = None;
+        }
+        let (hardware_trace, trace_result) = trace::begin(
+            self.config.xctrace,
+            self.directory,
+            self.parameters.startup_timeout_secs
+                + self.config.play_warmup_secs
+                + self.config.play_secs
+                + 15,
+        );
+        *recorder = hardware_trace;
+        state.playback.xctrace = trace_result;
+        if let Some(recorder) = recorder {
+            recorder.wait_ready()?;
         }
         let pre_open = capture::geometry(&self.helpers.window, pid, id)?;
         ensure!(
@@ -561,7 +578,12 @@ impl<'a> RunContext<'a> {
             );
         }
         eprintln!(
-            "  first visual evidence · {} ms",
+            "  {} · {} ms",
+            if frame_count.is_some() {
+                "首帧可见"
+            } else {
+                "稳态窗口锁定点"
+            },
             state
                 .playback
                 .t0_host_ns
@@ -870,43 +892,6 @@ fn write_frames(path: &Path, frames: &[vision::Frame]) -> Result<()> {
     }
     writer.flush()?;
     Ok(())
-}
-
-fn read_greybox(log: &Path) -> Greybox {
-    let mut result = Greybox { log: Some(log.into()), ..Greybox::default() };
-    let Ok(text) = fs::read_to_string(log) else {
-        return result;
-    };
-    for line in text.lines() {
-        let Some(record) = line.strip_prefix("giligili.startup ") else {
-            continue;
-        };
-        let mut parts = record.split_ascii_whitespace();
-        let attempt = parts
-            .next()
-            .and_then(|s| s.strip_prefix("attempt="))
-            .and_then(|s| s.parse().ok());
-        let stage = parts.next().and_then(|s| s.strip_prefix("stage="));
-        let value = parts
-            .next()
-            .and_then(|s| s.strip_prefix("elapsed_us="))
-            .and_then(|s| s.parse::<u64>().ok())
-            .map(|us| us as f64 / 1000.0);
-        if attempt.is_none() || (result.attempt.is_some() && result.attempt != attempt) {
-            continue;
-        }
-        let field = match stage {
-            Some("MpvFileLoaded") => &mut result.mpv_file_loaded_ms,
-            Some("FirstFrameProduced") => &mut result.first_frame_produced_ms,
-            Some("FirstFramePaintPass") => &mut result.first_frame_paint_pass_ms,
-            _ => continue,
-        };
-        if field.is_none() {
-            *field = value;
-        }
-        result.attempt = attempt;
-    }
-    result
 }
 
 fn next_tick(previous: u64, period: u64) -> u64 {

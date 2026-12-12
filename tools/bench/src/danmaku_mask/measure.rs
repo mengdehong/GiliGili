@@ -8,6 +8,20 @@ use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
 
 impl<'a> RunContext<'a> {
+    pub(super) fn start_danmaku_power(&self, state: &mut Observation) -> Result<()> {
+        if let Some(sampler) = power::start(
+            &self.helpers.power,
+            self.config.power_backend,
+            self.metadata.parameters.sample_ms,
+            self.directory,
+            &mut state.playback.power,
+        ) {
+            let baseline = power::baseline(Some(&sampler), power::BASELINE_SECS, || Ok(()))?;
+            state.danmaku_power = Some((sampler, baseline));
+        }
+        Ok(())
+    }
+
     pub(super) fn observe_danmaku(
         &self,
         session: &mut Session,
@@ -106,13 +120,9 @@ impl<'a> RunContext<'a> {
             .as_mut()
             .context("missing danmaku evidence")?
             .before = before;
-        let sampler = power::start(
-            &self.helpers.power,
-            self.config.power_backend,
-            self.metadata.parameters.sample_ms,
-            self.directory,
-            &mut state.playback.power,
-        );
+        if clock.target != TargetName::Piliplus {
+            self.start_danmaku_power(state)?;
+        }
         let (mut recorder, unavailable) = trace::begin(scene.xctrace, self.directory, play + 10);
         state.playback.xctrace = unavailable;
         if let Some(recorder) = &mut recorder {
@@ -186,14 +196,13 @@ impl<'a> RunContext<'a> {
             }
         })();
         let final_geometry = capture::geometry(&self.helpers.window, root.pid, clock.window);
-        if let Some(sampler) = sampler {
-            state.playback.power =
-                sampler
-                    .finish(None, Some((begin_ns, end_ns)))
-                    .unwrap_or_else(|error| Power {
-                        unavailable_reason: Some(format!("{error:#}")),
-                        ..Power::default()
-                    });
+        if let Some((sampler, baseline)) = state.danmaku_power.take() {
+            state.playback.power = sampler
+                .finish(Some(baseline), Some((begin_ns, end_ns)))
+                .unwrap_or_else(|error| Power {
+                    unavailable_reason: Some(format!("{error:#}")),
+                    ..Power::default()
+                });
         }
         if let Some(mut recorder) = recorder {
             let saved = recorder.save();

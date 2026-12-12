@@ -1,6 +1,7 @@
 use super::{Column, Scene};
 use crate::{
     fixtures::MediaMode,
+    local::vision::OnsetMethod,
     local::{GpuOwner, PowerBackend},
     metrics::median,
     report::{
@@ -42,7 +43,10 @@ enum Unit {
 
 impl MetricSpec {
     pub fn format(self, value: f64) -> String {
-        let (precision, suffix) = self.presentation();
+        let (mut precision, suffix) = self.presentation();
+        if matches!(self.unit, Unit::Count) && value.fract() != 0.0 {
+            precision = 1;
+        }
         let threshold = self.display_resolution();
         if value > 0.0 && value < threshold && !matches!(self.unit, Unit::Count) {
             return format!("<{}{suffix}", decimal(threshold, precision));
@@ -83,19 +87,16 @@ impl MetricSpec {
     }
 
     pub fn value(self, column: Column<'_>) -> Option<f64> {
+        if !visible(self, column) {
+            return None;
+        }
         match self.measure {
             Measure::Recorded(metric) => {
                 let row = table::groups(column.input.result.metadata.scenario)
                     .iter()
                     .flat_map(|(_, rows)| *rows)
                     .find(|row| row.metric == metric)?;
-                row.lookup(column.aggregate).and_then(finite).or_else(|| {
-                    (metric == Metric::ChromeVisibleHomeMs)
-                        .then(|| {
-                            median(column.runs().filter_map(|run| metric.read_run(run).and_then(finite)))
-                        })
-                        .flatten()
-                })
+                recorded(row, column)
             }
             Measure::MetalTotal => {
                 let (target, window) = metal_segments(column)?;
@@ -110,6 +111,50 @@ impl MetricSpec {
             Measure::MetalTotal => finite(TARGET_GPU.read_run(run)? + WINDOW_GPU.read_run(run)?),
         }
     }
+}
+
+pub(super) fn recorded(row: &table::Row, column: Column<'_>) -> Option<f64> {
+    let runs = || {
+        median(
+            column
+                .runs()
+                .filter_map(|run| row.metric.read_run(run).and_then(finite)),
+        )
+    };
+    match row.metric {
+        Metric::Playback(Local::FirstFrame | Local::MotionLock) => runs(),
+        Metric::ChromeVisibleHomeMs | Metric::Playback(Local::FirstPaint) => {
+            row.lookup(column.aggregate).and_then(finite).or_else(runs)
+        }
+        _ => row.lookup(column.aggregate).and_then(finite),
+    }
+}
+
+fn visible(spec: MetricSpec, column: Column<'_>) -> bool {
+    if spec.measure == FIRST_PAINT.measure {
+        return motion_onset(column);
+    }
+    if matches!(
+        spec.measure,
+        Measure::Recorded(
+            Metric::Playback(
+                Local::CombinedPower
+                    | Local::DeltaCombinedPower
+                    | Local::DeltaCpuPower
+                    | Local::DeltaGpuPower
+            ) | Metric::Online(Online::SocPower)
+        )
+    ) {
+        return !column.traced();
+    }
+    true
+}
+
+pub(super) fn motion_onset(column: Column<'_>) -> bool {
+    column
+        .runs()
+        .filter_map(|run| run.playback.as_ref()?.visual.as_ref())
+        .any(|v| !matches!(v.onset_method, OnsetMethod::CrcBarcodePts))
 }
 
 pub(super) fn finite(value: f64) -> Option<f64> {
@@ -195,6 +240,7 @@ const ONLINE_SOC: MetricSpec = online(Online::SocPower, "CPU + GPU + ANE 功耗"
 const LOCAL_SOC: MetricSpec = local(Local::CombinedPower, ONLINE_SOC.label, Unit::Watts);
 const LOCAL_PEAK: MetricSpec = local(Local::PeakFootprint, "峰值 Footprint", Unit::MiB);
 const FIRST_FRAME: MetricSpec = local(Local::FirstFrame, "首帧可见", Unit::Ms);
+const FIRST_PAINT: MetricSpec = local(Local::FirstPaint, "首帧绘制（灰盒）", Unit::Ms);
 const FPS: MetricSpec = MetricSpec {
     lower: false,
     ..local(Local::RenderedFps, "捕获视频帧率", Unit::Fps)
@@ -224,6 +270,7 @@ const START_CORE: &[MetricSpec] = &[
 
 const LOCAL_CORE: &[MetricSpec] = &[
     FIRST_FRAME,
+    FIRST_PAINT,
     LOCAL_FOOT,
     LOCAL_PEAK,
     local(Local::DedupFootprint, "去重 Footprint", Unit::MiB),
@@ -272,14 +319,22 @@ pub(super) fn core(scene: Scene) -> impl Iterator<Item = MetricSpec> {
         Scene::ChromeResident => (&[HOME_VISIBLE, DELTA_FOOT, BLANK_FOOT], START_CORE),
         Scene::Local { .. } => (LOCAL_CORE, &[]),
         Scene::Metal { .. } => (
-            &[METAL_SUM, METAL_TARGET, METAL_WINDOW, LOCAL_FOOT, LOCAL_PEAK, LOCAL_CPU],
+            &[
+                METAL_SUM,
+                METAL_TARGET,
+                METAL_WINDOW,
+                LOCAL_GPU,
+                LOCAL_FOOT,
+                LOCAL_PEAK,
+                LOCAL_CPU,
+            ],
             &[],
         ),
         Scene::DanmakuMask(crate::local::TraceMode::Metal) => {
-            (&[METAL_SUM, METAL_TARGET, FRAGMENT, METAL_WINDOW], ONLINE_CORE)
+            (&[METAL_SUM, METAL_TARGET, FRAGMENT, METAL_WINDOW, ONLINE_GPU], ONLINE_CORE)
         }
         Scene::DanmakuMask(crate::local::TraceMode::Hitches) => {
-            (&[APP_HITCH, DISPLAY_HITCH], ONLINE_CORE)
+            (&[APP_HITCH, DISPLAY_HITCH, ONLINE_GPU], ONLINE_CORE)
         }
         Scene::Online { .. } | Scene::DanmakuMask(_) => (ONLINE_CORE, &[]),
     };
@@ -311,7 +366,7 @@ pub(super) fn highlights(
             &[LOCAL_FOOT, LOCAL_CPU, LOCAL_GPU, FIRST_FRAME]
         }
         Scene::Local { .. } => &[LOCAL_FOOT, LOCAL_CPU, LOCAL_GPU, LOCAL_SOC],
-        Scene::Metal { .. } => &[METAL_SUM, METAL_TARGET, METAL_WINDOW],
+        Scene::Metal { .. } => &[METAL_SUM, METAL_TARGET, METAL_WINDOW, LOCAL_GPU],
         Scene::DanmakuMask(crate::local::TraceMode::Metal) => &[METAL_TARGET, FRAGMENT, METAL_WINDOW],
         Scene::DanmakuMask(crate::local::TraceMode::Hitches) => &[APP_HITCH, DISPLAY_HITCH],
         Scene::Online { .. } | Scene::DanmakuMask(_) => {
@@ -323,13 +378,14 @@ pub(super) fn highlights(
 pub(super) fn comparable_first_frame(columns: &[Column<'_>]) -> bool {
     let mut shared_method = None;
     columns.iter().copied().all(|column| {
-        if !column
-            .input
-            .result
-            .metadata
-            .playback
-            .as_ref()
-            .is_some_and(|config| matches!(config.media.mode, MediaMode::Stamped { .. }))
+        if motion_onset(column)
+            || !column
+                .input
+                .result
+                .metadata
+                .playback
+                .as_ref()
+                .is_some_and(|config| matches!(config.media.mode, MediaMode::Stamped { .. }))
         {
             return false;
         }

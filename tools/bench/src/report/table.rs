@@ -7,81 +7,75 @@ use crate::scenarios::Scenario;
 pub struct Row {
     pub metric: Metric,
     pub label: &'static str,
-    max: bool,
+    peak: bool,
     pub precision: usize,
-}
-
-impl Row {
-    pub fn value(&self, stats: &Statistics) -> f64 {
-        if self.max { stats.max } else { stats.median }
-    }
 }
 
 const ROWS: [Row; 11] = [
     Row {
         metric: Metric::TimeToProcessMs,
         label: "Time to process (ms)",
-        max: false,
+        peak: false,
         precision: 1,
     },
     Row {
         metric: Metric::TimeToWindowMs,
         label: "Time to window (ms)",
-        max: false,
+        peak: false,
         precision: 1,
     },
     Row {
         metric: Metric::PeakFootprintMb,
         label: "Peak footprint (MiB)",
-        max: true,
+        peak: true,
         precision: 1,
     },
     Row {
         metric: Metric::IdleSteadyFootprintMb,
         label: "Steady footprint (MiB)",
-        max: false,
+        peak: false,
         precision: 1,
     },
     Row {
         metric: Metric::FootprintDedupMb,
         label: "Dedup footprint (MiB)",
-        max: false,
+        peak: false,
         precision: 1,
     },
     Row {
         metric: Metric::PeakRssMb,
         label: "Peak RSS (MiB)",
-        max: true,
+        peak: true,
         precision: 1,
     },
     Row {
         metric: Metric::IdleSteadyRssMb,
         label: "Steady RSS (MiB)",
-        max: false,
+        peak: false,
         precision: 1,
     },
     Row {
         metric: Metric::IdleCpuMedianPercent,
         label: "Steady CPU median (%)",
-        max: false,
+        peak: false,
         precision: 2,
     },
     Row {
         metric: Metric::IdleCpuPeakPercent,
         label: "Steady CPU peak (%)",
-        max: true,
+        peak: true,
         precision: 2,
     },
     Row {
         metric: Metric::PeakProcessCount,
         label: "Peak processes",
-        max: true,
+        peak: true,
         precision: 0,
     },
     Row {
         metric: Metric::PeakThreadCount,
         label: "Peak threads",
-        max: true,
+        peak: true,
         precision: 0,
     },
 ];
@@ -98,30 +92,34 @@ const CHROME_PAGE: &[Row] = &[
 ];
 
 impl Row {
-    pub const fn new(metric: Metric, label: &'static str, max: bool, precision: usize) -> Self {
-        Self { metric, label, max, precision }
+    pub const fn new(metric: Metric, label: &'static str, peak: bool, precision: usize) -> Self {
+        Self { metric, label, peak, precision }
     }
 
     pub const fn playback(
         metric: PlaybackMetric,
         label: &'static str,
-        max: bool,
+        peak: bool,
         precision: usize,
     ) -> Self {
-        Self::new(Metric::Playback(metric), label, max, precision)
+        Self::new(Metric::Playback(metric), label, peak, precision)
+    }
+
+    pub fn stats<'a>(&self, target: &'a TargetAggregate) -> Option<&'a Statistics> {
+        target
+            .metrics
+            .iter()
+            .find(|aggregate| aggregate.metric == self.metric)?
+            .stats
+            .as_ref()
     }
 
     pub fn lookup(&self, target: &TargetAggregate) -> Option<f64> {
-        Some(
-            self.value(
-                target
-                    .metrics
-                    .iter()
-                    .find(|aggregate| aggregate.metric == self.metric)?
-                    .stats
-                    .as_ref()?,
-            ),
-        )
+        Some(self.stats(target)?.median)
+    }
+
+    pub fn is_peak(&self) -> bool {
+        self.peak
     }
 }
 

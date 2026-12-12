@@ -126,6 +126,16 @@ pub fn run(metadata: &Metadata, directory: &Path, seed: Option<&chrome::Source>)
                 }
                 let after_run =
                     platform.ensure_stopped(&mut session).context("post-playback cleanup")?;
+                if let Some(reader) = state.diagnostics.take()
+                    && let Some(evidence) = &mut state.playback.danmaku_mask
+                    && let Some((start, end)) = state
+                        .playback
+                        .steady_start_host_ns
+                        .zip(state.playback.steady_end_host_ns)
+                    && let Err(error) = reader.finish(evidence, start..end)
+                {
+                    eprintln!("  danmaku diagnostics unavailable · {error:#}");
+                }
                 if let Some(profile) = profile {
                     profile.close()?;
                 }
@@ -214,6 +224,8 @@ struct Observation {
     native_session: Option<crate::report::NativeSession>,
     restore_web: Option<(chrome::Page, danmaku_mask::Snapshot)>,
     isolated_home: Option<tempfile::TempDir>,
+    diagnostics: Option<danmaku_mask::diagnostics::Reader>,
+    danmaku_power: Option<(power::Sampler, power::Baseline)>,
     trace: Option<(trace::Recorder, Result<()>)>,
 }
 
@@ -258,6 +270,8 @@ impl Observation {
             native_session: None,
             restore_web: None,
             isolated_home: None,
+            diagnostics: None,
+            danmaku_power: None,
             trace: None,
         }
     }
@@ -358,6 +372,12 @@ impl<'a> RunContext<'a> {
                 let home = dm::isolate_giligili(self.directory, scene.mode)?;
                 Macos.launch_giligili_isolated(session, &url, home.path())?;
                 state.isolated_home = Some(home);
+                let pipe = session
+                    .launcher
+                    .as_mut()
+                    .and_then(|child| child.stderr.take())
+                    .context("missing GiliGili diagnostics pipe")?;
+                state.diagnostics = Some(danmaku_mask::diagnostics::Reader::start(pipe));
             } else {
                 Macos.launch_giligili_link(session, &url)?;
             }
@@ -391,6 +411,9 @@ impl<'a> RunContext<'a> {
         wait_until(Instant::now() + Duration::from_secs(parameters.settle_secs))?;
         if target.name == TargetName::Piliplus {
             state.native_session = capture::native_session(&self.helpers.window, root.pid, target.name)?;
+        }
+        if mask_scene.is_some() && target.name == TargetName::Piliplus {
+            self.start_danmaku_power(state)?;
         }
         let mut account = chrome::WebAccount::default();
         let mut page = match state.playback.open_method {
@@ -508,7 +531,8 @@ impl<'a> RunContext<'a> {
             window: window_id,
             target: target.name,
             duration: mask_scene
-                .and_then(|s| s.density.as_ref().map(|d| d.duration_ms as f64 / 1000.0))
+                .and_then(|s| s.density.as_ref()?.duration_ms)
+                .map(|ms| ms as f64 / 1000.0)
                 .or_else(|| self.public_video.map(|video| video.duration)),
         };
         if mask_scene.is_some() {

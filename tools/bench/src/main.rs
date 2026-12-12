@@ -65,8 +65,12 @@ enum FixtureCommands {
     Prepare {
         #[arg(long)]
         source: PathBuf,
-        #[arg(long, value_enum, value_delimiter = ',', default_value = "h264,hevc")]
+        #[arg(long, value_enum, value_delimiter = ',')]
         codecs: Vec<fixtures::Codec>,
+        #[arg(long, default_value_t = 0.0, value_parser = fixtures::start_seconds)]
+        start_secs: f64,
+        #[arg(long)]
+        hdr10: bool,
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=3600))]
         duration: u32,
         #[arg(long, default_value = "outputs/bench/fixtures")]
@@ -151,6 +155,8 @@ struct RunArgs {
     targets: Vec<TargetName>,
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=1000))]
     runs: u32,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=1000))]
+    warmup_runs: Option<u32>,
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=3600))]
     settle_secs: u64,
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(0..=3600))]
@@ -166,6 +172,14 @@ struct RunArgs {
 }
 
 impl RunArgs {
+    fn startup_warmups(&self) -> Result<u32> {
+        if self.scenario == Scenario::ColdStart {
+            return Ok(self.warmup_runs.unwrap_or(1));
+        }
+        anyhow::ensure!(self.warmup_runs.is_none(), "--warmup-runs requires cold-start");
+        Ok(u32::from(self.scenario == Scenario::WarmStart))
+    }
+
     fn playback_seconds(&self) -> u64 {
         self.play_secs.unwrap_or(if self.scenario == Scenario::DanmakuMask {
             danmaku_mask::DEFAULT_PLAY
@@ -213,18 +227,30 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Commands::Doctor => doctor(),
         Commands::Displays => displays(),
-        Commands::Fixtures(FixtureCommands::Prepare { source, codecs, duration, out }) => {
-            let manifest = fixtures::prepare(&source, &codecs, duration, &out)?;
+        Commands::Fixtures(FixtureCommands::Prepare {
+            source,
+            codecs,
+            duration,
+            start_secs,
+            hdr10,
+            out,
+        }) => {
+            let manifest = fixtures::prepare(&source, &codecs, duration, start_secs, hdr10, &out)?;
             println!("Manifest: {}", manifest.display());
             Ok(())
         }
         Commands::Run(args) => run(*args),
         Commands::Compare { baseline, candidate, format, out } => {
             let text = report::render_comparison(
-                report::Input { result: &report::read(&baseline)?, path: &baseline },
+                report::Input {
+                    result: &report::read(&baseline)?,
+                    path: &baseline,
+                    output: out.as_deref(),
+                },
                 report::Input {
                     result: &report::read(&candidate)?,
                     path: &candidate,
+                    output: out.as_deref(),
                 },
                 format,
             )?;
@@ -233,7 +259,11 @@ fn main() -> Result<()> {
         Commands::Report { result, suite, title, format, out } => {
             if let Some(path) = result {
                 let text = report::render(
-                    report::Input { result: &report::read(&path)?, path: &path },
+                    report::Input {
+                        result: &report::read(&path)?,
+                        path: &path,
+                        output: out.as_deref(),
+                    },
                     format.unwrap_or(report::Format::Table),
                 );
                 return report::write(&text, out.as_deref(), &[&path]);
@@ -247,7 +277,7 @@ fn main() -> Result<()> {
             let inputs = suite
                 .iter()
                 .zip(&results)
-                .map(|(path, result)| report::Input { result, path })
+                .map(|(path, result)| report::Input { result, path, output: out.as_deref() })
                 .collect::<Vec<_>>();
             let text = report::render_suite(&inputs, title.as_deref(), format)?;
             let sources = suite.iter().map(PathBuf::as_path).collect::<Vec<_>>();
@@ -278,6 +308,7 @@ fn run(args: RunArgs) -> Result<()> {
     use platform::{EnvironmentProbe, macos::Macos};
     let platform = Macos;
     use adapters::chrome;
+    let warmup_runs = args.startup_warmups()?;
     let is_local = args.scenario == Scenario::Local4kPlay;
     let is_danmaku = args.scenario == Scenario::DanmakuMask;
     let is_online = args.scenario == Scenario::OnlinePlay || is_danmaku;
@@ -418,6 +449,7 @@ fn run(args: RunArgs) -> Result<()> {
     }
     let parameters = scenarios::Parameters {
         runs: args.runs,
+        warmup_runs,
         settle_secs: args.settle_secs,
         cooldown_secs: args.cooldown_secs,
         sample_ms: args.sample_ms,
@@ -444,7 +476,7 @@ fn run(args: RunArgs) -> Result<()> {
             play_warmup_secs: args.play_warmup_secs.unwrap_or(2),
             window_size: Some(args.window_size.unwrap_or(local::WindowSize::DEFAULT)),
             open_method: args.open_method.unwrap_or_default(),
-            baseline_secs: 4,
+            baseline_secs: platform::macos::power::BASELINE_SECS,
             power_backend: args.power_backend,
             xctrace: args.xctrace,
             guided: args.guided,
@@ -557,6 +589,47 @@ fn run(_args: RunArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_start_excludes_one_warmup_by_default_and_accepts_zero() -> Result<()> {
+        let parse = |scene: &str, extra: &[&str]| -> Result<u32> {
+            let args = ["bench", "run", "--scenario", scene, "--targets", "giligili"];
+            let Commands::Run(run) =
+                Cli::try_parse_from(args.into_iter().chain(extra.iter().copied()))?.command
+            else {
+                anyhow::bail!("expected run")
+            };
+            run.startup_warmups()
+        };
+        assert_eq!(parse("cold-start", &[])?, 1);
+        assert_eq!(parse("cold-start", &["--warmup-runs", "0"])?, 0);
+        assert_eq!(parse("cold-start", &["--warmup-runs", "3"])?, 3);
+        assert_eq!(parse("warm-start", &[])?, 1);
+        assert!(parse("warm-start", &["--warmup-runs", "2"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn fixture_seek_accepts_fractional_offsets_only_when_finite_and_nonnegative() -> Result<()> {
+        let base = [
+            "bench",
+            "fixtures",
+            "prepare",
+            "--source",
+            "hdr.mp4",
+            "--hdr10",
+            "--start-secs",
+        ];
+        let parse = |value| Cli::try_parse_from(base.into_iter().chain([value]));
+        assert!(matches!(
+            parse("9.125")?.command,
+            Commands::Fixtures(FixtureCommands::Prepare { start_secs: 9.125, hdr10: true, .. })
+        ));
+        for invalid in ["-1", "NaN", "inf"] {
+            assert!(parse(invalid).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn parses_playback_viewport_and_display() -> Result<()> {

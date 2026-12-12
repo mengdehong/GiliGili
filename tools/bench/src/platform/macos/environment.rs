@@ -17,6 +17,26 @@ use std::{
     time::Duration,
 };
 
+pub(crate) fn account_home() -> Option<std::path::PathBuf> {
+    use std::{ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt, ptr};
+    let size = usize::try_from(unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) }).ok()?;
+    let mut buffer = vec![0; size];
+    let mut user = MaybeUninit::uninit();
+    let mut record = ptr::null_mut();
+    let status = unsafe {
+        libc::getpwuid_r(libc::getuid(), user.as_mut_ptr(), buffer.as_mut_ptr(), size, &mut record)
+    };
+    if status != 0 || record.is_null() {
+        return None;
+    }
+    let directory = unsafe { user.assume_init() }.pw_dir;
+    if directory.is_null() {
+        return None;
+    }
+    let bytes = unsafe { CStr::from_ptr(directory) }.to_bytes();
+    Some(OsStr::from_bytes(bytes).into())
+}
+
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[link(name = "ApplicationServices", kind = "framework")]

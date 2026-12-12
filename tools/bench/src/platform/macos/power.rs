@@ -1,4 +1,7 @@
-use super::native::{Managed, PowerProbe};
+use super::{
+    native::{Managed, PowerProbe, host_clock_ns},
+    observation::wait_until,
+};
 use crate::local::{Power, PowerBackend, Rails};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -8,7 +11,100 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
+
+pub const BASELINE_SECS: u64 = 4;
+const COOLDOWN: Duration = Duration::from_secs(1);
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(8);
+const QUIET_SAMPLES: usize = 4;
+const MAX_IDLE_CPU_W: f64 = 1.5;
+const MAX_IDLE_SWING_W: f64 = 0.5;
+
+#[derive(Clone, Copy)]
+pub struct Baseline {
+    pub start: u64,
+    pub end: u64,
+    quiet: bool,
+}
+
+#[derive(Default)]
+struct IdleGate {
+    recent: std::collections::VecDeque<f64>,
+    admitted: Option<u64>,
+}
+
+impl IdleGate {
+    fn observe(&mut self, reading: &Reading) {
+        let Some((watts, _)) = reading.rail("cpu").filter(|(w, _)| (0.0..=MAX_IDLE_CPU_W).contains(w))
+        else {
+            self.recent.clear();
+            self.admitted = None;
+            return;
+        };
+        self.recent.push_back(watts);
+        if self.recent.len() > QUIET_SAMPLES {
+            self.recent.pop_front();
+        }
+        if self.admitted.is_none() && self.recent.len() == QUIET_SAMPLES {
+            let min = self.recent.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = self.recent.iter().copied().fold(0.0, f64::max);
+            if max - min <= MAX_IDLE_SWING_W {
+                self.admitted = Some(reading.end_ns);
+            }
+        }
+    }
+
+    fn window(&self, now: u64, deadline: u64, duration: u64) -> Option<Baseline> {
+        let quiet = self.admitted.is_some_and(|start| start <= deadline);
+        let start = self.admitted.unwrap_or(deadline).min(deadline);
+        let end = start + duration;
+        (now >= end).then_some(Baseline { start, end, quiet })
+    }
+}
+
+pub fn baseline(
+    sampler: Option<&Sampler>,
+    seconds: u64,
+    mut observe: impl FnMut() -> Result<()>,
+) -> Result<Baseline> {
+    let duration = Duration::from_secs(seconds).as_nanos() as u64;
+    let mut gate = IdleGate::default();
+    let mut reader = sampler.map(|s| File::open(&s.path).map(BufReader::new)).transpose()?;
+    if reader.is_some() {
+        wait_until(Instant::now() + COOLDOWN)?;
+    }
+    let start = host_clock_ns();
+    let deadline = if reader.is_some() {
+        start + ADMISSION_TIMEOUT.as_nanos() as u64
+    } else {
+        start
+    };
+    let mut line = Vec::new();
+    loop {
+        if let Some(reader) = &mut reader {
+            while reader.read_until(b'\n', &mut line)? > 0 {
+                if line.last() != Some(&b'\n') {
+                    break;
+                }
+                if let Ok(reading) = serde_json::from_slice::<Reading>(&line)
+                    && reading.start_ns >= start
+                {
+                    gate.observe(&reading);
+                }
+                line.clear();
+            }
+        }
+        if let Some(window) = gate.window(host_clock_ns(), deadline, duration) {
+            if sampler.is_some() && !window.quiet {
+                eprintln!("  IOReport · 基线未完全静默，保留超时回退窗口");
+            }
+            return Ok(window);
+        }
+        observe()?;
+        wait_until(Instant::now() + Duration::from_millis(10))?;
+    }
+}
 
 pub struct Sampler {
     child: Managed,
@@ -57,7 +153,7 @@ impl Sampler {
         Ok(Self { child, path })
     }
 
-    pub fn finish(self, baseline: Option<(u64, u64)>, steady: Option<(u64, u64)>) -> Result<Power> {
+    pub fn finish(self, window: Option<Baseline>, steady: Option<(u64, u64)>) -> Result<Power> {
         let Self { mut child, path } = self;
         let status = child.0.try_wait()?;
         drop(child);
@@ -76,21 +172,17 @@ impl Sampler {
             }
         }
         ensure!(!samples.is_empty(), "IOReport produced no live samples (exit: {status:?})");
-        let summarize = |window: Option<(u64, u64)>| {
-            let readings = samples
-                .iter()
-                .filter(|s| window.is_some_and(|(a, b)| s.start_ns >= a && s.end_ns <= b))
-                .collect::<Vec<_>>();
-            summarize(&readings)
-        };
-        let baseline = summarize(baseline);
-        let steady = summarize(steady);
+        let baseline = rails_in(&samples, window.map(|b| (b.start, b.end)));
+        let steady = rails_in(&samples, steady);
         Ok(Power {
             backend: Some(PowerBackend::Ioreport),
             unavailable_reason: status
                 .filter(|s| !s.success())
                 .map(|s| format!("IOReport exited early ({s})")),
             raw_path: Some(path),
+            baseline_quiet: window.map(|b| b.quiet && baseline.cpu_power_w.is_some()),
+            baseline_start_host_ns: window.map(|b| b.start),
+            baseline_end_host_ns: window.map(|b| b.end),
             delta_soc_power_w: difference(steady.soc_power_w, baseline.soc_power_w),
             delta_cpu_power_w: difference(steady.cpu_power_w, baseline.cpu_power_w),
             delta_gpu_power_w: difference(steady.gpu_power_w, baseline.gpu_power_w),
@@ -98,6 +190,17 @@ impl Sampler {
             steady,
         })
     }
+}
+
+fn rails_in(samples: &[Reading], window: Option<(u64, u64)>) -> Rails {
+    let Some((start, end)) = window else {
+        return Rails::default();
+    };
+    let readings = samples
+        .iter()
+        .filter(|s| s.start_ns >= start && s.end_ns <= end)
+        .collect::<Vec<_>>();
+    summarize(&readings)
 }
 
 fn difference(steady: Option<f64>, baseline: Option<f64>) -> Option<f64> {
@@ -205,5 +308,61 @@ fn summarize(samples: &[&Reading]) -> Rails {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(t: u64, watts: f64) -> Reading {
+        Reading {
+            start_ns: t - 1,
+            end_ns: t,
+            energy: vec![Energy { name: "CPU Energy".into(), watts }],
+            gpu: vec![],
+            agx_util_pct: None,
+        }
+    }
+
+    #[test]
+    fn excludes_launch_trace_and_partial_intervals_from_idle_and_playback() {
+        let mut samples = vec![
+            reading(1, 7.0),
+            reading(2, 0.5),
+            reading(3, 0.25),
+            reading(4, 9.0),
+            reading(6, 1.0),
+        ];
+        samples.push(Reading { start_ns: 3, end_ns: 6, ..reading(6, 6.0) });
+        let baseline = rails_in(&samples, Some((1, 3)));
+        let steady = rails_in(&samples, Some((5, 6)));
+        assert_eq!((baseline.samples, steady.samples), (2, 1));
+        assert_eq!(baseline.cpu_power_w, Some(0.375));
+        assert_eq!(difference(steady.cpu_power_w, baseline.cpu_power_w), Some(0.625));
+        assert_eq!(difference(baseline.cpu_power_w, steady.cpu_power_w), Some(-0.625));
+        assert_eq!(rails_in(&samples, None).samples, 0);
+    }
+
+    #[test]
+    fn requires_consecutive_stable_readings_and_restarts_on_a_spike() -> Result<()> {
+        let mut gate = IdleGate::default();
+        for (i, w) in [7.0, 0.1, 1.2, 0.3, 0.2, 0.1].into_iter().enumerate() {
+            gate.observe(&reading(i as u64 + 1, w));
+        }
+        assert!(gate.admitted.is_none());
+        gate.observe(&reading(7, 0.2));
+        assert_eq!(gate.admitted, Some(7));
+        gate.observe(&reading(8, 5.0));
+        assert!(gate.window(11, 20, 4).is_none());
+        for t in 9..=12 {
+            gate.observe(&reading(t, 0.25));
+        }
+        let window = gate.window(16, 20, 4).context("quiet window")?;
+        assert_eq!((window.start, window.end, window.quiet), (12, 16, true));
+        gate.observe(&reading(17, 6.0));
+        let fallback = gate.window(24, 20, 4).context("bounded fallback")?;
+        assert_eq!((fallback.start, fallback.end, fallback.quiet), (20, 24, false));
+        Ok(())
     }
 }

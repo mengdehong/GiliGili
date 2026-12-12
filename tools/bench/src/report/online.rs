@@ -22,6 +22,9 @@ pub enum OnlineMetric {
     GpuResidency,
     AgxUtil,
     VideoAdvance,
+    RenderedMean,
+    RenderedPeak,
+    MaskHitPercent,
 }
 
 impl OnlineMetric {
@@ -31,6 +34,7 @@ impl OnlineMetric {
         }
         let resources = &playback.resources;
         let power = &playback.power.steady;
+        let rendering = playback.danmaku_mask.as_ref().and_then(|d| d.rendering.as_ref());
         match self {
             Self::SteadyFootprint => resources.steady_footprint_mb,
             Self::PeakFootprint => resources.peak_footprint_mb,
@@ -49,12 +53,15 @@ impl OnlineMetric {
             Self::GpuResidency => power.gpu_util_pct,
             Self::AgxUtil => power.agx_util_pct,
             Self::VideoAdvance => playback.video_advanced_secs,
+            Self::RenderedMean => Some(rendering?.rendered_mean),
+            Self::RenderedPeak => Some(f64::from(rendering?.rendered_peak)),
+            Self::MaskHitPercent => Some(rendering?.mask_hit_ratio * 100.0),
         }
     }
 }
 
-const fn row(metric: OnlineMetric, label: &'static str, max: bool, precision: usize) -> Row {
-    Row::new(Metric::Online(metric), label, max, precision)
+const fn row(metric: OnlineMetric, label: &'static str, peak: bool, precision: usize) -> Row {
+    Row::new(Metric::Online(metric), label, peak, precision)
 }
 
 pub const GROUPS: &[(&str, &[Row])] = &[
@@ -93,6 +100,14 @@ use crate::local::GpuOwner;
 pub const DANMAKU_GROUPS: &[(&str, &[Row])] = &[
     GROUPS[0],
     GROUPS[1],
+    (
+        "稳态弹幕与防挡",
+        &[
+            row(OnlineMetric::RenderedMean, "平均渲染弹幕数", false, 1),
+            row(OnlineMetric::RenderedPeak, "峰值渲染弹幕数", true, 0),
+            row(OnlineMetric::MaskHitPercent, "遮罩命中帧比例 (%)", false, 2),
+        ],
+    ),
     (
         "Metal GPU 归因",
         &[

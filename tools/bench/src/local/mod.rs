@@ -1,6 +1,8 @@
 pub mod vision;
 
 #[cfg(target_os = "macos")]
+mod greybox;
+#[cfg(target_os = "macos")]
 mod http;
 
 #[cfg(target_os = "macos")]
@@ -226,6 +228,12 @@ pub struct Power {
     pub backend: Option<PowerBackend>,
     pub unavailable_reason: Option<String>,
     pub raw_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_quiet: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_start_host_ns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_end_host_ns: Option<u64>,
     pub baseline: Rails,
     pub steady: Rails,
     pub delta_soc_power_w: Option<f64>,

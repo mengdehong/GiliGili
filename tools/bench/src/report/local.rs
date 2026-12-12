@@ -16,6 +16,7 @@ pub enum PlaybackMetric {
     PeakProcesses,
     PeakThreads,
     FirstFrame,
+    MotionLock,
     SourceFps,
     RenderedFps,
     FirstFrameId,
@@ -115,7 +116,17 @@ impl PlaybackMetric {
             Self::PeakCpu => p.resources.peak_cpu_pct,
             Self::PeakProcesses => p.resources.peak_processes.map(|n| n as f64),
             Self::PeakThreads => p.resources.peak_threads.map(|n| n as f64),
-            Self::FirstFrame => p.visual.as_ref()?.time_to_first_frame_ms,
+            Self::FirstFrame | Self::MotionLock => {
+                use crate::local::vision::OnsetMethod;
+                let visual = p.visual.as_ref()?;
+                match (self, &visual.onset_method) {
+                    (Self::FirstFrame, OnsetMethod::CrcBarcodePts)
+                    | (Self::MotionLock, OnsetMethod::SustainedWindowMotionPts) => {
+                        visual.time_to_first_frame_ms
+                    }
+                    _ => None,
+                }
+            }
             Self::SourceFps => Some(p.visual.as_ref()?.source_fps),
             Self::RenderedFps => p.visual.as_ref()?.rendered_fps,
             Self::FirstFrameId => p.visual.as_ref()?.first_observed_frame.map(f64::from),
@@ -345,6 +356,7 @@ pub const GROUPS: &[(&str, &[Row])] = &[
         "窗口呈现",
         &[
             Row::playback(PlaybackMetric::FirstFrame, "Time to first visual (ms)", false, 2),
+            Row::playback(PlaybackMetric::MotionLock, "稳态窗口锁定点 (ms)", false, 1),
             Row::playback(PlaybackMetric::SourceFps, "Source FPS", false, 3),
             Row::playback(PlaybackMetric::RenderedFps, "Captured unique video FPS", false, 2),
             Row::playback(PlaybackMetric::FirstFrameId, "First observed frame ID", false, 0),

@@ -155,6 +155,30 @@ mod tests {
     }
 
     #[test]
+    fn cpu_uses_actual_wall_time_and_counts_each_process_once_regardless_of_threads() {
+        let before = sample(
+            Duration::from_millis(100),
+            0,
+            Phase::Steady,
+            vec![process(1, 0, 0, 20_000_000)],
+            None,
+        );
+        let mut busy = process(1, 0, 0, 220_000_000);
+        busy.system_cpu_ns = Some(50_000_000);
+        busy.thread_count = Some(12);
+        for (end_ms, expected) in [(350, Some(100.0)), (225, Some(200.0)), (100, None)] {
+            let after = sample(
+                Duration::from_millis(end_ms),
+                1,
+                Phase::Steady,
+                vec![busy.clone()],
+                Some(&before),
+            );
+            assert_eq!(after.cpu_percent, expected);
+        }
+    }
+
+    #[test]
     fn incomplete_tree_is_not_reported_as_a_total() {
         let mut missing = process(2, 1, 10, 0);
         missing.footprint_bytes = None;

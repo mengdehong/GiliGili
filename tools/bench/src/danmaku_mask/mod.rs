@@ -5,6 +5,8 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "macos", test))]
 mod density;
 #[cfg(target_os = "macos")]
+pub(crate) mod diagnostics;
+#[cfg(target_os = "macos")]
 pub(crate) mod probe;
 
 #[cfg(target_os = "macos")]
@@ -19,6 +21,8 @@ pub const DEFAULT_PLAY: u64 = 12;
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Config {
     pub start_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_count: Option<u64>,
     pub density: Option<Density>,
     pub preset_cid: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,7 +43,7 @@ pub enum Mode {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Density {
     pub cid: u64,
-    pub duration_ms: u64,
+    pub duration_ms: Option<u64>,
     pub total: u64,
     pub per_second: Vec<u64>,
     pub peak_second: u64,
@@ -49,12 +53,12 @@ pub struct Density {
 
 impl Density {
     fn count_window(&self, start: u64, end: u64) -> Option<u64> {
-        Some(
-            self.per_second
-                .get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?
-                .iter()
-                .sum(),
-        )
+        let start = usize::try_from(start).ok()?;
+        let end = usize::try_from(end).ok()?;
+        if self.duration_ms.is_some() && end > self.per_second.len() {
+            return None;
+        }
+        Some(self.per_second.iter().skip(start).take(end.checked_sub(start)?).sum())
     }
 }
 
@@ -77,7 +81,7 @@ impl Config {
         mode: Mode,
     ) -> anyhow::Result<Self> {
         let preset_cid = (bvid == DEFAULT_BVID).then_some(DEFAULT_CID);
-        let density = cache.map(|path| density::read(path, bvid, preset_cid)).transpose()?;
+        let density = density::load(cache, bvid, preset_cid)?;
         let portrait_safe_end_secs = preset_cid.map(|_| PRESET_PORTRAIT_END);
         let start_secs = start
             .or_else(|| (preset_cid.is_some() && play == DEFAULT_PLAY).then_some(DEFAULT_START))
@@ -87,14 +91,15 @@ impl Config {
         let end = start_secs
             .checked_add(play)
             .ok_or_else(|| anyhow::anyhow!("sample end overflow"))?;
-        if let Some(density) = &density {
+        if let Some(duration) = density.as_ref().and_then(|d| d.duration_ms) {
             anyhow::ensure!(
-                end.saturating_mul(1000) <= density.duration_ms,
+                end.saturating_mul(1000) <= duration,
                 "the requested sample extends beyond the cached media duration"
             );
         }
         Ok(Self {
             start_secs,
+            interval_count: density.as_ref().and_then(|d| d.count_window(start_secs, end)),
             density,
             preset_cid,
             portrait_safe_end_secs,
@@ -122,9 +127,8 @@ impl Config {
         );
         let end = self.start_secs.saturating_add(play);
         let count = self
-            .density
-            .as_ref()
-            .and_then(|d| d.count_window(self.start_secs, end))
+            .interval_count
+            .or_else(|| self.density.as_ref()?.count_window(self.start_secs, end))
             .map_or_else(String::new, |count| format!("（{count} 条）"));
         let limit = self.portrait_safe_end_secs.map_or_else(String::new, |limit| {
             if end > limit {
@@ -202,6 +206,17 @@ pub struct Evidence {
     pub steady_screenshot: Option<PathBuf>,
     pub screenshot_failure: Option<String>,
     pub greybox: Option<crate::local::DecodeEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rendering: Option<Rendering>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Rendering {
+    pub frames: u64,
+    pub rendered_mean: f64,
+    pub rendered_peak: u32,
+    pub mask_hit_frames: u64,
+    pub mask_hit_ratio: f64,
 }
 
 impl Evidence {

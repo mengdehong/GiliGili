@@ -92,6 +92,11 @@ pub(super) fn render(page: &Page<'_>) -> String {
             if !meta.is_empty() {
                 let _ = write!(out, "<p class=\"meta\">{}</p>", escape(&meta));
             }
+            if page.kind == PageKind::Suite
+                && let Some(link) = panel.columns[0].input.scene_link()
+            {
+                let _ = write!(out, "<a href=\"{link}\">单场报告</a>");
+            }
             out.push_str("</div></header>");
         }
         if !panel.charts.is_empty() {
@@ -157,7 +162,12 @@ fn table(out: &mut String, table: &Table, baseline: bool) {
         let _ = write!(out, "<tr><th scope=\"row\">{}</th>", escape(&row.label));
         for (index, cell) in row.values.iter().enumerate() {
             let style = if index == 0 { base } else { "" };
-            let _ = write!(out, "<td{style}>{}", escape(&cell.text));
+            let _ = write!(out, "<td{style}>");
+            if let Some(link) = &cell.link {
+                let _ = write!(out, "<a href=\"{link}\">{}</a>", escape(&cell.text));
+            } else {
+                out.push_str(&escape(&cell.text));
+            }
             if let Some(relative) = &cell.relative {
                 let _ = write!(out, "<span class=\"relative\">{}</span>", escape(relative));
             }
@@ -175,10 +185,12 @@ fn details(out: &mut String, panel: &Panel<'_>) {
     );
     for column in panel.sources() {
         let label = column.version.map_or("原始结果", |_| column.label());
+        let path = column.input.source();
         let _ = write!(
             out,
-            "<p>{label} <code>{}</code></p>",
-            escape(&column.input.path.display().to_string())
+            "<p>{label} <a href=\"{}\"><code>{}</code></a></p>",
+            super::paths::href(&path),
+            escape(&path)
         );
         let _ = write!(
             out,

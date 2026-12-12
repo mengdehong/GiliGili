@@ -200,11 +200,12 @@ impl Macos {
         let mut command = Command::new(&session.target.executable);
         command
             .env("HOME", data_home)
+            .env("GILIGILI_TRACE_DANMAKU", "1")
             .arg(url)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let started = Instant::now();
         let child = command.spawn().context("launch GiliGili with isolated data")?;
         let pid = i32::try_from(child.id())?;

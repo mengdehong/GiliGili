@@ -79,7 +79,7 @@ fn populated() -> ResultFile {
 }
 
 fn input<'a>(result: &'a ResultFile, name: &'a str) -> Input<'a> {
-    Input { result, path: Path::new(name) }
+    Input { result, path: Path::new(name), output: None }
 }
 
 #[test]
@@ -91,10 +91,12 @@ fn formats_compact_markdown_and_keeps_secondary_metrics_and_rounds_folded() {
         main.contains("Apple M5 · macOS 26 · 显示 3840×2160 px · 窗口 1280×800 pt · 2 轮 · Git 0123456")
     );
     assert!(main.contains("| 首窗可见 | 242.3 ms | 484.6 ms 2.00× |"));
-    assert!(main.contains("| 峰值 Footprint | 202.0 MiB | — |"));
+    assert!(main.contains("| 峰值 Footprint | 200.0 MiB | — |"));
     assert!(main.contains("| 稳态 CPU | &lt;0.01% | 0.60% |"));
     assert!(!main.contains("RSS"));
     assert!(details.contains("Steady RSS"));
+    assert!(details.contains("Max across runs"));
+    assert!(details.contains("Peak footprint (MiB) | 202.0"));
     assert!(details.contains("Round 1 · GiliGili"));
     assert!(details.contains("<code>result.json</code>"));
     assert!(!details.contains("\"summary\""));
@@ -209,6 +211,7 @@ fn local_headline_uses_first_frame_only_with_stamped_media_and_matching_open_met
             (SteadyCpu, 0.60),
             (GpuPower, 0.313),
             (CombinedPower, 0.827),
+            (PlaybackMetric::DeltaGpuPower, -0.100),
             (SteadyRss, 400.0),
             (WindowPixelArea, 1_000_000.0),
             (MpvLoaded, 82.0),
@@ -224,6 +227,10 @@ fn local_headline_uses_first_frame_only_with_stamped_media_and_matching_open_met
         run["playback"] = json!({"open_method": "os_open_file", "resources": {}, "idle_resources": {},
             "power": {"baseline": {}, "steady": {"samples": 0, "cpu_channels": [], "gpu_channels": [],
             "ane_channels": [], "dram_channels": [], "gpu_residency_channels": []}}});
+        run["playback"]["visual"] = json!({
+            "onset_method": "sustained_window_motion_pts", "first_presentation_host_ns": 999999,
+            "time_to_first_frame_ms": 8632.1, "source_fps": 60.0, "steady_window_secs": 12.0
+        });
         run["playback"]["power"]["baseline"] = run["playback"]["power"]["steady"].clone();
         result.measurements.runs.push(serde_json::from_value(run)?);
     }
@@ -254,12 +261,47 @@ fn local_headline_uses_first_frame_only_with_stamped_media_and_matching_open_met
         labels(&result),
         ["稳态 Footprint", "稳态 CPU", "GPU 功耗", "CPU + GPU + ANE 功耗"]
     );
-    assert!(html.contains("<th scope=\"row\">首帧可见</th>"));
+    for format in [Format::Html, Format::Markdown, Format::Table] {
+        let doc = render(input(&result, "play/result.json"), format);
+        assert!(!doc.contains("首帧可见"));
+        assert!(!doc.split("<details").next().unwrap_or_default().contains("8,632"));
+        assert!(doc.contains("稳态窗口锁定点"));
+        assert!(doc.contains("CPU 占比以单核满载为 100%"));
+    }
+    let paint = metric(Metric::Playback(PlaybackMetric::FirstPaint), 358.4, 366.1);
+    result.aggregates[0].metrics.push(paint);
+    let doc = render(input(&result, "play/result.json"), Format::Table);
+    assert!(doc.contains("首帧绘制（灰盒）\t358.4 ms"));
+    for mode in [crate::local::TraceMode::Metal, crate::local::TraceMode::Hitches] {
+        result.metadata.playback.as_mut().context("config")?.xctrace = mode;
+        for format in [Format::Html, Format::Markdown, Format::Table] {
+            let doc = render(input(&result, "play/result.json"), format);
+            let core = doc.split("<details").next().unwrap_or_default();
+            assert!(!core.contains("Δ") && !core.contains("CPU + GPU + ANE 功耗"));
+            assert!(core.contains("GPU 功耗"));
+            if format != Format::Table {
+                assert!(doc.contains("Δ GPU (W)") && doc.contains("−0.100"));
+            }
+        }
+    }
+    result.metadata.playback.as_mut().context("config")?.xctrace = crate::local::TraceMode::None;
     result.metadata.playback.as_mut().context("playback config")?.media.mode = MediaMode::Stamped {
         manifest: "manifest.json".into(),
         geometry: Geometry::default(),
         frame_count: 120,
     };
+    assert!(!labels(&result).contains(&"首帧可见"));
+    for run in &mut result.measurements.runs {
+        let visual = run
+            .playback
+            .as_mut()
+            .context("playback")?
+            .visual
+            .as_mut()
+            .context("visual")?;
+        visual.onset_method = crate::local::vision::OnsetMethod::CrcBarcodePts;
+        visual.time_to_first_frame_ms = Some(344.0);
+    }
     assert_eq!(labels(&result), ["稳态 Footprint", "稳态 CPU", "GPU 功耗", "首帧可见"]);
     result.measurements.runs[1]
         .playback
@@ -470,6 +512,85 @@ fn danmaku_report_uses_per_round_evidence_and_never_upgrades_the_switch_to_verif
         ] {
             assert!(text.contains(expected), "{expected}");
         }
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("Users").join("fixture");
+    let source = root.join("archive #1/result.json");
+    let destination = root.join("review/overview.html");
+    std::fs::create_dir_all(root.join("archive #1"))?;
+    std::fs::write(source.with_file_name("report.html"), "scene")?;
+    let online = result.measurements.runs[0].online.as_mut().context("online")?;
+    online.power.raw_path = Some(source.with_file_name("ioreport.jsonl"));
+    online.power.unavailable_reason = Some(format!("read {} failed", source.display()));
+    let evidence = online.danmaku_mask.as_mut().context("evidence")?;
+    evidence.rendering = Some(crate::danmaku_mask::Rendering {
+        frames: 10,
+        rendered_mean: 17.5,
+        rendered_peak: 23,
+        mask_hit_frames: 8,
+        mask_hit_ratio: 0.8,
+    });
+    for format in [Format::Markdown, Format::Html] {
+        let file = Input {
+            result: &result,
+            path: &source,
+            output: Some(&destination),
+        };
+        let suite = render_suite(&[file, file], None, format)?;
+        let heading = if format == Format::Html {
+            "<h2>弹幕防挡 · Metal 归因</h2>"
+        } else {
+            "## 弹幕防挡 · Metal 归因\n"
+        };
+        assert!(suite.contains(heading));
+        assert!(suite.contains("../archive%20%231/report.html"));
+        for doc in [suite, render(file, format), render_comparison(file, file, format)?] {
+            assert!(doc.contains("稳态均值 17.5 条 · 峰值 23 条 · 遮罩命中 80.0%"));
+            assert!(!doc.contains("/Users/"));
+            assert!(!doc.contains(&root.to_string_lossy().to_string()));
+            if let Some(home) = std::env::home_dir() {
+                assert!(!doc.contains(home.to_string_lossy().as_ref()));
+            }
+            assert!(doc.contains("../archive #1/ioreport.jsonl"));
+            for name in ["result.json", "001-giligili-attempt-1/steady.png"] {
+                let url = format!("../archive%20%231/{name}");
+                let link = if format == Format::Html {
+                    format!("href=\"{url}\"")
+                } else {
+                    format!("]({url})")
+                };
+                assert!(doc.contains(&link));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn warmups_are_folded_and_each_peak_uses_the_median_even_for_counts() -> Result<()> {
+    let mut result = populated();
+    result.aggregates.truncate(1);
+    let mut warmup = fixture().measurements.runs.remove(0);
+    warmup.round = None;
+    warmup.summary.peak_footprint_mb = Some(900.0);
+    result.measurements.warmups.push(warmup);
+    for metric_id in [
+        Metric::PeakRssMb,
+        Metric::IdleCpuPeakPercent,
+        Metric::PeakThreadCount,
+        Metric::PeakProcessCount,
+    ] {
+        result.aggregates[0].metrics.push(metric(metric_id, 21.5, 57.0));
+    }
+    for format in [Format::Html, Format::Markdown] {
+        let doc = render(input(&result, "result.json"), format);
+        let (core, details) = doc.split_once("<details").context("missing details")?;
+        assert!(core.contains("含 1 轮未计入的首次预热"));
+        assert!(core.contains("21.5") && !core.contains("57.0"));
+        assert!(core.contains("200.0 MiB") && !core.contains("202.0 MiB"));
+        assert!(details.contains("First-Run") && details.contains("900.0"));
+        assert!(details.contains("Max across runs") && details.contains("57"));
+        assert!(doc.contains("峰值取各轮峰值中位数"));
     }
     Ok(())
 }

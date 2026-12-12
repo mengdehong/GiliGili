@@ -104,7 +104,11 @@ impl PreparedOutput {
             writeln!(buffer)?;
             Ok(())
         })?;
-        let input = Input { result: report, path: &artifacts.json };
+        let input = Input {
+            result: report,
+            path: &artifacts.json,
+            output: Some(&artifacts.json),
+        };
         for (path, format) in [(&artifacts.markdown, Format::Markdown), (&artifacts.html, Format::Html)]
         {
             persist_new(path, |buffer| {
