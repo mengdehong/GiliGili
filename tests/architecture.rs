@@ -72,15 +72,15 @@ fn workspace_dependencies_respect_architecture_boundaries() {
             "ui-search" => &["app-core", "media-core", "ui-core", "ui-kit"],
             "adapter" | "platform" | "storage" => &["app-core", "media-core"],
             "app-core" => &["media-core"],
-            "media-mpv" => &["media-core", "memory-allocator", "video-frame"],
-            "media-core" => &["video-frame"],
-            "bench" | "memory-allocator" | "video-frame" | "xtask" => &[],
+            "media-mpv" => &["media-core", "memory-allocator", "gpui_video_frame"],
+            "media-core" => &["gpui_video_frame"],
+            "bench" | "memory-allocator" | "xtask" => &[],
             _ => panic!("Declare the workspace dependency boundary for {name}"),
         };
 
         for dependency in package["dependencies"].as_array().unwrap() {
             let dep = dependency["name"].as_str().unwrap();
-            if names.contains(dep) {
+            if names.contains(dep) || dep == "gpui_video_frame" {
                 assert!(allowed.contains(&dep), "{name} must not depend on {dep}");
             }
             if dependency["kind"] == "dev" {

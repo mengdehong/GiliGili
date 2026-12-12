@@ -40,4 +40,4 @@ http.workspace = true
 ui-core = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform_linux = { version = "=0.3.0", default-features = false }
+gpui_platform_linux.workspace = true

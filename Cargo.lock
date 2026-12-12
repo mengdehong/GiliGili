@@ -2661,6 +2661,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -2682,6 +2683,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "gpui_video_frame",
  "heapless",
  "icu_segmenter",
  "image",
@@ -2721,7 +2723,6 @@ dependencies = [
  "url",
  "usvg",
  "uuid",
- "video-frame",
  "waker-fn",
  "web-time",
  "windows 0.62.2",
@@ -3218,8 +3219,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "162fc413a9240af4af03d54e03eb4d0f27854334243891dbcb53bf4a50662dfe"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3467,8 +3467,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89df62468082126ca5285a4dfe8c4ede72be81cb344f64c78b2a8827d7273123"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "criterion",
@@ -3479,8 +3478,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0b133cb9d3240776386a31856e5d91c719bad71decc729a76a5ff71082aa902"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3490,8 +3488,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d2edae5a297bdf0a19a91d7d6ec370d85ae18cd966690c3aa004d5578b4c85b"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3509,8 +3506,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7efcdfacb024cdf0e542353fb81900d74208ccf616cae844d9e7442a106d42d1"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3526,6 +3522,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3540,6 +3537,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_util",
+ "gpui_video_frame",
  "image",
  "libc",
  "log",
@@ -3558,15 +3556,13 @@ dependencies = [
  "serde_json",
  "smallvec",
  "thiserror 2.0.21",
- "video-frame",
  "zed-font-kit 0.3.0",
 ]
 
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68f752d40996a598e51779e512495de347f1e7320c496da2e203b7fc663e5bfd"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3587,6 +3583,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix",
@@ -3629,6 +3626,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_macos",
@@ -3667,8 +3665,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d7d976cfb355527f06b3b5733649b0f0403dbf4187b8fb4c28bd2ce835cf5fa"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3698,6 +3695,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows",
@@ -3725,8 +3723,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "924741e3deba138f55e8801224f068d6a9c9c5241f05b641d29e1a5589f9c40f"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -3734,23 +3731,25 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "etagere",
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "gpui_video_frame",
  "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
- "video-frame",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "ash",
@@ -3760,6 +3759,7 @@ dependencies = [
  "glow 0.18.0",
  "gpui",
  "gpui_util",
+ "gpui_video_frame",
  "image",
  "itertools 0.14.0",
  "js-sys",
@@ -3773,7 +3773,6 @@ dependencies = [
  "ttf-parser",
  "unicode-bidi",
  "unicode-segmentation",
- "video-frame",
  "web-sys",
  "wgpu 31.0.1",
  "zed-font-kit 0.3.0",
@@ -3782,8 +3781,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "888a4074ecd3f9269c411edfa8b57a91cc2c3c10ea241c24d82dcf7ca06eb62d"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "async-task",
  "backtrace",
@@ -3798,8 +3796,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c978d41b4790e369ce7b8162a99d4a37eca58e289058caeef73f3d5fe1a2d4c"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "schemars",
  "serde",
@@ -3809,8 +3806,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5cdf681a11f7069d6824434fc2a8e58fb24b3f65e69a1ffdc74142536e70d986"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "heapless",
  "rayon",
@@ -3819,13 +3815,24 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a095d367b36e56d5923ca5fbae008dc35a9b59d18469e00b5847a1a1ca5d90aa"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
 dependencies = [
  "anyhow",
  "log",
  "rustc-hash 2.1.3",
  "which",
+]
+
+[[package]]
+name = "gpui_video_frame"
+version = "0.3.0"
+source = "git+https://github.com/mengdehong/gpui.git?rev=aa516a9c6be10b6ae5c5bcbacb366425723ad51a#aa516a9c6be10b6ae5c5bcbacb366425723ad51a"
+dependencies = [
+ "drm-fourcc",
+ "image",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5194,8 +5201,8 @@ dependencies = [
  "async-channel",
  "async-io",
  "futures-util",
+ "gpui_video_frame",
  "serde",
- "video-frame",
 ]
 
 [[package]]
@@ -5204,6 +5211,7 @@ version = "0.1.11"
 dependencies = [
  "gbm",
  "glow 0.17.0",
+ "gpui_video_frame",
  "image",
  "khronos-egl",
  "libc",
@@ -5217,7 +5225,6 @@ dependencies = [
  "smallvec",
  "tempfile",
  "url",
- "video-frame",
  "windows 0.62.2",
 ]
 
@@ -7955,7 +7962,7 @@ version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
- "dirs 5.0.1",
+ "dirs 6.0.0",
 ]
 
 [[package]]
@@ -9331,17 +9338,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "video-frame"
-version = "0.1.11"
-dependencies = [
- "drm-fourcc",
- "image",
- "objc2-core-foundation",
- "objc2-core-video",
- "windows 0.62.2",
-]
 
 [[package]]
 name = "vswhom"

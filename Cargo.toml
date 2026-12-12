@@ -31,6 +31,7 @@ gio-unix = "0.22.11"
 glow = "0.17"
 gpui = "=0.3.0"
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit.git", rev = "a0b3f49ebe838fa9c02e2cddcbc77e690b1c2ff4" }
+gpui_platform_linux = { version = "=0.3.0", default-features = false }
 hickory-resolver = "0.26.4"
 hmac = "0.12"
 html5ever = "0.27"
@@ -92,7 +93,7 @@ ui-messages = { path = "crates/ui-messages" }
 ui-search = { path = "crates/ui-search" }
 ui-settings = { path = "crates/ui-settings" }
 url = "2"
-video-frame = { path = "crates/video-frame" }
+video-frame = { package = "gpui_video_frame", git = "https://github.com/mengdehong/gpui.git", rev = "aa516a9c6be10b6ae5c5bcbacb366425723ad51a" }
 uuid = { version = "1", features = ["v4"] }
 wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
@@ -139,13 +140,12 @@ serde_json.workspace = true
 
 [patch.crates-io]
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
-gpui = { path = "vendor/gpui-pre" }
-gpui_platform_apple = { path = "vendor/gpui-pre-apple" }
-gpui_platform_linux = { path = "vendor/gpui-pre-linux" }
-gpui_platform_macos = { path = "vendor/gpui-pre-macos" }
-gpui_renderer_d3d11 = { path = "vendor/gpui-renderer-d3d11" }
-gpui_renderer_wgpu = { path = "vendor/gpui-pre-wgpu" }
-gpui_platform_windows = { path = "vendor/gpui-pre-windows" }
+gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "aa516a9c6be10b6ae5c5bcbacb366425723ad51a" }
+gpui-macros = { git = "https://github.com/mengdehong/gpui.git", rev = "aa516a9c6be10b6ae5c5bcbacb366425723ad51a" }
+gpui_platform = { git = "https://github.com/mengdehong/gpui.git", rev = "aa516a9c6be10b6ae5c5bcbacb366425723ad51a" }
+gpui_platform_linux = { git = "https://github.com/mengdehong/gpui.git", rev = "aa516a9c6be10b6ae5c5bcbacb366425723ad51a" }
+gpui_platform_web = { git = "https://github.com/mengdehong/gpui.git", rev = "aa516a9c6be10b6ae5c5bcbacb366425723ad51a" }
+gpui_sum_tree = { git = "https://github.com/mengdehong/gpui.git", rev = "aa516a9c6be10b6ae5c5bcbacb366425723ad51a" }
 khronos-egl = { path = "vendor/khronos-egl" }
 png = { git = "https://github.com/image-rs/image-png.git", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
 
