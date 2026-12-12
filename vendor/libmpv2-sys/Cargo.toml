@@ -1,0 +1,10 @@
+[package]
+name = "libmpv2-sys"
+version = "4.0.1"
+edition = "2024"
+publish = false
+license = "LGPL-2.1"
+repository = "https://github.com/kohsine/libmpv-rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libloading = "0.8.9"

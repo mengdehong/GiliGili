@@ -2,7 +2,10 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     mem,
     num::NonZeroU16,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -87,6 +90,49 @@ struct DecodedCover {
 struct LoadingCover {
     _task: Task<()>,
     views: HashSet<EntityId>,
+    state: Arc<CoverLoad>,
+}
+
+impl Drop for LoadingCover {
+    fn drop(&mut self) {
+        self.state.cancel_and_release_slot();
+    }
+}
+
+#[repr(u8)]
+enum LoadState {
+    Queued,
+    Running,
+    Cancelled,
+}
+
+struct CoverLoad(AtomicU8);
+
+impl Default for CoverLoad {
+    fn default() -> Self {
+        Self(AtomicU8::new(LoadState::Queued as u8))
+    }
+}
+
+impl CoverLoad {
+    fn start(&self) -> bool {
+        self.0
+            .compare_exchange(
+                LoadState::Queued as u8,
+                LoadState::Running as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    fn cancel_and_release_slot(&self) -> bool {
+        self.0.swap(LoadState::Cancelled as u8, Ordering::AcqRel) == LoadState::Queued as u8
+    }
+
+    fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire) == LoadState::Cancelled as u8
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -213,11 +259,7 @@ impl FeedCovers {
         let covers = cx.global_mut::<Self>();
         if !visible {
             let nearby = &mut covers.windows.entry(window_id).or_default().nearby;
-            let first = nearby.is_empty();
             nearby.push(CoverRequest { key, view });
-            if first {
-                cx.defer(move |cx| Self::finish_frame(window_id, cx));
-            }
             return None;
         }
 
@@ -258,25 +300,42 @@ impl FeedCovers {
                     .entry(window_id)
                     .or_default()
                     .use_cover(key.clone(), CoverUse::Visible);
-                Self::start_loading(key, view, now, cx);
+                Self::start_loading(key, view, now, gpui::Priority::Medium, cx);
             }
         }
         fallback
     }
 
-    fn start_loading(key: CoverKey, view: EntityId, now: Instant, cx: &mut App) {
+    fn start_loading(
+        key: CoverKey,
+        view: EntityId,
+        now: Instant,
+        priority: gpui::Priority,
+        cx: &mut App,
+    ) {
         let app = ui_core::services::application(cx);
         let source = key.clone();
-        let load = cx.background_spawn(async move {
+        let state = Arc::new(CoverLoad::default());
+        let loading_state = state.clone();
+        let load = cx.background_executor().spawn_with_priority(priority, async move {
+            if !loading_state.start() {
+                return None;
+            }
             let size = source.resolution.size();
             let bytes = app
                 .catalog()
                 .sized_cover(&source.url, size)
                 .map_err(|error| eprintln!("请求首页封面失败：{error}"))
                 .ok()?;
+            if loading_state.cancelled() {
+                return None;
+            }
             let picture = image::load_from_memory(&bytes)
                 .map_err(|error| eprintln!("解码首页封面失败：{error}"))
                 .ok()?;
+            if loading_state.cancelled() {
+                return None;
+            }
             Some(render_cover(fit_cover(picture, size)))
         });
         let task = cx.spawn({
@@ -288,7 +347,7 @@ impl FeedCovers {
         });
         cx.global_mut::<Self>()
             .loading
-            .insert(key, LoadingCover { _task: task, views: HashSet::from([view]) });
+            .insert(key, LoadingCover { _task: task, views: HashSet::from([view]), state });
     }
 
     fn reserved_bytes(&self, key: &CoverKey) -> usize {
@@ -348,11 +407,26 @@ impl FeedCovers {
                 };
                 window.use_cover(key.clone(), CoverUse::Warm);
                 if start {
-                    Self::start_loading(key, view, now, cx);
+                    Self::start_loading(key, view, now, gpui::Priority::Low, cx);
                 }
             }
         }
         Self::trim(cx);
+    }
+
+    fn cancel_inactive_loads(&mut self) -> bool {
+        let count = self.loading.len();
+        self.loading.retain(|key, loading| {
+            if self
+                .windows
+                .values()
+                .any(|window| window.active.contains(key) || window.warm.contains(key))
+            {
+                return true;
+            }
+            !loading.state.cancel_and_release_slot()
+        });
+        self.loading.len() != count
     }
 
     fn loaded(key: CoverKey, used: Instant, image: Option<Arc<RenderImage>>, cx: &mut App) {
@@ -360,21 +434,26 @@ impl FeedCovers {
         let Some(loading) = covers.loading.remove(&key) else {
             return;
         };
-        if let Some((image, bytes)) = image.and_then(|image| {
+        let image = image.and_then(|image| {
             let bytes = image.as_bytes(0)?.len();
             Some((image, bytes))
-        }) {
-            covers.bytes += bytes;
-            covers.decoded.insert(key, DecodedCover { image, bytes, used });
-        } else {
-            covers.forget_cover(&key);
-            if covers.failed.len() == MAX_FAILURES {
-                covers.failed.pop_front();
+        });
+        match (loading.state.cancelled(), image) {
+            (true, _) => {}
+            (false, Some((image, bytes))) => {
+                covers.bytes += bytes;
+                covers.decoded.insert(key, DecodedCover { image, bytes, used });
             }
-            covers.failed.push_back((key.url, Instant::now() + RETRY_DELAY));
+            (false, None) => {
+                covers.forget_cover(&key);
+                if covers.failed.len() == MAX_FAILURES {
+                    covers.failed.pop_front();
+                }
+                covers.failed.push_back((key.url, Instant::now() + RETRY_DELAY));
+            }
         }
         let mut waiters = mem::take(&mut covers.waiting_for_capacity);
-        waiters.extend(loading.views);
+        waiters.extend(loading.views.iter().copied());
         Self::trim(cx);
         for view in waiters {
             cx.notify(view);
@@ -383,12 +462,19 @@ impl FeedCovers {
 
     fn trim(cx: &mut App) {
         let covers = cx.global_mut::<Self>();
+        let waiters = covers
+            .cancel_inactive_loads()
+            .then(|| mem::take(&mut covers.waiting_for_capacity))
+            .unwrap_or_default();
         let mut dropped = Vec::new();
         while let Some(image) = covers.evict() {
             dropped.push(image);
         }
         for image in dropped {
             cx.drop_image(image, None);
+        }
+        for view in waiters {
+            cx.notify(view);
         }
     }
 
@@ -449,7 +535,13 @@ impl FeedCovers {
                     .shared
                     .extend(self.decoded.get(&key).map(|cover| cover.image.clone()));
             } else {
-                self.loading.remove(&key);
+                if self
+                    .loading
+                    .get(&key)
+                    .is_some_and(|loading| loading.state.cancel_and_release_slot())
+                {
+                    self.loading.remove(&key);
+                }
                 if let Some(image) = self.remove_decoded(&key) {
                     if recent.contains(&key) {
                         self.retain_small_cover(key.url, &image);
@@ -536,9 +628,7 @@ pub fn begin_feed_cover_frame(window: &Window, frame: FeedCoverFrame, cx: &mut A
     let covers = cx.global_mut::<FeedCovers>();
     let window_id = window.window_handle().window_id();
     covers.windows.entry(window_id).or_default().begin_frame(frame);
-    if covers.bytes > CACHE_BYTES {
-        cx.defer(FeedCovers::trim);
-    }
+    cx.defer(move |cx| FeedCovers::finish_frame(window_id, cx));
 }
 
 pub fn release_home_covers(window: &mut Window, cx: &mut App) {
@@ -787,18 +877,96 @@ mod tests {
             url: Arc::from("shared"),
             resolution: display(336., 189., 2.),
         };
-        for key in [owned.clone(), shared.clone()] {
-            covers
-                .loading
-                .insert(key.clone(), LoadingCover { _task: Task::ready(()), views: HashSet::new() });
+        let running = CoverKey {
+            url: Arc::from("running"),
+            resolution: display(336., 189., 2.),
+        };
+        for key in [owned.clone(), shared.clone(), running.clone()] {
+            covers.loading.insert(
+                key.clone(),
+                LoadingCover {
+                    _task: Task::ready(()),
+                    views: HashSet::new(),
+                    state: Arc::default(),
+                },
+            );
             covers.windows.entry(home).or_default().home.insert(key);
         }
         covers.windows.entry(other).or_default().active.insert(shared.clone());
+        assert!(covers.loading.get(&running).unwrap().state.start());
 
         covers.release_home(home);
 
         assert!(!covers.loading.contains_key(&owned));
         assert!(covers.loading.contains_key(&shared));
+        assert!(covers.loading.get(&running).unwrap().state.cancelled());
+    }
+
+    #[test]
+    fn cancelling_a_queued_cover_prevents_the_request_from_starting() {
+        let queued = CoverLoad::default();
+        assert!(queued.cancel_and_release_slot());
+        assert!(!queued.start());
+        assert!(queued.cancelled());
+
+        let running = CoverLoad::default();
+        assert!(running.start());
+        assert!(!running.cancel_and_release_slot());
+        assert!(!running.cancel_and_release_slot());
+        assert!(running.cancelled());
+    }
+
+    #[test]
+    fn scrolling_frees_old_load_slots_and_keeps_visible_and_nearby_shared_loads() {
+        let mut covers = FeedCovers::default();
+        let window = WindowId::from(1);
+        let other = WindowId::from(2);
+        let keys = (0..MAX_LOADS)
+            .map(|i| CoverKey {
+                url: Arc::from(format!("cover-{i}")),
+                resolution: display(336., 189., 2.),
+            })
+            .collect::<Vec<_>>();
+        let cancelled = keys
+            .iter()
+            .map(|key| {
+                let state = Arc::default();
+                covers.loading.insert(
+                    key.clone(),
+                    LoadingCover {
+                        _task: Task::ready(()),
+                        views: HashSet::new(),
+                        state: Arc::clone(&state),
+                    },
+                );
+                state
+            })
+            .collect::<Vec<_>>();
+        let first = covers.windows.entry(window).or_default();
+        first.begin_frame(FeedCoverFrame::Home);
+        first.use_cover(keys[0].clone(), CoverUse::Warm);
+        covers
+            .windows
+            .entry(other)
+            .or_default()
+            .use_cover(keys[1].clone(), CoverUse::Visible);
+
+        assert!(covers.loading.get(&keys[2]).unwrap().state.start());
+        assert!(covers.cancel_inactive_loads());
+        assert_eq!(covers.loading.len(), 3);
+        assert!(!cancelled[0].cancelled());
+        assert!(!cancelled[1].cancelled());
+        assert!(cancelled[2..].iter().all(|cancelled| cancelled.cancelled()));
+        assert!(!covers.cancel_inactive_loads());
+
+        covers
+            .windows
+            .get_mut(&window)
+            .unwrap()
+            .begin_frame(FeedCoverFrame::Home);
+        assert!(covers.cancel_inactive_loads());
+        assert!(cancelled[0].cancelled());
+        assert!(covers.loading.contains_key(&keys[1]));
     }
 
     #[test]
@@ -881,9 +1049,14 @@ mod tests {
         covers.bytes = CACHE_BYTES;
 
         assert!(covers.warm_budget().reserve(&nearby, resolution.bytes()));
-        covers
-            .loading
-            .insert(pending, LoadingCover { _task: Task::ready(()), views: HashSet::new() });
+        covers.loading.insert(
+            pending,
+            LoadingCover {
+                _task: Task::ready(()),
+                views: HashSet::new(),
+                state: Arc::default(),
+            },
+        );
         assert!(!covers.warm_budget().reserve(&nearby, resolution.bytes()));
     }
 }

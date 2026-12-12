@@ -29,6 +29,10 @@ pub const NORMAL_RATE: u16 = 100;
 pub const DEFAULT_RATES: &[u16] = &[50, 75, NORMAL_RATE, 125, 150, 175, 200, 250, 300];
 
 pub trait Backend: Send + Sync {
+    fn warm_up(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn start(
         &self,
         media: Source,

@@ -1801,6 +1801,9 @@ impl DetailView {
                     surface.track_first_paint(trace, owner);
                 }
             });
+            if first_frame {
+                self.load_timeline_after_draw(window, cx);
+            }
             if first_frame && update.status.is_none() {
                 self.sync_menu_controls(window, cx);
                 cx.notify();
@@ -1889,6 +1892,9 @@ impl DetailView {
             self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         } else if self.media.audio_only && !matches!(phase, Phase::Loading) {
             self.startup_trace = None;
+        }
+        if matches!(phase, Phase::Paused | Phase::Ended) {
+            self.load_timeline_after_draw(window, cx);
         }
         let danmaku_changed = if confirmed && !finished {
             self.refresh_playback_danmaku(cx)

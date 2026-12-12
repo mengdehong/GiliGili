@@ -1908,7 +1908,7 @@ impl MainView {
                     search.update(cx, |search, cx| search.restore_category(category, cx));
                 }
                 match page {
-                    Page::Home(tab) => self.enter_home_tab(tab, cx),
+                    Page::Home(tab) => self.enter_home_tab(tab, window, cx),
                     Page::Mine(MineTab::Library(Library::Offline)) => {
                         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
                     }
@@ -2533,7 +2533,8 @@ pub fn run(
     };
     #[cfg(target_os = "macos")]
     let (app, prepare) = {
-        let app = gpui_kit::application();
+        let platform = gpui_platform_macos::MacPlatform::with_initial_window();
+        let app = gpui_kit::Application::with_platform(Rc::new(platform));
         let text = app.text_system();
         (app, std::thread::spawn(move || prepare(text)))
     };
@@ -2621,15 +2622,25 @@ pub fn run(
         desktop::shell::init(cx);
         #[cfg(target_os = "macos")]
         desktop::app_menu::init(cx);
-        let startup = MainView::prepare(cx);
-        let opening = desktop::Desktop::open(cx, window_prefs, move |window, cx| {
-            #[cfg(target_os = "macos")]
-            ui::after_next_draw(window, |_, cx| desktop::app_menu::install(cx));
-            cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
-        });
         bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_keys(cx);
+        let startup = MainView::prepare(cx);
+        let opening = desktop::Desktop::open(cx, window_prefs, move |window, cx| {
+            #[cfg(target_os = "macos")]
+            ui::after_next_draw(window, |_, cx| {
+                desktop::app_menu::install(cx);
+                let backend = ui_core::services::playback_backend(cx);
+                cx.background_executor()
+                    .spawn_with_priority(gpui::Priority::Low, async move {
+                        if let Err(error) = backend.warm_up() {
+                            eprintln!("无法预热播放器：{error}");
+                        }
+                    })
+                    .detach();
+            });
+            cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
+        });
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 local.record_error("无法打开主窗口", &error.to_string());

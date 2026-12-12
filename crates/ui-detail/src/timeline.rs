@@ -1,6 +1,6 @@
 mod heat;
 
-use std::{num::NonZeroU64, rc::Rc, sync::Arc};
+use std::{cell::Cell, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     Bounds, Context, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent, MouseMoveEvent,
@@ -39,6 +39,22 @@ pub(super) struct Timeline {
     preview: Option<SpritePreview>,
     hover: Option<Hover>,
     requests: Vec<gpui_kit::Task<()>>,
+    deferred: Option<Rc<DeferredMetadata>>,
+}
+
+struct DeferredMetadata {
+    aid: Option<NonZeroU64>,
+    scheduled: Cell<bool>,
+}
+
+impl Timeline {
+    fn take_deferred(
+        &mut self,
+        expected: Option<&Rc<DeferredMetadata>>,
+    ) -> Option<Rc<DeferredMetadata>> {
+        self.deferred
+            .take_if(|pending| expected.is_none_or(|expected| Rc::ptr_eq(pending, expected)))
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -229,8 +245,41 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.select_timeline((bvid, cid), cx);
-        if let Some(aid) = aid {
-            self.request_timeline(cx, move |api, bvid, cid| {
+        self.request_timeline(cx, gpui::Priority::Medium, |api, bvid, cid| {
+            api.timeline().video_chapters(bvid, cid).ok().map(Metadata::Chapters)
+        });
+        self.timeline.deferred = Some(Rc::new(DeferredMetadata { aid, scheduled: Cell::new(false) }));
+        if self.media.audio_only {
+            self.load_deferred_timeline(None, gpui::Priority::Low, cx);
+        }
+    }
+
+    pub(super) fn load_timeline_after_draw(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.timeline.deferred.clone() else {
+            return;
+        };
+        if pending.scheduled.replace(true) {
+            return;
+        }
+        let view = cx.weak_entity();
+        ui_kit::ui::after_next_draw(window, move |_, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.load_deferred_timeline(Some(&pending), gpui::Priority::Low, cx)
+            });
+        });
+    }
+
+    fn load_deferred_timeline(
+        &mut self,
+        expected: Option<&Rc<DeferredMetadata>>,
+        preview_priority: gpui::Priority,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.timeline.take_deferred(expected) else {
+            return;
+        };
+        if let Some(aid) = pending.aid {
+            self.request_timeline(cx, gpui::Priority::Low, move |api, bvid, cid| {
                 api.timeline()
                     .video_heat(bvid, cid, aid)
                     .ok()
@@ -238,10 +287,7 @@ impl DetailView {
                     .map(Metadata::Heat)
             });
         }
-        self.request_timeline(cx, |api, bvid, cid| {
-            api.timeline().video_chapters(bvid, cid).ok().map(Metadata::Chapters)
-        });
-        self.request_timeline(cx, |api, bvid, cid| {
+        self.request_timeline(cx, preview_priority, |api, bvid, cid| {
             api.timeline().video_storyboard(bvid, cid).map(Metadata::Storyboard)
         });
     }
@@ -261,6 +307,7 @@ impl DetailView {
     fn request_timeline(
         &mut self,
         cx: &mut Context<Self>,
+        priority: gpui::Priority,
         fetch: impl FnOnce(&Application, &Bvid, NonZeroU64) -> Option<Metadata> + Send + 'static,
     ) {
         let Some((bvid, cid)) = self.timeline.video.clone() else {
@@ -270,7 +317,7 @@ impl DetailView {
         self.timeline.requests.push(cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
-                .spawn(async move { fetch(&api, &bvid, cid) })
+                .spawn_with_priority(priority, async move { fetch(&api, &bvid, cid) })
                 .await;
             let Some(data) = data else { return };
             let _ = view.update(cx, |view, cx| {
@@ -294,10 +341,12 @@ impl DetailView {
         let Some(hover) = self.timeline.hover else {
             return;
         };
+        let duration = status.duration;
+        self.load_deferred_timeline(None, gpui::Priority::Medium, cx);
         let Some(preview) = &mut self.timeline.preview else {
             return;
         };
-        preview.seek(f64::from(hover.fraction) * status.duration, cx, |view| {
+        preview.seek(f64::from(hover.fraction) * duration, cx, |view| {
             view.timeline.preview.as_mut()
         });
     }
@@ -503,4 +552,34 @@ impl DetailView {
                 ),
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replaced_timeline_ignores_the_previous_frames_deferred_requests() {
+    let previous = Rc::new(DeferredMetadata { aid: None, scheduled: Cell::new(true) });
+    let current = Rc::new(DeferredMetadata {
+        aid: Some(NonZeroU64::MIN),
+        scheduled: Cell::new(false),
+    });
+    let mut timeline = Timeline {
+        deferred: Some(current.clone()),
+        ..Timeline::default()
+    };
+    assert!(timeline.take_deferred(Some(&previous)).is_none());
+    let pending = timeline.take_deferred(Some(&current)).unwrap();
+    assert_eq!(pending.aid, Some(NonZeroU64::MIN));
+    assert!(timeline.take_deferred(Some(&current)).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn timeline_hover_consumes_pending_metadata_before_the_first_frame_callback() {
+    let pending = Rc::new(DeferredMetadata { aid: None, scheduled: Cell::new(true) });
+    let mut timeline = Timeline {
+        deferred: Some(pending.clone()),
+        ..Timeline::default()
+    };
+    assert!(timeline.take_deferred(None).is_some());
+    assert!(timeline.take_deferred(Some(&pending)).is_none());
 }

@@ -54,7 +54,7 @@ pub struct CachePage {
     selection: Option<BTreeSet<Key>>,
     inspect: Option<Key>,
     layout: MediaLayout,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl CachePage {
@@ -72,11 +72,22 @@ impl CachePage {
             }
         });
         Rc::new_cyclic(|page: &std::rc::Weak<RefCell<Self>>| {
+            let downloads = downloads::global(cx);
+            let owner = page.clone();
+            let progress =
+                cx.subscribe(&downloads, move |view, _, _: &downloads::ProgressChanged, cx| {
+                    if let Some(active) = view.offline()
+                        && owner.upgrade().is_some_and(|page| Rc::ptr_eq(&page, active))
+                        && active.borrow().tab == OfflineTab::Queue
+                    {
+                        cx.notify();
+                    }
+                });
             let page = page.clone();
             let queue =
-                cx.observe(&downloads::global(cx), move |_, queue, cx| {
-                    let Some(page) = page.upgrade() else { return };
-                    let mut page = page.borrow_mut();
+                cx.observe(&downloads, move |view, queue, cx| {
+                    let Some(cache) = page.upgrade() else { return };
+                    let mut page = cache.borrow_mut();
                     let queue = queue.read(cx);
                     let tab = page.tab;
                     if let Some(selection) = &mut page.selection {
@@ -87,7 +98,9 @@ impl CachePage {
                     }) {
                         page.inspect = None;
                     }
-                    cx.notify();
+                    if view.offline().is_some_and(|active| Rc::ptr_eq(active, &cache)) {
+                        cx.notify();
+                    }
                 });
             RefCell::new(Self {
                 query,
@@ -95,7 +108,7 @@ impl CachePage {
                 selection: None,
                 inspect: None,
                 layout: MediaLayout::default(),
-                _events: [changed, queue],
+                _events: [changed, queue, progress],
             })
         })
     }

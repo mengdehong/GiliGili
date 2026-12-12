@@ -36,10 +36,11 @@ else
     libmpv="$staging/libmpv/build/libmpv.2.dylib"
 fi
 nm -gU "$libmpv" | awk '$NF == "_mpv_giligili_render_videotoolbox_v1" { found = 1 } END { exit !found }'
-mpv_dependency=$(otool -L "$contents/MacOS/giligili" | awk '$1 ~ /\/libmpv\.2\.dylib$/ { print $1 }')
-test -n "$mpv_dependency"
-install_name_tool -change "$mpv_dependency" "$libmpv" "$contents/MacOS/giligili"
-dylibbundler -b -cd -ns -x "$contents/MacOS/giligili" \
+mkdir -p "$contents/Frameworks"
+bundled_mpv="$contents/Frameworks/libmpv.2.dylib"
+install -m 755 "$libmpv" "$bundled_mpv"
+install_name_tool -id '@executable_path/../Frameworks/libmpv.2.dylib' "$bundled_mpv"
+dylibbundler -b -ns -x "$bundled_mpv" -x "$contents/MacOS/giligili" \
     -d "$contents/Frameworks/" -p '@executable_path/../Frameworks/'
 for library in "$contents"/Frameworks/*.dylib; do
     otool -l "$library" | awk '

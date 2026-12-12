@@ -9,6 +9,8 @@ use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start, Update}
 use super::*;
 
 fn cached_player(paused: bool) -> Mpv {
+    #[cfg(target_os = "macos")]
+    load_library().unwrap();
     let (mpv, configured) = initialize_mpv(|init| {
         init.set_option("pause", paused)?;
         init.set_option("cache-secs", 37.0)?;

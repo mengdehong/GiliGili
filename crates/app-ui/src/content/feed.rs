@@ -74,20 +74,24 @@ impl Feed {
         let api = crate::application(cx);
         FeedRequest {
             started: Instant::now(),
-            task: cx.background_executor().spawn(async move {
-                let snapshot = self.snapshot().filter(|_| !matches!(operation, LoadKind::More(_)));
-                if snapshot.is_some()
-                    && let Self::Ranking(category) = self
-                    && let Ok(cards) = api.feeds().ranking_cards(category, None)
-                {
-                    return Ok(FeedResponse { page: CardPage { cards, next: None }, snapshot });
-                }
-                self.fetch(&api, operation).map(|page| FeedResponse {
-                    page,
-                    snapshot: snapshot.filter(|_| self == Self::Classics),
-                })
-            }),
+            task: cx
+                .background_executor()
+                .spawn(async move { self.response(&api, operation) }),
         }
+    }
+
+    fn response(self, api: &Application, operation: LoadKind) -> Result<FeedResponse, RequestError> {
+        let snapshot = self.snapshot().filter(|_| !matches!(operation, LoadKind::More(_)));
+        if snapshot.is_some()
+            && let Self::Ranking(category) = self
+            && let Ok(cards) = api.feeds().ranking_cards(category, None)
+        {
+            return Ok(FeedResponse { page: CardPage { cards, next: None }, snapshot });
+        }
+        self.fetch(api, operation).map(|page| FeedResponse {
+            page,
+            snapshot: snapshot.filter(|_| self == Self::Classics),
+        })
     }
 
     fn fetch(self, api: &Application, operation: LoadKind) -> Result<CardPage, RequestError> {
@@ -618,7 +622,7 @@ impl MainView {
         cx.notify();
     }
 
-    pub(crate) fn enter_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
+    pub(crate) fn enter_home_tab(&mut self, tab: HomeTab, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_local_blocks(cx);
         self.refresh_platform_blocks(cx);
         if tab == HomeTab::Recommend {
@@ -627,7 +631,32 @@ impl MainView {
             if tab == HomeTab::Weekly {
                 Self::load_weekly_issues(page, LoadMode::Open, cx);
             }
-            Self::ensure_home_feed(page, tab, cx);
+            let retained = {
+                let home = page.feed().borrow();
+                home.current(tab)
+                    .filter(|feed| feed.snapshot().is_some() && home.lists.contains_key(feed))
+                    .map(|feed| (feed, home.next_request))
+            };
+            if let Some((feed, request)) = retained {
+                let page = Rc::downgrade(page);
+                let visit = self.history.current_visit_id();
+                let view = cx.weak_entity();
+                crate::ui::after_next_draw(window, move |_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        if view.history.current_visit_id() == visit
+                            && let Some(page) = view.active_page(&page)
+                        {
+                            let home = page.feed().borrow();
+                            if home.current(tab) == Some(feed) && home.next_request == request {
+                                drop(home);
+                                Self::ensure_home_feed(&page, tab, cx);
+                            }
+                        }
+                    });
+                });
+            } else {
+                Self::ensure_home_feed(page, tab, cx);
+            }
         }
     }
 
@@ -648,16 +677,14 @@ impl MainView {
             return;
         };
         let unloaded = home.unloaded_feed(tab).is_some();
+        drop(home);
         if let Some(snapshot) = feed.snapshot() {
-            if home.lists.get(&feed).is_some_and(|state| {
-                !matches!(state.status, Status::Ready) || state.revalidation.is_some()
-            }) {
-                return;
+            if unloaded {
+                Self::open_home_snapshot(page, feed, snapshot, cx);
+            } else {
+                Self::revalidate_home_snapshot(page, feed, snapshot, LoadMode::Open, cx);
             }
-            drop(home);
-            Self::open_home_snapshot(page, feed, snapshot, cx);
         } else if unloaded {
-            drop(home);
             Self::load_home_feed(page, feed, LoadKind::Initial, cx);
         }
     }
@@ -670,41 +697,63 @@ impl MainView {
     ) {
         let api = crate::application(cx);
         let (cached, fetch) = LoadMode::Open.plan(|| snapshot.read(api.snapshots()));
-        let mut home = page.feed().borrow_mut();
-        if !home.lists.contains_key(&feed)
-            && let Some(cached) = cached
-        {
-            let mut state = FeedState::new(Instant::now());
-            state.replace_snapshot(cached);
-            home.insert_feed(feed, state);
-            cx.notify();
-        }
-        if !fetch {
-            return;
-        }
-        let Some(state) = home.lists.get_mut(&feed) else {
-            drop(home);
+        let Some(cached) = cached else {
             Self::load_home_feed(page, feed, LoadKind::Initial, cx);
             return;
         };
+        let mut state = FeedState::new(Instant::now());
+        state.replace_snapshot(cached);
+        page.feed().borrow_mut().insert_feed(feed, state);
+        cx.notify();
+        if fetch {
+            Self::revalidate_home_snapshot(page, feed, snapshot, LoadMode::Refresh, cx);
+        }
+    }
+
+    fn revalidate_home_snapshot(
+        page: &Rc<PageState>,
+        feed: Feed,
+        snapshot: Snapshot<CardPage>,
+        mode: LoadMode,
+        cx: &mut Context<Self>,
+    ) {
+        let mut home = page.feed().borrow_mut();
+        let Some(state) = home.lists.get_mut(&feed) else {
+            return;
+        };
+        if !matches!(state.status, Status::Ready) || state.revalidation.is_some() {
+            return;
+        }
+        let api = crate::application(cx);
         let revision = api.snapshots().revision();
         let target = Rc::downgrade(page);
-        let request = feed.start(LoadKind::Initial, cx).task;
+        let request_api = api.clone();
+        let request = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::Low, async move {
+                let (_, fetch) = mode.plan(|| snapshot.read(request_api.snapshots()));
+                if !fetch {
+                    return Ok(None);
+                }
+                feed.response(&request_api, LoadKind::Initial).map(Some)
+            });
         state.revalidation = Some(cx.spawn(async move |view, cx| {
             let result = request.await;
             let Some(target) = target.upgrade() else {
                 return;
             };
-            let _ = view.update(cx, |_, cx| {
+            let _ = view.update(cx, |view, cx| {
                 let mut home = target.feed().borrow_mut();
                 let Some(state) = home.lists.get_mut(&feed) else {
                     return;
                 };
                 state.revalidation = None;
-                if let Ok(response) = result {
-                    if state.replace_snapshot(response.persist(&api, revision)) {
-                        state.status = Status::Ready;
-                        home.prune_focus();
+                if let Ok(Some(response)) = result
+                    && state.replace_snapshot(response.persist(&api, revision))
+                {
+                    state.status = Status::Ready;
+                    home.prune_focus();
+                    if view.feed_page().is_some_and(|page| Rc::ptr_eq(page, &target)) {
                         cx.notify();
                     }
                 }
@@ -981,9 +1030,7 @@ impl MainView {
         });
         let status = Status::Loading { id, visible: false, _request: task, _delay: delay };
         if let Some(state) = state.lists.get_mut(&feed) {
-            if !matches!(operation, LoadKind::More(_)) {
-                state.revalidation = None;
-            }
+            state.revalidation = None;
             state.status = status;
             state.request_started = request_started;
             state.last_used = request_started;

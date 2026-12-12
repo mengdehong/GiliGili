@@ -1,8 +1,4 @@
-use std::{
-    ffi::{CStr, c_void},
-    ptr::NonNull,
-    sync::Arc,
-};
+use std::{ffi::c_void, ptr::NonNull, sync::Arc};
 
 use libmpv2_sys::mpv_render_context;
 use objc2_core_foundation::CFRetained;
@@ -42,12 +38,12 @@ pub(super) struct VideoToolbox {
 
 impl VideoToolbox {
     pub(super) fn load() -> Option<Self> {
-        Self::resolve(c"mpv_giligili_render_videotoolbox_v1")
-    }
-
-    fn resolve(symbol: &CStr) -> Option<Self> {
-        let address = NonNull::new(unsafe { libc::dlsym(libc::RTLD_DEFAULT, symbol.as_ptr()) })?;
-        let render = unsafe { std::mem::transmute::<*mut c_void, Render>(address.as_ptr()) };
+        let library = libmpv2_sys::library()?;
+        let render = unsafe {
+            *library
+                .get::<Render>(c"mpv_giligili_render_videotoolbox_v1".to_bytes_with_nul())
+                .ok()?
+        };
         Some(Self { render, feedback: Arc::default() })
     }
 
@@ -133,9 +129,8 @@ mod tests {
 
     #[test]
     fn stock_library_preserves_the_render_api_without_the_extension() {
-        assert!(
-            !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mpv_render_context_render".as_ptr()) }.is_null()
-        );
+        crate::playback::load_library().unwrap();
+        assert_ne!(unsafe { libmpv2_sys::mpv_client_api_version() }, 0);
         if std::env::var_os("GILIGILI_TEST_STOCK_LIBMPV").is_some() {
             assert!(VideoToolbox::load().is_none());
         }

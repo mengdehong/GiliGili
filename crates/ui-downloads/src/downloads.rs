@@ -8,7 +8,7 @@ use app_core::{
         State, TransferEvent, UpdateKind,
     },
 };
-use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
+use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Priority, Task};
 
 use ui_core::services::{CurrentSettings, application, local_data};
 
@@ -29,6 +29,8 @@ pub fn cache_path(path: Option<&PathBuf>, cx: &App) -> Result<PathBuf, String> {
     path.cloned()
         .map_or_else(|| application(cx).offline().default_path(), Ok)
 }
+
+pub struct ProgressChanged;
 
 pub struct Refreshed {
     pub key: Key,
@@ -82,6 +84,7 @@ pub struct Downloads {
 }
 
 impl EventEmitter<Refreshed> for Downloads {}
+impl EventEmitter<ProgressChanged> for Downloads {}
 
 impl Downloads {
     fn open(root: Result<PathBuf, String>, cx: &mut Context<Self>) -> Self {
@@ -183,7 +186,7 @@ impl Downloads {
         self.media_check = Some(cx.spawn(async move |this, cx| {
             let results = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_with_priority(Priority::Low, async move {
                     pending
                         .iter()
                         .map(|entry| {
@@ -304,16 +307,16 @@ impl Downloads {
             }
         };
         let key = entry.key();
-        let (sender, receiver) = async_channel::unbounded();
+        let (sender, receiver) = async_channel::bounded(1);
         let api = application(cx);
         let sponsor_server = cx.global::<CurrentSettings>().0.segments.configured_server();
         cx.background_executor()
-            .spawn(async move {
+            .spawn_with_priority(Priority::Low, async move {
                 let result =
                     api.download_offline(&entry, sponsor_server.as_ref(), &cancelled, |progress| {
-                        let _ = sender.try_send(TransferEvent::Progress(progress));
+                        let _ = sender.force_send(TransferEvent::Progress(progress));
                     });
-                let _ = sender.try_send(TransferEvent::Finished(result));
+                let _ = sender.force_send(TransferEvent::Finished(result));
             })
             .detach();
         let task = cx.spawn(async move |this, cx| {
@@ -341,6 +344,9 @@ impl Downloads {
         }
         if let Err(error) = self.scheduler.transfer_event(queue, key, event) {
             self.notice = Some(error);
+        } else if !finished {
+            cx.emit(ProgressChanged);
+            return;
         }
         if finished {
             if queue.get(key).is_some_and(|entry| entry.state == State::Complete) {
@@ -392,10 +398,14 @@ impl Downloads {
         let api = application(cx);
         let sponsor_server = cx.global::<CurrentSettings>().0.segments.configured_server();
         let total = items.len() * kinds.len();
+        let priority = match source {
+            RefreshSource::CachePage => Priority::Low,
+            RefreshSource::Player(_) => Priority::Medium,
+        };
         let task = cx.spawn(async move |this, cx| {
             let (sender, receiver) = async_channel::unbounded();
             cx.background_executor()
-                .spawn(async move {
+                .spawn_with_priority(priority, async move {
                     let account = api.playback_account().map_err(|error| error.to_string());
                     for entry in items {
                         for kind in &kinds {
@@ -479,18 +489,22 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn refresh_feedback_stays_with_its_origin() {
-        let mut downloads = Downloads {
+    fn downloads(queue: Queue) -> Downloads {
+        Downloads {
             root: Ok(PathBuf::new()),
-            queue: Queue::Failed(String::new()),
+            queue,
             scheduler: Scheduler::default(),
             transfer: None,
             refresh: None,
             media: BTreeMap::new(),
             media_check: None,
             notice: None,
-        };
+        }
+    }
+
+    #[test]
+    fn refresh_feedback_stays_with_its_origin() {
+        let mut downloads = downloads(Queue::Failed(String::new()));
         let first = Key {
             bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
             cid: NonZeroU64::MIN,
@@ -515,5 +529,69 @@ mod tests {
         assert_eq!(downloads.player_refresh_notice(&second), None);
         assert_eq!(downloads.cache_refresh_notice(), None);
         assert!(!downloads.refreshing());
+    }
+
+    #[test]
+    fn byte_updates_only_wake_progress_subscribers_until_the_transfer_finishes() {
+        use std::{cell::Cell, path::Path, rc::Rc};
+
+        use app_core::offline::Progress;
+        use gpui_kit::{TestAppContext, TestDispatcher};
+
+        struct QueueProbe;
+        impl QueueStore for QueueProbe {
+            fn entries(&self) -> &[Entry] {
+                &[]
+            }
+
+            fn enqueue(
+                &mut self,
+                _: Vec<Episode>,
+                _: Options,
+                _: Identity,
+                _: &Path,
+            ) -> Result<usize, String> {
+                unreachable!()
+            }
+
+            fn replace(&mut self, _: Entry) -> Result<(), String> {
+                unreachable!()
+            }
+
+            fn progress(&mut self, _: &Key, _: Progress) {}
+            fn refresh_progress(&mut self, _: &Key) {}
+            fn finish_removal(&mut self, _: &Key) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+
+        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+        let entity = cx.new(|_| downloads(Queue::Ready(Box::new(QueueProbe))));
+        let progress = Rc::new(Cell::new(0));
+        let changes = Rc::new(Cell::new(0));
+        let _subscriptions = cx.update(|cx| {
+            let progress = progress.clone();
+            let changes = changes.clone();
+            [
+                cx.subscribe(&entity, move |_, _: &ProgressChanged, _| progress.set(progress.get() + 1)),
+                cx.observe(&entity, move |_, _| changes.set(changes.get() + 1)),
+            ]
+        });
+        let key = Key {
+            bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
+            cid: NonZeroU64::MIN,
+            kind: Kind::Video,
+        };
+        for bytes in 1..=3 {
+            entity.update(&mut cx, |downloads, cx| {
+                let update = Progress { bytes, total: Some(3) };
+                downloads.transfer_event(&key, TransferEvent::Progress(update), cx);
+            });
+        }
+        assert_eq!((progress.get(), changes.get()), (3, 0));
+        entity.update(&mut cx, |downloads, cx| {
+            downloads.transfer_event(&key, TransferEvent::Finished(Ok(1)), cx);
+        });
+        assert_eq!((progress.get(), changes.get()), (3, 1));
     }
 }

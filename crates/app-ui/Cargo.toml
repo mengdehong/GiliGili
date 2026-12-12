@@ -41,3 +41,6 @@ ui-core = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform_macos.workspace = true
