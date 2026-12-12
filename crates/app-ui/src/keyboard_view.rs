@@ -1,9 +1,10 @@
 use ui_kit::ui::keycaps::{render_caps, shortcut_keycaps};
 use app_core::links::LinkTarget;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, SharedString, WeakEntity, Window,
+    App, Context, Entity, FocusHandle, ScrollHandle, SharedString, WeakEntity, Window,
     component::{
         WindowExt,
+        scroll::Scrollbar,
         command::{Command, CommandItem, CommandState},
     },
     div,
@@ -18,7 +19,7 @@ use crate::{
     preferences::{AppearanceMode, NavigationLayout},
     shortcuts::{
         self, COMMENT_REPLIES_CONTEXT, FIXED, FixedScope, Shortcut, TabCommand, application_shortcuts,
-        player_shortcuts,
+        PLAYER_GROUPS, ShortcutSpec,
     },
 };
 
@@ -242,73 +243,113 @@ impl MainView {
             FixedScope::CommentReplies => comment_replies,
         };
         let bindings = &self.settings.shortcuts;
-        let configured = player_shortcuts()
-            .filter(|(action, _, _)| in_player(*action))
-            .chain(application_shortcuts().filter(|(action, _, _)| application_available(*action)))
-            .map(|(action, label, defaults)| {
-                let keys = bindings.keys(action, defaults).collect::<Vec<_>>();
-                (label, keys)
-            });
-        let (pane_keys, other_keys): (Vec<_>, Vec<_>) = FIXED
-            .iter()
-            .filter(|fixed| fixed_available(fixed.scope))
-            .partition(|fixed| {
-                matches!(
-                    fixed.scope,
-                    FixedScope::PlayerPage
-                        | FixedScope::PlayerPanes(_)
-                        | FixedScope::PanePlayback
-                        | FixedScope::SidebarSections(_)
-                        | FixedScope::Sidebar
-                        | FixedScope::Comments
-                        | FixedScope::CommentReplies
-                        | FixedScope::CommentInput
-                )
-            });
-        let fixed_row = |fixed: &shortcuts::FixedShortcut| {
-            (fixed.label, bindings.fixed_keys(fixed).collect::<Vec<_>>())
+        let configured = |(action, label, defaults): ShortcutSpec| {
+            (label, bindings.keys(action, defaults).collect::<Vec<_>>())
         };
-        let mut rows: Vec<(&str, Vec<&str>)> = Vec::new();
-        let available = pane_keys
-            .into_iter()
-            .map(fixed_row)
-            .chain(configured)
-            .chain(other_keys.into_iter().map(fixed_row));
-        for (label, keys) in available.filter(|(_, keys)| !keys.is_empty()) {
-            if let Some((_, row)) = rows.iter_mut().find(|(name, _)| *name == label) {
-                row.extend(keys);
-            } else {
-                rows.push((label, keys));
+        let mut groups = Vec::new();
+        let mut add_group = |heading: &'static str, rows: Vec<(&'static str, Vec<&str>)>| {
+            let mut merged: Vec<(&str, Vec<&str>)> = Vec::new();
+            for (label, keys) in rows.into_iter().filter(|(_, keys)| !keys.is_empty()) {
+                if let Some((_, row)) = merged.iter_mut().find(|(name, _)| *name == label) {
+                    row.extend(keys);
+                } else {
+                    merged.push((label, keys));
+                }
             }
+            if !merged.is_empty() {
+                let rows = merged
+                    .into_iter()
+                    .map(|(label, keys)| (label, shortcut_keycaps(&keys, os)))
+                    .collect::<Vec<_>>();
+                groups.push((heading, rows));
+            }
+        };
+        for &(heading, specs) in PLAYER_GROUPS {
+            add_group(
+                heading,
+                specs
+                    .iter()
+                    .copied()
+                    .filter(|(action, _, _)| in_player(*action))
+                    .map(configured)
+                    .collect(),
+            );
         }
-        let rows: Vec<_> = rows
-            .into_iter()
-            .map(|(label, keys)| (label, shortcut_keycaps(&keys, os)))
-            .collect();
+        let mut panes = Vec::new();
+        let mut page = Vec::new();
+        for fixed in FIXED.iter().filter(|fixed| fixed_available(fixed.scope)) {
+            let rows = match fixed.scope {
+                FixedScope::PlayerPage
+                | FixedScope::PlayerPanes(_)
+                | FixedScope::Playback
+                | FixedScope::PanePlayback
+                | FixedScope::DanmakuInput
+                | FixedScope::SidebarSections(_)
+                | FixedScope::Sidebar => &mut panes,
+                _ => &mut page,
+            };
+            rows.push((fixed.label, bindings.fixed_keys(fixed).collect()));
+        }
+        add_group("播放区与侧栏", panes);
+        add_group("当前页面", page);
+        add_group(
+            "应用与导航",
+            application_shortcuts()
+                .filter(|(action, _, _)| application_available(*action))
+                .map(configured)
+                .collect(),
+        );
 
         let palette = self.palette(window);
+        let scroll = ScrollHandle::new();
         window.open_dialog(cx, move |dialog, window, cx| {
             let viewport = window.viewport_size();
-            let columns = if viewport.width >= px(690.) { 2 } else { 1 };
-            dialog.title("快捷键").centered().width(px(736.)).child(
-                div()
-                    .id("shortcut-help-list")
-                    .max_h((viewport.height - px(132.)).max(px(108.)))
-                    .overflow_y_scroll()
-                    .child(div().grid().grid_cols(columns).gap_x_4().children(rows.iter().map(
-                        |(label, keys)| {
+            let width = (viewport.width - px(32.)).clamp(px(1.), px(736.));
+            let columns = if width >= px(680.) { 2 } else { 1 };
+            let list = div()
+                .id("shortcut-help-list")
+                .flex()
+                .flex_col()
+                .gap_4()
+                .pr_3()
+                .max_h((viewport.height - px(156.)).clamp(px(108.), px(570.)))
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .children(groups.iter().map(|(heading, rows)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap_1()
+                        .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
+                                .text_xs()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.muted))
+                                .pb_1()
                                 .border_b_1()
                                 .border_color(rgb(palette.border))
-                                .py_1p5()
-                                .child(div().text_sm().child(*label))
-                                .child(render_caps(keys, cx))
-                        },
-                    ))),
+                                .child(*heading),
+                        )
+                        .child(div().grid().grid_cols(columns).gap_x_6().gap_y_1().children(
+                            rows.iter().map(|(label, keys)| {
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .min_h(px(26.))
+                                    .child(div().min_w_0().text_sm().child(*label))
+                                    .child(render_caps(keys, cx))
+                            }),
+                        ))
+                }));
+            dialog.title("快捷键速查").centered().width(width).child(
+                div()
+                    .relative()
+                    .child(list)
+                    .child(Scrollbar::vertical(&scroll).id("shortcut-help-scrollbar")),
             )
         });
     }
