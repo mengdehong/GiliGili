@@ -70,9 +70,17 @@ impl FullscreenMode {
 }
 
 pub fn editing_input(window: &Window) -> bool {
-    window.context_stack().iter().any(|context| {
+    !player_shortcuts_allowed(&window.context_stack())
+}
+
+pub fn player_shortcuts_allowed(contexts: &[KeyContext]) -> bool {
+    !contexts.iter().any(|context| {
         context.contains("Input") || context.contains(POPOVER_CONTENT) || modal_or_menu(context)
     })
+}
+
+pub fn control_shortcuts_allowed(contexts: &[KeyContext]) -> bool {
+    PlaybackSpace::for_focus(contexts) == PlaybackSpace::Playback
 }
 
 fn modal_or_menu(context: &KeyContext) -> bool {

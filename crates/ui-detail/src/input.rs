@@ -1,25 +1,36 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    Along, Axis, Context, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Task, TouchPhase,
-    Window, px,
+    Along, Axis, Context, KeyContext, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Task,
+    TouchPhase, Window, px,
 };
 use media_core::playback::NORMAL_RATE;
 
 use ui_core::shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key};
 use ui_kit::ui::player::{
-    input::{ScrollAction, X11_RELEASE_DELAY, editing_input},
+    input::{ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed, player_shortcuts_allowed},
     volume::{STEP, VolumeAction},
 };
 
 use super::{
-    DanmakuPreferences, DetailView, FullscreenMode, Playback, Screenshot, fullscreen::HoldTrigger,
-    timestamp,
+    DanmakuPreferences, DetailView, FullscreenMode, Playback, Screenshot, chrome::ControlPanel,
+    fullscreen::HoldTrigger, timestamp,
 };
 
 const POINTER_SCROLL_IDLE: Duration = Duration::from_millis(250);
 const SCROLL_AXIS_THRESHOLD: Pixels = px(8.);
 const SCROLL_AXIS_DOMINANCE: f32 = 1.5;
+
+fn accepts_shortcut_focus(
+    panel: Option<ControlPanel>,
+    shortcut: Option<Shortcut>,
+    contexts: &[KeyContext],
+) -> bool {
+    match (panel, shortcut) {
+        (Some(ControlPanel::Info), Some(Shortcut::Stats)) => control_shortcuts_allowed(contexts),
+        _ => player_shortcuts_allowed(contexts),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Direction {
@@ -232,13 +243,17 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.player_window.in_pip() || editing_input(window) {
+        if self.player_window.in_pip() {
             return;
         }
         let Some(pane) = self.keyboard_pane(window, cx) else {
             return;
         };
-        let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
+        let shortcut = ShortcutBindings::resolve(&event.keystroke, cx);
+        if !accepts_shortcut_focus(self.control_menu.active(), shortcut, &window.context_stack()) {
+            return;
+        }
+        let Some(shortcut) = shortcut else {
             if pane == PlayerPane::Player && self.seek_by_digit(event, window, cx) {
                 cx.stop_propagation();
             }
@@ -712,7 +727,13 @@ impl DetailView {
     pub fn shortcut_available(&self, shortcut: Shortcut, window: &Window, cx: &gpui_kit::App) -> bool {
         let fullscreen = self.is_player_fullscreen(window);
         let active = matches!(self.playback, Playback::Active { .. });
-        if ui_kit::ui::player::input::editing_input(window) || self.player_window.in_pip() {
+        if self.player_window.in_pip()
+            || !accepts_shortcut_focus(
+                self.control_menu.active(),
+                Some(shortcut),
+                &window.context_stack(),
+            )
+        {
             return false;
         }
         let Some(pane) = self.keyboard_pane(window, cx) else {
@@ -811,6 +832,26 @@ mod tests {
     use gpui_kit::point;
 
     use super::*;
+
+    #[test]
+    fn stats_shortcut_can_close_its_own_popover_only() {
+        let mut focus = vec![KeyContext::parse("PlayerControls").unwrap()];
+        let stats = Some(Shortcut::Stats);
+        let info = Some(ControlPanel::Info);
+        assert!(accepts_shortcut_focus(None, stats, &focus));
+        focus.extend(
+            ["PlayerControlPopover", "Popover", "PopoverContent"]
+                .map(|id| KeyContext::parse(id).unwrap()),
+        );
+        assert!(accepts_shortcut_focus(info, stats, &focus));
+        assert!(!accepts_shortcut_focus(info, Some(Shortcut::Mute), &focus));
+        assert!(!accepts_shortcut_focus(Some(ControlPanel::Tools), stats, &focus));
+        for overlay in ["Input", "PopupMenu", "Dialog", "PopoverContent"] {
+            focus.push(KeyContext::parse(overlay).unwrap());
+            assert!(!accepts_shortcut_focus(info, stats, &focus));
+            focus.pop();
+        }
+    }
 
     #[test]
     fn focused_sidebar_can_exit_theater_without_stealing_other_shortcuts() {
