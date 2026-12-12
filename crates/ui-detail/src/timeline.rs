@@ -1,10 +1,10 @@
 mod heat;
 
-use std::{io::Cursor, num::NonZeroU64, rc::Rc, sync::Arc};
+use std::{num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    Bounds, Context, Corners, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent,
-    MouseMoveEvent, Pixels, RenderImage, Window, canvas,
+    Bounds, Context, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent, MouseMoveEvent,
+    Pixels, Window, canvas,
     component::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
@@ -13,15 +13,13 @@ use gpui_kit::{
     prelude::*,
     px, rgb, size,
 };
-use image::{ImageReader, Limits, imageops::FilterType};
-use smallvec::smallvec;
-use url::Url;
+use ui_kit::ui::sprite_preview::SpritePreview;
 
 use app_core::{
     Application,
     links::Bvid,
     segments::Behavior,
-    timeline::{Chapter, Heatmap, SpriteFrame, SpriteGrid, Storyboard, TimeRange},
+    timeline::{Chapter, Heatmap, Storyboard, TimeRange},
 };
 
 use media_core::playback::Status;
@@ -38,7 +36,7 @@ pub(super) struct Timeline {
     video: Option<(Bvid, NonZeroU64)>,
     heat: Option<Rc<HeatLayer>>,
     chapters: Arc<[Chapter]>,
-    preview: Option<Preview>,
+    preview: Option<SpritePreview>,
     hover: Option<Hover>,
     requests: Vec<gpui_kit::Task<()>>,
 }
@@ -194,17 +192,6 @@ struct Hover {
     width: Pixels,
 }
 
-struct Preview {
-    storyboard: Storyboard,
-    sheet: Option<Sheet>,
-    request: Option<gpui_kit::Task<()>>,
-}
-
-struct Sheet {
-    url: Url,
-    image: Option<Arc<RenderImage>>,
-}
-
 impl DetailView {
     fn timeline_appearance(&self, window: &Window) -> Appearance {
         if self.is_player_fullscreen(window) && !self.media.audio_only {
@@ -265,10 +252,8 @@ impl DetailView {
     }
 
     pub(super) fn clear_timeline(&mut self, cx: &mut Context<Self>) {
-        if let Some(preview) = self.timeline.preview.take()
-            && let Some(image) = preview.sheet.and_then(|sheet| sheet.image)
-        {
-            cx.defer(move |cx| cx.drop_image(image, None));
+        if let Some(preview) = self.timeline.preview.take() {
+            preview.release(cx);
         }
         self.timeline = Timeline::default();
     }
@@ -293,7 +278,7 @@ impl DetailView {
                     Metadata::Heat(heat) => view.timeline.heat = Some(Rc::new(HeatLayer::new(heat))),
                     Metadata::Chapters(chapters) => view.timeline.chapters = chapters.into(),
                     Metadata::Storyboard(storyboard) => {
-                        view.timeline.preview = Some(Preview { storyboard, sheet: None, request: None });
+                        view.timeline.preview = Some(SpritePreview::new(storyboard));
                         view.load_hovered_sheet(cx);
                     }
                 }
@@ -312,42 +297,9 @@ impl DetailView {
         let Some(preview) = &mut self.timeline.preview else {
             return;
         };
-        let Some(frame) = preview.storyboard.frame_at(f64::from(hover.fraction) * status.duration)
-        else {
-            return;
-        };
-        if preview.request.is_some()
-            || preview.sheet.as_ref().is_some_and(|sheet| &sheet.url == frame.sheet)
-        {
-            return;
-        }
-        let url = frame.sheet.clone();
-        let grid = preview.storyboard.grid();
-        let api = self.api.clone();
-        preview.request = Some(cx.spawn(async move |view, cx| {
-            let image = cx
-                .background_executor()
-                .spawn({
-                    let url = url.clone();
-                    async move { decode_sheet(api.timeline().sprite_image(&url).ok()?, grid) }
-                })
-                .await;
-            let _ = view.update(cx, |view, cx| {
-                let Some(preview) = &mut view.timeline.preview else {
-                    return;
-                };
-                preview.request.take();
-                if let Some(image) = preview
-                    .sheet
-                    .replace(Sheet { url, image })
-                    .and_then(|sheet| sheet.image)
-                {
-                    cx.drop_image(image, None);
-                }
-                view.load_hovered_sheet(cx);
-                cx.notify();
-            });
-        }));
+        preview.seek(f64::from(hover.fraction) * status.duration, cx, |view| {
+            view.timeline.preview.as_mut()
+        });
     }
 
     pub(super) fn timeline(
@@ -521,11 +473,11 @@ impl DetailView {
         }
         let width = px(160.).min(hover.width);
         let left = (hover.width * hover.fraction - width * 0.5).clamp(px(0.), hover.width - width);
-        let picture = self.timeline.preview.as_ref().and_then(|preview| {
-            let frame = preview.storyboard.frame_at(position)?;
-            let sheet = preview.sheet.as_ref().filter(|sheet| &sheet.url == frame.sheet)?;
-            Some(sprite(frame, preview.storyboard.grid(), sheet.image.clone()?))
-        });
+        let picture = self
+            .timeline
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.picture(position, None));
         Some(
             div()
                 .absolute()
@@ -551,50 +503,4 @@ impl DetailView {
                 ),
         )
     }
-}
-
-fn sprite(
-    frame: SpriteFrame<'_>,
-    grid: SpriteGrid,
-    image: Arc<RenderImage>,
-) -> impl IntoElement + use<> {
-    let (column, row) = (frame.column, frame.row);
-    canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            let width = bounds.size.width;
-            let height = bounds.size.height;
-            let sheet = Bounds::new(
-                point(bounds.left() - width * column as f32, bounds.top() - height * row as f32),
-                size(width * grid.columns as f32, height * grid.rows as f32),
-            );
-            let _ = window.paint_image(bounds, sheet, Corners::default(), image, 0, false);
-        },
-    )
-    .w_full()
-    .h(px((160. * grid.height as f32 / grid.width as f32).min(100.)))
-}
-
-fn decode_sheet(bytes: Vec<u8>, grid: SpriteGrid) -> Option<Arc<RenderImage>> {
-    let width = grid.columns * grid.width;
-    let height = grid.rows * grid.height;
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(width);
-    limits.max_image_height = Some(height);
-    limits.max_alloc = Some(192 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
-    if image.width() != width || image.height() != height {
-        return None;
-    }
-
-    let scale = 1_f32.min(160. / grid.width as f32).min(100. / grid.height as f32);
-    let width = ((grid.width as f32 * scale).round() as u32).max(1) * grid.columns;
-    let height = ((grid.height as f32 * scale).round() as u32).max(1) * grid.rows;
-    let mut picture = image.resize_exact(width, height, FilterType::Triangle).into_rgba8();
-    for pixel in picture.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new(smallvec![image::Frame::new(picture)])))
 }

@@ -49,6 +49,7 @@ pub mod search_picker;
 pub mod secondary_sidebar;
 pub mod settings;
 pub mod split;
+pub mod sprite_preview;
 pub mod theme;
 pub mod tick_slider;
 pub mod toolbar;
