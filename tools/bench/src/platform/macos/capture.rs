@@ -27,6 +27,7 @@ enum Request {
     Motion(u32),
     Play(TargetName),
     Dimensions {
+        require_avc: bool,
         window: u32,
         piliplus: bool,
     },
@@ -83,11 +84,11 @@ pub fn run(pid: i32, request: &str) -> Result<()> {
             _ => player::start(&app, target == TargetName::Giligili),
         }
         .into(),
-        Request::Dimensions { window, piliplus } => {
+        Request::Dimensions { window, piliplus, require_avc } => {
             let size = if piliplus {
-                piliplus::dimensions(&app, window)?
+                piliplus::dimensions(&app, window, require_avc)?
             } else {
-                player::dimensions(&app, window)?
+                player::dimensions(&app, window, require_avc)?
             };
             serde_json::to_value(size)?
         }
@@ -137,8 +138,13 @@ pub fn start_playback(pid: i32, target: TargetName) -> Result<bool> {
     Request::Play(target).call(pid)
 }
 
-pub fn dimensions(pid: i32, window: u32, target: TargetName) -> Result<(u32, u32)> {
-    Request::Dimensions { window, piliplus: target == TargetName::Piliplus }.call(pid)
+pub fn dimensions(pid: i32, window: u32, target: TargetName, require_avc: bool) -> Result<(u32, u32)> {
+    Request::Dimensions {
+        window,
+        require_avc,
+        piliplus: target == TargetName::Piliplus,
+    }
+    .call(pid)
 }
 
 fn near(a: CGRect, b: CGRect) -> bool {

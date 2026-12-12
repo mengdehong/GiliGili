@@ -3,10 +3,21 @@ use anyhow::{Context, Result, ensure};
 use std::{path::Path, process::Command};
 
 pub fn run(package: &Path, installed: &Path) -> Result<()> {
+    let package = package_mb(package)?;
+    let installed = installed_mb(installed)?;
+    println!("安装包 {package:.2} MB    安装后 {installed:.2} MB");
+    Ok(())
+}
+
+pub fn package_mb(package: &Path) -> Result<f64> {
     let package = package
         .metadata()
         .with_context(|| format!("读取 {}", package.display()))?;
     ensure!(package.is_file(), "安装包必须是文件");
+    Ok(megabytes(package.len()))
+}
+
+pub fn installed_mb(installed: &Path) -> Result<f64> {
     let installed = installed
         .canonicalize()
         .with_context(|| format!("读取 {}", installed.display()))?;
@@ -26,10 +37,5 @@ pub fn run(package: &Path, installed: &Path) -> Result<()> {
     )?
     .parse::<u64>()?;
     let bytes = kib.checked_mul(1024).context("磁盘占用超出范围")?;
-    println!(
-        "安装包 {:.2} MB    安装后 {:.2} MB",
-        megabytes(package.len()),
-        megabytes(bytes)
-    );
-    Ok(())
+    Ok(megabytes(bytes))
 }

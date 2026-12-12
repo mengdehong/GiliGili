@@ -1,4 +1,6 @@
 mod adapters;
+#[cfg(target_os = "macos")]
+mod benchmark;
 mod danmaku_mask;
 mod fixtures;
 mod local;
@@ -42,6 +44,13 @@ enum Commands {
     #[cfg(target_os = "macos")]
     #[command(flatten)]
     Desktop(desktop::Scenario),
+    #[cfg(target_os = "macos")]
+    #[command(about = "从四端测试 JSON 导出 Markdown 和 PNG")]
+    Export {
+        input: PathBuf,
+        #[arg(long, default_value = "outputs/bench")]
+        out: PathBuf,
+    },
     #[command(about = "环境检查和历史报告")]
     Diagnostics(Box<diagnostics::Cli>),
 }
@@ -64,6 +73,8 @@ fn main() -> Result<()> {
         Commands::Install { package, installed } => install::run(&package, &installed),
         #[cfg(target_os = "macos")]
         Commands::Desktop(scenario) => desktop::run(scenario),
+        #[cfg(target_os = "macos")]
+        Commands::Export { input, out } => benchmark::export(&input, &out),
         Commands::Diagnostics(cli) => diagnostics::execute(*cli),
     }
 }
@@ -88,6 +99,9 @@ mod tests {
     #[test]
     fn scenarios_expose_only_their_own_controls() {
         for args in [
+            vec!["run"],
+            vec!["run", "--runs", "3", "--package", "giligili=GiliGili.dmg", "--guided"],
+            vec!["export", "benchmark.json", "--out", "outputs/bench"],
             vec!["install", "release.dmg", "Player.app"],
             vec!["cold-start", "--targets", "giligili,chrome"],
             vec!["home", "--seconds", "30"],
@@ -104,6 +118,8 @@ mod tests {
             );
         }
         for args in [
+            vec!["run", "--runs", "0"],
+            vec!["run", "--package", "unknown=a.dmg"],
             vec!["cold-start", "--warmup-runs", "1"],
             vec!["home", "--seconds", "0"],
             vec!["online-1080p"],

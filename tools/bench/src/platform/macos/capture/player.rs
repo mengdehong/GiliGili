@@ -246,7 +246,24 @@ pub fn labeled_size(rows: &[(CGRect, String)], label: &str) -> Option<(u32, u32)
     None
 }
 
-pub fn dimensions(app: &App, id: u32) -> Result<(u32, u32)> {
+fn video_stream(rows: &Rows, require_avc: bool) -> Option<(u32, u32)> {
+    let dimensions = labeled_size(rows, "视频流")?;
+    if !require_avc {
+        return Some(dimensions);
+    }
+    let avc = rows.iter().any(|(rect, text)| {
+        let text = text.to_ascii_uppercase();
+        (text.contains("H.264") || text.contains("H264") || text.contains("AVC"))
+            && rows.iter().any(|(label, key)| {
+                key.contains("视频流")
+                    && (label.mid().y - rect.mid().y).abs()
+                        <= label.size.height.max(rect.size.height) * 0.55
+            })
+    });
+    avc.then_some(dimensions)
+}
+
+pub fn dimensions(app: &App, id: u32, require_avc: bool) -> Result<(u32, u32)> {
     app.focus();
     let rect = app.window().and_then(|w| w.bounds()).context("player window missing")?;
     app.hover(point(rect, 0.36, 0.39), false);
@@ -257,16 +274,22 @@ pub fn dimensions(app: &App, id: u32) -> Result<(u32, u32)> {
     for attempt in 0..6 {
         sleep(150);
         if let Some(w) = app.window() {
-            result = labeled_size(&rows(w.walk(), 60.), "视频流")
+            result = video_stream(&rows(w.walk(), 60.), require_avc)
         }
         if result.is_none() && attempt >= 2 {
-            result = labeled_size(&vision::rows(app.pid, id, false), "视频流")
+            result = video_stream(&vision::rows(app.pid, id, false), require_avc)
         }
         if result.is_some() || start.elapsed().as_secs() >= 4 {
             break;
         }
     }
     app.toggle_info();
+    if require_avc {
+        ensure!(
+            result.is_some(),
+            "请确认 GiliGili 视频流为 H.264（AVC），并启用播放统计读取权限"
+        );
+    }
     result.ok_or_else(vision::missing_dimensions)
 }
 
@@ -297,6 +320,19 @@ mod tests {
         let pair = |y| vec![label(0., 0., "0:15"), label(50., y, "1:30")];
         assert_eq!(clock(pair(1.), false), Some(15.));
         assert_eq!(clock(pair(32.), false), None);
+    }
+
+    #[test]
+    fn avc_must_be_on_the_video_stream_row() {
+        let mut rows = vec![
+            label(0., 0., "视频流"),
+            label(54., 0., "1920×1080 HEVC"),
+            label(54., 25., "AVC"),
+        ];
+        assert_eq!(video_stream(&rows, true), None);
+        assert_eq!(video_stream(&rows, false), Some((1920, 1080)));
+        rows[1] = label(54., 0., "1920×1080 H.264 (AVC)");
+        assert_eq!(video_stream(&rows, true), Some((1920, 1080)));
     }
 
     #[test]

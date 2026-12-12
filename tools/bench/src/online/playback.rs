@@ -56,9 +56,11 @@ pub struct Playback {
     pub video: Video,
     pub load: Load,
     pub guided: bool,
+    pub require_avc: bool,
 }
 
 pub struct Player {
+    require_avc: bool,
     clock: NativeClock,
     page: Option<chrome::Page>,
     load: Load,
@@ -74,7 +76,11 @@ impl Playback {
             None
         };
         if self.guided {
-            eprintln!("请在 {target} 播放 {url}，确认 {} 正在播放后按回车。", self.load.label());
+            let codec = if self.require_avc { " H.264（AVC）" } else { "" };
+            eprintln!(
+                "请在 {target} 播放 {url}，确认 {}{codec} 正在播放后按回车。",
+                self.load.label()
+            );
             confirm()?;
         } else if target == TargetName::Bilibili {
             let title = &bilibili::public_video(&self.video)?.title;
@@ -92,6 +98,9 @@ impl Playback {
             } else {
                 browser.active_player_page()?
             };
+            if self.require_avc {
+                browser.watch_codec(&page)?;
+            }
             let video = wait_for_playback(browser, &page, !self.guided, timeout)?;
             if !self.guided && !self.load.matches(video.width, video.height) {
                 let code = match self.load {
@@ -114,7 +123,12 @@ impl Playback {
         if page.is_none() {
             clock.wait(!self.guided, timeout)?;
         }
-        Ok(Player { clock, page, load: self.load })
+        Ok(Player {
+            clock,
+            page,
+            load: self.load,
+            require_avc: self.require_avc,
+        })
     }
 }
 
@@ -145,6 +159,14 @@ impl Player {
             .context("未检测到播放器")?;
         ensure!(!video.paused && !video.seeking, "播放暂停或正在跳转");
         self.load.validate(video.width, video.height)?;
+        if self.require_avc {
+            let codec = session
+                .devtools
+                .as_ref()
+                .and_then(|b| b.video_codec.as_deref())
+                .context("无法读取播放器视频编码")?;
+            ensure!(codec == "h264", "实际编码为 {codec}，请将播放策略调整为 AVC");
+        }
         Ok(video)
     }
 
@@ -160,7 +182,8 @@ impl Player {
         let position = if let Some(page) = &self.page {
             self.web(session, page)?.time
         } else {
-            let (width, height) = capture::dimensions(clock.pid, clock.window, clock.target)?;
+            let (width, height) =
+                capture::dimensions(clock.pid, clock.window, clock.target, self.require_avc)?;
             self.load.validate(width, height)?;
             clock.reacquire()?
         };

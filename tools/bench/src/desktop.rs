@@ -1,4 +1,7 @@
+mod suite;
+
 use crate::{
+    benchmark::{Usage, SETTLE_SECS},
     adapters::{TargetName, chrome, presets::resolve_targets},
     metrics::{self, Phase, ProcessIdentity},
     online::{
@@ -11,7 +14,7 @@ use crate::{
         macos::{
             self, Macos,
             native::host_clock_ns,
-            observation::{check_interrupted, take_sample, wait_until},
+            observation::{check_interrupted, confirm, take_sample, wait_until},
         },
     },
 };
@@ -27,10 +30,11 @@ type Session = <Macos as AppController>::Session;
 const POLL_MS: u64 = 10;
 const TIMEOUT_SECS: u64 = 45;
 const SAMPLE_MS: u64 = 200;
-const SETTLE_SECS: u64 = 15;
 
 #[derive(Subcommand)]
 pub enum Scenario {
+    #[command(about = "测试四款客户端并导出 Benchmark 报告与截图")]
+    Run(suite::Options),
     #[command(about = "应用主窗口可见耗时。Chrome 分别测浏览器未启动和已启动时打开首页的耗时")]
     ColdStart(Targets),
     #[command(about = "首页静置或轻度浏览的稳态内存和 CPU")]
@@ -84,24 +88,19 @@ pub fn run(scenario: Scenario) -> Result<()> {
     macos::install_interrupt_handler()?;
     Macos.verify_window_session()?;
     match scenario {
+        Scenario::Run(options) => suite::run(options),
         Scenario::ColdStart(apps) => apps.run(None, |session| {
-            let started = Macos.launch(session)?;
-            wait_for_window(session, started)?;
-            if let Some(browser) = session.devtools.as_mut() {
-                let (cold, resident) = browser.home_timings(started)?;
-                Ok(format!(
-                    "浏览器未启动 · 首页 {cold:.3} s\n浏览器已启动 · 新标签页 {resident:.3} s"
-                ))
-            } else {
-                Ok(format!("冷启动 {:.3} s", started.elapsed().as_secs_f64()))
-            }
+            let (cold, tab) = startup(session)?;
+            Ok(match tab {
+                Some(tab) => {
+                    format!("浏览器未启动 · 首页 {cold:.3} s\n浏览器已启动 · 新标签页 {tab:.3} s")
+                }
+                None => format!("冷启动 {cold:.3} s"),
+            })
         }),
-        Scenario::Home(obs) => obs.apps.run(None, |session| {
-            let started = Macos.launch(session)?;
-            let root = ready(session, started)?;
-            settle(obs.seconds)?;
-            Ok(format!("首页 {}", sample(session, root, obs.seconds, |_| Ok(()))?))
-        }),
+        Scenario::Home(obs) => obs
+            .apps
+            .run(None, |session| Ok(format!("首页 {}", home(session, obs.seconds)?))),
         Scenario::Daily(video) => video.run(Load::Daily),
         Scenario::Stress { video, dense_danmaku } => {
             video.run(if dense_danmaku { Load::Dense } else { Load::FourK })
@@ -113,7 +112,7 @@ impl Targets {
     fn run(
         &self,
         playback: Option<&Playback>,
-        measure: impl Fn(&mut Session) -> Result<String>,
+        mut measure: impl FnMut(&mut Session) -> Result<String>,
     ) -> Result<()> {
         let targets = resolve_targets(&Macos, &self.targets, &self.target_override)?;
         let chrome_profile =
@@ -162,24 +161,61 @@ impl VideoArgs {
             video: online::Video::from_bvid(&self.bvid)?,
             load,
             guided,
+            require_avc: false,
         };
 
         apps.run(Some(&play), |session| {
-            eprintln!("{} · {} · {}", session.target.name, self.bvid, load.label());
-            let started = match session.target.name {
-                TargetName::Giligili => Macos.launch_giligili_link(session, &play.video.native_url())?,
-                TargetName::Bilibili => Macos.launch_bilibili_player(session)?,
-                _ => Macos.launch(session)?,
-            };
-            let root = ready(session, started)?;
-            let player = play.prepare(session, root.pid)?;
-            settle(seconds)?;
-            let before = player.progress(session)?;
-            let stats = sample(session, root, seconds, |session| player.check(session))?;
-            before.verify(player.progress(session)?)?;
+            let stats = playback(session, &play, seconds)?;
             Ok(format!("{}    {stats}", load.label()))
         })
     }
+}
+
+fn startup(session: &mut Session) -> Result<(f64, Option<f64>)> {
+    let started = Macos.launch(session)?;
+    wait_for_window(session, started)?;
+    if let Some(browser) = session.devtools.as_mut() {
+        let (cold, tab) = browser.home_timings(started)?;
+        Ok((cold, Some(tab)))
+    } else {
+        Ok((started.elapsed().as_secs_f64(), None))
+    }
+}
+
+fn home(session: &mut Session, seconds: u64) -> Result<Usage> {
+    let started = Macos.launch(session)?;
+    let root = ready(session, started)?;
+    settle(seconds)?;
+    sample(session, root, seconds, |_| Ok(()))
+}
+
+fn playback(session: &mut Session, play: &Playback, seconds: u64) -> Result<Usage> {
+    eprintln!("{} · {} · {}", session.target.name, play.video.bvid(), play.load.label());
+    let started = match session.target.name {
+        TargetName::Giligili => Macos.launch_giligili_link(session, &play.video.native_url())?,
+        TargetName::Bilibili => Macos.launch_bilibili_player(session)?,
+        _ => Macos.launch(session)?,
+    };
+    let root = ready(session, started)?;
+    let player = play.prepare(session, root.pid)?;
+    settle(seconds)?;
+    let before = match player.progress(session) {
+        Err(error) if play.require_avc && io::stdin().is_terminal() => {
+            check_interrupted()?;
+            eprintln!(
+                "{error:#}。请在 {} 选择 {} 和 H.264（AVC），播放后按回车重试本轮。",
+                session.target.name,
+                play.load.label()
+            );
+            confirm()?;
+            settle(seconds)?;
+            player.progress(session)?
+        }
+        result => result?,
+    };
+    let stats = sample(session, root, seconds, |session| player.check(session))?;
+    before.verify(player.progress(session)?)?;
+    Ok(stats)
 }
 
 fn ready(session: &mut Session, started: Instant) -> Result<ProcessIdentity> {
@@ -214,7 +250,7 @@ fn sample(
     root: ProcessIdentity,
     seconds: u64,
     mut check: impl FnMut(&mut Session) -> Result<()>,
-) -> Result<String> {
+) -> Result<Usage> {
     let mut next_check = Instant::now() + Duration::from_secs(1);
     let mut samples = Vec::new();
     let start = host_clock_ns();
@@ -232,7 +268,7 @@ fn sample(
     let memory = memory_mb(&samples).context("缺少完整的进程树内存样本")?;
     let cpu = metrics::median(samples.iter().filter_map(|sample| sample.cpu_percent))
         .context("缺少 CPU 样本")?;
-    Ok(format!("{memory:.2} MB    CPU {cpu:.2}%"))
+    Ok(Usage { memory_mb: memory, cpu })
 }
 
 fn memory_mb(samples: &[metrics::Sample]) -> Option<f64> {

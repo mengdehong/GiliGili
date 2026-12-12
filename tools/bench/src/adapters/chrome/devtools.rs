@@ -21,6 +21,8 @@ const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub struct Browser {
     channel: BufReader<UnixStream>,
     sequence: u64,
+    media_page: Option<String>,
+    pub video_codec: Option<String>,
 }
 
 #[derive(Clone)]
@@ -63,7 +65,12 @@ impl Browser {
                 Ok(())
             });
         }
-        Ok(Self { channel: BufReader::new(parent), sequence: 0 })
+        Ok(Self {
+            channel: BufReader::new(parent),
+            sequence: 0,
+            media_page: None,
+            video_codec: None,
+        })
     }
 
     pub fn page(&mut self, initial_url: &str) -> Result<Page> {
@@ -230,6 +237,30 @@ impl Browser {
             "Chrome navigation failed"
         );
         Ok(t0)
+    }
+
+    pub fn watch_codec(&mut self, page: &Page) -> Result<()> {
+        self.media_page = Some(page.0.clone());
+        self.video_codec = None;
+        self.request(Some(page), "Media.enable", json!({}))?;
+        Ok(())
+    }
+
+    fn observe_tracks(&mut self, event: &Value) {
+        if event["method"] != "Media.playerPropertiesChanged"
+            || self.media_page.is_none()
+            || event["sessionId"].as_str() != self.media_page.as_deref()
+        {
+            return;
+        }
+        for property in event["params"]["properties"].as_array().into_iter().flatten() {
+            if property["name"] == "kVideoTracks" {
+                self.video_codec = property["value"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|tracks| tracks[0]["codec"].as_str().map(str::to_ascii_lowercase));
+            }
+        }
     }
 
     pub fn video_state(&mut self, page: &Page, attempt_play: bool) -> Result<Option<VideoState>> {
@@ -422,6 +453,7 @@ impl Browser {
                 let mut response: Value =
                     serde_json::from_slice(&bytes).context("decode Chrome response")?;
                 bytes.clear();
+                self.observe_tracks(&response);
                 if response["id"].as_u64() == Some(id) {
                     ensure!(
                         response["error"].is_null(),
@@ -447,4 +479,25 @@ fn matches_page(observed: &str, expected: &str) -> bool {
         && expected
             .query_pairs()
             .all(|pair| observed.query_pairs().any(|candidate| pair == candidate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_video_tracks_from_the_requested_player_page() -> Result<()> {
+        let mut browser = Browser::prepare(&mut Command::new("unused"))?;
+        browser.media_page = Some("player".into());
+        let mut event = json!({"method":"Media.playerPropertiesChanged","sessionId":"other","params":{"properties":[{"name":"kVideoTracks","value":r#"[{"codec":"H264"}]"#}]}});
+        browser.observe_tracks(&event);
+        assert_eq!(browser.video_codec, None);
+        event["sessionId"] = json!("player");
+        browser.observe_tracks(&event);
+        assert_eq!(browser.video_codec.as_deref(), Some("h264"));
+        event["params"]["properties"][0]["value"] = json!("[]");
+        browser.observe_tracks(&event);
+        assert_eq!(browser.video_codec, None);
+        Ok(())
+    }
 }

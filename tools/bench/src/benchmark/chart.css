@@ -1,0 +1,22 @@
+* { box-sizing: border-box }
+body {
+    margin: 0;
+    padding: 39px 48px 30px;
+    color: #41516a;
+    font: 15px/1.25 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+}
+h1 { margin: 0 0 30px; color: #12203a; font-size: 33px; letter-spacing: -.8px }
+main { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 48px }
+section:nth-child(n+3) { border-top: 1px solid #e6ebf3; padding-top: 18px }
+h2 { margin: 0 0 10px; color: #172944; font-size: 18px; font-weight: 600 }
+.row { display: grid; grid-template-columns: 111px 1fr 65px; gap: 10px; align-items: center; height: 28px }
+.startup .row { grid-template-columns: 111px 1fr 100px }
+strong { color: #192b45; font-weight: 600; text-align: right }
+.track { background: #f2f5f9; border-radius: 5px; height: 11px }
+i { display: block; height: 100%; border-radius: 5px; background: var(--color) }
+.paired { display: grid; grid-template-rows: 5px 5px; gap: 2px; height: 12px; background: transparent }
+aside { margin-top: 23px; padding-top: 18px; border-top: 1px solid #e6ebf3; display: grid; gap: 7px; line-height: 1.6 }
+p { margin: 0; display: flex; gap: 20px }
+b { flex: 0 0 68px; color: #172944; font-weight: 600 }

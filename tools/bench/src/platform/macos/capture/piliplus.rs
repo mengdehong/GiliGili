@@ -185,7 +185,7 @@ fn details(app: &App) -> Result<Vec<Node>> {
     bail!("PiliPlus playback information is not accessible")
 }
 
-pub fn dimensions(app: &App, id: u32) -> Result<(u32, u32)> {
+pub fn dimensions(app: &App, id: u32, require_avc: bool) -> Result<(u32, u32)> {
     focus(app);
     let button = (0..4)
         .find_map(|attempt| {
@@ -212,6 +212,10 @@ pub fn dimensions(app: &App, id: u32) -> Result<(u32, u32)> {
             .then_some(())
     })
     .context("PiliPlus settings did not open")?;
+    if require_avc && !visible(app).iter().any(|n| n.named("当前解码格式 AVC")) {
+        app.escape();
+        bail!("请在 PiliPlus 选择对应画质和 AVC 解码格式");
+    }
     let nodes = details(app).inspect_err(|_| app.escape())?;
     let resolution = nodes
         .iter()
