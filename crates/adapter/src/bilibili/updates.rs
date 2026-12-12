@@ -1,3 +1,5 @@
+mod parallel;
+
 use std::{
     fs::File,
     io::{self, Read, Seek, Write},
@@ -6,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app_core::updates::{DownloadProgress, Package, PackageKind, Release, Updates};
+use app_core::updates::{DownloadOutcome, DownloadProgress, Package, PackageKind, Release, Updates};
 use reqwest::{StatusCode, blocking::Response, header};
 use semver::Version;
 use serde::Deserialize;
@@ -19,7 +21,7 @@ use super::{
 };
 
 const REPOSITORY: &str = "mengdehong/GiliGili";
-const MIRROR_ORIGIN: &str = "https://giligili.wenmou.ccwu.cc";
+const MIRROR_ORIGIN: &str = "https://download.giligili.wenmou.top";
 const RELEASE_LIMIT: u64 = 1024 * 1024;
 const PACKAGE_LIMIT: u64 = 1024 * 1024 * 1024;
 const PROBE_SIZE: u64 = 256 * 1024;
@@ -121,8 +123,12 @@ impl Updates for Api {
         &self,
         package: &Package,
         output: &mut File,
+        cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(DownloadProgress),
-    ) -> Result<(), String> {
+    ) -> Result<DownloadOutcome, String> {
+        if cancelled() {
+            return Ok(DownloadOutcome::Cancelled);
+        }
         let requests = self.transport.update_requests()?;
         let mut sources = [
             Some(Source::GitHub(package.url.clone())),
@@ -133,17 +139,50 @@ impl Updates for Api {
         {
             sources.swap(0, 1);
         }
-        download_from_sources(sources.iter().flatten(), package, output, progress, |source| {
-            let response = source.request(&requests, None, DOWNLOAD_TIMEOUT)?;
-            if response.status() != StatusCode::OK {
-                return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
-            }
-            if response.content_length().is_some_and(|size| size != package.size) {
-                return Err("安装包大小与发布信息不符。".into());
-            }
-            Ok(response)
-        })
+        download_from_sources(
+            sources.iter().flatten(),
+            output,
+            cancelled,
+            progress,
+            |source, output, progress| {
+                download_source(package, output, cancelled, progress, |range, timeout| {
+                    source.request(&requests, range, timeout)
+                })
+            },
+        )
     }
+}
+
+fn download_source(
+    package: &Package,
+    output: &mut File,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(DownloadProgress),
+    open: impl Fn(Option<&str>, Duration) -> Result<Response, String> + Sync,
+) -> Result<DownloadOutcome, DownloadError> {
+    match parallel::download(package, output, cancelled, progress, |range, timeout| {
+        open(Some(range), timeout)
+    })? {
+        parallel::Transfer::Finished(outcome) => return Ok(outcome),
+        parallel::Transfer::Single { restart: true } => {
+            reset_output(output).map_err(DownloadError::File)?;
+            progress(DownloadProgress::Restarting);
+        }
+        parallel::Transfer::Single { restart: false } => {}
+    }
+    if cancelled() {
+        return Ok(DownloadOutcome::Cancelled);
+    }
+    let response = open(None, DOWNLOAD_TIMEOUT).map_err(DownloadError::Source)?;
+    if response.status() != StatusCode::OK {
+        return Err(DownloadError::Source(
+            HttpError::StatusCode(response.status().as_u16()).to_string(),
+        ));
+    }
+    if response.content_length().is_some_and(|size| size != package.size) {
+        return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
+    }
+    copy_verified(response, package, output, cancelled, progress)
 }
 
 #[derive(Clone)]
@@ -227,17 +266,7 @@ fn mirror_is_faster(requests: &UpdateRequests, github: &Source, mirror: &Source,
 fn complete_sample(response: Response, size: u64, end: u64) -> bool {
     let sample_size = end + 1;
     let limit = match response.status() {
-        StatusCode::PARTIAL_CONTENT => {
-            let range = format!("bytes 0-{end}/{size}");
-            if response
-                .headers()
-                .get(header::CONTENT_RANGE)
-                .map(|value| value.as_bytes())
-                != Some(range.as_bytes())
-                || response.content_length().is_some_and(|length| length != sample_size)
-            {
-                return false;
-            }
+        StatusCode::PARTIAL_CONTENT if parallel::matches_range(&response, 0..sample_size, size) => {
             sample_size + 1
         }
         StatusCode::OK if response.content_length() == Some(size) => sample_size,
@@ -246,53 +275,69 @@ fn complete_sample(response: Response, size: u64, end: u64) -> bool {
     matches!(io::copy(&mut response.take(limit), &mut io::sink()), Ok(size) if size == sample_size)
 }
 
-fn download_from_sources<'a, R: Read>(
+fn reset_output(output: &mut File) -> io::Result<()> {
+    output.set_len(0)?;
+    output.rewind()
+}
+
+fn download_from_sources<'a>(
     sources: impl IntoIterator<Item = &'a Source>,
-    package: &Package,
     output: &mut File,
+    cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(DownloadProgress),
-    mut open: impl FnMut(&Source) -> Result<R, String>,
-) -> Result<(), String> {
+    mut transfer: impl FnMut(
+        &Source,
+        &mut File,
+        &mut dyn FnMut(DownloadProgress),
+    ) -> Result<DownloadOutcome, DownloadError>,
+) -> Result<DownloadOutcome, String> {
     let mut failures = Vec::new();
     for source in sources {
-        output
-            .set_len(0)
-            .and_then(|()| output.rewind())
-            .map_err(|error| format!("无法重置安装包。{error}"))?;
+        if cancelled() {
+            return Ok(DownloadOutcome::Cancelled);
+        }
+        reset_output(output).map_err(|error| format!("无法重置安装包。{error}"))?;
         if !failures.is_empty() {
             progress(DownloadProgress::Restarting);
+            if cancelled() {
+                return Ok(DownloadOutcome::Cancelled);
+            }
         }
-        let result = open(source)
-            .map_err(DownloadError::Source)
-            .and_then(|input| copy_verified(input, package, output, progress));
-        match result {
-            Ok(()) => return Ok(()),
-            Err(DownloadError::Write(error)) => return Err(format!("无法写入安装包。{error}")),
+        match transfer(source, output, progress) {
+            Ok(outcome) => return Ok(outcome),
+            Err(DownloadError::File(error)) => return Err(format!("无法读写安装包。{error}")),
             Err(DownloadError::Source(error)) => failures.push(format!("{}：{error}", source.name())),
         }
     }
     Err(failures.join(" "))
 }
 
+#[derive(Debug)]
 enum DownloadError {
     Source(String),
-    Write(io::Error),
+    File(io::Error),
 }
 
 fn copy_verified(
     input: impl Read,
     package: &Package,
     output: &mut dyn Write,
+    cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(DownloadProgress),
-) -> Result<(), DownloadError> {
+) -> Result<DownloadOutcome, DownloadError> {
     let mut input = input.take(package.size + 1);
     let mut hash = Sha256::new();
     let mut bytes = 0;
     let mut buffer = [0; 64 * 1024];
     loop {
-        let count = input
-            .read(&mut buffer)
-            .map_err(|error| DownloadError::Source(HttpError::from(error).to_string()))?;
+        if cancelled() {
+            return Ok(DownloadOutcome::Cancelled);
+        }
+        let count = input.read(&mut buffer);
+        if cancelled() {
+            return Ok(DownloadOutcome::Cancelled);
+        }
+        let count = count.map_err(|error| DownloadError::Source(HttpError::from(error).to_string()))?;
         if count == 0 {
             break;
         }
@@ -301,7 +346,7 @@ fn copy_verified(
             return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
         }
         let chunk = &buffer[..count];
-        output.write_all(chunk).map_err(DownloadError::Write)?;
+        output.write_all(chunk).map_err(DownloadError::File)?;
         hash.update(chunk);
         progress(DownloadProgress::Downloading { received: bytes });
     }
@@ -309,11 +354,18 @@ fn copy_verified(
         return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
     }
     progress(DownloadProgress::Verifying);
+    if cancelled() {
+        return Ok(DownloadOutcome::Cancelled);
+    }
+    verify_digest(hash, package)
+}
+
+fn verify_digest(hash: Sha256, package: &Package) -> Result<DownloadOutcome, DownloadError> {
     let digest: [u8; 32] = hash.finalize().into();
     if digest != package.sha256 {
         return Err(DownloadError::Source("安装包 SHA-256 校验失败。".into()));
     }
-    Ok(())
+    Ok(DownloadOutcome::Verified)
 }
 
 #[cfg(test)]
@@ -357,7 +409,7 @@ mod tests {
         let package = release.package.unwrap();
         assert_eq!(
             package.mirror_url.unwrap().as_str(),
-            "https://giligili.wenmou.ccwu.cc/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
+            "https://download.giligili.wenmou.top/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
         );
     }
 
@@ -380,8 +432,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_corrupt_download_is_restarted_with_the_other_source() {
+    fn staged_download<R: Read>(
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(DownloadProgress),
+        mut open: impl FnMut(&Source) -> Result<R, String>,
+    ) -> (DownloadOutcome, Vec<u8>) {
         let github = Url::parse("https://github.com/package").unwrap();
         let mirror = Url::parse(&format!("{MIRROR_ORIGIN}/releases/package")).unwrap();
         let package = Package {
@@ -391,6 +446,16 @@ mod tests {
             sha256: Sha256::digest(b"hello").into(),
         };
         let sources = [Source::Cloudflare(mirror), Source::GitHub(github)];
+        let (result, staged) = with_staging(|output| {
+            download_from_sources(&sources, output, cancelled, progress, |source, output, progress| {
+                let input = open(source).map_err(DownloadError::Source)?;
+                copy_verified(input, &package, output, cancelled, progress)
+            })
+        });
+        (result.unwrap(), staged)
+    }
+
+    pub(super) fn with_staging<T>(run: impl FnOnce(&mut File) -> T) -> (T, Vec<u8>) {
         let staging_path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let mut output = std::fs::OpenOptions::new()
             .read(true)
@@ -398,23 +463,54 @@ mod tests {
             .create_new(true)
             .open(&staging_path)
             .unwrap();
+        let result = run(&mut output);
+        drop(output);
+        let staged = std::fs::read(&staging_path).unwrap();
+        std::fs::remove_file(staging_path).unwrap();
+        (result, staged)
+    }
+
+    #[test]
+    fn cancellation_stops_writes_and_skips_the_other_source() {
+        use std::cell::Cell;
+
+        for stop in [
+            DownloadProgress::Downloading { received: 2 },
+            DownloadProgress::Verifying,
+            DownloadProgress::Restarting,
+        ] {
+            let cancelled = Cell::new(false);
+            let mut opened = 0;
+            let (outcome, bytes) = staged_download(
+                &|| cancelled.get(),
+                &mut |event| {
+                    assert!(!cancelled.get());
+                    cancelled.set(event == stop);
+                },
+                |_| {
+                    opened += 1;
+                    Ok(b"he".as_slice().chain(b"llx".as_slice()))
+                },
+            );
+            assert_eq!(outcome, DownloadOutcome::Cancelled);
+            assert_eq!(opened, 1);
+            if matches!(stop, DownloadProgress::Downloading { .. }) {
+                assert_eq!(bytes, b"he");
+            }
+        }
+    }
+
+    #[test]
+    fn a_corrupt_download_is_restarted_with_the_other_source() {
         let mut progress = Vec::new();
-        let result = download_from_sources(
-            &sources,
-            &package,
-            &mut output,
-            &mut |event| progress.push(event),
-            |source| {
+        let (outcome, staged) =
+            staged_download(&|| false, &mut |event| progress.push(event), |source| {
                 Ok(match source {
                     Source::Cloudflare(_) => b"err01".as_slice(),
                     Source::GitHub(_) => b"hello".as_slice(),
                 })
-            },
-        );
-        drop(output);
-        let staged = std::fs::read(&staging_path).unwrap();
-        std::fs::remove_file(staging_path).unwrap();
-        assert!(result.is_ok());
+            });
+        assert_eq!(outcome, DownloadOutcome::Verified);
         assert_eq!(staged, b"hello");
         assert_eq!(
             progress,
@@ -443,6 +539,7 @@ mod tests {
                 b"he".as_slice().chain(last_chunk.as_slice()),
                 &package,
                 &mut output,
+                &|| false,
                 &mut |event| progress.push(event),
             );
             assert_eq!(result.is_ok(), valid);

@@ -20,6 +20,7 @@ impl PackageKind {
     }
 }
 
+#[derive(Clone)]
 pub struct Package {
     pub url: Url,
     pub mirror_url: Option<Url>,
@@ -46,14 +47,21 @@ pub enum DownloadProgress {
     Verifying,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadOutcome {
+    Verified,
+    Cancelled,
+}
+
 pub trait Updates {
     fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String>;
     fn download_update(
         &self,
         package: &Package,
         output: &mut File,
+        cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(DownloadProgress),
-    ) -> Result<(), String>;
+    ) -> Result<DownloadOutcome, String>;
 }
 
 pub fn check_update(
@@ -96,8 +104,9 @@ mod tests {
             &self,
             _: &Package,
             _: &mut File,
+            _: &dyn Fn() -> bool,
             _: &mut dyn FnMut(DownloadProgress),
-        ) -> Result<(), String> {
+        ) -> Result<DownloadOutcome, String> {
             unreachable!()
         }
     }

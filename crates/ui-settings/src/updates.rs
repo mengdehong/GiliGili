@@ -1,12 +1,12 @@
 use std::time::{Duration, Instant};
 
-use app_core::updates::{Check, DownloadProgress, Release, check_update};
+use app_core::updates::{Check, DownloadOutcome, DownloadProgress, Release, check_update};
 use chrono::{DateTime, Local};
 use gpui_kit::{
     App, Div, Global, Task,
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Sizable,
+        ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
         progress::Progress,
     },
@@ -63,9 +63,9 @@ enum State {
         result: Check,
         at: DateTime<Local>,
     },
+    Cancelled(Retry),
     Transferring {
-        version: String,
-        total: u64,
+        release: Release,
         transfer: Transfer,
         _task: Task<()>,
     },
@@ -86,9 +86,36 @@ enum State {
     Restart(std::path::PathBuf),
 }
 
+impl State {
+    fn cancel(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Checking { .. } => Self::Cancelled(Retry::Check),
+            Self::Transferring { release, .. } | Self::Ready { release, .. } => {
+                Self::Cancelled(Retry::Download(release))
+            }
+            other => other,
+        };
+    }
+
+    fn take_download(&mut self) -> Option<Release> {
+        match std::mem::take(self) {
+            Self::Checked {
+                result: Check::Available(release @ Release { package: Some(_), .. }),
+                ..
+            }
+            | Self::Cancelled(Retry::Download(release))
+            | Self::Failed { retry: Retry::Download(release), .. } => Some(release),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
+
 enum Transfer {
     SelectingSource,
-    Downloading { received: u64, rate: f64 },
+    Downloading { received: u64, total: u64, rate: f64 },
     Verifying,
 }
 
@@ -105,6 +132,7 @@ enum Bar {
 struct Card {
     status: String,
     action: Option<Button>,
+    cancel: Option<Button>,
     notes: Option<Button>,
     bar: Option<Bar>,
 }
@@ -114,6 +142,7 @@ impl Card {
         Self {
             status: status.into(),
             action: None,
+            cancel: None,
             notes: None,
             bar: None,
         }
@@ -126,82 +155,98 @@ impl Card {
                 ..Self::new("尚未检查更新")
             },
             State::Checking { .. } => Self {
-                action: Some(check_button().label("检查中").icon(IconName::RefreshCw).disabled(true)),
+                cancel: Some(cancel_button("取消检查")),
                 ..Self::new("正在检查更新")
             },
-            State::Checked { result, at } => match result {
-                Check::Current | Check::Unpublished => {
-                    let status = match result {
-                        Check::Current => "已是最新版本",
-                        _ => "暂无正式发布",
-                    };
-                    let format = if at.date_naive() == Local::now().date_naive() {
-                        "%H:%M"
-                    } else {
-                        "%Y-%m-%d %H:%M"
-                    };
-                    Self {
-                        action: Some(check_button()),
-                        ..Self::new(format!("{status} · 上次检查于 {}", at.format(format)))
-                    }
+            State::Cancelled(Retry::Check) => Self {
+                action: Some(check_button()),
+                ..Self::new("已取消检查更新")
+            },
+            State::Checked {
+                result: result @ (Check::Current | Check::Unpublished),
+                at,
+            } => {
+                let status = match result {
+                    Check::Current => "已是最新版本",
+                    _ => "暂无正式发布",
+                };
+                let format = if at.date_naive() == Local::now().date_naive() {
+                    "%H:%M"
+                } else {
+                    "%Y-%m-%d %H:%M"
+                };
+                Self {
+                    action: Some(check_button()),
+                    ..Self::new(format!("{status} · 上次检查于 {}", at.format(format)))
                 }
-                Check::Available(release) => {
-                    let (detail, action) = if release.package.is_some() {
-                        (
-                            "下载完成后可选择何时重启安装",
-                            update_button()
-                                .primary()
-                                .label("下载更新")
-                                .on_click(|_, _, cx| download_update(cx)),
-                        )
-                    } else {
-                        let detail = if UpdateTarget::detect().is_some() {
-                            "该版本尚未提供适用的安装包"
-                        } else if cfg!(target_os = "linux") {
-                            "请通过系统包管理器更新，或安装 AppImage"
+            }
+            State::Checked { result: Check::Available(release), .. }
+            | State::Cancelled(Retry::Download(release)) => {
+                let (detail, action) = if release.package.is_some() {
+                    (
+                        if matches!(state, State::Cancelled(_)) {
+                            "已取消更新"
                         } else {
-                            "请通过正式发布的安装包更新"
-                        };
-                        (detail, check_button())
+                            "下载完成后可选择何时重启安装"
+                        },
+                        update_button()
+                            .primary()
+                            .label("下载更新")
+                            .on_click(|_, _, cx| download_update(cx)),
+                    )
+                } else {
+                    let detail = if UpdateTarget::detect().is_some() {
+                        "该版本尚未提供适用的安装包"
+                    } else if cfg!(target_os = "linux") {
+                        "请通过系统包管理器更新，或安装 AppImage"
+                    } else {
+                        "请通过正式发布的安装包更新"
                     };
-                    let url = release.notes_url.clone();
-                    Self {
-                        action: Some(action),
-                        notes: Some(
-                            Button::new("app-update-notes")
-                                .xsmall()
-                                .link()
-                                .label("更新日志")
-                                .child(IconName::ExternalLink)
-                                .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                        ),
-                        ..Self::new(format!("发现新版本 v{} · {detail}", release.version))
-                    }
+                    (detail, check_button())
+                };
+                let url = release.notes_url.clone();
+                Self {
+                    action: Some(action),
+                    notes: Some(
+                        Button::new("app-update-notes")
+                            .xsmall()
+                            .link()
+                            .label("更新日志")
+                            .child(IconName::ExternalLink)
+                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                    ),
+                    ..Self::new(format!("发现新版本 v{} · {detail}", release.version))
                 }
-            },
-            State::Transferring { version, total, transfer, .. } => match transfer {
-                Transfer::SelectingSource => Self {
-                    bar: Some(Bar::Busy),
-                    ..Self::new(format!("正在为 v{version} 选择下载线路"))
-                },
-                Transfer::Downloading { received, rate } => {
-                    let percent = 100. * *received as f64 / *total as f64;
-                    Self {
-                        bar: Some(Bar::Download(percent)),
-                        ..Self::new(format!(
-                            "正在下载 v{version} · {:.1} / {:.1} MB · {:.1} MB/s",
-                            *received as f64 / BYTES_PER_MB,
-                            *total as f64 / BYTES_PER_MB,
-                            rate / BYTES_PER_MB
-                        ))
+            }
+            State::Transferring { release, transfer, .. } => {
+                let version = &release.version;
+                let mut card = match transfer {
+                    Transfer::SelectingSource => Self {
+                        bar: Some(Bar::Busy),
+                        ..Self::new(format!("正在为 v{version} 选择下载线路"))
+                    },
+                    Transfer::Downloading { received, total, rate } => {
+                        let percent = 100. * *received as f64 / *total as f64;
+                        Self {
+                            bar: Some(Bar::Download(percent)),
+                            ..Self::new(format!(
+                                "正在下载 v{version} · {:.1} / {:.1} MB · {:.1} MB/s",
+                                *received as f64 / BYTES_PER_MB,
+                                *total as f64 / BYTES_PER_MB,
+                                rate / BYTES_PER_MB
+                            ))
+                        }
                     }
-                }
-                Transfer::Verifying => Self {
-                    bar: Some(Bar::Busy),
-                    ..Self::new(format!("正在校验 v{version} · 校验完成后可以重启安装"))
-                },
-            },
+                    Transfer::Verifying => Self {
+                        bar: Some(Bar::Busy),
+                        ..Self::new(format!("正在校验 v{version} · 校验完成后可以重启安装"))
+                    },
+                };
+                card.cancel = Some(cancel_button("取消更新"));
+                card
+            }
             State::Ready { release, .. } => Self {
+                cancel: Some(cancel_button("丢弃安装包")),
                 action: Some(
                     update_button()
                         .primary()
@@ -291,7 +336,17 @@ impl Card {
                             .child(div().min_w_0().child(title).child(status)),
                     )
                     .children(percent)
-                    .children(self.action.map(|button| div().ml_auto().child(button))),
+                    .when(self.cancel.is_some() || self.action.is_some(), |row| {
+                        row.child(
+                            div()
+                                .ml_auto()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .children(self.cancel)
+                                .children(self.action),
+                        )
+                    }),
             )
             .children(progress)
     }
@@ -316,6 +371,15 @@ fn update_button() -> Button {
     Button::new("app-update").small().font_features(tabular_numbers())
 }
 
+fn cancel_button(label: &'static str) -> Button {
+    Button::new("cancel-app-update")
+        .small()
+        .secondary()
+        .outline()
+        .label(label)
+        .on_click(|_, _, cx| cx.update_global::<AppUpdate, _>(|update, _| update.0.cancel()))
+}
+
 fn check_button() -> Button {
     update_button()
         .secondary()
@@ -333,7 +397,7 @@ pub fn check(cx: &mut App) {
 
     if !matches!(
         cx.global::<AppUpdate>().0,
-        State::Idle | State::Checked { .. } | State::Failed { .. }
+        State::Idle | State::Checked { .. } | State::Cancelled(_) | State::Failed { .. }
     ) {
         return;
     }
@@ -366,61 +430,52 @@ fn retry_update(cx: &mut App) {
 }
 
 fn download_update(cx: &mut App) {
-    let Some(release) =
-        cx.update_global::<AppUpdate, _>(|state, _| match std::mem::take(&mut state.0) {
-            State::Checked {
-                result: Check::Available(release @ Release { package: Some(_), .. }),
-                ..
-            }
-            | State::Failed { retry: Retry::Download(release), .. } => Some(release),
-            previous => {
-                state.0 = previous;
-                None
-            }
-        })
-    else {
+    let Some(release) = cx.update_global::<AppUpdate, _>(|state, _| state.0.take_download()) else {
         return;
     };
-    let Some(total) = release.package.as_ref().map(|package| package.size) else {
+    let Some(package) = release.package.clone() else {
         return;
     };
-    let version = release.version.to_string();
+    let total = package.size;
     let app = application(cx);
     let task = cx.spawn(async move |cx| {
         let (tx, rx) = async_channel::bounded(1);
         let download = cx.background_executor().spawn(async move {
-            let result = (|| {
-                let target = UpdateTarget::detect().ok_or("找不到应用安装位置。")?;
-                let package = release.package.as_ref().ok_or("没有适用的安装包。")?;
-                let mut file = target.stage()?;
-                let mut last_sample = Instant::now();
-                let mut last_received = 0;
-                app.updates()
-                    .download_update(package, file.as_file_mut(), &mut |progress| {
-                        let transfer = match progress {
-                            DownloadProgress::Downloading { received } => {
-                                let now = Instant::now();
-                                let elapsed = now.duration_since(last_sample);
-                                if elapsed < PROGRESS_INTERVAL {
-                                    return;
-                                }
-                                let rate = (received - last_received) as f64 / elapsed.as_secs_f64();
-                                last_sample = now;
-                                last_received = received;
-                                Transfer::Downloading { received, rate }
+            let target = UpdateTarget::detect().ok_or("找不到应用安装位置。")?;
+            let mut file = target.stage()?;
+            let mut last_sample = Instant::now();
+            let mut last_received = 0;
+            let outcome = app.updates().download_update(
+                &package,
+                file.as_file_mut(),
+                &|| tx.is_closed(),
+                &mut |progress| {
+                    let transfer = match progress {
+                        DownloadProgress::Downloading { received } => {
+                            let now = Instant::now();
+                            let elapsed = now.duration_since(last_sample);
+                            if elapsed < PROGRESS_INTERVAL {
+                                return;
                             }
-                            DownloadProgress::Restarting => {
-                                last_sample = Instant::now();
-                                last_received = 0;
-                                Transfer::Downloading { received: 0, rate: 0. }
-                            }
-                            DownloadProgress::Verifying => Transfer::Verifying,
-                        };
-                        let _ = tx.force_send(transfer);
-                    })?;
-                Ok((target, file))
-            })();
-            (release, result)
+                            let rate = (received - last_received) as f64 / elapsed.as_secs_f64();
+                            last_sample = now;
+                            last_received = received;
+                            Transfer::Downloading { received, total, rate }
+                        }
+                        DownloadProgress::Restarting => {
+                            last_sample = Instant::now();
+                            last_received = 0;
+                            Transfer::Downloading { received: 0, total, rate: 0. }
+                        }
+                        DownloadProgress::Verifying => Transfer::Verifying,
+                    };
+                    let _ = tx.force_send(transfer);
+                },
+            )?;
+            Ok::<_, String>(match outcome {
+                DownloadOutcome::Verified => Some((target, file)),
+                DownloadOutcome::Cancelled => None,
+            })
         });
         while let Ok(next) = rx.recv().await {
             cx.update(|cx| {
@@ -431,18 +486,22 @@ fn download_update(cx: &mut App) {
                 });
             });
         }
-        let (release, result) = download.await;
+        let result = download.await;
         cx.update(|cx| {
-            let state = match result {
-                Ok((target, file)) => State::Ready { release, target, file },
-                Err(error) => failure("下载更新失败", error, Retry::Download(release), cx),
-            };
-            cx.set_global(AppUpdate(state));
+            cx.update_global::<AppUpdate, _>(|state, cx| {
+                state.0 = match std::mem::take(&mut state.0) {
+                    State::Transferring { release, .. } => match result {
+                        Ok(Some((target, file))) => State::Ready { release, target, file },
+                        Ok(None) => State::Cancelled(Retry::Download(release)),
+                        Err(error) => failure("下载更新失败", error, Retry::Download(release), cx),
+                    },
+                    other => other,
+                };
+            });
         });
     });
     cx.set_global(AppUpdate(State::Transferring {
-        version,
-        total,
+        release,
         transfer: Transfer::SelectingSource,
         _task: task,
     }));
@@ -493,5 +552,55 @@ fn restart(cx: &mut App) {
     if let State::Restart(path) = &cx.global::<AppUpdate>().0 {
         cx.set_restart_path(path.clone());
         cx.restart();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::updates::Package;
+
+    #[test]
+    fn cancelled_check_can_be_repeated_but_installation_cannot_be_interrupted() {
+        let mut state = State::Checking { _task: Task::ready(()) };
+        assert!(Card::for_state(&state).cancel.is_some());
+        state.cancel();
+        assert!(matches!(state, State::Cancelled(Retry::Check)));
+        let card = Card::for_state(&state);
+        assert!(card.cancel.is_none() && card.action.is_some());
+
+        let mut state = State::Installing { version: VERSION.into(), _task: Task::ready(()) };
+        assert!(Card::for_state(&state).cancel.is_none());
+        state.cancel();
+        assert!(matches!(state, State::Installing { .. }));
+    }
+
+    #[test]
+    fn cancelled_transfers_keep_the_release_for_a_new_download() {
+        for transfer in [
+            Transfer::SelectingSource,
+            Transfer::Downloading { received: 2, total: 5, rate: 1. },
+            Transfer::Verifying,
+        ] {
+            let release = Release {
+                version: "1.2.3".parse().unwrap(),
+                notes_url: "https://example.com/release".parse().unwrap(),
+                package: Some(Package {
+                    url: "https://example.com/package".parse().unwrap(),
+                    mirror_url: None,
+                    size: 5,
+                    sha256: [0; 32],
+                }),
+            };
+            let mut state = State::Transferring { release, transfer, _task: Task::ready(()) };
+            assert!(Card::for_state(&state).cancel.is_some());
+            state.cancel();
+            assert!(matches!(state, State::Cancelled(Retry::Download(_))));
+            let card = Card::for_state(&state);
+            assert!(card.bar.is_none() && card.cancel.is_none() && card.action.is_some());
+            let retry = state.take_download().unwrap();
+            assert_eq!(retry.version.to_string(), "1.2.3");
+            assert_eq!(retry.package.unwrap().size, 5);
+        }
     }
 }
