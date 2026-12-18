@@ -1,5 +1,7 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod color;
 #[cfg(target_os = "linux")]
-mod gpu;
+mod vulkan;
 #[cfg(target_os = "macos")]
 mod macos;
 mod super_resolution;
@@ -24,7 +26,7 @@ use super::software::SoftwareRenderer;
 use super::wake::Wake;
 use super_resolution::SuperResolutionState;
 #[cfg(target_os = "linux")]
-use gpu::GpuRenderer as NativeRenderer;
+use vulkan::NativeRenderer;
 #[cfg(target_os = "macos")]
 use macos::NativeRenderer;
 #[cfg(target_os = "windows")]
@@ -79,11 +81,11 @@ impl<'mpv> Renderer<'mpv> {
         let native =
             NativeRenderer::new(mpv, hardware_decode, _target.map(|Target::DmaBuf(target)| target));
         #[cfg(target_os = "macos")]
-        let native = NativeRenderer::new(
-            mpv,
-            matches!(_target, Some(Target::CoreVideo)),
-            hardware_decode == HardwareDecode::Auto,
-        );
+        let native = if matches!(_target, Some(Target::CoreVideo)) {
+            NativeRenderer::new(mpv)
+        } else {
+            return Self::software(mpv, hardware_decode, _super_resolution);
+        };
         #[cfg(target_os = "windows")]
         let native = NativeRenderer::new(mpv, _target.map(|Target::D3d11(target)| target));
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -112,6 +114,12 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn set_hardware_decode(&mut self, mode: HardwareDecode) -> Result<(), String> {
+        #[cfg(all(feature = "playback-test", target_os = "linux"))]
+        let mode = if std::env::var_os("GILIGILI_TEST_SOFTWARE").is_some() {
+            HardwareDecode::Off
+        } else {
+            mode
+        };
         let value = match mode {
             HardwareDecode::Off => "no",
             HardwareDecode::Auto if self.has_gpu_output() => {
@@ -189,30 +197,28 @@ impl<'mpv> Renderer<'mpv> {
                     size = fit(size, [renderer.max_size; 2]);
                 }
                 let sr = &mut self.super_resolution;
-                let backend =
-                    if (mirrored && cfg!(target_os = "windows")) || rotation.rem_euclid(360) != 0 {
-                        FrameBackend::Pixels
-                    } else {
-                        renderer.backend()
-                    };
+                let rotated = rotation.rem_euclid(360) != 0;
+                let backend = if (mirrored && cfg!(target_os = "windows"))
+                    || (!cfg!(target_os = "macos") && rotated)
+                {
+                    FrameBackend::Pixels
+                } else {
+                    renderer.backend()
+                };
                 let changed = sr.update(
                     self.mpv,
                     orient(size, rotation),
                     renderer.max_size,
                     backend,
                     #[cfg(target_os = "macos")]
-                    renderer.can_process(rotation),
+                    {
+                        !rotated
+                    },
                 )?;
                 let limit = renderer.max_size;
                 let mut render = |sr: &mut SuperResolutionState, redraw| {
-                    #[cfg(target_os = "macos")]
-                    let direct_pq =
-                        sr.native_mode().is_some() && renderer.has_videotoolbox() && sr.native_pq();
-                    #[cfg(not(target_os = "macos"))]
-                    let direct_pq = false;
                     let supports_hdr = renderer.supports_hdr();
-                    let (size, output_changed) =
-                        sr.prepare_output(self.mpv, size, direct_pq, supports_hdr)?;
+                    let (size, output_changed) = sr.prepare_output(self.mpv, size, supports_hdr)?;
                     if redraw || output_changed {
                         #[cfg(target_os = "macos")]
                         renderer.cancel_submission();
@@ -220,12 +226,9 @@ impl<'mpv> Renderer<'mpv> {
                     }
                     #[cfg(target_os = "macos")]
                     {
-                        let mode = if sr.native_pq() && sr.hdr == media_core::playback::HdrOutput::Off {
-                            None
-                        } else {
-                            sr.native_mode()
-                        };
-                        let frame = renderer.frame(size, rotation, mirrored, mode, sr.pq)?;
+                        let tone_map = sr.native_pq() && sr.hdr == media_core::playback::HdrOutput::Off;
+                        let frame =
+                            renderer.frame(size, rotation, mirrored, sr.native_mode(), tone_map)?;
                         if let Some(Frame::Shared(SharedFrame::CoreVideo(buffer))) = &frame {
                             buffer.set_sdr_to_hdr(
                                 sr.presentation.range == video_frame::VideoRange::Expand,
@@ -233,7 +236,18 @@ impl<'mpv> Renderer<'mpv> {
                         }
                         Ok(frame)
                     }
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
+                    {
+                        renderer.frame(
+                            size,
+                            rotation,
+                            mirrored,
+                            sr.presentation,
+                            sr.status.pipeline.is_none() && !rotated && !sr.presentation.sharpen,
+                            sr.native_pq() && backend == FrameBackend::DmaBuf,
+                        )
+                    }
+                    #[cfg(target_os = "windows")]
                     renderer.frame(size, rotation, mirrored, sr.presentation)
                 };
                 let result = render(sr, changed);
@@ -252,7 +266,7 @@ impl<'mpv> Renderer<'mpv> {
             return Ok(frame);
         }
         #[cfg(target_os = "linux")]
-        if matches!(&frame, Some(Frame::Shared(SharedFrame::DmaBuf(_)))) {
+        if matches!(&frame, Some(Frame::Shared(_))) {
             return Ok(frame);
         }
         #[cfg(target_os = "macos")]
@@ -385,7 +399,18 @@ impl<'mpv> Renderer<'mpv> {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             Output::Gpu(renderer) => {
                 #[cfg(target_os = "linux")]
-                let SharedFrame::DmaBuf(frame) = _frame;
+                let frame = match _frame {
+                    SharedFrame::DmaBuf(frame) => frame,
+                    SharedFrame::Decoded(frame) => {
+                        let image = frame.source.capture(frame.yuv, frame.output)?;
+                        if !frame.mirrored {
+                            return Ok(image);
+                        }
+                        let mut data = image.into_bgra();
+                        image::imageops::flip_horizontal_in_place(&mut data);
+                        return Ok(BgraImage::from_bgra(data));
+                    }
+                };
                 #[cfg(target_os = "windows")]
                 let SharedFrame::D3d11(frame) = _frame;
                 renderer.capture(frame)
