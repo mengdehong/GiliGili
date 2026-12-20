@@ -2765,6 +2765,7 @@ fn run_with<B: Backend + 'static>(
         if background {
             cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
         }
+        cx.set_global(gpui::ScrollPhysics::Exponential { decay_per_ms: 0.9975 });
         gpui_kit::init(cx);
         gpui_kit::component::set_locale("zh-CN");
         gpui_kit::component::tooltip::TooltipDefaults::new()

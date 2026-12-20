@@ -10,7 +10,6 @@ use gpui_kit::{
     component::{
         Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
-        scroll::ScrollableMask,
     },
     div,
     prelude::*,
@@ -82,7 +81,7 @@ impl DynamicsView {
                     .label("全部")
                     .on_click(cx.listener(|view, _, _, cx| view.choose_followed_author(None, cx))),
             )
-            .child(
+            .child(ui::browse::with_horizontal_wheel(
                 div()
                     .id("dynamic-followed-scroll")
                     .relative()
@@ -91,22 +90,9 @@ impl DynamicsView {
                     .flex_1()
                     .flex()
                     .items_center()
-                    .child(rail)
-                    .child(ScrollableMask::vertical_wheel(scroll))
-                    .on_scroll({
-                        let scroll = scroll.clone();
-                        move |event, window, cx| {
-                            let delta = event.delta.pixel_delta(window.line_height());
-                            if event.delta.precise()
-                                && !event.source.is_trackpad()
-                                && delta.x == px(0.)
-                                && ui::browse::scroll_by(&scroll, delta.y, window)
-                            {
-                                cx.stop_propagation();
-                            }
-                        }
-                    }),
-            )
+                    .child(rail),
+                scroll,
+            ))
             .child(self.followed_status(feed, cx))
             .child(div().flex_none().w(px(1.)).h_4().bg(self.palette.panel_border()))
             .child(

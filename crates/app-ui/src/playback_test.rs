@@ -28,9 +28,13 @@ async fn measure(
     match input {
         Input::Journey(first, second) => return journey::run(main, first, second, cx).await,
         Input::Controls(path) => {
+            let touch = std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_some();
+            if cfg!(target_os = "macos") || touch {
+                check_playlist_fling(&main, cx).await?;
+            }
             let detail = open_file(&main, path, cx)?;
             check_controls(&detail, cx).await?;
-            if std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_some() {
+            if touch {
                 check_volume(&main, &detail, cx).await?;
                 check_touch(&detail, cx).await?;
             }
@@ -217,23 +221,30 @@ async fn check_controls(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_ki
     }
 }
 
+fn send_touch(
+    id: u64,
+    phase: gpui::TouchPhase,
+    position: gpui::Point<gpui::Pixels>,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::Touch(gpui::TouchEvent {
+                id: gpui::TouchId(id),
+                phase,
+                position,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    Ok(())
+}
+
 async fn check_touch(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
-    use gpui::{TouchEvent, TouchId, TouchPhase::*, PlatformInput, px, point};
+    use gpui::{TouchPhase::*, px, point};
     let sample = |cx: &mut AsyncWindowContext| {
         detail.update_in(cx, |view, window, cx| view.sample_controls(window, cx))
-    };
-    let send = |id, phase, position, cx: &mut AsyncWindowContext| {
-        cx.update(|window, cx| {
-            window.dispatch_event(
-                PlatformInput::Touch(TouchEvent {
-                    id: TouchId(id),
-                    phase,
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        })
     };
     let start = Instant::now();
     let initial = loop {
@@ -257,8 +268,8 @@ async fn check_touch(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::
     for (from, to) in [(40., 80.), (80., 40.)] {
         for (phase, radius) in [(Started, from), (Moved, to), (Ended, to)] {
             let offset = point(px(radius), px(0.));
-            send(10, phase, stage - offset, cx)?;
-            send(11, phase, stage + offset, cx)?;
+            send_touch(10, phase, stage - offset, cx)?;
+            send_touch(11, phase, stage + offset, cx)?;
         }
         draw_frame(cx).await?;
         let controls = sample(cx)?;
@@ -266,26 +277,26 @@ async fn check_touch(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::
             return Err(io::Error::other("双指捏合误触播放控制").into());
         }
     }
-    send(1, Started, center, cx)?;
-    send(1, Moved, center + point(px(30.), px(0.)), cx)?;
+    send_touch(1, Started, center, cx)?;
+    send_touch(1, Moved, center + point(px(30.), px(0.)), cx)?;
     draw_frame(cx).await?;
     if !sample(cx)?.dragging {
         return Err(io::Error::other("触摸进度条未开始拖动").into());
     }
-    send(1, Cancelled, center, cx)?;
+    send_touch(1, Cancelled, center, cx)?;
     draw_frame(cx).await?;
     if sample(cx)?.revision != initial.revision || sample(cx)?.dragging {
         return Err(io::Error::other("取消触摸拖动后仍提交了跳转").into());
     }
     let shown = sample(cx)?.shown;
-    send(2, Started, stage, cx)?;
-    send(2, Ended, stage, cx)?;
+    send_touch(2, Started, stage, cx)?;
+    send_touch(2, Ended, stage, cx)?;
     draw_frame(cx).await?;
     if sample(cx)?.shown == shown {
         return Err(io::Error::other("轻触画面未切换控制栏").into());
     }
     let hold = stage - point(px(0.), px(50.));
-    send(3, Started, hold, cx)?;
+    send_touch(3, Started, hold, cx)?;
     let start = Instant::now();
     while !sample(cx)?.holding {
         if !cx.update(|window, _| window.visibility().is_visible())? {
@@ -296,14 +307,14 @@ async fn check_touch(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::
         }
         draw_frame(cx).await?;
     }
-    send(3, Cancelled, hold, cx)?;
+    send_touch(3, Cancelled, hold, cx)?;
     if sample(cx)?.holding {
         return Err(io::Error::other("触摸取消后未恢复倍速").into());
     }
     let left = stage - point(bounds.size.width * 0.3, px(0.));
     for id in [4, 5] {
-        send(id, Started, left, cx)?;
-        send(id, Ended, left, cx)?;
+        send_touch(id, Started, left, cx)?;
+        send_touch(id, Ended, left, cx)?;
         draw_frame(cx).await?;
     }
     if sample(cx)?.revision != initial.revision + 1 {
@@ -321,9 +332,9 @@ async fn check_touch(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::
         }
         draw_frame(cx).await?;
     }
-    send(6, Started, center, cx)?;
-    send(6, Moved, center + point(px(30.), px(0.)), cx)?;
-    send(6, Ended, center + point(px(30.), px(0.)), cx)?;
+    send_touch(6, Started, center, cx)?;
+    send_touch(6, Moved, center + point(px(30.), px(0.)), cx)?;
+    send_touch(6, Ended, center + point(px(30.), px(0.)), cx)?;
     draw_frame(cx).await?;
     if sample(cx)?.revision != initial.revision + 2 || sample(cx)?.dragging {
         return Err(io::Error::other("正常松手未执行一次跳转").into());
@@ -637,6 +648,90 @@ async fn check_audio_shortcuts(
     Ok(())
 }
 
+async fn check_playlist_fling(
+    main: &WeakEntity<MainView>,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
+    use gpui::{TouchPhase::*, point, px};
+    use media_core::playlist::{Order, Playlist};
+
+    let episodes = (10..90)
+        .filter_map(std::num::NonZeroU64::new)
+        .map(test_episode)
+        .collect::<Vec<_>>();
+    main.update_in(cx, |main, window, cx| {
+        main.open_detail(
+            episodes[0].link.clone(),
+            VideoOpen {
+                playlist: Playlist::new(episodes, 0, Order::Forward),
+                play_now: true,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    })?;
+    let detail = current(main, cx)?;
+    draw_frame(cx).await?;
+    let scroll = detail.update_in(cx, |view, _, _| view.sampled_episodes())?;
+    let selected = detail.read_with(cx, |view, _| view.sampled_video().cloned())?;
+    let center = scroll.bounds().center();
+    let send = |phase, dy, cx: &mut AsyncWindowContext| {
+        send_touch(20, phase, center + point(px(0.), px(dy)), cx)
+    };
+    let start = scroll.offset().y;
+    send(Started, 30., cx)?;
+    for y in [15., 0., -15., -30.] {
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+        send(Moved, y, cx)?;
+    }
+    send(Ended, -30., cx)?;
+    let released = scroll.offset().y;
+    for _ in 0..4 {
+        playlist_frame(cx).await?;
+    }
+    let stopped = scroll.offset().y;
+    if released >= start || stopped >= released {
+        return Err(io::Error::other(format!(
+            "播放列表未滑动或松手后没有惯性 {start:?} {released:?} {stopped:?} {:?}",
+            scroll.bounds()
+        ))
+        .into());
+    }
+    send(Started, 0., cx)?;
+    playlist_frame(cx).await?;
+    send(Ended, 0., cx)?;
+    playlist_frame(cx).await?;
+    if scroll.offset().y != stopped
+        || current(main, cx)?.read_with(cx, |view, _| view.sampled_video() != selected.as_ref())?
+    {
+        return Err(io::Error::other("按住播放列表未停止惯性或误选了视频").into());
+    }
+    println!("已验证播放列表触屏滑动、惯性和按停");
+    Ok(())
+}
+
+async fn playlist_frame(cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
+    draw_frame(cx).await?;
+    #[cfg(target_os = "macos")]
+    cx.update(|window, cx| {
+        if !window.visibility().is_visible() {
+            window.simulate_next_frame(cx);
+        }
+    })?;
+    Ok(())
+}
+
+fn test_episode(id: std::num::NonZeroU64) -> app_core::Episode {
+    app_core::Episode {
+        link: VideoLink { id: VideoId::Av(id), part: None, start: None },
+        cid: None,
+        title: format!("测试第 {id} 集"),
+        duration: None,
+        cover: None,
+    }
+}
+
 async fn check_episode_shortcuts(
     main: &WeakEntity<MainView>,
     cx: &mut AsyncWindowContext,
@@ -644,13 +739,7 @@ async fn check_episode_shortcuts(
     use media_core::playlist::{Order, Playlist};
     use std::num::NonZeroU64;
 
-    let episodes = [NonZeroU64::MIN, NonZeroU64::MIN.saturating_add(1)].map(|id| app_core::Episode {
-        link: VideoLink { id: VideoId::Av(id), part: None, start: None },
-        cid: None,
-        title: format!("测试第 {id} 集"),
-        duration: None,
-        cover: None,
-    });
+    let episodes = [NonZeroU64::MIN, NonZeroU64::MIN.saturating_add(1)].map(test_episode);
     let visit = main.update_in(cx, |main, window, cx| {
         main.open_detail(
             episodes[0].link.clone(),

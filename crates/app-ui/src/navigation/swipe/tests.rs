@@ -197,3 +197,14 @@ fn touch_navigation_requires_an_inward_swipe_from_the_edge() {
     assert_eq!(edge(400., 16.), None);
     assert_eq!(edge(799., 0.), None);
 }
+
+#[test]
+fn page_change_discards_touch_release_and_fling_until_a_new_contact() {
+    let mut swipe = HistorySwipe { suppress_touch: true, ..Default::default() };
+    for phase in [Moved, Ended, Moved, Moved, Ended] {
+        assert!(swipe.suppress_old_touch(phase));
+    }
+    for phase in [Started, Moved, Ended, Moved, Ended] {
+        assert!(!swipe.suppress_old_touch(phase));
+    }
+}

@@ -155,6 +155,11 @@ pub(super) fn wheel_time(event: &ScrollEvent, cx: &App) -> Option<Instant> {
     .then(|| cx.background_executor().now())
 }
 
+pub(super) fn horizontal_touch(event: &ScrollEvent) -> bool {
+    event.source == ScrollSource::Touch
+        && matches!(event.delta, ScrollDelta::Pixels(delta) if delta.x.abs() > delta.y.abs())
+}
+
 pub(super) fn observe(
     id: ElementId,
     scroll: &ScrollHandle,
@@ -178,6 +183,11 @@ pub(super) fn observe(
                 }
                 let mut offset = scroll.offset();
                 if offset.y == previous {
+                    return;
+                }
+                if horizontal_touch(event) {
+                    offset.y = previous;
+                    scroll.set_offset(offset);
                     return;
                 }
                 let delta = offset.y - previous;

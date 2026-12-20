@@ -41,6 +41,9 @@ enum Route<Id> {
 enum Input {
     Wheel,
     Contact,
+    Touch,
+    TouchReleased,
+    TouchMomentum,
     AwaitingMomentum,
     Momentum,
 }
@@ -73,7 +76,8 @@ impl<Id> Gesture<Id> {
                     }
                 }
             }
-            (Input::Contact, ScrollSource::Trackpad) => event.touch_phase != TouchPhase::Started,
+            (Input::Touch | Input::TouchReleased | Input::TouchMomentum, ScrollSource::Touch)
+            | (Input::Contact, ScrollSource::Trackpad) => event.touch_phase != TouchPhase::Started,
             (Input::Contact | Input::AwaitingMomentum, ScrollSource::TrackpadMomentum) => true,
             (Input::Momentum, ScrollSource::TrackpadMomentum) => {
                 event.touch_phase != TouchPhase::Started
@@ -122,7 +126,7 @@ impl<Id: Clone + Eq> Latch<Id> {
         if matches!(
             (event.source, event.touch_phase),
             (_, TouchPhase::Cancelled)
-                | (ScrollSource::Trackpad, TouchPhase::Started)
+                | (ScrollSource::Trackpad | ScrollSource::Touch, TouchPhase::Started)
                 | (ScrollSource::TrackpadMomentum, TouchPhase::Ended)
         ) {
             self.gesture = None;
@@ -142,36 +146,38 @@ impl<Id: Clone + Eq> Latch<Id> {
             self.gesture = None;
             return Route::Native;
         }
-        let horizontal = event.source.is_trackpad() && delta.x.abs() > delta.y.abs();
+        let horizontal = (event.source.is_trackpad() || event.source == ScrollSource::Touch)
+            && delta.x.abs() > delta.y.abs();
+        let previous = self
+            .gesture
+            .take()
+            .filter(|gesture| gesture.continues(event, now, self.wheel_latch));
         let input = match event.source {
             ScrollSource::Wheel | ScrollSource::Pointer => Input::Wheel,
             ScrollSource::Trackpad if event.touch_phase == TouchPhase::Ended => Input::AwaitingMomentum,
             ScrollSource::Trackpad => Input::Contact,
             ScrollSource::TrackpadMomentum => Input::Momentum,
-            ScrollSource::Touch => {
-                self.gesture = None;
-                return Route::Native;
-            }
+            ScrollSource::Touch => match previous.as_ref().map(|gesture| gesture.input) {
+                Some(Input::TouchReleased | Input::TouchMomentum) => Input::TouchMomentum,
+                Some(Input::Touch) if event.touch_phase == TouchPhase::Ended => Input::TouchReleased,
+                _ => Input::Touch,
+            },
         };
-        let mut gesture = self
-            .gesture
-            .take()
-            .filter(|gesture| gesture.continues(event, now, self.wheel_latch))
-            .unwrap_or_else(|| Gesture {
-                target: match input {
-                    Input::AwaitingMomentum | Input::Momentum => Target::Outer,
-                    _ => hit.clone().map_or(Target::Outer, Target::Inner),
-                },
-                input,
-                position: event.position,
-                last: now,
-                check_edge: matches!(input, Input::Contact | Input::Wheel),
-                edge_travel: Pixels::ZERO,
-            });
+        let mut gesture = previous.unwrap_or_else(|| Gesture {
+            target: match input {
+                Input::AwaitingMomentum | Input::Momentum => Target::Outer,
+                _ => hit.clone().map_or(Target::Outer, Target::Inner),
+            },
+            input,
+            position: event.position,
+            last: now,
+            check_edge: matches!(input, Input::Contact | Input::Touch | Input::Wheel),
+            edge_travel: Pixels::ZERO,
+        });
         let vertical_motion = !horizontal && delta.y != Pixels::ZERO;
         let down = delta.y < Pixels::ZERO;
         if vertical_motion
-            && matches!(input, Input::Contact | Input::Wheel)
+            && matches!(input, Input::Contact | Input::Touch | Input::Wheel)
             && let Target::OuterAfterEdge { id, down: previous } = &gesture.target
             && hit.as_ref() == Some(id)
             && *previous != down
@@ -185,7 +191,7 @@ impl<Id: Clone + Eq> Latch<Id> {
                 let edge = edge_handoff(id, delta.y);
                 let handoff = match (edge, input) {
                     (Some(EdgeHandoff::ContentFits), _) => true,
-                    (Some(_), Input::Contact) => {
+                    (Some(_), Input::Contact | Input::Touch) => {
                         gesture.edge_travel += delta.y;
                         gesture.check_edge || gesture.edge_travel.abs() >= EDGE_TRAVEL
                     }
@@ -214,7 +220,8 @@ impl<Id: Clone + Eq> Latch<Id> {
         } else {
             Route::Latched(gesture.target.clone())
         };
-        self.gesture = (!(matches!(input, Input::Momentum) && event.touch_phase == TouchPhase::Ended))
+        self.gesture = (!(matches!(input, Input::Momentum | Input::TouchMomentum)
+            && event.touch_phase == TouchPhase::Ended))
             .then_some(gesture);
         route
     }
@@ -350,14 +357,14 @@ fn nested_motion<Id: Eq>(
     previous: Point<Pixels>,
     mut offset: Point<Pixels>,
     max: Pixels,
-    trackpad: bool,
+    direct: bool,
 ) -> (Point<Pixels>, bool) {
     let owns_scroll = route.owns_inner(id);
     if !owns_scroll && !matches!(route, Route::Native) {
         return (previous, false);
     }
     offset.y = clamp_offset(offset.y, max);
-    (offset, owns_scroll && trackpad || offset.y != clamp_offset(previous.y, max))
+    (offset, owns_scroll && direct || offset.y != clamp_offset(previous.y, max))
 }
 
 impl<Id: Clone + Eq + Into<ElementId> + 'static> ScrollFrame<Id> {
@@ -516,29 +523,30 @@ impl<Id: Clone + Eq + Into<ElementId> + 'static> ScrollFrame<Id> {
                         }
                         let route = frame.route.borrow();
                         let native_hit = region.hitbox.should_handle_scroll(window);
+                        let direct = event.source.is_trackpad() || event.source == ScrollSource::Touch;
                         let actual = scroll.offset();
                         let mut offset = actual;
+                        if scroll_motion::horizontal_touch(event) {
+                            if actual != previous {
+                                scroll.set_offset(previous);
+                            }
+                            return;
+                        }
                         if !native_hit {
                             if !route.forwards_to(&id, Some(region), event.position) {
                                 return;
                             }
                             let delta = event.delta.pixel_delta(line_height);
-                            offset.y += if !event.source.is_trackpad() && delta.y == Pixels::ZERO {
+                            offset.y += if !direct && delta.y == Pixels::ZERO {
                                 delta.x
                             } else {
                                 delta.y
                             };
                         }
                         let raw = offset.y - previous.y;
-                        let (mut offset, mut stop) = nested_motion(
-                            &route,
-                            &id,
-                            previous,
-                            offset,
-                            scroll.max_offset().y,
-                            event.source.is_trackpad(),
-                        );
-                        if stop && !event.source.is_trackpad() && raw != Pixels::ZERO {
+                        let (mut offset, mut stop) =
+                            nested_motion(&route, &id, previous, offset, scroll.max_offset().y, direct);
+                        if stop && !direct && raw != Pixels::ZERO {
                             let (y, consumed) = motion.input(
                                 previous.y,
                                 raw,
@@ -652,6 +660,47 @@ mod tests {
         fn wheel(&mut self) -> Route<List> {
             self.send(ScrollSource::Wheel, TouchPhase::Moved, 0., -20.)
         }
+    }
+
+    #[test]
+    fn touch_release_and_fling_keep_the_original_target_until_the_next_press() {
+        use ScrollSource::Touch;
+        use TouchPhase::{Cancelled, Ended, Moved, Started};
+
+        let mut gesture = GestureTest::new(None);
+        assert_eq!(gesture.send(Touch, Started, 0., -20.), OUTER);
+        gesture.hit = Some(List::Episodes);
+        assert_eq!(gesture.send(Touch, Moved, 0., -10.), OUTER);
+        assert_eq!(gesture.send(Touch, Ended, 0., 0.), OUTER);
+        assert_eq!(gesture.send(Touch, Moved, 0., -40.), OUTER);
+        assert_eq!(gesture.send(Touch, Started, 0., 0.), EPISODES);
+        assert_eq!(gesture.send(Touch, Moved, 0., -20.), EPISODES);
+        gesture.can_scroll = false;
+        assert_eq!(gesture.send(Touch, Ended, 0., -3.), EPISODES);
+        assert_eq!(gesture.send(Touch, Moved, 0., -80.), EPISODES);
+        assert_eq!(gesture.send(Touch, Ended, 0., -1.), EPISODES);
+        assert!(gesture.latch.gesture.is_none());
+        assert!(matches!(
+            gesture.send(Touch, Started, 0., -20.),
+            Route::Latched(Target::OuterAfterEdge { .. })
+        ));
+        assert_eq!(gesture.send(Touch, Cancelled, 0., 0.), Route::Native);
+        assert!(gesture.latch.gesture.is_none());
+    }
+
+    #[test]
+    fn touch_drag_can_cross_an_edge_and_reverse_before_release() {
+        use ScrollSource::Touch;
+        use TouchPhase::{Moved, Started};
+
+        let mut gesture = GestureTest::new(Some(List::Replies));
+        gesture.drawn = gesture.hit;
+        assert_eq!(gesture.send(Touch, Started, 0., -20.), REPLIES);
+        gesture.can_scroll = false;
+        assert_eq!(gesture.send(Touch, Moved, 0., -10.), REPLIES);
+        assert_eq!(gesture.send(Touch, Moved, 0., -15.), AFTER_EDGE);
+        gesture.can_scroll = true;
+        assert_eq!(gesture.send(Touch, Moved, 0., 10.), REPLIES);
     }
 
     #[test]

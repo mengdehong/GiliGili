@@ -550,7 +550,7 @@ fn standalone_strip(
     with_horizontal_wheel(strip, scroll)
 }
 
-fn with_horizontal_wheel(strip: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
+pub fn with_horizontal_wheel(strip: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
     let scroll = scroll.clone();
     strip
         .child(ScrollableMask::vertical_wheel(&scroll))
@@ -798,6 +798,19 @@ mod tests {
                 placement,
             });
             cx.run_until_parked();
+            let start = x.get();
+            cx.simulate_event(ScrollEvent {
+                position: point(px(100.), px(12.)),
+                source: ScrollSource::Touch,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                touch_phase: gpui_kit::TouchPhase::Started,
+                ..Default::default()
+            });
+            assert_eq!(x.get(), start);
+            if matches!(placement, StripPlacement::InPage) {
+                assert_eq!(page.offset().y, px(-20.));
+                page.set_offset(point(px(0.), px(0.)));
+            }
             let mut wheel = |dx, dy| {
                 cx.simulate_event(ScrollEvent {
                     position: point(px(100.), px(12.)),
@@ -807,7 +820,6 @@ mod tests {
                 });
                 cx.run_until_parked();
             };
-            let start = x.get();
             wheel(-1., 0.);
             assert!(x.get() < start);
             assert_eq!(page.offset().y, px(0.));

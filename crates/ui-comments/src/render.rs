@@ -2204,6 +2204,25 @@ mod tests {
         scroll(ScrollSource::Wheel, TouchPhase::Moved, 15.);
         assert_eq!(grid.offset().y, px(0.));
         assert_eq!(page.offset().y, px(-31.));
+        scroll(ScrollSource::Touch, TouchPhase::Started, -20.);
+        scroll(ScrollSource::Touch, TouchPhase::Ended, 0.);
+        scroll(ScrollSource::Touch, TouchPhase::Moved, -500.);
+        scroll(ScrollSource::Touch, TouchPhase::Moved, -50.);
+        scroll(ScrollSource::Touch, TouchPhase::Ended, -1.);
+        assert_eq!(grid.offset().y, -grid.max_offset().y);
+        assert_eq!(page.offset().y, px(-31.));
+        scroll(ScrollSource::Touch, TouchPhase::Started, -20.);
+        scroll(ScrollSource::Touch, TouchPhase::Ended, 0.);
+        assert_eq!(page.offset().y, px(-51.));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(50.), px(80.)),
+            delta: ScrollDelta::Pixels(point(px(40.), px(0.))),
+            source: ScrollSource::Touch,
+            touch_phase: TouchPhase::Started,
+            ..Default::default()
+        });
+        assert_eq!(grid.offset().y, -grid.max_offset().y);
+        assert_eq!(page.offset().y, px(-51.));
     }
 
     #[test]

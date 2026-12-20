@@ -71,6 +71,10 @@ pub struct ControlSample {
 }
 
 impl DetailView {
+    pub fn sampled_episodes(&self) -> gpui_kit::ScrollHandle {
+        self.episode_scroll_handle()
+    }
+
     pub fn sampled_volume(&self) -> (u16, bool) {
         (
             self.player_volume().level,

@@ -88,6 +88,7 @@ pub(crate) struct HistorySwipe {
     motion: Motion,
     awaiting_bubble: bool,
     suppress_momentum: bool,
+    suppress_touch: bool,
 }
 
 #[derive(Default)]
@@ -107,6 +108,13 @@ struct Capture {
 }
 
 impl HistorySwipe {
+    fn suppress_old_touch(&mut self, phase: TouchPhase) -> bool {
+        if phase == TouchPhase::Started {
+            self.suppress_touch = false;
+        }
+        self.suppress_touch
+    }
+
     fn is_tracking(&self) -> bool {
         !matches!(self.motion, Motion::Idle)
     }
@@ -229,6 +237,7 @@ impl MainView {
 
     pub(crate) fn clear_history_swipe_for_page_change(&mut self, cx: &mut Context<Self>) {
         self.history_swipe.pull = None;
+        self.history_swipe.suppress_touch = true;
         self.history_swipe.cancel();
         self.swipe_cue.update(cx, SwipeCue::clear_unconfirmed);
     }
@@ -293,8 +302,14 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if event.source == ScrollSource::Touch && self.capture_pull(event, window, cx) {
-            return true;
+        if event.source == ScrollSource::Touch {
+            if self.history_swipe.suppress_old_touch(event.touch_phase) {
+                window.prevent_default();
+                return true;
+            }
+            if self.capture_pull(event, window, cx) {
+                return true;
+            }
         }
         let pair = event.source == ScrollSource::Trackpad && window.last_input_was_touch();
         if pair || event.source == ScrollSource::Touch {
