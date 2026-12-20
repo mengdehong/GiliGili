@@ -118,7 +118,7 @@ impl Lightbox {
                     cx.remove_global::<FullscreenWindow>();
                     let Some(source) = source else { return };
                     let current = OpenLightbox { pictures: view.pictures.clone(), index: view.index };
-                    let selected = view.photo().cloned().map(|photo| (photo, view.rotated.take()));
+                    let selected = view.take_snapshot();
                     cx.defer(move |cx| {
                         let _ = parent.update(cx, |_, window, cx| {
                             let _ = source.update(cx, |view, cx| {
@@ -128,7 +128,10 @@ impl Lightbox {
                                 }
                                 if current.index != start {
                                     view.reset_image(current.index, window, cx);
-                                    (view.load, view.rotated) = Self::load(&current, selected, cx);
+                                    (view.load, view.rotated, view.animation) =
+                                        Self::load(&current, selected, cx);
+                                } else if let Some(selected) = selected {
+                                    view.animation = selected.animation;
                                 }
                                 view.focus.focus(window, cx);
                                 cx.notify();

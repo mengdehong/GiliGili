@@ -3,7 +3,7 @@ use std::{io::Cursor, sync::Arc};
 use app_core::{CoverSize, comments::Picture};
 use gpui_kit::{
     AnyElement, App, Asset, AvailableSpace, Bounds, CursorStyle, ObjectFit, Pixels, Rems, RenderImage,
-    RenderOnce, Window, canvas, div, img, prelude::*, px, rgb, rgba,
+    RenderOnce, Window, canvas, div, prelude::*, px, rgb, rgba,
 };
 use image::{ImageDecoder, ImageFormat, codecs::gif::GifDecoder};
 
@@ -220,6 +220,7 @@ fn prepaint_preview(
     mut preview: Option<Arc<Preview>>,
     gif_url: bool,
     tall: bool,
+    radius: Pixels,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -239,11 +240,13 @@ fn prepaint_preview(
         .relative()
         .size_full()
         .children(animation.map(|preview| {
-            img(preview.image.clone())
-                .id("animated-thumbnail")
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .rounded(THUMBNAIL_RADIUS)
+            crate::ui::emote::animated_image(
+                ("animated-thumbnail", preview.image.id.0),
+                preview.image.clone(),
+                ObjectFit::Cover,
+                radius,
+                true,
+            )
         }))
         .children(label.map(|label| {
             div()
@@ -310,7 +313,7 @@ impl RenderOnce for Thumbnail {
                         }
                         let preview =
                             ImageCache::use_image::<ThumbnailAsset>(&source, window, cx).flatten();
-                        prepaint_preview(preview, gif_url, tall, bounds, window, cx)
+                        prepaint_preview(preview, gif_url, tall, radius, bounds, window, cx)
                     },
                     move |bounds, (preview, overlay), window, cx| {
                         if let Some(preview) = preview {
@@ -468,7 +471,7 @@ mod tests {
                 let preview = self.0.clone();
                 canvas(
                     move |bounds, window, cx| {
-                        prepaint_preview(Some(preview), true, false, bounds, window, cx)
+                        prepaint_preview(Some(preview), true, false, px(0.), bounds, window, cx)
                     },
                     |_, (still, overlay), window, cx| {
                         assert_eq!(still.is_some(), cx.reduce_motion());

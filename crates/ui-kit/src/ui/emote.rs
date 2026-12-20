@@ -1,6 +1,13 @@
-use std::{io::Cursor, sync::Arc, time::Duration};
+use std::{
+    io::Cursor,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use gpui_kit::{App, ElementId, ImageSource, ObjectFit, RenderImage, Window, img, prelude::*};
+use gpui_kit::{
+    App, Bounds, Element, ElementId, GlobalElementId, ImageSource, InspectorElementId, LayoutId,
+    ObjectFit, Pixels, RenderImage, Style, Window, img, prelude::*, relative,
+};
 use image::{
     DynamicImage, ImageFormat, ImageReader,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
@@ -64,7 +71,7 @@ fn fit(image: DynamicImage) -> DynamicImage {
     super::raster::resize(image, size, super::raster::Fit::Inside)
 }
 
-pub(super) fn frame_at(image: &RenderImage, elapsed: Duration) -> usize {
+pub(crate) fn frame_at(image: &RenderImage, elapsed: Duration) -> usize {
     if image.frame_count() <= 1 {
         return 0;
     }
@@ -79,6 +86,117 @@ pub(super) fn frame_at(image: &RenderImage, elapsed: Duration) -> usize {
         time -= duration;
     }
     0
+}
+
+#[derive(Default)]
+struct Playback {
+    elapsed: Duration,
+    resumed_at: Option<Instant>,
+}
+
+impl Playback {
+    fn advance(&mut self, image: &RenderImage, active: bool, now: Instant) -> usize {
+        if let Some(resumed) = self.resumed_at {
+            self.elapsed = self.elapsed.saturating_add(now.saturating_duration_since(resumed));
+        }
+        self.resumed_at = active.then_some(now);
+        frame_at(image, self.elapsed)
+    }
+}
+
+pub(crate) struct AnimatedImage {
+    id: ElementId,
+    image: Arc<RenderImage>,
+    fit: ObjectFit,
+    radius: Pixels,
+    playing: bool,
+}
+
+pub(crate) fn animated_image(
+    id: impl Into<ElementId>,
+    image: Arc<RenderImage>,
+    fit: ObjectFit,
+    radius: Pixels,
+    playing: bool,
+) -> AnimatedImage {
+    AnimatedImage { id: id.into(), image, fit, radius, playing }
+}
+
+impl Element for AnimatedImage {
+    type RequestLayoutState = ();
+    type PrepaintState = usize;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let active = self.playing
+            && self.image.frame_count() > 1
+            && window.is_window_active()
+            && window.is_visible();
+        let now = cx.background_executor().now();
+        let frame =
+            window.with_optional_element_state(global_id, |state: Option<Option<Playback>>, _| {
+                let has_id = state.is_some();
+                let mut playback = state.flatten().unwrap_or_default();
+                let frame = playback.advance(&self.image, active, now);
+                (frame, has_id.then_some(playback))
+            });
+        if active {
+            window.request_animation_frame();
+        }
+        frame
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        frame: &mut Self::PrepaintState,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        if self.image.frame_count() == 0 {
+            return;
+        }
+        let image_bounds = self.fit.get_bounds(bounds, self.image.size(*frame));
+        let _ = window.paint_image(
+            bounds,
+            image_bounds,
+            self.radius.into(),
+            self.image.clone(),
+            *frame,
+            false,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -115,5 +233,19 @@ mod tests {
     fn invalid_images_fall_back_and_oversized_animations_keep_only_the_first_frame() {
         assert!(decode(b"broken").is_none());
         assert_eq!(decode(&gif(LIMITS.frames + 1)).unwrap().frame_count(), 1);
+    }
+
+    #[test]
+    fn playback_clock_pauses_in_place_and_resumes_without_jumping() {
+        let image = decode(&gif(2)).unwrap();
+        let start = Instant::now();
+        let mut playback = Playback::default();
+        assert_eq!(playback.advance(&image, false, start), 0);
+        assert_eq!(playback.advance(&image, false, start + Duration::from_secs(5)), 0);
+        assert_eq!(playback.advance(&image, true, start + Duration::from_secs(5)), 0);
+        assert_eq!(playback.advance(&image, false, start + Duration::from_millis(5050)), 1);
+        assert_eq!(playback.advance(&image, false, start + Duration::from_secs(10)), 1);
+        assert_eq!(playback.advance(&image, true, start + Duration::from_secs(10)), 1);
+        assert_eq!(playback.advance(&image, true, start + Duration::from_millis(10080)), 0);
     }
 }

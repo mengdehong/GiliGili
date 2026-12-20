@@ -15,7 +15,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, PopupMenuItem},
     },
-    div, img, point,
+    div, point,
     prelude::*,
     px, rgb, rgba, size,
 };
@@ -80,8 +80,15 @@ enum PictureWindow {
 
 impl gpui_kit::Global for PictureWindow {}
 
+#[derive(Clone)]
+struct Snapshot {
+    photo: Photo,
+    rotated: Option<Arc<RenderImage>>,
+    animation: Option<bool>,
+}
+
 struct Origin {
-    initial: Option<(Photo, Option<Arc<RenderImage>>)>,
+    initial: Option<Snapshot>,
     source: gpui_kit::WeakEntity<Lightbox>,
 }
 
@@ -176,6 +183,7 @@ pub struct Lightbox {
     feedback: Option<(&'static str, Entity<ui::feedback::Feedback>)>,
     notice: Option<String>,
     motion: Option<Result<Motion, String>>,
+    animation: Option<bool>,
 }
 
 impl Load {
@@ -227,7 +235,7 @@ impl Lightbox {
 
     fn with_image(
         open: OpenLightbox,
-        initial: Option<(Photo, Option<Arc<RenderImage>>)>,
+        initial: Option<Snapshot>,
         presentation: Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -237,7 +245,7 @@ impl Lightbox {
             .flatten();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let (load, rotated) = Self::load(&open, initial, cx);
+        let (load, rotated, animation) = Self::load(&open, initial, cx);
         Self {
             pictures: open.pictures,
             index: open.index,
@@ -254,6 +262,7 @@ impl Lightbox {
             feedback: None,
             notice: None,
             motion: None,
+            animation,
         }
     }
 
@@ -274,7 +283,8 @@ impl Lightbox {
             .into(),
             index: 0,
         };
-        let mut view = Self::with_image(open, Some((photo, None)), Presentation::Overlay, window, cx);
+        let snapshot = Snapshot { photo, rotated: None, animation: None };
+        let mut view = Self::with_image(open, Some(snapshot), Presentation::Overlay, window, cx);
         view.camera.scale = Some(1.);
         view
     }
@@ -397,6 +407,43 @@ impl Lightbox {
         self.rotation = None;
         self.camera.reset();
         self.notice = None;
+        self.animation = None;
+    }
+
+    fn animation_playing(&self, cx: &App) -> bool {
+        self.animation.unwrap_or(!cx.reduce_motion())
+    }
+
+    fn animation_controls(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.motion.is_some() || !self.image().is_some_and(|image| image.frame_count() > 1) {
+            return None;
+        }
+        let playing = self.animation_playing(cx);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().w(px(1.)).h_4().mx_1().bg(rgba(0xffffff25)))
+                .child(
+                    div().debug_selector(|| "photo-animation-play".into()).child(
+                        control(
+                            "photo-animation-play",
+                            if playing { "暂停" } else { "播放" },
+                            if playing { "暂停动图" } else { "播放动图" },
+                        )
+                        .icon(
+                            Icon::new(if playing { IconName::Pause } else { IconName::Play })
+                                .size(px(14.)),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let playing = view.animation_playing(cx);
+                            view.animation = Some(!playing);
+                            cx.notify();
+                        })),
+                    ),
+                ),
+        )
     }
 
     fn turn(&mut self, amount: isize, window: &Window, cx: &mut Context<Self>) {
@@ -640,22 +687,38 @@ impl Lightbox {
 
     fn load(
         open: &OpenLightbox,
-        initial: Option<(Photo, Option<Arc<RenderImage>>)>,
+        initial: Option<Snapshot>,
         cx: &mut Context<Self>,
-    ) -> (Load, Option<Arc<RenderImage>>) {
+    ) -> (Load, Option<Arc<RenderImage>>, Option<bool>) {
         match initial {
-            Some((photo, rotated)) => (Load::Ready(photo), rotated),
+            Some(snapshot) => (Load::Ready(snapshot.photo), snapshot.rotated, snapshot.animation),
             None => (
                 Load::start(open.pictures[open.index].url.clone(), cx, |view, load| view.load = load),
+                None,
                 None,
             ),
         }
     }
 
+    fn snapshot(&self) -> Option<Snapshot> {
+        Some(Snapshot {
+            photo: self.photo().cloned()?,
+            rotated: self.rotated.clone(),
+            animation: self.animation,
+        })
+    }
+
+    fn take_snapshot(&mut self) -> Option<Snapshot> {
+        Some(Snapshot {
+            photo: self.photo().cloned()?,
+            rotated: self.rotated.take(),
+            animation: self.animation,
+        })
+    }
+
     fn origin(&self, cx: &Context<Self>) -> (OpenLightbox, Origin) {
         let open = OpenLightbox { pictures: self.pictures.clone(), index: self.index };
-        let initial = self.photo().cloned().map(|photo| (photo, self.rotated.clone()));
-        (open, Origin { initial, source: cx.weak_entity() })
+        (open, Origin { initial: self.snapshot(), source: cx.weak_entity() })
     }
 
     fn pop_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -679,7 +742,8 @@ impl Lightbox {
                             view.update(cx, |view, cx| {
                                 view.reset_image(open.index, target, cx);
                                 view.pictures = open.pictures.clone();
-                                (view.load, view.rotated) = Self::load(&open, initial.clone(), cx);
+                                (view.load, view.rotated, view.animation) =
+                                    Self::load(&open, initial.clone(), cx);
                                 view.focus.focus(target, cx);
                                 target.activate_window();
                                 cx.notify();
@@ -704,7 +768,9 @@ impl Lightbox {
         let index = open.index;
         let picture = &open.pictures[index];
         let image = match &initial {
-            Some((photo, rotated)) => native_size(rotated.as_ref().unwrap_or(&photo.pixels), window),
+            Some(snapshot) => {
+                native_size(snapshot.rotated.as_ref().unwrap_or(&snapshot.photo.pixels), window)
+            }
             None if picture.width > 0 && picture.height > 0 => {
                 size(px(picture.width as f32), px(picture.height as f32))
                     .map(|axis| axis / window.scale_factor())
@@ -865,6 +931,7 @@ impl Lightbox {
                             ),
                         )
                     })
+                    .children(self.animation_controls(cx))
                     .children(self.motion_controls(cx)),
             )
     }
@@ -1141,12 +1208,16 @@ impl Render for Lightbox {
                                     CursorStyle::OpenHand
                                 })
                             })
-                            .child(
-                                img(image)
-                                    .id(("lightbox-picture", self.index))
-                                    .size_full()
-                                    .object_fit(ObjectFit::Fill),
-                            )
+                            .child(ui::emote::animated_image(
+                                (
+                                    "lightbox-picture",
+                                    self.photo().map_or(image.id.0, |photo| photo.pixels.id.0),
+                                ),
+                                image,
+                                ObjectFit::Fill,
+                                px(0.),
+                                self.animation_playing(cx),
+                            ))
                     }))
                     .children(self.motion_layer(window, cx))
                     .children(match &self.load {
@@ -1398,5 +1469,137 @@ mod tests {
             );
             assert_eq!(frame(cx, window).origin.y, before.origin.y - px(30.));
         });
+    }
+
+    fn animated_photo() -> Photo {
+        let frame = |ms, color| {
+            image::Frame::from_parts(
+                image::RgbaImage::from_pixel(4, 4, image::Rgba(color)),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(ms, 1),
+            )
+        };
+        Photo {
+            original: Arc::new(Image::from_bytes(ImageFormat::Gif, Vec::new())),
+            pixels: Arc::new(RenderImage::new(smallvec::smallvec![
+                frame(40, [0, 0, 255, 255]),
+                frame(80, [255, 0, 0, 255]),
+            ])),
+        }
+    }
+
+    fn toggle_animation(cx: &mut gpui_kit::VisualTestContext) {
+        let center = cx.debug_bounds("photo-animation-play").unwrap().center();
+        cx.simulate_click(center, Default::default());
+    }
+
+    #[test]
+    fn reduced_motion_pauses_animated_images_until_play_is_clicked() {
+        let clock = TestDispatcher::new(0);
+        let mut app = TestAppContext::build(clock.clone(), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let photo = animated_photo();
+        let image_id = photo.pixels.id;
+        let (view, cx) = app.add_window_view(|window, cx| {
+            ui::theme::apply(&Default::default(), window, "System", cx);
+            window.activate_window();
+            Lightbox::inspect(String::new(), photo, window, cx)
+        });
+        let draw = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let has_frame = |cx: &mut gpui_kit::VisualTestContext, index| {
+            cx.update(|window, _| window.has_image_frame_atlas_entry(image_id, index))
+        };
+
+        draw(cx);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        assert!(has_frame(cx, 0));
+        assert!(!has_frame(cx, 1));
+        assert!(cx.debug_bounds("photo-animation-play").is_some());
+
+        toggle_animation(cx);
+        draw(cx);
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        clock.advance_clock(std::time::Duration::from_millis(50));
+        draw(cx);
+        assert!(has_frame(cx, 1));
+        view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(true)));
+
+        toggle_animation(cx);
+        draw(cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(cx);
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        assert!(has_frame(cx, 1));
+        view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(false)));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.reset_image(0, window, cx);
+                assert_eq!(view.animation, None);
+            });
+        });
+    }
+
+    #[test]
+    fn static_images_omit_animation_controls() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            ui::theme::apply(&Default::default(), window, "System", cx);
+            let photo = Photo {
+                original: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+                pixels: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                    image::RgbaImage::new(8, 8),
+                )])),
+            };
+            Lightbox::inspect(String::new(), photo, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("photo-animation-play").is_none());
+    }
+
+    #[test]
+    fn animated_images_autoplay_when_motion_is_allowed_and_can_be_paused() {
+        let clock = TestDispatcher::new(0);
+        let mut app = TestAppContext::build(clock.clone(), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(false);
+        });
+        let photo = animated_photo();
+        let image_id = photo.pixels.id;
+        let (view, cx) = app.add_window_view(|window, cx| {
+            ui::theme::apply(&Default::default(), window, "System", cx);
+            window.activate_window();
+            Lightbox::inspect(String::new(), photo, window, cx)
+        });
+        let draw = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let has_frame = |cx: &mut gpui_kit::VisualTestContext, index| {
+            cx.update(|window, _| window.has_image_frame_atlas_entry(image_id, index))
+        };
+
+        draw(cx);
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        clock.advance_clock(std::time::Duration::from_millis(50));
+        draw(cx);
+        assert!(has_frame(cx, 1));
+
+        toggle_animation(cx);
+        clock.advance_clock(std::time::Duration::from_secs(1));
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        draw(cx);
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+        view.update(cx, |view, _| assert_eq!(view.snapshot().unwrap().animation, Some(false)));
     }
 }
