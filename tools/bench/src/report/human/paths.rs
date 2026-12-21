@@ -33,15 +33,57 @@ fn relative(directory: &Path, path: &Path) -> String {
         .zip(path.components())
         .take_while(|(a, b)| a == b)
         .count();
-    let mut result = PathBuf::new();
-    for _ in directory.components().skip(shared) {
-        result.push("..");
+    let cross_root = shared == 0
+        && (matches!(directory.components().next(), Some(Component::Prefix(_)))
+            || matches!(path.components().next(), Some(Component::Prefix(_))));
+    let mut parts = Vec::new();
+    if !cross_root {
+        parts.extend(directory.components().skip(shared).map(|_| "..".to_owned()));
     }
-    result.extend(path.components().skip(shared));
-    if result.as_os_str().is_empty() {
+    let mut trailing_root = false;
+    for component in path.components().skip(if cross_root { 0 } else { shared }) {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                trailing_root = false;
+                parts.push("..".into());
+            }
+            Component::Normal(part) => {
+                trailing_root = false;
+                parts.push(part.to_string_lossy().into_owned());
+            }
+            Component::RootDir => {
+                trailing_root = true;
+                if parts.is_empty() {
+                    parts.push(String::new());
+                }
+            }
+            Component::Prefix(prefix) => {
+                trailing_root = false;
+                parts.push(prefix.as_os_str().to_string_lossy().into_owned());
+            }
+        }
+    }
+    if trailing_root {
+        parts.push(String::new());
+    }
+    if parts.is_empty() {
         return ".".into();
     }
-    result.to_string_lossy().into_owned()
+    parts.join("/")
+}
+
+fn contains_path_fragment(text: &str, fragment: &str) -> bool {
+    if fragment.is_empty() {
+        return false;
+    }
+    if cfg!(windows) {
+        text.replace('\\', "/")
+            .to_ascii_lowercase()
+            .contains(&fragment.replace('\\', "/").to_ascii_lowercase())
+    } else {
+        text.contains(fragment)
+    }
 }
 
 pub(super) fn href(path: &str) -> String {
@@ -73,7 +115,9 @@ impl Input<'_> {
 
     pub(super) fn artifact(&self, path: &Path) -> String {
         let source = self.path.parent().unwrap_or(Path::new("."));
-        let path = if path.is_absolute() && !path.starts_with(absolute(source)) {
+        let path = if (path.is_absolute() || path.has_root())
+            && !absolute(path).starts_with(absolute(source))
+        {
             let local = path
                 .ancestors()
                 .find(|a| a.file_name() == source.file_name() && a.file_name().is_some())
@@ -114,7 +158,11 @@ impl Input<'_> {
                     *text = text.replace(parent, &relative(self.directory(), Path::new(parent)));
                 }
                 if text.contains("/Users/")
-                    || std::env::var("HOME").is_ok_and(|home| !home.is_empty() && text.contains(&home))
+                    || text.to_ascii_lowercase().contains("\\users\\")
+                    || std::env::var("HOME").is_ok_and(|home| contains_path_fragment(text, &home))
+                    || std::env::home_dir()
+                        .and_then(|home| home.to_str().map(str::to_owned))
+                        .is_some_and(|home| contains_path_fragment(text, &home))
                 {
                     *text = "本机路径已省略，详见原始结果".into();
                 }
@@ -148,5 +196,27 @@ mod tests {
             "../scene/001/steady.png"
         );
         assert_eq!(href("../x (a)#1%/1.png"), "../x%20%28a%29%231%25/1.png");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cross_drive_root_and_case_insensitive_redaction() {
+        assert_eq!(relative(Path::new(r"C:\work\out"), Path::new(r"D:\")), "D:/");
+        assert_eq!(
+            relative(Path::new(r"C:\work\out"), Path::new(r"D:\scene\result.json")),
+            "D:/scene/result.json"
+        );
+        let result = super::super::tests::fixture();
+        let input = Input {
+            result: &result,
+            path: Path::new("scene/result.json"),
+            output: Some(Path::new("overview.md")),
+        };
+        let mut lower = Value::String(r"c:\users\tester\archive\log.txt".into());
+        input.rebase_evidence(&mut lower);
+        assert_eq!(lower, Value::String("本机路径已省略，详见原始结果".into()));
+        let mut api_url = Value::String("https://example.com/users/123".into());
+        input.rebase_evidence(&mut api_url);
+        assert_eq!(api_url, Value::String("https://example.com/users/123".into()));
     }
 }

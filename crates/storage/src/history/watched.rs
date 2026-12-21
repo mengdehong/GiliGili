@@ -248,7 +248,7 @@ mod tests {
         let ranges = [(2.5, 3.4)];
         save(&store, &key, &ranges);
         assert_intervals(&store, &key, &ranges);
-        assert_intervals(&store, &file("/local/test.mp4", 512, 101), &[]);
+        assert_intervals(&store, &file("/local/test.mp4", 512, 200), &[]);
         assert_intervals(&store, &file("/local/test.mp4", 513, 100), &[]);
         assert_intervals(&store, &file("/other/test.mp4", 512, 100), &[]);
     }

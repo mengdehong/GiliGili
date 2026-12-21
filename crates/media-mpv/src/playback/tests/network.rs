@@ -4,12 +4,13 @@ use std::{
     process,
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use super::*;
 
+#[cfg(not(windows))]
 pub(in crate::playback) static TEST_CA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 const AGENT: &str = "GiliGili libmpv test";
@@ -126,9 +127,18 @@ fn serve(
     tls: Option<Arc<rustls::ServerConfig>>,
     run: impl FnOnce(u16, &Mutex<Vec<String>>),
 ) -> Vec<String> {
+    serve_with_attempts(data, tls, run).0
+}
+
+fn serve_with_attempts(
+    data: Vec<u8>,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    run: impl FnOnce(u16, &Mutex<Vec<String>>),
+) -> (Vec<String>, usize) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let log = Mutex::new(Vec::new());
+    let attempts = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -137,6 +147,7 @@ fn serve(
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
+                attempts.fetch_add(1, Ordering::Relaxed);
                 scope.spawn(|| {
                     if let Err(error) = respond(stream, tls.as_ref(), &data, &log) {
                         assert!(
@@ -145,6 +156,7 @@ fn serve(
                                 io::ErrorKind::BrokenPipe
                                     | io::ErrorKind::ConnectionReset
                                     | io::ErrorKind::ConnectionAborted
+                                    | io::ErrorKind::UnexpectedEof
                             ),
                             "{error}"
                         );
@@ -159,7 +171,7 @@ fn serve(
             std::panic::resume_unwind(e)
         }
     });
-    log.into_inner().unwrap()
+    (log.into_inner().unwrap(), attempts.load(Ordering::Relaxed))
 }
 
 fn play(url: String, check: impl FnOnce(&dyn Player, &mut Updates)) {
@@ -208,6 +220,7 @@ fn http_playback_ignores_environment_proxies() {
     check_rewind("http", None);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn https_redirect_and_rewind_with_a_local_ca() {
     if std::env::var_os(CHILD).is_none() {
@@ -227,6 +240,36 @@ fn https_redirect_and_rewind_with_a_local_ca() {
     std::fs::write(&ca, identity.cert.pem()).unwrap();
     TEST_CA.set(ca.to_str().unwrap().to_owned()).unwrap();
     check_rewind("https", Some(Arc::new(tls)));
+}
+
+#[cfg(windows)]
+#[test]
+fn https_rejects_untrusted_local_certificate() {
+    if std::env::var_os(CHILD).is_none() {
+        return with_environment_proxy();
+    }
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+    let tls =
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![identity.cert.der().clone()], key.into())
+            .unwrap();
+    let (requests, attempts) = serve_with_attempts(wave(), Some(Arc::new(tls)), |port, _| {
+        play(format!("https://127.0.0.1:{port}/start"), |_player, updates| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let update = complete(updates.next(), deadline).expect("playback closed");
+                if matches!(update.status.map(|s| s.phase), Some(Phase::Failed(_))) {
+                    break;
+                }
+            }
+        });
+    });
+    assert!(attempts > 0, "expected TLS client to connect to local server");
+    assert!(requests.is_empty(), "{requests:?}");
 }
 
 fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
