@@ -50,7 +50,7 @@ vec4 hook() {
         pos.x = LUMA_pt.x * (dx + 0.5);
         vec2 dist = (pos - luma_pos) * CHROMA_size;
         float wd = comp_wd(dist);
-        float luma_pix = LUMA_tex(pos).x;
+        float luma_pix = (LUMA_mul * textureLod(LUMA_raw, pos, 0.0)).x;
         luma_sum += wd * luma_pix;
         wt += wd;
     }
@@ -88,7 +88,7 @@ vec4 hook() {
         pos.y = LUMA_LR_pt.y * (dy + 0.5);
         vec2 dist = (pos - luma_pos) * CHROMA_size;
         float wd = comp_wd(dist);
-        float luma_pix = LUMA_LR_tex(pos).x;
+        float luma_pix = (LUMA_LR_mul * textureLod(LUMA_LR_raw, pos, 0.0)).x;
         luma_sum += wd * luma_pix;
         wt += wd;
     }
