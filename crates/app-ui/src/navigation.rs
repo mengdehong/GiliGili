@@ -12,6 +12,7 @@ mod session;
 pub(crate) use session::Session;
 mod subpages;
 pub(crate) mod swipe;
+mod reselect;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},

@@ -123,6 +123,14 @@ struct RoomList {
     refresh: Option<Task<()>>,
 }
 
+impl LiveBrowse {
+    pub(crate) fn refreshing(&self) -> bool {
+        self.list.refresh.is_some()
+            || self.list.rooms.is_empty() && matches!(self.list.load, AppendPage::Loading { .. })
+            || self.tab == LiveTab::Area && self.areas.loading()
+    }
+}
+
 impl RoomList {
     fn accept_rooms(&mut self, rooms: Vec<LiveRoomCard>, mode: LoadMode) {
         let previous = (mode == LoadMode::Refresh).then(|| std::mem::take(&mut self.rooms));
@@ -363,8 +371,8 @@ impl MainView {
                     state.sync_area_selection();
                     drop(state);
                     Self::ensure_area_rooms(&page, cx);
-                    cx.notify();
                 }
+                cx.notify();
             });
         });
         if state.areas.track(task) {
@@ -408,6 +416,7 @@ impl MainView {
                 if retain {
                     list.refresh = None;
                     if result.is_err() {
+                        cx.notify();
                         return;
                     }
                 }

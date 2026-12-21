@@ -30,7 +30,7 @@ use super::{Load, MessageEvent, MessageTab, MessagesView, Paged, Screen, input};
 pub(super) struct InboxState {
     group: SessionGroup,
     title: String,
-    entries: Paged<InboxEntry, InboxCursor>,
+    pub(super) entries: Paged<InboxEntry, InboxCursor>,
     shortcuts: Vec<Peer>,
     removed_through: HashMap<ConversationId, u64>,
     matches: Option<Vec<usize>>,

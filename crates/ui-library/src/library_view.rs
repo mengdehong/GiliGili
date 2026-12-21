@@ -367,11 +367,22 @@ impl LibraryView {
         self.first_page(&[], cx);
     }
 
+    pub fn content_scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    pub fn refreshing(&self) -> bool {
+        matches!(self.contents, Read::Loading { .. }) || self.revalidation.is_some()
+    }
+
     pub fn can_refresh(&self) -> bool {
         !self.actions.working()
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing() {
+            return;
+        }
         self.refresh_history_status(cx);
         self.first_page(&[], cx);
     }

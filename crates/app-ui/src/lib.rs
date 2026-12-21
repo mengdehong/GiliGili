@@ -66,7 +66,7 @@ use navigation::{
     ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab, Page,
     Route, RouteEntry, RouteTransition, Subpage,
     chrome::{Sidebar, TheaterView},
-    swipe::{HistorySwipe, SwipeCue},
+    swipe::HistorySwipe,
 };
 use offline_view::CachePage;
 use pgc_browse::PgcBrowse;
@@ -226,7 +226,7 @@ struct MainView {
     theater_view: Option<TheaterView>,
     playback_return: navigation::PlaybackReturn,
     history_swipe: HistorySwipe,
-    swipe_cue: Entity<SwipeCue>,
+    refresh_observer: Option<(gpui_kit::EntityId, Subscription)>,
     scale_feedback: Entity<ui::feedback::Feedback>,
     background_playback: Option<BackgroundPlayback>,
     audio_focus: FocusHandle,
@@ -495,7 +495,7 @@ impl MainView {
             theater_view: None,
             playback_return: navigation::PlaybackReturn::default(),
             history_swipe: HistorySwipe::default(),
-            swipe_cue: cx.new(|_| SwipeCue::default()),
+            refresh_observer: None,
             scale_feedback: cx.new(|_| ui::feedback::Feedback::default()),
             background_playback: None,
             audio_focus: cx.focus_handle().tab_stop(true),
@@ -697,22 +697,6 @@ impl MainView {
         };
         self.set_incognito(incognito, window, cx);
         self.apply_theme(window, cx);
-    }
-
-    fn navigate_sidebar(
-        &mut self,
-        destination: Destination,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if destination == Destination::Dynamics
-            && let Route::Dynamics { view, .. } = self.history.current()
-            && view.read(cx).feed_tab().is_some()
-        {
-            view.update(cx, |feed, cx| feed.reselect_feed(cx));
-            return;
-        }
-        self.navigate(destination, window, cx);
     }
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
@@ -2378,6 +2362,7 @@ impl Render for MainView {
             Route::Favorites { view, .. } => self.favorites_surface(view, width, palette, cx),
             Route::Archived(_) => unreachable!(),
         };
+        self.observe_page_refresh(cx);
         let active = self.history.destination();
         let hide_chrome = self.current_page().is_some_and(|state| state.chrome_hidden.get());
         let bar = (bottom_navigation
@@ -2452,32 +2437,13 @@ impl Render for MainView {
                 content.key_context("Grid").track_focus(&self.grid_focus)
             })
             .on_scroll(cx.listener(Self::swipe_history))
-            .child(content)
+            .child(self.gesture_content(content, palette, window, cx))
             .children(self.page_fade.layer(
                 self.history.current_visit_id(),
                 !self.history.current().is_playback(),
                 palette,
                 cx,
-            ))
-            .child(self.swipe_cue.clone())
-            .children(self.history_swipe.pull_label().map(|label| {
-                div()
-                    .absolute()
-                    .top_2()
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .rounded_md()
-                            .px_3()
-                            .py_1()
-                            .text_sm()
-                            .bg(gpui_kit::rgb(palette.popover))
-                            .child(label),
-                    )
-            }));
+            ));
         let workspace =
             div()
                 .size_full()

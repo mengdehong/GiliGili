@@ -598,6 +598,10 @@ impl SearchView {
         }
     }
 
+    pub fn refreshing(&self) -> bool {
+        self.results.as_ref().is_some_and(|results| matches!(results.state, ResultsState::Loading { page, .. } if page == NonZeroU32::MIN))
+    }
+
     pub fn results_scroll(&self) -> Option<&ScrollHandle> {
         self.results.as_ref().map(|_| &self.scroll)
     }

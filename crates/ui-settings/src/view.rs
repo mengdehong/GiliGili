@@ -100,6 +100,14 @@ impl SettingsVisit {
         })
     }
 
+    pub fn content_scroll(&self) -> &ScrollHandle {
+        if self.detail.get().is_some() {
+            &self.detail_scroll
+        } else {
+            &self.scroll
+        }
+    }
+
     pub fn follow_breadcrumb(
         &self,
         target: crate::SettingsBreadcrumb,

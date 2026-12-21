@@ -88,7 +88,7 @@ fn reply_message<'a>(text: &'a str, owner: Option<&str>) -> &'a str {
 
 pub(super) struct Notices {
     pub(super) kind: NoticeKind,
-    entries: Paged<Notification, NoticeCursor>,
+    pub(super) entries: Paged<Notification, NoticeCursor>,
     likes: Option<Likes>,
 }
 

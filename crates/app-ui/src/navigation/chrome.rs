@@ -11,7 +11,8 @@ use gpui_kit::{
     base::{Transition, TransitionState, motion::Presence},
     canvas,
     component::{
-        Disableable, Icon, Selectable,
+        Disableable, Icon, Selectable, Sizable,
+        spinner::Spinner,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     },
@@ -28,7 +29,7 @@ pub(crate) use theater::TheaterView;
 use platform::desktop::SidebarPrefs;
 pub(crate) use ui_kit::ui::toolbar::{ToolbarButton, ToolbarTab};
 
-use super::{Destination, PrimaryNavigationPosition};
+use super::{Destination, PrimaryNavigationPosition, reselect::Reselect};
 use crate::{
     MainView, NavigatePrimary, account_view, messages_view,
     preferences::NavigationLayout,
@@ -138,6 +139,7 @@ struct SidebarDrag {
 #[derive(Default)]
 pub(crate) struct Sidebar {
     drag: Option<SidebarDrag>,
+    hovered: Option<Destination>,
     motion: TransitionState<f32>,
     last_size: Option<(f32, f32)>,
 }
@@ -622,6 +624,28 @@ impl MainView {
             Destination::Search => self.guide.hints.get(crate::shortcuts::Shortcut::Search),
             _ => position.and_then(|position| self.guide.hints.primary(position)),
         };
+        let action = selected.then(|| self.reselect_action(destination, cx)).flatten();
+        let icon = match action {
+            Some(Reselect::Loading) => Spinner::new()
+                .icon(IconName::RefreshCw)
+                .with_size(icon_size)
+                .into_any_element(),
+            Some(action @ (Reselect::Refresh | Reselect::Top)) => {
+                let replacement = if action == Reselect::Top {
+                    IconName::ArrowUp
+                } else {
+                    IconName::RefreshCw
+                };
+                ActionIcon {
+                    icon,
+                    replacement,
+                    hovered: self.sidebar.hovered == Some(destination),
+                    size: icon_size,
+                }
+                .into_any_element()
+            }
+            _ => icon,
+        };
         let (icon, trailing) = match hint {
             Some(key) if bottom || compact_badge => (
                 div()
@@ -648,6 +672,17 @@ impl MainView {
             button.tooltip_with_action(destination.label(), &NavigatePrimary(position), Some("Global"))
         })
         .when(me, |button| button.tooltip(label.clone()))
+        .on_hover(cx.listener(move |view, hovered, _, cx| {
+            if *hovered {
+                view.sidebar.hovered = Some(destination);
+            } else if view.sidebar.hovered == Some(destination) {
+                view.sidebar.hovered = None;
+            }
+            if selected {
+                cx.notify();
+            }
+        }))
+        .when_some(action.and_then(Reselect::label), |button, action| button.tooltip(action))
         .accessibility_label(label)
         .on_click(
             cx.listener(move |view, _, window, cx| view.navigate_sidebar(destination, window, cx)),
@@ -725,6 +760,42 @@ impl MainView {
                 format!("{max_count}+")
             } else {
                 count.to_string()
+            })
+    }
+}
+
+#[derive(IntoElement)]
+struct ActionIcon {
+    icon: gpui_kit::AnyElement,
+    replacement: IconName,
+    hovered: bool,
+    size: Pixels,
+}
+
+impl RenderOnce for ActionIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let reveal = Presence::new("navigation-action", self.hovered)
+            .transition(Transition::new(ui::motion::HOVER))
+            .sample(window, cx);
+        div()
+            .relative()
+            .flex_none()
+            .size(self.size)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(1. - reveal.progress)
+                    .child(self.icon),
+            )
+            .when(reveal.should_render(), |icon| {
+                icon.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(reveal.progress)
+                        .child(Icon::new(self.replacement).size(self.size)),
+                )
             })
     }
 }

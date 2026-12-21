@@ -863,6 +863,15 @@ impl MainView {
         }));
     }
 
+    pub(crate) fn home_refreshing(page: &PageState, tab: HomeTab) -> bool {
+        let home = page.feed().borrow();
+        tab == HomeTab::Weekly && home.weekly.loading()
+            || home
+                .current(tab)
+                .and_then(|feed| home.lists.get(&feed))
+                .is_some_and(|list| matches!(list.status, Status::Loading { appending: false, .. }))
+    }
+
     pub fn refresh_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
         let Some(page) = self.feed_page().cloned() else {
             return;
@@ -1019,12 +1028,10 @@ impl MainView {
                 });
                 let changed = state.weekly.finish(result);
                 drop(state);
-                if changed {
-                    if view.current_page().is_some_and(|page| Rc::ptr_eq(page, &target)) {
-                        Self::ensure_home_feed(&target, HomeTab::Weekly, cx);
-                    }
-                    cx.notify();
+                if changed && view.current_page().is_some_and(|page| Rc::ptr_eq(page, &target)) {
+                    Self::ensure_home_feed(&target, HomeTab::Weekly, cx);
                 }
+                cx.notify();
             });
         });
         if page.feed().borrow_mut().weekly.track(task) {

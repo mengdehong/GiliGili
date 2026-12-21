@@ -805,7 +805,9 @@ impl MainView {
                     CardList::Index => &mut index.cards,
                     CardList::Follows => unreachable!(),
                 };
-                cards.refresh = None;
+                if cards.refresh.take().is_some() {
+                    cx.notify();
+                }
                 match result {
                     Ok(page) => {
                         request.write_snapshot(api.snapshots(), uid, revision, &page);
@@ -890,7 +892,7 @@ impl MainView {
                     filters
                 });
                 let first = state.index.filters.ready().is_none() && result.is_ok();
-                let changed = state.index.filters.finish(result);
+                state.index.filters.finish(result);
                 if query_changed {
                     state.index.cards.query_changed = true;
                     state.index.cards.refresh = None;
@@ -903,9 +905,7 @@ impl MainView {
                     let mode = if query_changed { LoadMode::Refresh } else { mode };
                     Self::load_pgc_head(&target, kind, CardList::Index, mode, cx);
                 }
-                if changed {
-                    cx.notify();
-                }
+                cx.notify();
             });
         });
         if visit.pgc().borrow_mut().index.filters.track(task) {
@@ -973,8 +973,8 @@ impl MainView {
                 }
                 if schedule.days.finish(result) {
                     schedule.sync_selection();
-                    cx.notify();
                 }
+                cx.notify();
             });
         });
         if state.schedule.days.track(task) {
@@ -1014,6 +1014,19 @@ impl MainView {
                 view.open_subpage(Subpage::Browse(tab), window, cx);
             }
         })
+    }
+
+    pub(crate) fn pgc_refreshing(&self, kind: BrowseKind, state: &PgcBrowse) -> bool {
+        match state.mode {
+            Mode::Schedule => state.schedule.days.loading(),
+            Mode::Cards(CardList::Follows) => self.pgc_library.refreshing(kind),
+            Mode::Cards(list) => {
+                let cards = state.cards(list);
+                list == CardList::Index && state.index.filters.loading()
+                    || cards.refresh.is_some()
+                    || cards.head.is_none() && matches!(cards.status, AppendPage::Loading { .. })
+            }
+        }
     }
 
     pub(crate) fn refresh_pgc(&mut self, kind: BrowseKind, cx: &mut Context<Self>) {
