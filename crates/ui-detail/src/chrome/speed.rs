@@ -122,6 +122,7 @@ impl DetailView {
         let owner = cx.weak_entity();
         let panel = div()
             .id("speed-panel")
+            .mx(-gpui_kit::rems(0.25))
             .flex()
             .flex_col()
             .gap_1()
