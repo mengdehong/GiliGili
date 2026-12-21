@@ -644,7 +644,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
                 init.set_option("tls-ca-file", "/etc/ssl/cert.pem")?;
             }
         }
-        #[cfg(test)]
+        #[cfg(all(test, not(windows)))]
         if let Some(ca) = tests::network::TEST_CA.get() {
             init.set_option("tls-ca-file", ca.as_str())?;
         }
