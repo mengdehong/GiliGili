@@ -305,7 +305,7 @@ impl MainView {
         }
     }
 
-    fn mine_connections(&self) -> Option<Entity<RelationsView>> {
+    pub(crate) fn mine_connections(&self) -> Option<Entity<RelationsView>> {
         match &*self.mine_account()? {
             AccountPageView::Connections { view, .. } => Some(view.clone()),
             _ => None,

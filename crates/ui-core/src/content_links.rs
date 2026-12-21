@@ -24,6 +24,7 @@ pub enum SeasonOpen {
     Default,
     Resume(FollowResume),
     Episodes,
+    PlayerWindow,
 }
 
 impl PlaybackLink {

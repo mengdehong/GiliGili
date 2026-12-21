@@ -18,6 +18,7 @@ use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
 use ui_core::services::CurrentSettings;
 use ui_kit::ui::{
+    page::icon_button,
     player::{vod, current_rate_label},
     tabular_numbers,
     tick_slider::{TickSlider, TickSliderEvent},
@@ -27,6 +28,8 @@ use super::{
     super::{input::Direction, options::rate_label},
     ControlPanel, DetailView,
 };
+
+pub(super) const WIDTH: f32 = 200.;
 
 #[derive(Default)]
 pub(crate) struct SpeedWheel {
@@ -97,7 +100,7 @@ impl DetailView {
                         .accessibility_label(format!("倍速 · {label}"))
                         .px_0()
                         .when(self.control_menu.active().is_none(), |button| button.tooltip("播放倍速")),
-                    width.min(232. * scale),
+                    width.min(WIDTH * scale),
                     (self.control_menu.active() == Some(ControlPanel::Speed))
                         .then(|| self.speed_options(cx)),
                     cx,
@@ -115,7 +118,7 @@ impl DetailView {
                 self.content_height,
             );
         }
-        let label = current_rate_label(selected);
+        let label = rate_label(selected);
         let owner = cx.weak_entity();
         let panel = div()
             .id("speed-panel")
@@ -123,21 +126,23 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .font_features(tabular_numbers())
-            .on_scroll(cx.listener(Self::scroll_speed))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .pl_2()
+                    .pr_1()
                     .gap_2()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("播放倍速")
-                    .child(label.clone()),
+                    .child(format!("倍速 {label}"))
+                    .child(self.speed_actions(selected, cx)),
             )
             .child(
                 div()
                     .id("speed-track")
+                    .on_scroll(cx.listener(Self::scroll_speed))
                     .capture_any_mouse_up(cx.listener(Self::reset_speed))
                     .child(TickSlider {
                         id: "speed-scale".into(),
@@ -156,7 +161,6 @@ impl DetailView {
                         }),
                     }),
             )
-            .child(self.speed_footer(selected, cx))
             .children(self.settings_error.as_deref().map(|error| {
                 div()
                     .text_xs()
@@ -166,16 +170,13 @@ impl DetailView {
         div().child(panel)
     }
 
-    fn speed_footer(&self, selected: u16, cx: &Context<Self>) -> Div {
+    fn speed_actions(&self, selected: u16, cx: &Context<Self>) -> Div {
         let muted = rgb(self.palette.player().muted);
         div()
             .flex()
-            .justify_between()
             .items_center()
             .gap_1()
-            .border_t_1()
-            .border_color(rgb(self.palette.player().border))
-            .pt_1()
+            .font_weight(FontWeight::NORMAL)
             .when_else(
                 self.options.video.rate == selected,
                 |row| {
@@ -188,7 +189,7 @@ impl DetailView {
                             .text_xs()
                             .text_color(muted)
                             .child(Icon::new(IconName::Check).size(px(12.)))
-                            .child("默认倍速"),
+                            .child("默认"),
                     )
                 },
                 |row| {
@@ -211,13 +212,8 @@ impl DetailView {
                 },
             )
             .child(
-                Button::new("more-speed-settings")
-                    .ghost()
-                    .small()
-                    .text_xs()
+                icon_button("more-speed-settings", IconName::Settings, "播放设置")
                     .text_color(muted)
-                    .px_1()
-                    .label("更多设置 ↗")
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.close_control_panel();
                         cx.notify();

@@ -161,7 +161,18 @@ impl MainView {
                 self.open_card(feed, &target, true, window, cx);
             }
             GridCommand::OpenInNewWindow => {
-                self.open_link_in_new_window(card_link(&target), window, cx);
+                if let CardTarget::Video(id) = &target {
+                    self.open_feed_video(
+                        feed,
+                        id,
+                        false,
+                        Some(ui_core::actions::WindowMode::Browser),
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.open_link_in_new_window(card_link(&target), window, cx);
+                }
             }
             _ => self.grid_focus.focus(window, cx),
         }
@@ -571,7 +582,9 @@ impl MainView {
         };
         let shared = Rc::new(card.clone());
         let hover_card = shared.clone();
-        let menu = CardMenu::new(video, self.card_menu_items(feed, shared, cx));
+        let menu = CardMenu::new(video, self.card_menu_items(feed, shared, cx))
+            .with_target(Some(&card_link(&target)));
+        let opener = menu.window_opener();
         let hover_end = hover_card.clone();
         let play_focus = focus.play.clone();
         let title = card.title.clone();
@@ -580,8 +593,14 @@ impl MainView {
             CardTarget::Dynamic(_) => Some("动态"),
             CardTarget::Video(_) => card.badge.as_deref().or(card.followed.then_some("已关注")),
         };
-        let open = Rc::new(cx.listener(move |view, _: &gpui_kit::ClickEvent, window, cx| {
+        let open = Rc::new(cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
             if let Some(page) = view.active_page(&visit) {
+                if opener
+                    .as_ref()
+                    .is_some_and(|opener| opener.handle_click(event, window, cx))
+                {
+                    return;
+                }
                 *page.resume_focus.borrow_mut() = Some(play_focus.clone());
                 view.open_card(feed, &target, false, window, cx);
             }
@@ -685,6 +704,7 @@ impl MainView {
         cx: &Context<Self>,
     ) -> (VideoCardMenu, LaterAction) {
         let play = id.clone();
+        let new_window = id.clone();
         VideoCardMenu::new(
             VideoLink { id: play.clone(), part: None, start: None },
             &card.title,
@@ -692,8 +712,11 @@ impl MainView {
             VideoCreator::known(card.owner_id, &card.owner),
         )
         .metrics(card.duration.map(Duration::from_secs), card.views, card.danmaku)
+        .on_window(cx.listener(move |view, mode, window, cx| {
+            view.open_feed_video(feed, &new_window, false, Some(*mode), window, cx);
+        }))
         .on_play(cx.listener(move |view, _, window, cx| {
-            view.open_feed_video(feed, &play, true, window, cx);
+            view.open_feed_video(feed, &play, true, None, window, cx);
         }))
         .with_watch_later(card.aid, cx)
     }
@@ -775,6 +798,40 @@ impl MainView {
                         MenuAction::Feedback(source, card.target.clone(), Feedback::Dislike(aid)),
                     ));
                 }
+            }
+            if !card.categories.is_empty() {
+                let view = view.clone();
+                let card = card.clone();
+                menu = menu.submenu("按分区关键词屏蔽", window, cx, move |mut menu, _, cx| {
+                    let filters = &cx.global::<ui_core::services::CurrentSettings>().0.feed.filters;
+                    if matches!(feed, Feed::Recommended(_)) && card.followed && filters.exempt_followed {
+                        menu = menu.label("已关注 UP 主仍会显示");
+                    }
+                    for name in &card.categories {
+                        let blocked = crate::preferences::contains_keyword(&filters.categories, name);
+                        let view = view.clone();
+                        let name = name.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(blocked)
+                                .disabled(blocked)
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        view.edit_settings(window, cx, |settings| {
+                                            crate::preferences::append_keywords(
+                                                &mut settings.feed.filters.categories,
+                                                &name,
+                                            );
+                                        });
+                                        if let Some(error) = view.settings_panel.error(cx) {
+                                            view.notify_feed_failure(error.to_owned(), cx);
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                });
             }
             if let Some(uid) = card.owner_id {
                 if !matches!(card.target, CardTarget::Video(_)) {

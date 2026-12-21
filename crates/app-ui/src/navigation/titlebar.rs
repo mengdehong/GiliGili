@@ -235,6 +235,7 @@ impl MainView {
             actions: Vec::new(),
             refresh: RefreshState {
                 can_refresh: self.page_can_refresh(cx),
+                refreshing: self.page_refreshing(cx),
                 ..RefreshState::default()
             },
             can_back: self.history.route_at_offset(-1).is_some(),
@@ -243,10 +244,6 @@ impl MainView {
         spec.center =
             match self.history.current() {
                 Route::List(page, state) => {
-                    if let Some(account) = state.content.mine_account() {
-                        spec.refresh.refreshing =
-                            account.borrow().as_ref().is_some_and(|page| page.refreshing(cx));
-                    }
                     if let (Page::Settings(active), crate::PageContent::Settings(visit)) =
                         (*page, &state.content)
                     {
@@ -305,7 +302,7 @@ impl MainView {
                 Route::Dynamics { view, .. } => {
                     let dynamics = view.read(cx);
                     spec.can_back |= dynamics.has_overlay(cx);
-                    (spec.refresh.refreshed, spec.refresh.refreshing) = dynamics.refresh_feedback(cx);
+                    spec.refresh.refreshed = dynamics.refresh_feedback(cx).0;
                     spec.actions
                         .extend(dynamics.toolbar_actions(view).into_iter().flatten());
                     let topic_search = dynamics.topic_query().map(|input| {

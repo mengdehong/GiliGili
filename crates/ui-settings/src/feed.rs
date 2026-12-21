@@ -80,7 +80,7 @@ const CATEGORIES: &str = "分区关键词";
 
 impl FeedSettings {
     pub(super) fn matches(query: &str) -> bool {
-        [TITLES, CATEGORIES]
+        [TITLES, CATEGORIES, "分区屏蔽", "屏蔽分区", "分类"]
             .into_iter()
             .chain(Field::ALL.map(Field::label))
             .any(|label| label.contains(query))
@@ -160,7 +160,7 @@ impl SettingsView {
             editor_row(TITLES, "", draft.titles.render(TITLES, &filters.titles, cx), None, cx),
             editor_row(
                 CATEGORIES,
-                "",
+                "匹配列表返回的一级分区、子分区和旧版分区名。部分推荐来源不提供分区，这些视频会跳过此规则。",
                 draft.categories.render(CATEGORIES, &filters.categories, cx),
                 None,
                 cx,

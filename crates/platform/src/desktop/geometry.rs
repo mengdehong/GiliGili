@@ -11,6 +11,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 const MAIN_WINDOW_STATE: &str = "window.json";
 const PIP_WINDOW_STATE: &str = "pip-window.json";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowMode {
+    Browser,
+    Player,
+}
+
 const DEFAULT_SIZE: Size<Pixels> = Size { width: px(1120.), height: px(820.) };
 const MIN_SIZE: Size<Pixels> = Size { width: px(560.), height: px(620.) };
 
@@ -147,15 +153,23 @@ impl Placement {
 pub(super) fn restore(
     screens: &[Screen],
     saved: Option<&Placement>,
+    mode: WindowMode,
+    display: Option<DisplayId>,
 ) -> (WindowBounds, Option<DisplayId>, Size<Pixels>) {
     let prior_screen = saved
         .and_then(|saved| saved.display.as_ref())
         .and_then(|key| screens.iter().find(|screen| screen.key.as_ref() == Some(key)));
-    let screen = prior_screen.or_else(|| primary(screens));
+    let screen = prior_screen
+        .or_else(|| screens.iter().find(|screen| Some(screen.id) == display))
+        .or_else(|| primary(screens));
     let area = screen.map_or(Bounds::new(point(px(0.), px(0.)), DEFAULT_SIZE), |screen| screen.area);
-    let min_size = MIN_SIZE.min(&area.size);
+    let (initial, minimum) = match mode {
+        WindowMode::Browser => (DEFAULT_SIZE, MIN_SIZE),
+        WindowMode::Player => (gpui_kit::size(px(960.), px(580.)), gpui_kit::size(px(480.), px(310.))),
+    };
+    let min_size = minimum.min(&area.size);
     let requested = saved
-        .map_or(DEFAULT_SIZE, |saved| saved.bounds.size)
+        .map_or(initial, |saved| saved.bounds.size)
         .max(&min_size)
         .min(&area.size);
     let centered =

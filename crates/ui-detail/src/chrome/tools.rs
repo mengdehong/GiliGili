@@ -38,6 +38,7 @@ impl DetailView {
         let can_capture = video && self.frame.read(cx).current.is_some();
         let can_copy = self.share_position().is_some();
         let repeat = self.end_behavior() == Some(EndBehavior::RepeatCurrent);
+        let detach = self.can_detach(cx);
         let can_in_app = video && !self.is_player_fullscreen(window);
         let view = cx.weak_entity();
         stage.context_menu(move |menu, window, cx| {
@@ -69,14 +70,23 @@ impl DetailView {
             .item(row(statistics::title(!video), "chart-pie", active, |view, window, cx| {
                 view.open_control_panel(ControlPanel::Info, window, cx);
             }));
+            let menu = if video {
+                menu.separator().item(row("在独立窗口播放", "open-new-window", detach, DetailView::detach_player))
+            } else { menu };
             if can_in_app {
-                menu.separator().item(row(
+                menu.item(row(
                     "应用内全屏", "expand", true, |view, window, cx| {
                         view.change_fullscreen(FullscreenMode::InApp, window, cx)
                     },
                 ))
             } else { menu }
         }).into_any_element()
+    }
+
+    fn detach_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_control_panel();
+        window.focus(&self.focus, cx);
+        window.dispatch_action(Box::new(ui_core::actions::DetachPlayer), cx);
     }
 
     pub(super) fn tools_menu(
@@ -90,7 +100,8 @@ impl DetailView {
     ) -> impl IntoElement {
         let theater_available = self.theater_available(window);
         let compact = layout == ControlLayout::Compact;
-        let tools_width = 252. * cx.global::<CurrentSettings>().0.scale().max(1.);
+        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
+        let tools_width = 252. * scale;
         let active = self.control_menu.active();
         let tools = |width, content| (ControlPanel::Tools, width, content);
         let (trigger, panel_width, content) = match active {
@@ -123,16 +134,25 @@ impl DetailView {
                 (ControlPanel::Quality, tools_width, self.stream_options(cx))
             }
             Some(ControlPanel::Speed) if compact => {
-                (ControlPanel::Speed, tools_width, Some(self.speed_options(cx)))
+                (ControlPanel::Speed, super::speed::WIDTH * scale, Some(self.speed_options(cx)))
             }
-            Some(ControlPanel::Subtitles) if layout.compact() => {
-                (ControlPanel::Subtitles, 298., Some(self.subtitle_options(cx)))
+            Some(ControlPanel::Subtitles | ControlPanel::SubtitleList) if layout.compact() => {
+                let (width, content) = self.subtitle_panel(window, cx);
+                (ControlPanel::Subtitles, width, content)
             }
             _ => tools(tools_width, None),
         };
         let content = content.map(|body| {
             if self.keyboard_picker.is_some()
-                || matches!(active, Some(ControlPanel::Tools | ControlPanel::Info | ControlPanel::Cdn))
+                || matches!(
+                    active,
+                    Some(
+                        ControlPanel::Tools
+                            | ControlPanel::Info
+                            | ControlPanel::Cdn
+                            | ControlPanel::SubtitleList
+                    )
+                )
             {
                 return body;
             }
@@ -238,10 +258,18 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .when(video, |panel| {
-                panel.children(
-                    self.audio_mode_button(cx)
-                        .map(|button| row(button, "sound-high", Some(Shortcut::AudioOnly))),
-                )
+                panel
+                    .child(row(
+                        button("detach-player", "在独立窗口播放")
+                            .disabled(!self.can_detach(cx))
+                            .on_click(cx.listener(|view, _, window, cx| view.detach_player(window, cx))),
+                        "open-new-window",
+                        None,
+                    ))
+                    .children(
+                        self.audio_mode_button(cx)
+                            .map(|button| row(button, "sound-high", Some(Shortcut::AudioOnly))),
+                    )
             })
             .when(layout.compact(), |panel| {
                 panel.child(self.overflow_tools(

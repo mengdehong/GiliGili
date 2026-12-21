@@ -863,6 +863,15 @@ impl MainView {
         }));
     }
 
+    pub(crate) fn home_refreshing(page: &PageState, tab: HomeTab) -> bool {
+        let home = page.feed().borrow();
+        tab == HomeTab::Weekly && home.weekly.loading()
+            || home
+                .current(tab)
+                .and_then(|feed| home.lists.get(&feed))
+                .is_some_and(|list| matches!(list.status, Status::Loading { appending: false, .. }))
+    }
+
     pub fn refresh_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
         let Some(page) = self.feed_page().cloned() else {
             return;
@@ -1019,12 +1028,10 @@ impl MainView {
                 });
                 let changed = state.weekly.finish(result);
                 drop(state);
-                if changed {
-                    if view.current_page().is_some_and(|page| Rc::ptr_eq(page, &target)) {
-                        Self::ensure_home_feed(&target, HomeTab::Weekly, cx);
-                    }
-                    cx.notify();
+                if changed && view.current_page().is_some_and(|page| Rc::ptr_eq(page, &target)) {
+                    Self::ensure_home_feed(&target, HomeTab::Weekly, cx);
                 }
+                cx.notify();
             });
         });
         if page.feed().borrow_mut().weekly.track(task) {
@@ -1253,7 +1260,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         match target {
-            CardTarget::Video(id) => self.open_feed_video(feed, id, play_now, window, cx),
+            CardTarget::Video(id) => self.open_feed_video(feed, id, play_now, None, window, cx),
             CardTarget::Season(url) => self.open_pgc_url(url, window, cx),
             CardTarget::Dynamic(url) => {
                 if let Some(source) = app_core::comments::Source::from_url(url) {
@@ -1268,6 +1275,7 @@ impl MainView {
         feed: Feed,
         id: &VideoId,
         play_now: bool,
+        mode: Option<ui_core::actions::WindowMode>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1286,17 +1294,18 @@ impl MainView {
         if let Some(playlist) = Playlist::new(entries, index, Order::Forward) {
             let card = cards[index].0.preview();
             drop(feed_state);
-            self.open_detail(
-                playlist.current().playback_link(false),
-                VideoOpen {
-                    card,
-                    playlist: Some(playlist),
-                    play_now,
-                    ..Default::default()
-                },
-                window,
-                cx,
-            );
+            let link = playlist.current().playback_link(false);
+            let open = VideoOpen {
+                card,
+                playlist: Some(playlist),
+                play_now,
+                ..Default::default()
+            };
+            if let Some(mode) = mode {
+                self.open_video_window(link, open, mode, window, cx);
+            } else {
+                self.open_detail(link, open, window, cx);
+            }
         }
     }
 
@@ -1506,7 +1515,7 @@ mod tests {
             danmaku: None,
             likes: None,
             published: None,
-            category: None,
+            categories: Vec::new(),
             reason: None,
             badge: None,
             followed: false,

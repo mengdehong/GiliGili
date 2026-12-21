@@ -177,12 +177,14 @@ impl OfflineDownloads for Api {
                 automatic: track.automatic,
             });
         }
-        let chapters = sorted_markers(
-            data.view_points
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|point| marker(point.from, point.to, point.content.unwrap_or_default())),
-        );
+        let chapters = super::timeline::chapters(&data.view_points)
+            .into_iter()
+            .map(|chapter| Marker {
+                start: chapter.start,
+                end: chapter.end,
+                title: chapter.title,
+            })
+            .collect();
         Ok(PlayInfo { subtitles, chapters })
     }
 

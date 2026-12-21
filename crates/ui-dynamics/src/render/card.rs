@@ -441,12 +441,10 @@ impl DynamicsView {
                 .owner
                 .as_ref()
                 .map(|author| VideoCreator { id: author.id, name: author.name.clone() });
-            let video = target
-                .as_ref()
-                .and_then(|url| LinkTarget::parse(url.as_str()))
-                .and_then(|target| {
-                    VideoCardMenu::from_link(&target, &media.label, media.cover.as_deref(), creator)
-                });
+            let link = target.as_ref().and_then(|url| LinkTarget::parse(url.as_str()));
+            let video = link.as_ref().and_then(|target| {
+                VideoCardMenu::from_link(target, &media.label, media.cover.as_deref(), creator)
+            });
             let (video, later) = match video {
                 Some(video) if matches!(media.kind, MediaKind::Video { .. }) => {
                     let (video, later) = video.with_watch_later(None, cx);
@@ -474,6 +472,8 @@ impl DynamicsView {
             };
             let linked = target.is_some();
             let palette = self.palette;
+            let menu = CardMenu::managed(video, link.as_ref(), None);
+            let opener = menu.as_ref().and_then(CardMenu::window_opener);
             let card = div()
                 .id(format!("dynamic-media-{}", id.0))
                 .when(later.is_some(), |card| card.group(CardOverlay::GROUP))
@@ -491,8 +491,14 @@ impl DynamicsView {
                 .when_some(target, |card, target| {
                     card.cursor_pointer()
                         .hover(move |card| card.border_color(rgb(palette.muted).opacity(0.55)))
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |_, event, window, cx| {
                             cx.stop_propagation();
+                            if opener
+                                .as_ref()
+                                .is_some_and(|opener| opener.handle_click(event, window, cx))
+                            {
+                                return;
+                            }
                             cx.emit(DynamicsEvent::Link(target.clone()));
                         }))
                 })
@@ -541,11 +547,9 @@ impl DynamicsView {
                             )
                         }),
                 );
-            content = content.child(match video {
-                Some(video) => {
-                    video
-                        .menu()
-                        .attach(card.pr(ui::rem(if media.cover.is_some() { 26. } else { 48. })))
+            content = content.child(match menu {
+                Some(menu) => {
+                    menu.attach(card.pr(ui::rem(if media.cover.is_some() { 26. } else { 48. })))
                 }
                 None => card.into_any_element(),
             });

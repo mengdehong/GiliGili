@@ -690,7 +690,15 @@ impl LibraryView {
                 .tab_stop(true)
                 .hover(move |content| content.text_color(accent))
                 .focus_visible(move |content| content.bg(hover).text_color(accent))
-                .on_click(cx.listener(move |view, _, _, cx| view.open_item(action.clone(), cx)))
+                .on_click(cx.listener(move |view, event, window, cx| {
+                    if let LibraryEvent::Open { target, .. } = &action
+                        && view.selection.is_none()
+                        && ui_kit::gallery::WindowOpener::click_target(target, event, window, cx)
+                    {
+                        return;
+                    }
+                    view.open_item(action.clone(), cx)
+                }))
         })
     }
 

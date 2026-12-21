@@ -610,12 +610,22 @@ impl FavoritesView {
         true
     }
 
+    pub fn content_scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    pub fn refreshing(&self) -> bool {
+        matches!(self.data, Read::Loading { .. }) || self.page_refresh.is_some()
+    }
+
     pub fn can_refresh(&self) -> bool {
         self.panel.is_none() && !self.busy()
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.first_with_folders(LoadMode::Refresh, cx);
+        if !self.refreshing() {
+            self.first_with_folders(LoadMode::Refresh, cx);
+        }
     }
 
     fn first(&mut self, cx: &mut Context<Self>) {

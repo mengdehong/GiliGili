@@ -118,6 +118,7 @@ pub(super) enum SidebarTab {
     Season,
     Recommendations,
     Danmaku,
+    Subtitles,
 }
 
 impl SidebarTab {
@@ -129,6 +130,7 @@ impl SidebarTab {
             Self::Season => "season-episodes",
             Self::Recommendations => "recommendations",
             Self::Danmaku => "danmaku-list",
+            Self::Subtitles => "subtitle-list",
         }
         .into()
     }
@@ -148,11 +150,15 @@ impl SidebarTabs {
         in_column: bool,
         recommendations: bool,
     ) -> Self {
-        if in_column && recommendations && items.iter().all(|(tab, _)| *tab == SidebarTab::Danmaku) {
+        let only_lists = !items.is_empty()
+            && items
+                .iter()
+                .all(|(tab, _)| matches!(tab, SidebarTab::Danmaku | SidebarTab::Subtitles));
+        if in_column && recommendations && (items.is_empty() || only_lists) {
             items.insert(0, (SidebarTab::Recommendations, "推荐".into()));
         }
         let available = |tab| items.iter().any(|(candidate, _)| *candidate == tab);
-        let collapsible = !in_column && matches!(items.as_slice(), [(SidebarTab::Danmaku, _)]);
+        let collapsible = !in_column && only_lists;
         let selected = requested
             .filter(|&tab| available(tab))
             .or_else(|| preferred.filter(|&tab| available(tab)))
@@ -1305,6 +1311,9 @@ impl DetailView {
         {
             tabs.push((SidebarTab::Danmaku, "弹幕列表".into()));
         }
+        if self.captions_available() {
+            tabs.push((SidebarTab::Subtitles, "字幕列表".into()));
+        }
         let preferred = if matches!(kind, PlaybackKind::Season(_)) {
             Some(SidebarTab::Season)
         } else {
@@ -1345,7 +1354,9 @@ impl DetailView {
 
     pub(super) fn keyboard_sidebar_available(&self, in_column: bool) -> bool {
         let tabs = self.sidebar_tabs(in_column);
-        tabs.items.iter().any(|(tab, _)| *tab == SidebarTab::Danmaku)
+        tabs.items
+            .iter()
+            .any(|(tab, _)| matches!(tab, SidebarTab::Danmaku | SidebarTab::Subtitles))
             || in_column && !self.related_cards().is_empty()
             || match tabs.selected {
                 Some(SidebarTab::Episodes(source)) => self.episode_queue.list(source).is_some(),
@@ -1394,7 +1405,7 @@ impl DetailView {
                     }
                 }
             }
-            Some(SidebarTab::Danmaku) => {
+            Some(SidebarTab::Danmaku | SidebarTab::Subtitles) => {
                 return SidebarRows { items, current: 0, preferred_playback: None };
             }
             Some(SidebarTab::Recommendations) | None => {}
@@ -1409,10 +1420,14 @@ impl DetailView {
     }
 
     pub(super) fn sidebar_open_label(&self, cx: &gpui_kit::App) -> &'static str {
+        if self.player_subtitles_visible() {
+            return "定位字幕";
+        }
         let tabs = self.sidebar_tabs(self.has_sidebar_column(cx));
         match tabs.selected {
             Some(SidebarTab::Danmaku) => "定位弹幕",
-            None if tabs.collapsible => "展开弹幕",
+            Some(SidebarTab::Subtitles) => "定位字幕",
+            None if tabs.collapsible => "展开列表",
             _ => "播放",
         }
     }
@@ -1423,6 +1438,14 @@ impl DetailView {
         window: &Window,
         cx: &gpui_kit::App,
     ) -> bool {
+        if self.player_subtitles_visible() {
+            return self.player_sidebar_focus.is_focused(window)
+                && matches!(
+                    command,
+                    SidebarCommand::Previous | SidebarCommand::Next | SidebarCommand::Open
+                )
+                && self.has_subtitle_rows();
+        }
         if let SidebarCommand::JumpTo(section) = command {
             return self.can_jump_sidebar_section(section, window, cx);
         }
@@ -1436,6 +1459,9 @@ impl DetailView {
         }
         if tabs.selected == Some(SidebarTab::Danmaku) {
             return command != SidebarCommand::Enqueue && self.has_keyboard_danmaku();
+        }
+        if tabs.selected == Some(SidebarTab::Subtitles) {
+            return command != SidebarCommand::Enqueue && self.has_subtitle_rows();
         }
         if tabs.collapsible && tabs.selected.is_none() {
             return command == SidebarCommand::Open;
@@ -1502,7 +1528,7 @@ impl DetailView {
                 }
                 SidebarRow::Related(id) => {
                     in_column
-                        && tab != Some(SidebarTab::Danmaku)
+                        && !matches!(tab, Some(SidebarTab::Danmaku | SidebarTab::Subtitles))
                         && self.related_cards().iter().any(|card| card.bvid == *id)
                 }
             };
@@ -1586,7 +1612,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(row, SidebarRow::Related(_)) && self.sidebar_tab == Some(SidebarTab::Danmaku) {
+        if matches!(row, SidebarRow::Related(_))
+            && matches!(self.sidebar_tab, Some(SidebarTab::Danmaku | SidebarTab::Subtitles))
+        {
             self.select_sidebar_tab(None, cx);
         }
         self.sidebar_cursor = Some(row);
@@ -1634,8 +1662,12 @@ impl DetailView {
             self.keyboard_danmaku_action(command, window, cx);
             return;
         }
+        if active == Some(SidebarTab::Subtitles) {
+            self.keyboard_subtitle_action(command, window, cx);
+            return;
+        }
         if tabs.collapsible && active.is_none() && command == SidebarCommand::Open {
-            self.select_sidebar_tab(Some(SidebarTab::Danmaku), cx);
+            self.select_sidebar_tab(Some(tabs.items[0].0), cx);
             self.prepare_keyboard_sidebar(window, cx);
             return;
         }
@@ -1772,13 +1804,16 @@ impl DetailView {
     }
 
     pub(super) fn episode_lists(
-        &self,
+        &mut self,
         in_column: bool,
         frame: &ScrollFrame<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let tabs = self.sidebar_tabs(in_column);
+        if tabs.selected == Some(SidebarTab::Subtitles) {
+            self.prepare_subtitle_list(window, cx);
+        }
         let related_status = if self.episode_queue.related_request.is_some() {
             Some("正在查找相关推荐…")
         } else {
@@ -1798,6 +1833,7 @@ impl DetailView {
             Some(SidebarTab::Season) => season_with_recommendations
                 .map_or(maximum, |season| season.episode_list_height(Some(SEASON_VISIBLE_ROWS))),
             Some(SidebarTab::Danmaku) => 5. * SIDEBAR_ROW_HEIGHT,
+            Some(SidebarTab::Subtitles) => 280.,
             _ => style.list_height(4),
         }
         .clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum);
@@ -1817,7 +1853,7 @@ impl DetailView {
                 Some(SidebarTab::Season) => {
                     season_with_recommendations.is_none() || list_maximum > default_height
                 }
-                Some(SidebarTab::Danmaku) => true,
+                Some(SidebarTab::Danmaku | SidebarTab::Subtitles) => true,
                 _ => false,
             };
         let height = cx
@@ -1902,6 +1938,9 @@ impl DetailView {
                         cx,
                     )
                     .map(IntoElement::into_any_element),
+                Some(SidebarTab::Subtitles) => {
+                    Some(self.subtitle_list(Some(height), Some(frame), cx).into_any_element())
+                }
                 Some(SidebarTab::Recommendations) | None => None,
             })
             .children(splitter);
@@ -2570,6 +2609,25 @@ mod tests {
         assert!(wide.items.iter().map(|(tab, _)| *tab).eq([recommended, danmaku]));
         assert!(wide.selected == Some(recommended));
         assert!(tabs(true, Some(danmaku)).selection_after_click(danmaku) == Some(danmaku));
+    }
+
+    #[test]
+    fn transcript_and_danmaku_share_the_collapsible_rail_without_displacing_recommendations() {
+        use SidebarTab::{Danmaku, Recommendations, Subtitles};
+        let tabs = |column, selected| {
+            SidebarTabs::new(
+                vec![(Danmaku, "弹幕列表".into()), (Subtitles, "字幕列表".into())],
+                selected,
+                None,
+                column,
+                true,
+            )
+        };
+        assert!(tabs(true, None).selected == Some(Recommendations));
+        assert!(tabs(false, None).selected.is_none());
+        let open = tabs(false, Some(Subtitles));
+        assert!(open.selection_after_click(Danmaku) == Some(Danmaku));
+        assert!(open.selection_after_click(Subtitles).is_none());
     }
 
     #[test]

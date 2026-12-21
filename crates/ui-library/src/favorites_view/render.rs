@@ -343,7 +343,23 @@ impl FavoritesView {
                 .cursor_pointer()
                 .hover(move |item| item.text_color(rgb(accent)))
                 .focus_visible(move |item| item.bg(hover).text_color(rgb(accent)))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
+                .on_click(cx.listener(move |_, click, window, cx| {
+                    if ui_kit::gallery::WindowOpener::modified(click, cx) {
+                        let target = match &event {
+                            FavoritesEvent::Video { link, .. } => {
+                                Some(app_core::links::LinkTarget::Video(link.clone()))
+                            }
+                            FavoritesEvent::Open(target) => Some(target.clone()),
+                            _ => None,
+                        };
+                        if target.is_some_and(|target| {
+                            ui_kit::gallery::WindowOpener::click_target(&target, click, window, cx)
+                        }) {
+                            return;
+                        }
+                    }
+                    cx.emit(event.clone())
+                }))
         })
     }
 

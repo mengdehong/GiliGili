@@ -12,6 +12,7 @@ mod session;
 pub(crate) use session::Session;
 mod subpages;
 pub(crate) mod swipe;
+mod reselect;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -177,6 +178,13 @@ pub(crate) struct RouteTransition {
 impl RouteTransition {
     pub(crate) fn open(departure: Departure) -> Self {
         Self { departure, entry: RouteEntry::Open }
+    }
+
+    pub(crate) fn detached() -> Self {
+        Self {
+            departure: Departure::Playback,
+            entry: RouteEntry::History,
+        }
     }
 
     pub(crate) fn new_live() -> Self {
@@ -419,6 +427,14 @@ impl History {
                 _ => None,
             })
             .chain(self.retained_pages.iter().map(|(page, state)| (*page, state.as_ref())))
+    }
+
+    pub(crate) fn previous_browse_offset(&self) -> Option<isize> {
+        self.routes
+            .range(..self.current)
+            .rev()
+            .position(|entry| !entry.route.is_playback())
+            .map(|index| -(index as isize) - 1)
     }
 
     pub fn route_at_offset(&self, direction: isize) -> Option<&Route> {

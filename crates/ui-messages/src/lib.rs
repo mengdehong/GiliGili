@@ -86,6 +86,10 @@ struct Paged<T, C> {
 }
 
 impl<T, C: Clone> Paged<T, C> {
+    fn navigation_state(&self) -> (&ListState, bool) {
+        (&self.rows, self.items.is_empty() && self.loading())
+    }
+
     fn loading(&self) -> bool {
         matches!(self.status, Read::Loading { .. })
     }
@@ -550,6 +554,15 @@ impl MessagesView {
 
     fn refresh_button(&self, id: &'static str, label: &str) -> Button {
         self.header_button(id, label, IconName::RefreshCw)
+    }
+
+    pub fn navigation_state(&self) -> (&ListState, bool) {
+        match &self.screen {
+            Screen::Inbox => self.inbox.entries.navigation_state(),
+            Screen::Assistant(list) => list.navigation_state(),
+            Screen::Notices(page) => page.entries.navigation_state(),
+            Screen::Contacts(page) => page.people.navigation_state(),
+        }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

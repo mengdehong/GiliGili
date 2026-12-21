@@ -40,7 +40,7 @@ pub(super) struct Contacts {
     query: String,
     search: Entity<InputState>,
     _search_events: Subscription,
-    people: Paged<RelationUser, NonZeroU64>,
+    pub(super) people: Paged<RelationUser, NonZeroU64>,
     share: Option<ShareDraft>,
 }
 

@@ -353,6 +353,9 @@ impl SearchView {
         let Some(focus) = focus else {
             return card;
         };
+        let card = card.when_some(self.results.as_ref(), |card, results| {
+            results.ready.keyboard.borrow().track_hover(card, index)
+        });
         let target = item.target.clone();
         let hover =
             colors.map_or(palette.hover_fill().into(), |(_, hover)| palette.card_material(hover));
@@ -362,8 +365,11 @@ impl SearchView {
             .cursor_pointer()
             .hover(move |card| card.bg(hover))
             .focus_visible(move |card| card.bg(palette.selection_fill()))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.open_result(index, &target, false, cx);
+            .on_click(cx.listener(move |view, event, _, cx| {
+                let mode = (ui_kit::gallery::WindowOpener::modified(event, cx)
+                    && ui_kit::gallery::WindowOpener::for_target(&target).is_some())
+                .then_some(ui_core::actions::WindowMode::Browser);
+                view.open_result(index, &target, false, mode, cx);
             }))
     }
 
@@ -459,12 +465,15 @@ impl SearchView {
                     let follow = SeasonAction::new(&card, kind, false, cx);
                     let action = follow.clone();
                     let link = card.target.address();
-                    menu = Some(CardMenu::new(None, move |mut menu, _, _| {
-                        if let Some(action) = &action {
-                            menu = menu.item(action.item()).separator();
-                        }
-                        menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
-                    }));
+                    menu = Some(
+                        CardMenu::new(None, move |mut menu, _, _| {
+                            if let Some(action) = &action {
+                                menu = menu.item(action.item()).separator();
+                            }
+                            menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
+                        })
+                        .with_target(Some(&item.target)),
+                    );
                     follow
                 } else {
                     None

@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::{
     SettingsView,
-    preferences::{Settings, parse_keywords},
+    preferences::{Settings, append_keywords},
     ui::settings::inset_input,
 };
 
@@ -111,14 +111,6 @@ pub(super) fn virtual_chips(
 
 pub(super) fn keyword_chip(id: impl Into<ElementId>, word: &str, disabled: bool) -> Button {
     crate::controls::removable_chip(id, word, format!("移除关键词 {word}")).disabled(disabled)
-}
-
-pub(super) fn append_keywords(words: &mut Vec<String>, input: &str) {
-    for word in parse_keywords(input) {
-        if !words.contains(&word) {
-            words.push(word);
-        }
-    }
 }
 
 pub(crate) struct PreferenceKeywords {

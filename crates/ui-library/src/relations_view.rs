@@ -430,8 +430,15 @@ impl RelationsView {
         self.listing.as_ref().map_or(NonZeroU64::MIN, |list| list.page)
     }
 
+    pub fn connections_scroll(&self) -> Option<&ScrollHandle> {
+        match &self.presentation {
+            Presentation::Connections(scroll) => Some(scroll),
+            _ => None,
+        }
+    }
+
     fn reset_scroll(&self) {
-        if let Presentation::Connections(scroll) = &self.presentation {
+        if let Some(scroll) = self.connections_scroll() {
             scroll.set_offset(Default::default());
         }
     }

@@ -36,7 +36,7 @@ use super::{DetailView, Playback, timestamp};
 pub(super) struct Timeline {
     video: Option<(Bvid, NonZeroU64)>,
     heat: Option<Rc<HeatLayer>>,
-    chapters: Arc<[Chapter]>,
+    pub(super) chapters: Arc<[Chapter]>,
     preview: Option<SpritePreview>,
     hover: Option<Hover>,
     requests: Vec<gpui_kit::Task<()>>,
@@ -56,6 +56,11 @@ impl Timeline {
         self.deferred
             .take_if(|pending| expected.is_none_or(|expected| Rc::ptr_eq(pending, expected)))
     }
+}
+
+pub(super) fn chapter_at(chapters: &[Chapter], seconds: f64) -> Option<usize> {
+    let end = chapters.partition_point(|chapter| chapter.start <= seconds);
+    chapters[..end].iter().rposition(|chapter| seconds < chapter.end)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -253,6 +258,7 @@ impl DetailView {
             .info
             .chapters
             .iter()
+            .filter(|chapter| chapter.start < chapter.end && !chapter.title.trim().is_empty())
             .map(|chapter| Chapter {
                 start: chapter.start,
                 end: chapter.end,
@@ -547,13 +553,8 @@ impl DetailView {
         let hover = self.timeline.hover?;
         let position = f64::from(hover.fraction) * duration;
         let mut caption = timestamp(position);
-        if let Some(chapter) = self
-            .timeline
-            .chapters
-            .iter()
-            .rev()
-            .find(|chapter| chapter.start <= position && position < chapter.end)
-        {
+        if let Some(index) = chapter_at(&self.timeline.chapters, position) {
+            let chapter = &self.timeline.chapters[index];
             caption.push_str(" · ");
             caption.push_str(&chapter.title);
         }

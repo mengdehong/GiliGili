@@ -872,6 +872,7 @@ impl DetailView {
                 card.cover.as_deref(),
                 VideoCreator::known(card.owner_id, &card.owner),
             );
+            let opener = video.window_opener();
             let element = related_tile(format!("related-{}", card.bvid), palette)
                 .when(matches!(site, RelatedCardSite::PageContent(_)), |row| {
                     row.focus_visible(move |row| row.border_color(accent))
@@ -888,7 +889,10 @@ impl DetailView {
                             .map(|cap| cap.absolute().left_2().top_2()),
                     )
                 })
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |_, event, window, cx| {
+                    if opener.handle_click(event, window, cx) {
+                        return;
+                    }
                     cx.emit(OpenRelated {
                         card: data.clone(),
                         action: site.action(RelatedAction::Open),

@@ -6,6 +6,7 @@ use gpui_kit::{
     component::{
         Disableable, Icon, Selectable,
         button::{Button, ButtonVariants},
+        menu::{ContextMenuExt, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -269,11 +270,12 @@ impl LiveView {
         expanded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> impl IntoElement + use<> {
         let recovery = self.has_notice().then(|| self.room_recovery(cx));
         let output = FrameOutput::Window(window);
         let fullscreen = self.is_player_fullscreen(window);
-        self.stage(available, expanded, recovery, output, self.fit, cx)
+        let stage = self
+            .stage(available, expanded, recovery, output, self.fit, cx)
             .children(fullscreen.then(|| self.fullscreen_super_chat(available[0])).flatten())
             .children(self.hint.render(window, cx).map(|hint| {
                 hint.when(fullscreen, |hint| hint.top(px(player::FULLSCREEN_HEADER_HEIGHT)))
@@ -327,15 +329,6 @@ impl LiveView {
                 }),
             )
             .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|view, _, window, cx| {
-                    if !view.audio_only {
-                        view.change_fullscreen(FullscreenMode::InApp, window, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|view, _, window, cx| {
                     if !view.audio_only {
@@ -353,7 +346,29 @@ impl LiveView {
                         cx.stop_propagation();
                     }
                 }))
+            });
+        let view = cx.weak_entity();
+        let detach = self.can_detach();
+        if self.audio_only || self.controls_locked {
+            return stage.into_any_element();
+        }
+        stage
+            .context_menu(move |menu, _, _| {
+                let view = view.clone();
+                menu.item(
+                    PopupMenuItem::new("在独立窗口播放")
+                        .disabled(!detach)
+                        .action(Box::new(ui_core::actions::DetachPlayer)),
+                )
+                .item(PopupMenuItem::new("应用内全屏").on_click(
+                    move |_, window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            view.change_fullscreen(FullscreenMode::InApp, window, cx)
+                        });
+                    },
+                ))
             })
+            .into_any_element()
     }
 
     fn stage(
@@ -749,6 +764,19 @@ impl LiveView {
                     )
                     .child(self.tool_page(ToolPage::Picture, "resize-corner", "画面比例", palette, cx))
             })
+            .when(!self.audio_only, |tools| {
+                tools.child(
+                    player::menu_row(
+                        Button::new("live-detach").label("在独立窗口播放"),
+                        "open-new-window",
+                    )
+                    .disabled(!self.can_detach())
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.dismiss_control_menu(window, cx);
+                        window.dispatch_action(Box::new(ui_core::actions::DetachPlayer), cx);
+                    })),
+                )
+            })
             .child(self.tool_page(ToolPage::Timer, "clock", &self.timer.read(cx).label(), palette, cx))
             .children(
                 active.then(|| self.tool_page(ToolPage::Info, "info-circle", "播放信息", palette, cx)),
@@ -843,8 +871,9 @@ impl LiveView {
         trigger: impl FnOnce(&'static str, &'static str, String) -> Button,
         cx: &Context<Self>,
     ) -> (Button, Option<Div>) {
+        let background_muted = self.active().is_some_and(|active| active.player.output_gate().muted());
         self.volume
-            .menu(self.prefs.volume, menu, trigger, Self::on_volume_action, cx)
+            .menu(self.prefs.volume, menu, background_muted, trigger, Self::on_volume_action, cx)
     }
 
     fn volume_popover(

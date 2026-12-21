@@ -24,6 +24,12 @@ fn source(url: &Arc<str>) -> CoverSource {
     CoverSource { url: url.clone(), variant: CoverVariant::Emote }
 }
 
+pub fn warm_static(url: &str, cx: &mut App) {
+    if url.ends_with(".png") {
+        warm(&Arc::from(url), cx);
+    }
+}
+
 pub(super) fn warm(url: &Arc<str>, cx: &mut App) {
     ImageCache::warm::<CoverImage>(&source(url), cx);
 }

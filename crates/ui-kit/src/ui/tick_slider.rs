@@ -150,6 +150,7 @@ impl RenderOnce for TickSlider {
         let ring = cx.theme().ring;
         let thumb_size = window.rem_size();
         let bar_height = thumb_size * 0.375;
+        let half_label = window.rem_size() * 1.5;
         let marks = ticks.read(cx).stops.iter().copied().enumerate().map(|(index, stop)| {
             let normal = stop == self.normal;
             let color = rgb(if normal {
@@ -161,13 +162,14 @@ impl RenderOnce for TickSlider {
                 .absolute()
                 .top_0()
                 .inset_s(relative(index as f32 / last.max(1) as f32), cx)
-                .w(px(40.))
-                .ms(px(-20.), cx)
+                .w(half_label * 2.)
+                .ms(-half_label, cx)
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap_0p5()
                 .text_xs()
+                .line_height(window.rem_size())
                 .text_color(color)
                 .child(
                     div().h(mark_height).flex().items_end().child(
@@ -185,7 +187,7 @@ impl RenderOnce for TickSlider {
         });
         div()
             .id(self.id)
-            .px(px(12.))
+            .px(if captions { half_label } else { px(12.) })
             .child(
                 Slider::new(&slider)
                     .horizontal()
@@ -258,7 +260,11 @@ impl RenderOnce for TickSlider {
             .child(
                 div()
                     .relative()
-                    .when_else(captions, |row| row.h(px(26.)), |row| row.h_2())
+                    .when_else(
+                        captions,
+                        |row| row.h(mark_height + window.rem_size() * 1.125),
+                        |row| row.h_2(),
+                    )
                     .children(marks),
             )
     }

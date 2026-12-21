@@ -1,24 +1,54 @@
+use app_core::subtitles::{SubtitleFormat, language_order};
 use gpui_kit::{
-    Context, Div,
+    Anchor, Context, Div, Window,
+    assets::IconName,
     component::{
-        Disableable, Sizable,
+        Disableable, Icon,
         button::Button,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rgb,
+    px,
 };
+use media_core::playback::SubtitlePolicy;
+use ui_kit::ui::{self, Palette, player};
 
-use app_core::subtitles::SubtitleFormat;
+use crate::chrome::ControlPanel;
+use super::{DetailView, Playback, Selection, Subtitles, Track, TrackSource};
 
-use ui_kit::ui;
+const MENU_WIDTH: f32 = 252.;
 
-use super::super::chrome::ControlPanel;
-use super::{DetailView, Playback, Selection, TrackSource};
+impl Track {
+    pub(super) fn caption(&self, palette: Palette) -> Div {
+        let (language, source) = self.display();
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().min_w_0().truncate().child(language.to_owned()))
+            .children(source.map(|source| {
+                ui::badge(palette, source, self.automatic().then_some(palette.info), false)
+            }))
+    }
+}
+
+impl Subtitles {
+    fn menu_tracks(&self) -> Vec<(usize, &Track)> {
+        let mut tracks: Vec<_> = self.tracks.iter().enumerate().collect();
+        tracks.sort_by_cached_key(|(_, track)| (track.automatic(), language_order(track.display().0)));
+        tracks
+    }
+}
 
 impl DetailView {
-    pub(crate) fn subtitle_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
+    pub(crate) fn subtitle_menu(
+        &self,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let trigger = self.control_icon(
             "subtitles",
             "closed-captions-tag",
@@ -27,72 +57,31 @@ impl DetailView {
                 .then_some(ui_core::shortcuts::Shortcut::Captions),
             cx,
         );
+        let (maximum, content) = self.subtitle_panel(window, cx);
         self.control_popover(
             "player-subtitle-popover",
             ControlPanel::Subtitles,
             trigger,
-            width.min(298.),
-            (self.control_menu.active() == Some(ControlPanel::Subtitles))
-                .then(|| self.subtitle_options(cx)),
+            width.min(maximum),
+            content,
             cx,
         )
     }
 
-    pub(crate) fn subtitle_options(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn subtitle_panel(&self, window: &Window, cx: &Context<Self>) -> (f32, Option<Div>) {
+        match self.control_menu.active() {
+            Some(ControlPanel::Subtitles) => (MENU_WIDTH, Some(self.subtitle_options(window, cx))),
+            Some(ControlPanel::SubtitleList) => (400., Some(self.subtitle_popover_list(cx))),
+            _ => (MENU_WIDTH, None),
+        }
+    }
+
+    fn subtitle_options(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette.player();
         let status = match &self.playback {
             Playback::Active { status, .. } => self.subtitles.status(status),
             _ => None,
         };
-        let active = self
-            .subtitles
-            .active
-            .filter(|_| status.is_none_or(|status| status.subtitle_error.is_none()));
-        let default = if self.subtitles.selection == Selection::Default
-            && let Some(track) = active.and_then(|index| self.subtitles.tracks.get(index))
-        {
-            format!("使用默认偏好 · {}", track.label)
-        } else {
-            "使用默认偏好".to_owned()
-        };
-        let panel = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .when(!self.subtitles.tracks.is_empty(), |panel| {
-                panel
-                    .child(self.subtitle_choice(
-                        "subtitle-default",
-                        &default,
-                        Selection::Default,
-                        self.subtitles.selection == Selection::Default,
-                        cx,
-                    ))
-                    .child(self.subtitle_choice(
-                        "subtitle-off",
-                        "关闭字幕",
-                        Selection::Off,
-                        self.subtitles.selection == Selection::Off,
-                        cx,
-                    ))
-                    .children(self.subtitles.tracks.iter().enumerate().map(|(index, track)| {
-                        self.subtitle_choice(
-                            ("subtitle-track", index),
-                            &track.label,
-                            Selection::Track(index),
-                            self.subtitles.selection == Selection::Track(index),
-                            cx,
-                        )
-                    }))
-            })
-            .child(
-                ui::chip("load-subtitle", "载入本地字幕", false, palette)
-                    .w_full()
-                    .child(div().flex_1())
-                    .disabled(!self.local_subtitle_available() || self.subtitles.dialog.is_some())
-                    .on_click(cx.listener(|view, _, _, cx| view.choose_local_subtitle(cx))),
-            )
-            .children(self.subtitle_export_row(cx));
         let message = self
             .subtitles
             .notice
@@ -108,84 +97,202 @@ impl DetailView {
                     || self.subtitles.pending.is_some()
                     || self.subtitles.dialog.is_some())
                 .then(|| "正在处理字幕…".into())
+            })
+            .or_else(|| {
+                (self.subtitles.video.is_some() && self.subtitles.tracks.is_empty())
+                    .then(|| "暂无可用字幕".into())
             });
-        panel
-            .children(
-                message.map(|message| div().text_sm().text_color(rgb(palette.muted)).child(message)),
-            )
+        let show_list =
+            self.playback_kind().is_local_file() && self.expanded_player_mode(window).is_none();
+        let import = Button::new("load-subtitle")
+            .label("载入本地字幕")
+            .disabled(!self.local_subtitle_available() || self.subtitles.dialog.is_some())
+            .on_click(cx.listener(|view, _, _, cx| view.choose_local_subtitle(cx)));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(self.captions_available(), |panel| {
+                panel
+                    .child(self.subtitle_choices(cx))
+                    .child(div().h(px(1.)).bg(palette.panel_border()))
+                    .when(show_list, |panel| {
+                        panel.child(
+                            player::menu_row(
+                                Button::new("open-subtitle-list").label("字幕列表"),
+                                "file-text",
+                            )
+                            .child(Icon::new(IconName::ChevronRight).size(px(14.)))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.control_menu.replace_content(ControlPanel::SubtitleList);
+                                view.prepare_subtitle_list(window, cx);
+                                cx.notify();
+                            })),
+                        )
+                    })
+            })
+            .child(player::menu_row(import, "folder-open"))
+            .children(self.subtitle_export_menu(cx))
+            .children(message.map(|message| ui::caption(palette).px_1().text_xs().child(message)))
             .child(ui::settings::more_settings(
                 ui_core::navigation::SettingsSection::Subtitles,
                 palette,
             ))
     }
 
-    fn subtitle_export_row(&self, cx: &Context<Self>) -> Option<Div> {
-        let tracks: Vec<_> = self
-            .subtitles
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, track)| matches!(&track.source, TrackSource::Online(_)))
-            .map(|(index, track)| (index, track.label.clone()))
-            .collect();
-        if tracks.is_empty() {
-            return None;
-        }
-        let label = self
-            .subtitles
-            .export
-            .map_or("选择语言", |index| self.subtitles.tracks[index].label.as_str());
-        let video = self.subtitles.video.clone();
-        let view = cx.weak_entity();
-        let dropdown = Button::new("export-subtitle-language")
-            .small()
-            .outline()
-            .label(label.to_owned())
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
-                for (index, label) in &tracks {
-                    let (index, view, video) = (*index, view.clone(), video.clone());
-                    menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            if view.subtitles.video == video {
-                                view.subtitles.export = Some(index);
-                                view.subtitles.notice = None;
-                                cx.notify();
-                            }
-                        });
-                    }));
-                }
-                menu.max_h(px(280.)).scrollable(true)
+    fn subtitle_choices(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette.player();
+        let policy = self.options.subtitles.policy;
+        let default_off = policy == SubtitlePolicy::Off;
+        let selection = self.subtitles.selection;
+        let off = selection == Selection::Off || default_off && selection == Selection::Default;
+        let close = player::menu_choice("subtitle-off", off, palette, div().child("关闭字幕"))
+            .accessibility_label("关闭字幕")
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.select_subtitle(
+                    if default_off {
+                        Selection::Default
+                    } else {
+                        Selection::Off
+                    },
+                    cx,
+                );
+            }));
+        let target = self.subtitle_target();
+        let automatic = SubtitlePolicy::ALL
+            .into_iter()
+            .find(|(candidate, _)| !default_off && *candidate == policy)
+            .map(|(_, label)| {
+                let title = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("自动开启")
+                    .child(ui::caption(palette).text_xs().child(label));
+                player::menu_choice("subtitle-default", selection == Selection::Default, palette, title)
+                    .accessibility_label(format!("自动开启 · {label}"))
+                    .on_click(cx.listener(|view, _, _, cx| view.select_subtitle(Selection::Default, cx)))
             });
-        Some(self.option_row("导出在线字幕").child(dropdown).when(
-            self.subtitles.export.is_some(),
-            |row| {
-                row.children(
-                    [
-                        ("VTT", SubtitleFormat::WebVtt),
-                        ("SRT", SubtitleFormat::Srt),
-                        ("JSON", SubtitleFormat::Json),
-                    ]
-                    .map(|(label, format)| {
-                        ui::button(label, label, false).on_click(cx.listener(
-                            move |view, _, window, cx| view.export_subtitle(format, window, cx),
-                        ))
-                    }),
-                )
-            },
-        ))
+        let mut languages = player::popover_scroll("subtitle-languages", MENU_WIDTH, 168.)
+            .flex()
+            .flex_col()
+            .gap_1();
+        let mut previous = None;
+        for (index, track) in self.subtitles.menu_tracks() {
+            let ai = track.automatic();
+            if previous == Some(false) && ai {
+                languages = languages.child(div().flex_none().h(px(1.)).bg(palette.panel_border()));
+            }
+            previous = Some(ai);
+            let selected = selection == Selection::Track(index);
+            let title = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(track.caption(palette).flex_1().justify_between())
+                .when(!selected && target == Some(index), |row| {
+                    row.child(ui::caption(palette).text_xs().child("使用中"))
+                });
+            languages = languages.child(
+                player::menu_choice(("subtitle-track", index), selected, palette, title)
+                    .flex_none()
+                    .accessibility_label(track.title())
+                    .when(matches!(track.source, TrackSource::Local), |row| row.tooltip(track.title()))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.select_subtitle(Selection::Track(index), cx)
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(close)
+            .children(automatic)
+            .child(languages)
     }
 
-    fn subtitle_choice(
-        &self,
-        id: impl Into<gpui_kit::ElementId>,
-        label: &str,
-        selection: Selection,
-        active: bool,
-        cx: &Context<Self>,
-    ) -> Button {
-        ui::chip(id, label, active, self.palette.player())
-            .w_full()
-            .child(div().flex_1())
-            .on_click(cx.listener(move |view, _, _, cx| view.select_subtitle(selection, cx)))
+    fn subtitle_export_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let tracks: Vec<_> = self
+            .subtitles
+            .menu_tracks()
+            .into_iter()
+            .filter(|(_, track)| matches!(track.source, TrackSource::Online(_)))
+            .map(|(index, track)| (index, track.title()))
+            .collect();
+        let &(first, _) = tracks.first()?;
+        let video = self.subtitles.video.clone();
+        let owner = cx.weak_entity();
+        let formats = move |menu: PopupMenu, index| {
+            [
+                ("WebVTT (.vtt)", SubtitleFormat::WebVtt),
+                ("SubRip (.srt)", SubtitleFormat::Srt),
+                ("JSON (.json)", SubtitleFormat::Json),
+            ]
+            .into_iter()
+            .fold(menu, |menu, (label, format)| {
+                let owner = owner.clone();
+                let video = video.clone();
+                menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = owner.update(cx, |view, cx| {
+                        if view.subtitles.video == video {
+                            view.export_subtitle(index, format, window, cx);
+                        }
+                    });
+                }))
+            })
+        };
+        let export = Button::new("export-subtitle")
+            .label("导出在线字幕")
+            .disabled(self.subtitles.dialog.is_some());
+        Some(
+            player::menu_row(export, "download")
+                .child(Icon::new(IconName::ChevronRight).size(px(14.)))
+                .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, window, cx| {
+                    if tracks.len() == 1 {
+                        return formats(menu, first);
+                    }
+                    for (index, label) in &tracks {
+                        let index = *index;
+                        let formats = formats.clone();
+                        menu = menu
+                            .submenu(label.clone(), window, cx, move |menu, _, _| formats(menu, index));
+                    }
+                    menu.max_h(px(280.)).scrollable(true)
+                }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Subtitles;
+    use app_core::download::Subtitle;
+
+    #[test]
+    fn menu_groups_sources_without_changing_playback_indices() {
+        let mut subtitles = Subtitles::default();
+        subtitles.replace_cached(
+            &[
+                "中文（简体）",
+                "中文（自动翻译）",
+                "English (auto-generated)",
+                "English(US)",
+            ]
+            .map(|label| Subtitle {
+                label: label.into(),
+                automatic: false,
+                vtt: String::new(),
+            }),
+        );
+        let labels: Vec<_> = subtitles.tracks.iter().map(|track| track.label.clone()).collect();
+        let items = subtitles.menu_tracks();
+        assert_eq!(
+            items.iter().map(|(_, track)| track.title()).collect::<Vec<_>>(),
+            ["中文（简体）", "英语（美国）", "中文 · AI 翻译", "英语 · AI 生成"]
+        );
+        for (index, track) in items {
+            assert_eq!(track.label, labels[index]);
+        }
     }
 }

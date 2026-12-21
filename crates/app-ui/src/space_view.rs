@@ -475,6 +475,10 @@ impl SpaceView {
         }
     }
 
+    pub(crate) fn content_scroll(&self) -> Option<&ScrollHandle> {
+        (!matches!(self.panel, Panel::Dynamics { .. })).then_some(&self.scroll)
+    }
+
     pub fn refreshing(&self) -> bool {
         self.profile_request.is_some()
     }

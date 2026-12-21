@@ -5,7 +5,7 @@ use std::{
     str::FromStr,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 use url::Url;
@@ -58,7 +58,7 @@ impl Priority {
 #[derive(Clone, Default)]
 pub struct ReadContext {
     pub priority: Priority,
-    cancelled: Option<Arc<AtomicBool>>,
+    scope: Option<Arc<ReadState>>,
 }
 
 thread_local! {
@@ -72,14 +72,27 @@ impl ReadContext {
 
     pub fn for_asset() -> Self {
         let mut context = Self::current();
-        if context.cancelled.is_none() {
+        if context.scope.is_none() {
             context.priority = context.priority.min(Priority::Cover);
         }
         context
     }
 
     pub fn cancelled(&self) -> bool {
-        self.cancelled.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed))
+        self.scope
+            .as_ref()
+            .is_some_and(|state| state.cancelled.load(Ordering::Relaxed))
+    }
+
+    pub fn effective_priority(&self) -> Priority {
+        let Some(scope) = &self.scope else {
+            return self.priority;
+        };
+        let promotion = scope.promotion.load(Ordering::Relaxed);
+        [Priority::Playback, Priority::Interactive, Priority::Cover]
+            .into_iter()
+            .find(|priority| *priority as u8 == promotion)
+            .map_or(self.priority, |priority| self.priority.max(priority))
     }
 
     pub fn run<T>(&self, read: impl FnOnce() -> T) -> T {
@@ -94,28 +107,34 @@ impl ReadContext {
     }
 
     pub fn background<T>(read: impl FnOnce() -> T) -> T {
-        Self { priority: Priority::Background, cancelled: None }.run(read)
+        Self { priority: Priority::Background, scope: None }.run(read)
     }
 
     pub fn shared<T>(read: impl FnOnce() -> T) -> T {
-        Self {
-            priority: Self::current().priority,
-            cancelled: None,
-        }
-        .run(read)
+        Self { priority: Self::current().priority, scope: None }.run(read)
     }
 }
 
 #[derive(Default)]
-pub struct ReadScope(Arc<AtomicBool>);
+struct ReadState {
+    cancelled: AtomicBool,
+    promotion: AtomicU8,
+}
+
+#[derive(Default)]
+pub struct ReadScope(Arc<ReadState>);
 
 impl ReadScope {
     pub fn context(&self, priority: Priority) -> ReadContext {
-        ReadContext { priority, cancelled: Some(self.0.clone()) }
+        ReadContext { priority, scope: Some(self.0.clone()) }
+    }
+
+    pub fn promote(&self, priority: Priority) {
+        self.0.promotion.fetch_max(priority as u8, Ordering::Relaxed);
     }
 
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.cancelled.store(true, Ordering::Relaxed);
     }
 }
 

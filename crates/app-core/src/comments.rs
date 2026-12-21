@@ -9,11 +9,14 @@ use crate::{
     links::{is_main_host, number as path_id, page_path},
 };
 use http::HeaderValue;
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
     path::Path,
+    sync::Arc,
+    time::SystemTime,
 };
 use url::Url;
 
@@ -106,7 +109,7 @@ pub struct Picture {
     pub motion: Option<Url>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Emote {
     pub token: String,
     pub url: String,
@@ -114,23 +117,102 @@ pub struct Emote {
     pub size: EmoteSize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum EmoteSize {
     Small,
     Large,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum EmoteChoice {
     Image(Emote),
     Text(String),
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EmotePackage {
     pub name: String,
     pub cover: Option<String>,
     pub items: Vec<EmoteChoice>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EmotePanel {
+    pub packages: Vec<EmotePackage>,
+    fetched_at: SystemTime,
+}
+
+impl EmotePanel {
+    pub fn new(packages: Vec<EmotePackage>) -> Self {
+        Self { packages, fetched_at: SystemTime::now() }
+    }
+
+    pub fn fresh(&self, uid: Option<NonZeroU64>) -> bool {
+        self.fetched_at
+            .elapsed()
+            .is_ok_and(|age| age < crate::snapshots::emote_policy(uid).fresh_for)
+    }
+}
+
+pub(crate) struct CachedPanel {
+    uid: Option<NonZeroU64>,
+    revision: u64,
+    panel: Arc<EmotePanel>,
+}
+
+impl crate::Application {
+    pub fn cached_comment_panel(
+        &self,
+        uid: Option<NonZeroU64>,
+        revision: u64,
+    ) -> crate::snapshots::SnapshotLookup<Arc<EmotePanel>> {
+        use crate::snapshots::{SnapshotLookup, comment_panel};
+        {
+            let cache = self.comment_panel.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(entry) = cache.as_ref()
+                && entry.uid == uid
+                && entry.revision == revision
+                && entry.panel.fresh(uid)
+            {
+                return SnapshotLookup::Fresh(entry.panel.clone());
+            }
+        }
+        match comment_panel(uid).read(self.snapshots()) {
+            SnapshotLookup::Fresh(panel) if panel.fresh(uid) => {
+                SnapshotLookup::Fresh(self.remember_panel(uid, revision, panel))
+            }
+            SnapshotLookup::Fresh(panel) | SnapshotLookup::Stale(panel) => {
+                SnapshotLookup::Stale(Arc::new(panel))
+            }
+            SnapshotLookup::Miss => SnapshotLookup::Miss,
+        }
+    }
+
+    pub fn fetch_comment_panel(
+        &self,
+        uid: Option<NonZeroU64>,
+        cookie: Option<&HeaderValue>,
+        revision: u64,
+    ) -> Result<Arc<EmotePanel>, RequestError> {
+        let panel = EmotePanel::new(self.comments().comment_emote_packages(cookie)?);
+        if !crate::network::ReadContext::current().cancelled() {
+            crate::snapshots::comment_panel(uid).write_at(self.snapshots(), revision, &panel);
+            return Ok(self.remember_panel(uid, revision, panel));
+        }
+        Ok(Arc::new(panel))
+    }
+
+    fn remember_panel(
+        &self,
+        uid: Option<NonZeroU64>,
+        revision: u64,
+        panel: EmotePanel,
+    ) -> Arc<EmotePanel> {
+        let panel = Arc::new(panel);
+        let mut cache = self.comment_panel.lock().unwrap_or_else(|error| error.into_inner());
+        *cache = Some(CachedPanel { uid, revision, panel: panel.clone() });
+        panel
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -778,15 +778,9 @@ impl DynamicsView {
         }
     }
 
-    pub fn can_pull_to_refresh(&self, at: gpui_kit::Point<gpui_kit::Pixels>) -> bool {
-        let Body::Feed(feed) = &self.body else {
-            return false;
-        };
-        let state = &feed.active.listing.viewport.state;
-        self.can_refresh()
-            && !feed.active.loading_head()
-            && state.logical_scroll_top() == Default::default()
-            && state.viewport_bounds().contains(&at)
+    pub fn feed_scroll(&self) -> Option<&gpui_kit::ListState> {
+        let Body::Feed(feed) = &self.body else { return None };
+        self.can_refresh().then_some(&feed.active.listing.viewport.state)
     }
 
     fn scroll_handle(&self) -> &ScrollHandle {

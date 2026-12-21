@@ -1,12 +1,14 @@
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, sync::Arc};
 
 use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
-    comments::{Action, Comment, EmoteChoice, EmotePackage, NewComment, Subject},
+    comments::{Action, Comment, EmoteChoice, EmotePackage, EmotePanel, NewComment, Subject},
     history::SentComment,
     links::CommentAnchor,
+    network::{Priority, ReadScope},
     search::{Category, Filters, SearchItem},
+    snapshots::SnapshotLookup,
 };
 use gpui_kit::{
     AppContext, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription,
@@ -16,10 +18,7 @@ use gpui_kit::{
 };
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
-use ui_core::{
-    services::LocalHistory,
-    snapshot::{Load, Read},
-};
+use ui_core::{services::LocalHistory, snapshot::Load};
 use ui_kit::ui::{
     ConfirmAction, confirm,
     picture_input::{PictureInput, PictureSource},
@@ -82,10 +81,39 @@ impl Destination {
     }
 }
 
+#[derive(Default)]
+pub(super) enum Emotes {
+    #[default]
+    Idle,
+    Loading {
+        scope: ReadScope,
+        preview: Option<Arc<EmotePanel>>,
+        _task: Task<()>,
+    },
+    Ready(Arc<EmotePanel>),
+    Failed(RequestError),
+}
+
+impl Emotes {
+    pub fn packages(&self) -> Option<&[EmotePackage]> {
+        match self {
+            Self::Ready(panel) | Self::Loading { preview: Some(panel), .. } => Some(&panel.packages),
+            _ => None,
+        }
+    }
+}
+
+fn package_index(previous: &EmotePackage, packages: &[EmotePackage]) -> Option<usize> {
+    packages
+        .iter()
+        .position(|package| package.name == previous.name && package.cover == previous.cover)
+}
+
 pub(super) struct Composers {
     main: Composer,
     inline: Composer,
-    pub emotes: Read<Vec<EmotePackage>>,
+    pub emotes: Emotes,
+    _reclaim: Subscription,
     pub target: Option<ReplyTo>,
     pub report_input: Entity<InputState>,
     pub report: Option<Report>,
@@ -96,11 +124,61 @@ impl Composers {
         Self {
             main: Composer::new(Editor::Main, window, cx),
             inline: Composer::new(Editor::Reply, window, cx),
-            emotes: Read::Idle,
+            emotes: Emotes::Idle,
+            _reclaim: cx.observe_global::<ui_core::services::ReclaimCaches>(|view, _| {
+                if !view.composers.picker_open() {
+                    view.composers.emotes = Emotes::Idle;
+                }
+            }),
             target: None,
             report_input: cx.new(|cx| InputState::new(window, cx).placeholder("补充说明")),
             report: None,
         }
+    }
+
+    fn sync_package_selection(&mut self, panel: &EmotePanel) {
+        for composer in [&mut self.main, &mut self.inline] {
+            let selected = self
+                .emotes
+                .packages()
+                .and_then(|packages| packages.get(composer.emote_package))
+                .and_then(|previous| package_index(previous, &panel.packages));
+            if selected.is_none() {
+                composer.emote_scroll = ScrollHandle::new();
+            }
+            composer.emote_package = selected.unwrap_or_default();
+        }
+    }
+
+    fn finish_emotes(
+        &mut self,
+        result: Result<Arc<EmotePanel>, RequestError>,
+        guest: bool,
+        cx: &mut Context<CommentsView>,
+    ) {
+        self.emotes = match result {
+            Ok(panel) => {
+                self.sync_package_selection(&panel);
+                if !self.picker_open()
+                    && let Some(package) = panel.packages.first()
+                {
+                    for item in package.items.iter().take(6) {
+                        if let EmoteChoice::Image(image) = item {
+                            ui_kit::ui::emote::warm_static(&image.url, cx);
+                        }
+                    }
+                }
+                Emotes::Ready(panel)
+            }
+            Err(error) => match &self.emotes {
+                Emotes::Loading { preview: Some(panel), .. } if guest => Emotes::Ready(panel.clone()),
+                _ => Emotes::Failed(error),
+            },
+        };
+    }
+
+    fn picker_open(&self) -> bool {
+        self.main.picker == Some(Picker::Emotes) || self.inline.picker == Some(Picker::Emotes)
     }
 
     pub fn cancel_reply(&mut self) {
@@ -112,7 +190,7 @@ impl Composers {
     pub fn reset_account(&mut self) {
         self.cancel_reply();
         self.report = None;
-        self.emotes = Read::Idle;
+        self.emotes = Emotes::Idle;
         self.main.reset_account();
         self.inline.reset_account();
     }
@@ -226,8 +304,22 @@ impl Composer {
                 let composer = &mut view.composers[editor];
                 composer.input_blurs = composer.input_blurs.wrapping_add(1);
             }),
-            cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()),
-            cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify()),
+            cx.on_focus_in(&focus, window, move |view, window, cx| {
+                if view.composers[editor].input.focus_handle(cx).is_focused(window) {
+                    view.load_emotes(Priority::Background, cx);
+                }
+                cx.notify();
+            }),
+            cx.on_focus_out(&focus, window, |view, _, window, cx| {
+                if !view.composers.picker_open()
+                    && !view.composers.main.focus.contains_focused(window, cx)
+                    && !view.composers.inline.focus.contains_focused(window, cx)
+                    && matches!(view.composers.emotes, Emotes::Loading { .. })
+                {
+                    view.composers.emotes = Emotes::Idle;
+                }
+                cx.notify();
+            }),
             cx.subscribe(&input, |_, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -352,9 +444,7 @@ impl CommentsView {
                 Picker::Emotes => {
                     self.composers[editor].reveal_emotes = true;
                     window.focus(&self.composers[editor].emote_trigger, cx);
-                    if matches!(self.composers.emotes, Read::Idle | Read::Failed(_)) {
-                        self.fetch_emotes(cx);
-                    }
+                    self.fetch_emotes(cx);
                 }
                 Picker::Users => self.composers[editor]
                     .user_input
@@ -382,19 +472,59 @@ impl CommentsView {
     }
 
     pub(super) fn fetch_emotes(&mut self, cx: &mut Context<Self>) {
+        self.load_emotes(Priority::Interactive, cx);
+    }
+
+    fn load_emotes(&mut self, priority: Priority, cx: &mut Context<Self>) {
+        let uid = self.uid();
+        match &self.composers.emotes {
+            Emotes::Loading { scope, .. } => {
+                if priority == Priority::Interactive {
+                    scope.promote(priority);
+                }
+                return;
+            }
+            Emotes::Ready(panel) if panel.fresh(uid) => return,
+            _ => {}
+        }
         let api = self.api.clone();
         let cookie = self.cookie();
+        let scope = ReadScope::default();
+        let context = scope.context(priority);
+        let reader = api.clone();
         let task = cx.spawn(async move |view, cx| {
-            let result = cx
+            let (revision, cached) = cx
                 .background_executor()
-                .spawn(async move { api.comments().comment_emote_packages(cookie.as_ref()) })
+                .spawn(async move {
+                    let revision = reader.snapshots().revision();
+                    (revision, reader.cached_comment_panel(uid, revision))
+                })
                 .await;
+            let result = match cached {
+                SnapshotLookup::Fresh(panel) => Ok(panel),
+                lookup => {
+                    if let SnapshotLookup::Stale(panel) = lookup {
+                        let _ = view.update(cx, |view, cx| {
+                            view.composers.sync_package_selection(&panel);
+                            if let Emotes::Loading { preview, .. } = &mut view.composers.emotes {
+                                *preview = Some(panel);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    cx.background_executor()
+                        .spawn(async move {
+                            context.run(|| api.fetch_comment_panel(uid, cookie.as_ref(), revision))
+                        })
+                        .await
+                }
+            };
             let _ = view.update(cx, |view, cx| {
-                view.composers.emotes = result.into();
+                view.composers.finish_emotes(result, uid.is_none(), cx);
                 cx.notify();
             });
         });
-        self.composers.emotes = Read::Loading { _task: task };
+        self.composers.emotes = Emotes::Loading { scope, preview: None, _task: task };
         cx.notify();
     }
 
@@ -942,6 +1072,19 @@ fn convert_formula(original: &InputContent) -> InputContent {
 mod tests {
     use super::*;
     use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat};
+
+    #[test]
+    fn refreshing_the_panel_follows_the_selected_package_or_resets_it() {
+        let package = |name: &str| EmotePackage {
+            name: name.into(),
+            cover: None,
+            items: vec![EmoteChoice::Text(":-)".into())],
+        };
+        let selected = package("颜文字");
+        assert_eq!(package_index(&selected, &[package("默认"), package("颜文字")]), Some(1));
+        assert_eq!(package_index(&selected, &[package("默认")]), None);
+        assert_eq!(package_index(&selected, &[]), None);
+    }
 
     fn screenshot() -> Image {
         let mut bytes = std::io::Cursor::new(Vec::new());

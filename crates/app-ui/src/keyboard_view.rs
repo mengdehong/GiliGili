@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView, PageContent, desktop,
+    MainView, PageContent,
     detail::VideoCommand,
     navigation::{Destination, Page, Route},
     preferences::{AppearanceMode, NavigationLayout},
@@ -96,21 +96,28 @@ impl MainView {
         }
     }
 
-    pub(crate) fn open_link_in_new_window(
-        &mut self,
-        target: LinkTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let opening = desktop::open_browser_with_link(Some(target), cx);
-        cx.spawn_in(window, async move |view, cx| {
-            if let Err(error) = opening.await {
-                let _ = view.update_in(cx, |_, window, cx| {
-                    window.push_notification(format!("无法打开新窗口。{error}"), cx);
-                });
-            }
-        })
-        .detach();
+    pub(crate) fn page_refreshing(&self, cx: &App) -> bool {
+        match self.history.current() {
+            Route::List(page, state) => match &state.content {
+                PageContent::HomeFeed(_) => {
+                    matches!(page, Page::Home(tab) if Self::home_refreshing(state, *tab))
+                }
+                PageContent::Live(live) => live.borrow().refreshing(),
+                PageContent::Pgc(pgc) => page
+                    .pgc_kind()
+                    .is_some_and(|kind| self.pgc_refreshing(kind, &pgc.borrow())),
+                PageContent::Search { view, .. } => view.read(cx).refreshing(),
+                PageContent::Messages { view, .. } => view.read(cx).navigation_state().1,
+                PageContent::Library { view, .. } => view.read(cx).refreshing(),
+                PageContent::Favorites { view, .. } => view.read(cx).refreshing(),
+                content => content.mine_account().is_some_and(|account| {
+                    account.borrow().as_ref().is_some_and(|page| page.refreshing(cx))
+                }),
+            },
+            Route::Favorites { view, .. } => view.read(cx).refreshing(),
+            Route::Dynamics { view, .. } => view.read(cx).refresh_feedback(cx).1,
+            _ => false,
+        }
     }
 
     pub(crate) fn page_can_refresh(&self, cx: &App) -> bool {
@@ -141,8 +148,12 @@ impl MainView {
     }
 
     pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_refreshing(cx) {
+            return;
+        }
         if let Some(kind) = self.history.current().pgc_kind() {
             self.refresh_pgc(kind, cx);
+            cx.notify();
             return;
         }
         if !self.page_can_refresh(cx) {
@@ -170,6 +181,7 @@ impl MainView {
             Route::PgcReviews(view) => view.update(cx, |view, cx| view.refresh(cx)),
             _ => cx.propagate(),
         }
+        cx.notify();
     }
 
     pub(crate) fn cycle_player_region(

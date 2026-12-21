@@ -323,6 +323,8 @@ fn log_failure(room: NonZeroU64, source: Source, error: &RequestError) {
 
 fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> gpui_kit::AnyElement {
     let room = card.room;
+    let menu = ui_kit::gallery::CardMenu::live(room);
+    let opener = menu.window_opener();
     let card = Button::new(format!("live-related-{}", card.room))
         .ghost()
         .w(px(width))
@@ -333,7 +335,13 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> gpui_kit::
         .border_1()
         .border_color(palette.panel_border())
         .accessibility_label(card.title.clone())
-        .on_click(move |_, window, cx| {
+        .on_click(move |event, window, cx| {
+            if opener
+                .as_ref()
+                .is_some_and(|opener| opener.handle_click(event, window, cx))
+            {
+                return;
+            }
             match url::Url::parse(&format!("https://live.bilibili.com/{room}")) {
                 Ok(address) => window.dispatch_action(Box::new(OpenContentLink(address)), cx),
                 Err(error) => eprintln!("无法生成直播间 {room} 的地址：{error}"),
@@ -393,7 +401,7 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> gpui_kit::
                         ),
                 ),
         );
-    ui_kit::gallery::CardMenu::live(room).attach(
+    menu.attach(
         div()
             .id(("live-related-card", room.get()))
             .w(px(width))

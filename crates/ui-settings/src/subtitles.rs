@@ -12,6 +12,7 @@ use crate::{
     watching::{Detail, WatchRows},
 };
 
+pub(super) const AUTO: &str = "自动开启字幕";
 const PREVIEW: &str = "字幕预览";
 const SIZE: &str = "字体大小";
 const OPACITY: &str = "背景不透明度";
@@ -116,7 +117,22 @@ impl SettingsView {
             .on_change(cx.listener(|view, &value, _, cx| {
                 view.edit_player_options(cx, |player| player.subtitles.draggable = value);
             }));
-        rows.add((Card::Subtitles, "默认字幕", "", policy.into_any_element()), cx);
+        rows.add(
+            (
+                Card::Subtitles,
+                AUTO,
+                match options.policy {
+                    SubtitlePolicy::Off => "可在播放器中手动开启字幕，也可单独阅读字幕列表。",
+                    SubtitlePolicy::PreferManual => "没有人工字幕时自动使用 AI 字幕。",
+                    SubtitlePolicy::SkipAutomatic => "仅自动开启人工字幕。",
+                    SubtitlePolicy::WhenMuted => {
+                        "优先使用人工字幕。仅有 AI 字幕时，静音开启，恢复声音后关闭。"
+                    }
+                },
+                policy.into_any_element(),
+            ),
+            cx,
+        );
         rows.add((Card::Subtitles, "允许拖拽字幕", "", draggable.into_any_element()), cx);
 
         let card = Card::SubtitleStyle;

@@ -348,6 +348,10 @@ pub(super) enum FollowAction {
 }
 
 impl PgcLibrary {
+    pub(super) fn refreshing(&self, kind: BrowseKind) -> bool {
+        self.list(kind).fetch.is_some()
+    }
+
     fn list(&self, kind: BrowseKind) -> &FollowList {
         match kind {
             BrowseKind::Anime => &self.anime,
@@ -517,8 +521,8 @@ impl MainView {
                             && !matches!(list.snapshot, Some(FollowSnapshot::HistoryReady(_)))
                         {
                             list.error = Some(error);
-                            cx.notify();
                         }
+                        cx.notify();
                     });
                     return;
                 }
@@ -550,16 +554,14 @@ impl MainView {
                 let list = view.pgc_library.list_mut(kind);
                 list.fetch = None;
                 let complete = history.is_complete();
-                let changed = list.finish_history(kind, replacement, history);
+                list.finish_history(kind, replacement, history);
                 if complete {
                     list.cache_revision = Some(persist_revision);
                     list.loaded_at = Some(Instant::now());
                     list.revalidate = false;
                     list.persist(api.snapshots(), kind, persist_revision);
                 }
-                if changed {
-                    cx.notify();
-                }
+                cx.notify();
             });
         });
         list.fetch = Some(FollowFetch { cancel, _task: task });

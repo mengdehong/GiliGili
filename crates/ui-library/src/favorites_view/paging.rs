@@ -196,6 +196,7 @@ impl FavoritesView {
                         || view.work.is_some()
                         || view.scroll.offset().y != gpui_kit::Pixels::ZERO)
                 {
+                    cx.notify();
                     return;
                 }
                 match result {

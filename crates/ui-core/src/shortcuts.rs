@@ -73,6 +73,7 @@ pub enum Shortcut {
     #[serde(rename = "film")]
     FifthPrimary,
     NewWindow,
+    DuplicatePage,
     OpenLink,
     OpenLocalFile,
     CloseWindow,
@@ -293,6 +294,11 @@ const APPLICATION: &[ApplicationShortcut] = &[
     ApplicationShortcut {
         spec: (Shortcut::NewWindow, "新窗口", &["secondary-n"]),
         action: || Box::new(NewWindow),
+        context: "Global",
+    },
+    ApplicationShortcut {
+        spec: (Shortcut::DuplicatePage, "在新窗口打开当前页面", &["shift-secondary-n"]),
+        action: || Box::new(crate::actions::DuplicatePage),
         context: "Global",
     },
     #[cfg(target_os = "macos")]

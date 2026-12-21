@@ -143,6 +143,7 @@ fn finished_card(
             action: RelatedAction::ContinueInPlayer,
         });
     }));
+    let opener = video.window_opener();
     let views = card.views.map(ui::abbreviated_count);
     let metadata = match (card.owner.is_empty(), views) {
         (true, views) => views.unwrap_or_default(),
@@ -194,7 +195,10 @@ fn finished_card(
                         .child(metadata),
                 ),
         )
-        .on_click(cx.listener(move |_, _, _, cx| {
+        .on_click(cx.listener(move |_, event, window, cx| {
+            if opener.handle_click(event, window, cx) {
+                return;
+            }
             cx.emit(OpenRelated {
                 card: target.clone(),
                 action: RelatedAction::ContinueInPlayer,

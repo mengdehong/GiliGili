@@ -207,18 +207,10 @@ impl MainView {
                             IconName::RefreshCw,
                             "换一批",
                         )
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.refresh_home_tab(HomeTab::Recommend, cx)),
-                        ),
+                        .on_click(cx.listener(|view, _, window, cx| view.refresh_page(window, cx))),
                     ),
-                    ui::browse::scroll_top_button("feed-scroll-top").on_click(cx.listener(
-                        |view, _, _, cx| {
-                            if let Some(page) = view.current_page() {
-                                page.reset_scroll();
-                            }
-                            cx.notify();
-                        },
-                    )),
+                    ui::browse::scroll_top_button("feed-scroll-top")
+                        .on_click(cx.listener(|view, _, window, cx| view.return_to_top(window, cx))),
                     cx,
                 ))
             })

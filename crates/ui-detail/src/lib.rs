@@ -123,7 +123,7 @@ pub use fullscreen::PlayerContinuation;
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
 use history::HistoryPoster;
-pub use history::{DetailSnapshot, DetailVisit, SavedPlayback};
+pub use history::{DetachedDetail, DetailSnapshot, DetailVisit, SavedPlayback};
 use input::{HeldKey, PlaybackScroll, SeekJump};
 use interactive::InteractiveState;
 use layout::NarrowContentTab;
@@ -371,6 +371,7 @@ impl Progress {
 #[derive(Clone, Copy)]
 enum PlaybackLoad {
     New { start: Start, merge_resume: bool },
+    Restore { start: Start, merge_resume: bool },
     AccountSwitch(Start),
 }
 
@@ -624,13 +625,20 @@ impl DetailView {
         let mut view = Self::build(
             PlaybackMode::Season { link, playback: season },
             VideoOpen {
-                play_now: start.is_some() || matches!(open, content_links::SeasonOpen::Resume(_)),
+                play_now: start.is_some()
+                    || matches!(
+                        open,
+                        content_links::SeasonOpen::Resume(_) | content_links::SeasonOpen::PlayerWindow
+                    ),
                 ..Default::default()
             },
             timer,
             window,
             cx,
         );
+        if matches!(open, content_links::SeasonOpen::PlayerWindow) {
+            view.use_player_window_layout();
+        }
         view.prepare_season_episode(cx);
         if matches!(open, ui_core::content_links::SeasonOpen::Episodes) {
             view.sidebar_tab = Some(SidebarTab::Season);
@@ -1069,10 +1077,16 @@ impl DetailView {
             self.activate(window, cx);
             return;
         }
-        self.play_from(Start::default(), window, cx);
+        self.play_from(Start::default(), false, window, cx);
     }
 
-    fn play_from(&mut self, mut start: Start, window: &mut Window, cx: &mut Context<Self>) {
+    fn play_from(
+        &mut self,
+        mut start: Start,
+        restoring: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(self.playback, Playback::Resolving(_) | Playback::Active { .. }) {
             return;
         }
@@ -1119,7 +1133,12 @@ impl DetailView {
             let merge_resume =
                 start.position.is_none() && !matches!(selection.position, StartPosition::Link(_));
             start.position = start.position.or_else(|| selection.position.time());
-            self.load_media(bvid, selection.cid, PlaybackLoad::New { start, merge_resume }, window, cx);
+            let load = if restoring {
+                PlaybackLoad::Restore { start, merge_resume }
+            } else {
+                PlaybackLoad::New { start, merge_resume }
+            };
+            self.load_media(bvid, selection.cid, load, window, cx);
         }
     }
 
@@ -1165,9 +1184,11 @@ impl DetailView {
             None
         };
         let switching = matches!(load, PlaybackLoad::AccountSwitch(_));
+        let restoring = matches!(load, PlaybackLoad::Restore { .. });
         let (start, retry, merge_resume) = match load {
             PlaybackLoad::AccountSwitch(start) => (start, Some(start), false),
-            PlaybackLoad::New { start, merge_resume } => {
+            PlaybackLoad::New { start, merge_resume }
+            | PlaybackLoad::Restore { start, merge_resume } => {
                 let retry = match self.playback {
                     Playback::Failed { retry, .. } => retry,
                     _ => None,
@@ -1213,7 +1234,9 @@ impl DetailView {
             tracking.flush(cx);
         }
         self.cancel_player_input(cx);
-        self.volume.reset_input();
+        if !restoring {
+            self.volume.reset_input();
+        }
         self.paused_while_hidden = false;
         if switching {
             self.fullscreen.on_start.cancel();
@@ -1238,7 +1261,9 @@ impl DetailView {
         let api = self.api.clone();
         let profile = self.media_prefs.stream.clone();
         if retry.is_none() {
-            self.media.clear_streams();
+            if !restoring {
+                self.media.clear_streams();
+            }
             self.private_playback = cx.global::<Incognito>().is_enabled();
         }
         if switching {
@@ -1373,7 +1398,7 @@ impl DetailView {
                             if merge_resume || resume_online {
                                 view.playback = Playback::Idle;
                                 view.refresh_position(cx);
-                                view.play_from(Start { position: None, ..start }, window, cx);
+                                view.play_from(Start { position: None, ..start }, false, window, cx);
                                 return;
                             }
                             watch = None;
@@ -1729,10 +1754,12 @@ impl DetailView {
                 && (previous.titles != filters.titles
                     || previous.title_pattern.as_ref().map(|pattern| pattern.as_str())
                         != filters.title_pattern.as_ref().map(|pattern| pattern.as_str())
+                    || previous.categories != filters.categories
                     || previous.min_seconds != filters.min_seconds
                     || previous.min_views != filters.min_views));
         self.related_filters = filters.clone();
         if changed {
+            self.episode_queue.cancel_related();
             self.reset_related_videos();
         }
     }
@@ -2202,7 +2229,8 @@ impl DetailView {
             );
         }
         let seeking = self.seek_revision != seek_before;
-        let controls_changed = first_frame
+        let controls_changed = self.follow_subtitle_position()
+            || first_frame
             || transport_changed
             || stats_changed
             || seeking
@@ -3116,6 +3144,11 @@ fn join_metadata(fields: impl IntoIterator<Item = Option<String>>) -> Option<Str
         .collect::<Vec<_>>()
         .join(" · ");
     (!text.is_empty()).then_some(text)
+}
+
+fn sidebar_time_width(last: Option<Duration>) -> gpui_kit::Pixels {
+    let extra = last.map_or(0, |time| timestamp(time.as_secs_f64()).len().saturating_sub("00:00".len()));
+    px(38. + extra as f32 * 7.)
 }
 
 fn timestamp(seconds: f64) -> String {

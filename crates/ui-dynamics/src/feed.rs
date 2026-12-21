@@ -347,20 +347,6 @@ impl DynamicsView {
         self.open_followed(LoadMode::Refresh, cx);
     }
 
-    pub fn reselect_feed(&mut self, cx: &mut Context<Self>) {
-        if self.composer.is_some() || self.panel.is_some() || self.signed_in().is_none() {
-            return;
-        }
-        let Body::Feed(feed) = &self.body else { return };
-        if feed.active.listing.viewport.state.scroll_px_offset_for_scrollbar().y < gpui_kit::Pixels::ZERO
-        {
-            feed.active.listing.viewport.state.scroll_to(Default::default());
-            cx.notify();
-        } else {
-            self.refresh_feed(cx);
-        }
-    }
-
     fn load_feed_head(&mut self, reset_scroll: bool, cx: &mut Context<Self>) {
         let Some(owner) = self.signed_in().map(super::Writer::uid) else {
             return;

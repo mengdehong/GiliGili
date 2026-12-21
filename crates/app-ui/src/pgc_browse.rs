@@ -446,9 +446,13 @@ impl<'a> PgcCardPreview<'a> {
             Self::Following(item, _) => Some(item.id),
             _ => None,
         };
-        cx.listener(move |view, _, window, cx| {
+        cx.listener(move |view, event, window, cx| {
             if view.active_page(&visit).is_some() {
-                if let Some(id) = follow_id {
+                if ui_kit::gallery::WindowOpener::modified(event, cx)
+                    && let Some(link) = LinkTarget::parse(&target.address())
+                {
+                    view.open_link_in_new_window(link, window, cx);
+                } else if let Some(id) = follow_id {
                     view.activate_follow(kind, id, FollowAction::Resume, window, cx);
                 } else {
                     view.open_playback_link(PlaybackLink::Season(target, None), None, window, cx);
@@ -801,7 +805,9 @@ impl MainView {
                     CardList::Index => &mut index.cards,
                     CardList::Follows => unreachable!(),
                 };
-                cards.refresh = None;
+                if cards.refresh.take().is_some() {
+                    cx.notify();
+                }
                 match result {
                     Ok(page) => {
                         request.write_snapshot(api.snapshots(), uid, revision, &page);
@@ -886,7 +892,7 @@ impl MainView {
                     filters
                 });
                 let first = state.index.filters.ready().is_none() && result.is_ok();
-                let changed = state.index.filters.finish(result);
+                state.index.filters.finish(result);
                 if query_changed {
                     state.index.cards.query_changed = true;
                     state.index.cards.refresh = None;
@@ -899,9 +905,7 @@ impl MainView {
                     let mode = if query_changed { LoadMode::Refresh } else { mode };
                     Self::load_pgc_head(&target, kind, CardList::Index, mode, cx);
                 }
-                if changed {
-                    cx.notify();
-                }
+                cx.notify();
             });
         });
         if visit.pgc().borrow_mut().index.filters.track(task) {
@@ -969,8 +973,8 @@ impl MainView {
                 }
                 if schedule.days.finish(result) {
                     schedule.sync_selection();
-                    cx.notify();
                 }
+                cx.notify();
             });
         });
         if state.schedule.days.track(task) {
@@ -1010,6 +1014,19 @@ impl MainView {
                 view.open_subpage(Subpage::Browse(tab), window, cx);
             }
         })
+    }
+
+    pub(crate) fn pgc_refreshing(&self, kind: BrowseKind, state: &PgcBrowse) -> bool {
+        match state.mode {
+            Mode::Schedule => state.schedule.days.loading(),
+            Mode::Cards(CardList::Follows) => self.pgc_library.refreshing(kind),
+            Mode::Cards(list) => {
+                let cards = state.cards(list);
+                list == CardList::Index && state.index.filters.loading()
+                    || cards.refresh.is_some()
+                    || cards.head.is_none() && matches!(cards.status, AppendPage::Loading { .. })
+            }
+        }
     }
 
     pub(crate) fn refresh_pgc(&mut self, kind: BrowseKind, cx: &mut Context<Self>) {
@@ -1683,7 +1700,8 @@ impl MainView {
                                 }
                                 menu.separator()
                                     .item(ui::feedback::copy_text_item("复制链接", target.address()))
-                            });
+                            })
+                            .with_target(LinkTarget::parse(&target.address()).as_ref());
                             menu.attach(tile.group(CardOverlay::GROUP).children(
                                 follow.map(|action| action.overlay(palette, scale).selected(selected)),
                             ))
@@ -1715,7 +1733,8 @@ impl MainView {
         selected: bool,
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let menu = CardMenu::new(None, self.follow_menu(item, kind, cx));
+        let menu = CardMenu::new(None, self.follow_menu(item, kind, cx))
+            .with_target(LinkTarget::parse(&item.card.target.address()).as_ref());
         let visit = Rc::downgrade(page);
         let id = item.id;
         let scale = self.settings.scale();
@@ -1790,7 +1809,9 @@ impl MainView {
             let poster = tile
                 .image
                 .on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
-                    if let Some(cover) = quick_look(cx) {
+                    if !event.modifiers.secondary(cx)
+                        && let Some(cover) = quick_look(cx)
+                    {
                         window
                             .dispatch_action(Box::new(CoverActivation::Hold(cover, event.position)), cx);
                     }

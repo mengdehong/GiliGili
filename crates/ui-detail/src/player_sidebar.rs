@@ -12,7 +12,7 @@ use ui_core::snapshot::Load;
 use ui_core::services::CurrentSettings;
 use ui_comments::CommentsPresentation;
 use ui_core::preferences::media::{MediaChange, PlayerSidebarWidth};
-use ui_core::shortcuts::Shortcut;
+use ui_core::shortcuts::{Shortcut, SidebarCommand};
 use ui_kit::ui::{
     self,
     split::{HandleEdge, horizontal_split_handle, resize_rail_available},
@@ -33,6 +33,7 @@ pub(super) enum SidebarTab {
     Comments,
     Related,
     Episodes,
+    Subtitles,
 }
 
 impl SidebarTab {
@@ -41,6 +42,7 @@ impl SidebarTab {
             Self::Comments => "player-sidebar-comments",
             Self::Related => "player-sidebar-related",
             Self::Episodes => "player-sidebar-episodes",
+            Self::Subtitles => "player-sidebar-subtitles",
         }
     }
 }
@@ -128,13 +130,18 @@ impl DetailView {
         self.player_sidebar_open() && self.player_sidebar.tab == SidebarTab::Related
     }
 
-    fn player_sidebar_tabs(&self) -> [(SidebarTab, bool); 3] {
+    pub(super) fn player_subtitles_visible(&self) -> bool {
+        self.player_sidebar_open() && self.player_sidebar.tab == SidebarTab::Subtitles
+    }
+
+    fn player_sidebar_tabs(&self) -> [(SidebarTab, bool); 4] {
         let comments = self.video_comment_target().is_some()
             || matches!(self.detail, Load::Loading) && self.comments_enabled();
         [
             (SidebarTab::Comments, comments),
             (SidebarTab::Related, self.playback_kind().supports_related_videos()),
             (SidebarTab::Episodes, self.player_sidebar_episode_tab().is_some()),
+            (SidebarTab::Subtitles, self.captions_available()),
         ]
     }
 
@@ -260,6 +267,10 @@ impl DetailView {
             SidebarTab::Episodes => self.player_sidebar_episode_tab().and_then(|(tab, _)| {
                 self.player_episode_list(tab, super::episodes::EpisodeListLayout::PlayerSidebar, cx)
             }),
+            SidebarTab::Subtitles => {
+                self.prepare_subtitle_list(window, cx);
+                Some(self.subtitle_list(None, None, cx).into_any_element())
+            }
             SidebarTab::Comments => None,
         };
         div().size_full().min_h_0().flex().flex_col().child(
@@ -326,6 +337,7 @@ impl DetailView {
                                 |count| format!("评论 {}", ui::grouped_count(count)),
                             ),
                             SidebarTab::Related => "相关推荐".into(),
+                            SidebarTab::Subtitles => "字幕".into(),
                             SidebarTab::Episodes => {
                                 episode_tab.map_or("选集", |(_, label)| label).into()
                             }
@@ -333,8 +345,11 @@ impl DetailView {
                         Some(
                             ui::chip(tab.id(), label, tab == selected, palette)
                                 .flex_none()
-                                .on_click(cx.listener(move |view, _, _, cx| {
+                                .on_click(cx.listener(move |view, _, window, cx| {
                                     view.player_sidebar.tab = tab;
+                                    if tab == SidebarTab::Subtitles {
+                                        window.focus(&view.player_sidebar_focus, cx);
+                                    }
                                     cx.notify();
                                 })),
                         )
@@ -355,7 +370,7 @@ impl DetailView {
                         .into_any_element()
                 })
                 .unwrap_or_else(|| ui::notice(palette, "加载中…", None).into_any_element()),
-            SidebarTab::Related | SidebarTab::Episodes => div()
+            SidebarTab::Related | SidebarTab::Episodes | SidebarTab::Subtitles => div()
                 .flex_1()
                 .min_h_0()
                 .child(self.player_sidebar_panel.element())
@@ -365,6 +380,17 @@ impl DetailView {
             div()
                 .id("player-sidebar")
                 .track_focus(&self.player_sidebar_focus)
+                .when(selected == SidebarTab::Subtitles, |sidebar| {
+                    sidebar.key_context("RightSidebar PlayerLists").on_action(cx.listener(
+                        |view, command: &SidebarCommand, window, cx| {
+                            if view.sidebar_command_available(*command, window, cx) {
+                                view.keyboard_subtitle_action(*command, window, cx);
+                            } else {
+                                cx.propagate();
+                            }
+                        },
+                    ))
+                })
                 .absolute()
                 .top_0()
                 .bottom(px(layout.bottom_inset()))

@@ -43,7 +43,7 @@ use ui_core::{
     actions::{Dismiss, OpenSpace},
     browser,
     services::CurrentSettings,
-    snapshot::{Load, Read},
+    snapshot::Load,
     shortcuts::{
         COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, FixedAction, MovePlayerPane,
         SEND_COMMENT_SHORTCUT, SendComment,
@@ -1590,7 +1590,7 @@ impl CommentsView {
                         view.dismiss_emotes(editor, window, cx);
                     }))
                     .when(
-                        composer.reveal_emotes && matches!(self.composers.emotes, Read::Ready(_)),
+                        composer.reveal_emotes && self.composers.emotes.packages().is_some(),
                         |draft| {
                             draft
                                 .relative()

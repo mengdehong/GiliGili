@@ -27,6 +27,8 @@ use gpui_kit::{
 
 use ui_core::{
     accounts::{AccountChanges, VideoIdentity},
+    actions::{OpenInWindow, WindowMode},
+    content_links::NativePageLink,
     feed::{VideoIntent, WatchLater},
     network::{Priority, ReadExecutor, ReadTask},
 };
@@ -85,8 +87,87 @@ impl CardRemoval {
     }
 }
 
+type WindowClick = dyn Fn(&WindowMode, &mut Window, &mut App);
+
+#[derive(Clone)]
+pub enum WindowOpener {
+    Link { target: Rc<LinkTarget>, playable: bool },
+    Video(Rc<WindowClick>),
+}
+
+impl WindowOpener {
+    pub fn for_target(target: &LinkTarget) -> Option<Self> {
+        let playable = match target {
+            LinkTarget::Video(_) | LinkTarget::VideoComment(..) => true,
+            LinkTarget::Page(url) => {
+                matches!(NativePageLink::from_url(url)?, NativePageLink::Playback(_))
+            }
+            LinkTarget::Short(_) => false,
+        };
+        Some(Self::Link { target: Rc::new(target.clone()), playable })
+    }
+
+    pub fn modified(event: &ClickEvent, cx: &App) -> bool {
+        event.modifiers() == gpui_kit::Modifiers::secondary_key(cx)
+    }
+
+    pub fn click_target(
+        target: &LinkTarget,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if Self::modified(event, cx)
+            && let Some(opener) = Self::for_target(target)
+        {
+            opener.open_browser(window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn open_browser(&self, window: &mut Window, cx: &mut App) {
+        cx.stop_propagation();
+        match self {
+            Self::Link { target, .. } => window
+                .dispatch_action(Box::new(OpenInWindow((**target).clone(), WindowMode::Browser)), cx),
+            Self::Video(open) => open(&WindowMode::Browser, window, cx),
+        }
+    }
+
+    pub fn handle_click(&self, event: &ClickEvent, window: &mut Window, cx: &mut App) -> bool {
+        if Self::modified(event, cx) {
+            self.open_browser(window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn items(&self, menu: PopupMenu) -> PopupMenu {
+        let item = |label, mode| {
+            let item = PopupMenuItem::new(label);
+            match self {
+                Self::Link { target, .. } => {
+                    item.action(Box::new(OpenInWindow((**target).clone(), mode)))
+                }
+                Self::Video(open) => {
+                    let open = open.clone();
+                    item.on_click(move |_, window, cx| open(&mode, window, cx))
+                }
+            }
+        };
+        let menu = menu.item(item("在新窗口打开", WindowMode::Browser));
+        if matches!(self, Self::Link { playable: false, .. }) {
+            menu
+        } else {
+            menu.item(item("在独立窗口播放", WindowMode::Player))
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct CardMenu {
+    opener: Option<WindowOpener>,
     video: Option<Rc<VideoCardMenu>>,
     extra: Rc<CardItems>,
 }
@@ -96,20 +177,38 @@ impl CardMenu {
         video: Option<VideoCardMenu>,
         extra: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> Self {
-        Self { video: video.map(Rc::new), extra: Rc::new(extra) }
+        let opener = video.as_ref().map(VideoCardMenu::window_opener);
+        Self {
+            video: video.map(Rc::new),
+            extra: Rc::new(extra),
+            opener,
+        }
+    }
+
+    pub fn with_target(mut self, target: Option<&LinkTarget>) -> Self {
+        if self.opener.is_none() {
+            self.opener = target.and_then(WindowOpener::for_target);
+        }
+        self
+    }
+
+    pub fn window_opener(&self) -> Option<WindowOpener> {
+        self.opener.clone()
     }
 
     pub fn live(room: NonZeroU64) -> Self {
+        let link = format!("https://live.bilibili.com/{room}");
+        let target = LinkTarget::parse(&link);
         Self::new(None, move |menu, _, _| {
-            let link = format!("https://live.bilibili.com/{room}");
             let mut menu = menu;
             if let Ok(url) = url::Url::parse(&link) {
                 menu = menu.menu("进入直播间", Box::new(ui_core::actions::OpenContentLink(url)));
             }
             menu.separator()
-                .item(ui::feedback::copy_text_item("复制直播间链接", link))
+                .item(ui::feedback::copy_text_item("复制直播间链接", link.clone()))
                 .item(ui::feedback::copy_text_item("复制房间号", room.to_string()))
         })
+        .with_target(target.as_ref())
     }
 
     pub fn managed(
@@ -125,24 +224,30 @@ impl CardMenu {
         if !content && remove.is_none() {
             return None;
         }
-        Some(Self::new(video, move |mut menu, _, _| {
-            if let Some(link) = &link {
-                menu = menu.item(ui::feedback::copy_text_item("复制链接", link.clone()));
-            }
-            if let Some(remove) = &remove {
-                if content {
-                    menu = menu.separator();
+        Some(
+            Self::new(video, move |mut menu, _, _| {
+                if let Some(link) = &link {
+                    menu = menu.item(ui::feedback::copy_text_item("复制链接", link.clone()));
                 }
-                menu = menu.item(remove.item());
-            }
-            menu
-        }))
+                if let Some(remove) = &remove {
+                    if content {
+                        menu = menu.separator();
+                    }
+                    menu = menu.item(remove.item());
+                }
+                menu
+            })
+            .with_target(target),
+        )
     }
 
     fn items(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let menu = match &self.video {
             Some(video) => video.items(menu, window, cx),
-            None => menu,
+            None => match &self.opener {
+                Some(opener) => opener.items(menu).separator(),
+                None => menu,
+            },
         };
         (self.extra)(menu, window, cx)
     }
@@ -203,6 +308,13 @@ impl RenderOnce for BoundCard {
         } else {
             card
         };
+        let card = card.when_some(menu.window_opener(), |card, opener| {
+            card.on_aux_click(move |event, window, cx| {
+                if event.is_middle_click() {
+                    opener.open_browser(window, cx);
+                }
+            })
+        });
         card.context_menu(move |popup, window, cx| menu.items(popup, window, cx))
             .occlude(true)
     }
@@ -213,6 +325,7 @@ pub struct VideoCardMenu {
     link: VideoLink,
     anchor: Option<CommentAnchor>,
     play: Option<Rc<PlayCard>>,
+    open_window: Option<Rc<WindowClick>>,
     aid: Option<NonZeroU64>,
     in_watch_later: bool,
     favorite: Rc<RefCell<Option<WeakEntity<Feedback>>>>,
@@ -232,6 +345,7 @@ impl VideoCardMenu {
             link,
             anchor: None,
             play: None,
+            open_window: None,
             aid: None,
             in_watch_later: false,
             favorite: Rc::default(),
@@ -296,7 +410,9 @@ impl VideoCardMenu {
         })
         .on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
             VideoIntent::aim(&video.link.id, || video.cover.as_ref()?.card(), true, window, cx);
-            if let Some(cover) = video.quick_look_cover(cx) {
+            if !event.modifiers.secondary(cx)
+                && let Some(cover) = video.quick_look_cover(cx)
+            {
                 window.dispatch_action(Box::new(CoverActivation::Hold(cover, event.position)), cx);
             }
         })
@@ -307,6 +423,22 @@ impl VideoCardMenu {
             Some(cover) => menu.menu("视频速览与封面", Box::new(CoverActivation::Open(cover))),
             None => menu,
         }
+    }
+
+    pub fn on_window(mut self, open: impl Fn(&WindowMode, &mut Window, &mut App) + 'static) -> Self {
+        self.open_window = Some(Rc::new(open));
+        self
+    }
+
+    pub fn window_opener(&self) -> WindowOpener {
+        if let Some(open) = &self.open_window {
+            return WindowOpener::Video(open.clone());
+        }
+        let target = match self.anchor {
+            Some(anchor) => LinkTarget::VideoComment(self.link.clone(), anchor),
+            None => LinkTarget::Video(self.link.clone()),
+        };
+        WindowOpener::Link { target: Rc::new(target), playable: true }
     }
 
     pub fn on_play(mut self, play: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -402,7 +534,7 @@ impl VideoCardMenu {
         } else {
             menu.menu("播放", Box::new(VideoCardAction::Play(self.link.clone(), self.anchor)))
         };
-        let mut menu = self.quick_look_item(menu, cx).separator();
+        let mut menu = self.quick_look_item(self.window_opener().items(menu), cx).separator();
         if !self.in_watch_later {
             menu = menu.item(self.later(cx).item());
         }
@@ -819,6 +951,71 @@ fn check_watch_later_overlay(nested: bool) {
     });
     cx.simulate_click(point(px(30.), px(20.)), Default::default());
     view.update(cx, |view, _| assert_eq!(view.opened, 1));
+}
+
+#[test]
+fn window_actions_keep_the_current_card_closed() {
+    use gpui_kit::{Modifiers, MouseButton, Render, TestAppContext, TestDispatcher, component::Root, point};
+
+    struct Card {
+        focus: FocusHandle,
+        opens: Vec<WindowMode>,
+        local: usize,
+    }
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let menu = CardMenu::live(NonZeroU64::MIN);
+            let opener = menu.window_opener().unwrap();
+            let card = div()
+                .id("room")
+                .size(px(160.))
+                .child(Button::new("play").size_full().on_click(cx.listener(
+                    move |view, event, window, cx| {
+                        if !opener.handle_click(event, window, cx) {
+                            view.local += 1;
+                        }
+                    },
+                )));
+            div()
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|view, action: &OpenInWindow, _, _| {
+                    assert_eq!(action.0, LinkTarget::parse("https://live.bilibili.com/1").unwrap());
+                    view.opens.push(action.1);
+                }))
+                .child(menu.attach(card))
+        }
+    }
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let card = app.update(|cx| cx.new(|cx| Card { focus: cx.focus_handle(), opens: vec![], local: 0 }));
+    let view = card.clone();
+    let (_, cx) = app.add_window_view(|window, cx| Root::new(view, window, cx));
+    let modifier = cx.update(|window, cx| {
+        card.read(cx).focus.clone().focus(window, cx);
+        Modifiers::secondary_key(cx)
+    });
+    cx.run_until_parked();
+    let at = point(px(50.), px(50.));
+    cx.simulate_click(at, Default::default());
+    cx.simulate_click(at, modifier);
+    cx.simulate_mouse_down(at, MouseButton::Middle, Default::default());
+    cx.simulate_mouse_up(at, MouseButton::Middle, Default::default());
+    cx.run_until_parked();
+    card.update(cx, |card, _| {
+        assert_eq!(card.local, 1);
+        assert_eq!(card.opens, [WindowMode::Browser, WindowMode::Browser]);
+    });
+    cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    card.update(cx, |card, _| {
+        assert_eq!(card.local, 1);
+        assert_eq!(card.opens, [WindowMode::Browser, WindowMode::Browser, WindowMode::Player]);
+    });
 }
 
 #[test]

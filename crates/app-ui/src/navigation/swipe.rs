@@ -1,28 +1,13 @@
 mod feedback;
+mod pull;
 
 use gpui_kit::{
     Context, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window,
     component::WindowExt as _, px,
 };
 
-pub(crate) use feedback::SwipeCue;
-
 use super::Route;
 use crate::MainView;
-
-const PULL_DISTANCE: Pixels = px(76.);
-
-impl HistorySwipe {
-    pub(crate) fn pull_label(&self) -> Option<&'static str> {
-        self.pull.map(|d| {
-            if d >= PULL_DISTANCE {
-                "松开刷新"
-            } else {
-                "下拉刷新"
-            }
-        })
-    }
-}
 
 const AXIS_BIAS: f32 = 1.25;
 const ARM_DISTANCE: Pixels = px(50.);
@@ -59,6 +44,13 @@ impl Direction {
         }
     }
 
+    fn sign(self) -> f32 {
+        match self {
+            Self::Back => 1.,
+            Self::Forward => -1.,
+        }
+    }
+
     fn offset(self) -> isize {
         match self {
             Self::Back => -1,
@@ -84,7 +76,8 @@ enum Update {
 
 #[derive(Default)]
 pub(crate) struct HistorySwipe {
-    pull: Option<Pixels>,
+    pull: pull::Pull,
+    cue: feedback::SwipeCue,
     motion: Motion,
     awaiting_bubble: bool,
     suppress_momentum: bool,
@@ -228,72 +221,31 @@ impl HistorySwipe {
     }
 }
 
+fn alignment_feedback(event: &ScrollEvent, window: &Window) {
+    if event.source == ScrollSource::Trackpad && !window.last_input_was_touch() {
+        platform::desktop::trackpad_alignment_feedback();
+    }
+}
+
 impl MainView {
     pub(crate) fn cancel_history_swipe(&mut self, cx: &mut Context<Self>) {
+        if self.history_swipe.pull.cancel(cx.background_executor().now()) {
+            cx.notify();
+        }
+        self.cancel_horizontal_swipe(cx);
+    }
+
+    fn cancel_horizontal_swipe(&mut self, cx: &mut Context<Self>) {
         if self.history_swipe.cancel() {
-            self.swipe_cue.update(cx, SwipeCue::cancel);
+            self.history_swipe.cue.cancel(cx);
         }
     }
 
     pub(crate) fn clear_history_swipe_for_page_change(&mut self, cx: &mut Context<Self>) {
-        self.history_swipe.pull = None;
+        self.history_swipe.pull = pull::Pull::default();
         self.history_swipe.suppress_touch = true;
         self.history_swipe.cancel();
-        self.swipe_cue.update(cx, SwipeCue::clear_unconfirmed);
-    }
-
-    fn capture_pull(
-        &mut self,
-        event: &ScrollEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use super::{Page, Destination};
-        let ScrollDelta::Pixels(delta) = event.delta else {
-            return false;
-        };
-        if event.touch_phase == TouchPhase::Started {
-            if self.history_swipe.pull.take().is_some() {
-                cx.notify();
-            }
-            if delta.y <= delta.x.abs() * AXIS_BIAS || !self.history_swipe_available(window, cx) {
-                return false;
-            }
-            let at_top = match self.history.current() {
-                Route::List(Page::Home(_) | Page::Section(Destination::Live), page) => {
-                    page.scroll.offset().y >= px(0.) && page.scroll.bounds().contains(&event.position)
-                }
-                Route::Dynamics { view, .. } => view.read(cx).can_pull_to_refresh(event.position),
-                _ => false,
-            };
-            if !at_top {
-                return false;
-            }
-            self.cancel_history_swipe(cx);
-            self.history_swipe.pull = Some(px(0.));
-            cx.notify();
-        }
-        let Some(distance) = self.history_swipe.pull.as_mut() else {
-            return false;
-        };
-        let armed = *distance >= PULL_DISTANCE;
-        *distance = (*distance + delta.y).max(px(0.));
-        let ready = *distance >= PULL_DISTANCE;
-        window.prevent_default();
-        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            self.history_swipe.pull = None;
-            cx.notify();
-            if ready
-                && event.touch_phase == TouchPhase::Ended
-                && self.history_swipe_available(window, cx)
-                && self.page_can_refresh(cx)
-            {
-                self.refresh_page(window, cx);
-            }
-        } else if armed != ready {
-            cx.notify();
-        }
-        true
+        self.history_swipe.cue.clear_unconfirmed(cx);
     }
 
     pub(crate) fn capture_history_swipe(
@@ -302,20 +254,23 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if event.source == ScrollSource::Touch {
-            if self.history_swipe.suppress_old_touch(event.touch_phase) {
-                window.prevent_default();
-                return true;
-            }
-            if self.capture_pull(event, window, cx) {
-                return true;
-            }
+        if event.source == ScrollSource::Touch
+            && self.history_swipe.suppress_old_touch(event.touch_phase)
+        {
+            window.prevent_default();
+            return true;
         }
         let pair = event.source == ScrollSource::Trackpad && window.last_input_was_touch();
+        if !(pair
+            || event.source == ScrollSource::TrackpadMomentum && self.history_swipe.suppress_momentum)
+            && self.capture_pull(event, window, cx)
+        {
+            return true;
+        }
         if pair || event.source == ScrollSource::Touch {
             let edge = Direction::edge(event, window.viewport_size().width);
             if event.touch_phase == TouchPhase::Started {
-                self.cancel_history_swipe(cx);
+                self.cancel_horizontal_swipe(cx);
                 if !pair && edge.is_none() {
                     return false;
                 }
@@ -333,14 +288,14 @@ impl MainView {
         }
         let capture = self.history_swipe.capture(event);
         if capture.cancelled {
-            self.swipe_cue.update(cx, SwipeCue::cancel);
+            self.history_swipe.cue.cancel(cx);
         }
         if self.history_swipe.awaiting_bubble && self.history_swipe.is_tracking() {
             let view = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = view.update(cx, |view, cx| {
                     if view.history_swipe.awaiting_bubble {
-                        view.cancel_history_swipe(cx);
+                        view.cancel_horizontal_swipe(cx);
                     }
                 });
             });
@@ -353,7 +308,9 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.history_swipe.is_tracking() && !self.history_swipe_available(window, cx) {
+        if (self.history_swipe.is_tracking() || self.history_swipe.pull.tracking())
+            && !self.history_swipe_available(window, cx)
+        {
             self.cancel_history_swipe(cx);
         }
     }
@@ -393,17 +350,15 @@ impl MainView {
         };
         match update {
             Update::Following(preview) => {
-                self.swipe_cue.update(cx, |cue, cx| cue.follow(preview, cx));
+                self.history_swipe.cue.follow(preview, cx);
             }
             Update::Armed(preview) => {
-                self.swipe_cue.update(cx, |cue, cx| cue.arm(preview, cx));
-                if !window.last_input_was_touch() {
-                    platform::desktop::trackpad_alignment_feedback();
-                }
+                self.history_swipe.cue.arm(preview, cx);
+                alignment_feedback(event, window);
             }
-            Update::Cancelled => self.swipe_cue.update(cx, SwipeCue::cancel),
+            Update::Cancelled => self.history_swipe.cue.cancel(cx),
             Update::Confirmed(preview) => {
-                self.swipe_cue.update(cx, |cue, cx| cue.confirm(preview, cx));
+                self.history_swipe.cue.confirm(preview, cx);
                 self.travel(preview.direction.offset(), window, cx);
             }
         }
