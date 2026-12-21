@@ -306,6 +306,18 @@ impl Api {
         Ok(envelope)
     }
 
+    fn signed_player_request(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        referer: &str,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Request<'_>, RequestError> {
+        let query =
+            self.sign_wbi_query([("bvid", bvid.to_string()), ("cid", cid.to_string())], cookie)?;
+        Ok(self.envelope_request("/x/player/wbi/v2", referer, query, cookie))
+    }
+
     fn envelope_request(
         &self,
         endpoint: &str,

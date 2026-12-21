@@ -8,7 +8,7 @@ use prost::Message;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{Api, Envelope, RequestError, SITE, http_error, image_url, links::Bvid};
+use super::{Api, Request, RequestError, SITE, http_error, image_url, links::Bvid};
 use crate::bilibili::network::ResponseRead;
 
 const DM_VIEW: &str = "https://app.bilibili.com/bilibili.community.service.dm.v1.DM/DmView";
@@ -32,7 +32,26 @@ impl Api {
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
-        let info: WirePlayInfo = Envelope::read(request.call().map_err(http_error)?)?.into_data()?;
+        self.read_play_info(request, cid)
+    }
+
+    pub(super) fn subtitle_info(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        referer: &str,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<WirePlayInfo, RequestError> {
+        let request = self.signed_player_request(bvid, cid, referer, cookie)?;
+        self.read_play_info(request, cid)
+    }
+
+    fn read_play_info(
+        &self,
+        request: Request<'_>,
+        cid: NonZeroU64,
+    ) -> Result<WirePlayInfo, RequestError> {
+        let info: WirePlayInfo = self.read_envelope(request.call().map_err(http_error)?)?.into_data()?;
         if info.cid != cid {
             return Err(RequestError::Retryable("哔哩哔哩返回了其他分 P 的播放信息。".into()));
         }
@@ -191,7 +210,7 @@ impl Subtitles for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<Vec<OnlineTrack>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let mut info = self.play_info(bvid, cid, &referer, cookie, None)?;
+        let mut info = self.subtitle_info(bvid, cid, &referer, cookie)?;
         let tracks: Vec<_> = info.take_subtitles().collect();
         if tracks.is_empty()
             && info.login_mid.unwrap_or_default() == 0

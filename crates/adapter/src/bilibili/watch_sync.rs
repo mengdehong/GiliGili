@@ -32,10 +32,8 @@ impl WatchRemote for Api {
         cookie: &HeaderValue,
     ) -> Result<Option<WatchPoint>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let query =
-            self.sign_wbi_query([("bvid", bvid.to_string()), ("cid", cid.to_string())], Some(cookie))?;
         let request = self
-            .envelope_request("/x/player/wbi/v2", &referer, query, Some(cookie))
+            .signed_player_request(bvid, cid, &referer, Some(cookie))?
             .timeout(WATCH_READ_TIMEOUT);
         let info: WireWatchPoint =
             self.read_envelope(request.call().map_err(http_error)?)?.into_data()?;

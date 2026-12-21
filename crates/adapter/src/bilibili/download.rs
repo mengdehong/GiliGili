@@ -167,7 +167,7 @@ impl OfflineDownloads for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<PlayInfo, RequestError> {
         let referer = episode_referer(episode);
-        let mut data = self.play_info(&episode.bvid, episode.cid, &referer, cookie, None)?;
+        let mut data = self.subtitle_info(&episode.bvid, episode.cid, &referer, cookie)?;
         let mut subtitles = Vec::new();
         for track in data.take_subtitles() {
             let vtt = self.cached_subtitle(&track, &referer)?;
