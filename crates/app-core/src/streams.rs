@@ -2,6 +2,7 @@ mod live;
 mod preview;
 mod quality;
 mod routes;
+mod trial;
 
 use std::{collections::HashSet, num::NonZeroU64, sync::Arc, time::Duration};
 
@@ -16,6 +17,10 @@ pub use quality::{AudioQualityPreference, LiveQualityPreference, VideoQualityPre
 pub use routes::is_pcdn_host;
 pub(crate) use routes::RouteHistory;
 use routes::{RecentRoutes, RouteOrder};
+pub use trial::{
+    QualityTrial, QualityTrialAction, QualityTrialKind, QualityTrialSession, QualityTrialTick,
+    is_vip_trial_quality,
+};
 
 use crate::{
     RequestError, accounts::PlaybackAccount, links::Bvid, pgc::PlaybackEpisode, segments::PgcSegment,
@@ -172,6 +177,7 @@ impl PlaybackAccess {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QualityAvailability {
     Playable,
+    Trial,
     Membership,
     SignIn,
     Unavailable,
@@ -196,6 +202,7 @@ pub struct StreamCatalog {
     pub translations: Vec<TranslationLanguage>,
     pub translation: AudioTranslation,
     pub access: PlaybackAccess,
+    pub quality_trial: Option<QualityTrial>,
     pub advertised_formats: Vec<VideoFormat>,
     pub account_uid: Option<NonZeroU64>,
     pub pgc_segments: Vec<PgcSegment>,
@@ -314,7 +321,15 @@ pub struct CdnEndpoint {
 }
 
 impl StreamCatalog {
+    pub fn is_trial_quality(&self, quality: u32) -> bool {
+        self.quality_trial.is_some() && is_vip_trial_quality(quality)
+    }
+
     pub fn video_qualities(&self) -> Vec<QualityOption<'_>> {
+        self.video_qualities_for_trial(self.quality_trial.is_some())
+    }
+
+    pub fn video_qualities_for_trial(&self, trial_available: bool) -> Vec<QualityOption<'_>> {
         let mut seen = HashSet::new();
         let mut options: Vec<_> = self
             .video
@@ -323,7 +338,15 @@ impl StreamCatalog {
             .map(|track| QualityOption {
                 quality: track.quality,
                 label: &track.label,
-                availability: QualityAvailability::Playable,
+                availability: if self.is_trial_quality(track.quality) {
+                    if trial_available {
+                        QualityAvailability::Trial
+                    } else {
+                        QualityAvailability::Membership
+                    }
+                } else {
+                    QualityAvailability::Playable
+                },
             })
             .collect();
         options.extend(
@@ -348,14 +371,17 @@ impl StreamCatalog {
     ) -> Selection {
         let video = match video {
             VideoQualityPreference::Automatic => self.highest_video(codecs),
-            VideoQualityPreference::Fixed(video) => self
-                .video
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, track)| {
-                    (quality_distance(track.quality, video.code()), codec_rank(track.codec, codecs))
-                })
-                .map(|(index, _)| index),
+            VideoQualityPreference::Fixed(video) => {
+                let regular = self.video.iter().any(|track| !self.is_trial_quality(track.quality));
+                self.video
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, track)| !regular || !self.is_trial_quality(track.quality))
+                    .min_by_key(|(_, track)| {
+                        (quality_distance(track.quality, video.code()), codec_rank(track.codec, codecs))
+                    })
+                    .map(|(index, _)| index)
+            }
         }
         .unwrap_or(0);
         Selection { video, audio: self.audio_selection(audio) }
@@ -383,7 +409,13 @@ impl StreamCatalog {
     }
 
     pub fn highest_video(&self, codecs: &[Codec]) -> Option<usize> {
-        let quality = self.video.iter().map(|track| track.quality).max()?;
+        let quality = self
+            .video
+            .iter()
+            .filter(|track| !self.is_trial_quality(track.quality))
+            .map(|track| track.quality)
+            .max()
+            .or_else(|| self.video.iter().map(|track| track.quality).max())?;
         self.video_for_quality(quality, None, codecs)
     }
 
@@ -392,6 +424,7 @@ impl StreamCatalog {
         let quality = self
             .video
             .iter()
+            .filter(|track| !self.is_trial_quality(track.quality))
             .map(|track| track.quality)
             .filter(|&quality| quality < current.quality)
             .max()?;
@@ -614,6 +647,43 @@ pub trait StreamsPort {
         audio_only: bool,
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoom, RequestError>;
+
+    fn report_quality_trial(
+        &self,
+        trial: &QualityTrial,
+        action: QualityTrialAction,
+        aid: Option<NonZeroU64>,
+        cookie: &HeaderValue,
+        csrf: &str,
+    ) -> Result<(), RequestError>;
+}
+
+impl crate::Application {
+    pub fn report_quality_trial(
+        &self,
+        uid: NonZeroU64,
+        trial: &QualityTrial,
+        action: QualityTrialAction,
+        aid: Option<NonZeroU64>,
+    ) -> Result<(), RequestError> {
+        let accounts = self
+            .accounts()
+            .map_err(|details| crate::accounts::Purpose::Playback.read_error(details))?;
+        let selection = crate::accounts::AccountSelection::read_identity(
+            accounts.as_ref(),
+            crate::accounts::Identity::Saved(uid),
+            crate::accounts::AccountScope::SavedOnly,
+        )
+        .map_err(|details| crate::accounts::Purpose::Playback.read_error(details))?;
+        let Some(session) = selection.session else {
+            return Err(RequestError::SignIn("当前取流账号已退出登录。".into()));
+        };
+        let Some(csrf) = session.csrf() else {
+            return Err(RequestError::SignIn("当前登录缺少 CSRF 凭据，请重新登录。".into()));
+        };
+        let cookie = session.cookie_header(selection.buvid.as_ref());
+        self.streams().report_quality_trial(trial, action, aid, &cookie, csrf)
+    }
 }
 
 #[cfg(test)]
@@ -629,6 +699,7 @@ mod tests {
             translations: vec![],
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: vec![
                 VideoFormat {
                     quality: 120,
@@ -722,6 +793,7 @@ mod tests {
             translations: vec![],
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: vec![],
             account_uid: None,
             pgc_segments: vec![],
@@ -793,6 +865,7 @@ mod tests {
             translations: vec![],
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: vec![],
             account_uid: None,
             pgc_segments: vec![],
@@ -829,6 +902,88 @@ mod tests {
                 )
                 .video,
             5,
+        );
+    }
+
+    #[test]
+    fn quality_trial_marks_vip_tracks_without_auto_selecting_them() {
+        let trial = QualityTrial {
+            kind: QualityTrialKind::Count { remaining: std::num::NonZeroU32::new(2).unwrap() },
+            duration: Duration::from_secs(60),
+        };
+        let mut catalog = StreamCatalog {
+            volume: None,
+            video: vec![],
+            audio: vec![],
+            translations: vec![],
+            translation: AudioTranslation::Off,
+            access: PlaybackAccess::Full,
+            quality_trial: Some(trial),
+            advertised_formats: vec![VideoFormat {
+                quality: 126,
+                label: "杜比视界".into(),
+                availability: QualityAvailability::Membership,
+            }],
+            account_uid: Some(NonZeroU64::MIN),
+            pgc_segments: vec![],
+            resume_position: None,
+            referer: String::new(),
+        };
+        for (quality, label) in [(120, "4K"), (112, "1080P+"), (80, "1080P"), (64, "720P")] {
+            catalog.add_video(
+                quality,
+                label.into(),
+                Some(Codec::Hevc),
+                VideoSource {
+                    segments: vec![vec![format!("https://cdn.example/{quality}")]],
+                    separate_audio: true,
+                },
+            );
+        }
+
+        let codecs = &[Codec::Hevc];
+        let auto = catalog.default_selection(
+            VideoQualityPreference::Automatic,
+            AudioQualityPreference::Automatic,
+            codecs,
+        );
+        assert_eq!(catalog.video[auto.video].quality, 80);
+
+        let fixed_vip = catalog.default_selection(
+            VideoQualityPreference::Fixed(VideoQuality::P4k),
+            AudioQualityPreference::Automatic,
+            codecs,
+        );
+        assert_eq!(catalog.video[fixed_vip.video].quality, 80);
+
+        let available = catalog.video_qualities_for_trial(true);
+        assert_eq!(
+            available
+                .iter()
+                .map(|option| (option.quality, option.availability))
+                .collect::<Vec<_>>(),
+            [
+                (126, QualityAvailability::Membership),
+                (120, QualityAvailability::Trial),
+                (112, QualityAvailability::Trial),
+                (80, QualityAvailability::Playable),
+                (64, QualityAvailability::Playable),
+            ]
+        );
+
+        let expired = catalog.video_qualities_for_trial(false);
+        assert_eq!(
+            expired
+                .iter()
+                .map(|option| (option.quality, option.availability))
+                .collect::<Vec<_>>(),
+            [
+                (126, QualityAvailability::Membership),
+                (120, QualityAvailability::Membership),
+                (112, QualityAvailability::Membership),
+                (80, QualityAvailability::Playable),
+                (64, QualityAvailability::Playable),
+            ]
         );
     }
 }

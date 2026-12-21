@@ -19,7 +19,7 @@ use ui_core::accounts::AccountChanges;
 use ui_account::{AccountView, membership_status};
 use ui_kit::ui::{self, theme::player as player_color};
 
-use super::{DetailView, Load, Playback};
+use super::{DetailView, Load, Playback, format_trial_duration};
 use crate::PlaybackLoad;
 
 pub(super) struct PlaybackAccounts {
@@ -178,13 +178,40 @@ impl DetailView {
         if !matches!(self.playback, Playback::Active { .. }) {
             return None;
         }
-        let PlaybackAccess::Preview { restriction, .. } = self.media.access() else {
+        if let PlaybackAccess::Preview { restriction, .. } = self.media.access() {
+            let notice = match restriction {
+                PlaybackRestriction::Unspecified => "当前仅提供试看".to_owned(),
+                reason => format!("试看 · {}", reason.explanation().trim_end_matches('。')),
+            };
+            return Some(
+                div().absolute().top_3().left_3().right_3().flex().child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .rounded_md()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .bg(gpui_kit::rgba(player_color::OVERLAY))
+                        .text_color(rgb(player_color::INK))
+                        .child(notice)
+                        .children(
+                            self.preview_account_action(restriction, cx).map(ButtonVariants::ghost),
+                        )
+                        .children(self.official_episode_button().map(ButtonVariants::ghost)),
+                ),
+            );
+        }
+        if self.media.audio_only {
             return None;
-        };
-        let notice = match restriction {
-            PlaybackRestriction::Unspecified => "当前仅提供试看".to_owned(),
-            reason => format!("试看 · {}", reason.explanation().trim_end_matches('。')),
-        };
+        }
+        let (_, remaining) = self.media.active_quality_trial(self.playback_position())?;
+        let notice = format!("高画质试看 · 剩余 {}", format_trial_duration(remaining));
+        let close = ui::button("close-quality-trial", "退出试看", false)
+            .ghost()
+            .on_click(cx.listener(|view, _, window, cx| view.close_quality_trial(window, cx)));
         Some(
             div().absolute().top_3().left_3().right_3().flex().child(
                 div()
@@ -199,8 +226,11 @@ impl DetailView {
                     .bg(gpui_kit::rgba(player_color::OVERLAY))
                     .text_color(rgb(player_color::INK))
                     .child(notice)
-                    .children(self.preview_account_action(restriction, cx).map(ButtonVariants::ghost))
-                    .children(self.official_episode_button().map(ButtonVariants::ghost)),
+                    .child(close)
+                    .children(
+                        self.preview_account_action(PlaybackRestriction::Membership, cx)
+                            .map(ButtonVariants::ghost),
+                    ),
             ),
         )
     }

@@ -161,6 +161,7 @@ mod tests {
             translations: Vec::new(),
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: Vec::new(),
             account_uid: None,
             pgc_segments: Vec::new(),

@@ -25,8 +25,8 @@ use super::{
     pgc::{PlaybackEpisode, SeasonCatalog, SeasonLink},
     segments::pgc_kind,
     streams::{
-        AudioQuality, AudioTranslation, PlaybackAccess, PlaybackRestriction, TranslationCode,
-        VideoQuality, WireTranslations,
+        AudioQuality, AudioTranslation, PlaybackAccess, PlaybackRestriction, QualityTrial,
+        QualityTrialKind, TranslationCode, VideoQuality, WireTranslations,
     },
 };
 use crate::bilibili::network::ResponseRead;
@@ -294,8 +294,65 @@ impl Api {
         format: PlaybackFormat,
         cookie: Option<&HeaderValue>,
     ) -> Result<Playback, RequestError> {
-        self.playback_response(id, quality, format, false, cookie)?
+        self.online_playback_response(id, quality, format, cookie)?
             .into_data(|code, message| online_error(id.episode, code, message))
+            .map(WireOnlinePlayback::into_playback)
+    }
+
+    fn online_playback_response(
+        &self,
+        id: PlaybackId<'_>,
+        quality: u32,
+        format: PlaybackFormat,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<AuthenticatedEnvelope<WireOnlinePlayback>, RequestError> {
+        let cid = id.cid.to_string();
+        let quality = quality.to_string();
+        let referer = playback_referer(id.bvid, id.episode);
+        let mut query = vec![
+            ("bvid", id.bvid.as_str()),
+            ("cid", cid.as_str()),
+            ("qn", quality.as_str()),
+            ("fnval", format.fnval()),
+            ("fnver", "0"),
+            ("fourk", "1"),
+            ("voice_balance", "0"),
+            ("from_client", "BROWSER"),
+            ("is_main_page", "true"),
+        ];
+        if matches!(format, PlaybackFormat::Dash { try_look: true }) {
+            query.push(("try_look", "1"));
+        }
+        if let Some(translation) = id.translation {
+            query.push(("cur_language", translation.query_value()));
+        }
+        if let Some(episode) = id.episode {
+            let ep_id;
+            let avid;
+            let endpoint = match episode {
+                PlaybackEpisode::Bangumi(id) => {
+                    ep_id = id.to_string();
+                    "/pgc/player/web/v2/playurl"
+                }
+                PlaybackEpisode::Course { id, aid } => {
+                    ep_id = id.to_string();
+                    avid = aid.to_string();
+                    query.push(("avid", avid.as_str()));
+                    "/pugv/player/web/playurl"
+                }
+            };
+            query.push(("ep_id", ep_id.as_str()));
+            self.authenticated_envelope(API, endpoint, &referer, &query, cookie)
+        } else {
+            if matches!(format, PlaybackFormat::Progressive) {
+                query.extend([("platform", "html5"), ("high_quality", "1")]);
+            }
+            query.push(("web_location", "1315873"));
+            let signed = self
+                .sign_wbi_query(query.into_iter().map(|(key, value)| (key, value.to_owned())), cookie)?;
+            let signed: Vec<_> = signed.iter().map(|(key, value)| (*key, value.as_str())).collect();
+            self.authenticated_envelope(API, "/x/player/wbi/playurl", &referer, &signed, cookie)
+        }
     }
 
     fn playback_response(
@@ -688,6 +745,7 @@ pub(super) struct Playback {
     last_play_time: Option<i64>,
     watch_progress: Option<WireWatchProgress>,
     play_view_business_info: Option<WirePlaybackBusinessInfo>,
+    view_info: Option<WireViewInfo>,
     pub dash: Option<Dash>,
     pub video_codecid: Option<u32>,
     pub language: Option<WireTranslations>,
@@ -697,6 +755,59 @@ pub(super) struct Playback {
     support_formats: Option<Vec<WireQuality>>,
     pub volume: Option<TrackVolume>,
     clip_info_list: Option<Vec<WireClip>>,
+}
+
+#[derive(Deserialize)]
+struct WireOnlinePlayback {
+    video_info: Option<Playback>,
+    view_info: Option<WireViewInfo>,
+    play_view_business_info: Option<WirePlaybackBusinessInfo>,
+    #[serde(flatten)]
+    flat: Playback,
+}
+
+impl WireOnlinePlayback {
+    fn into_playback(self) -> Playback {
+        let mut playback = match self.video_info {
+            Some(mut inner) => {
+                inner.is_preview = inner.is_preview.or(self.flat.is_preview);
+                inner.is_drm = inner.is_drm.or(self.flat.is_drm);
+                inner.area_limit = inner.area_limit.or(self.flat.area_limit);
+                inner.need_pay = inner.need_pay.or(self.flat.need_pay);
+                inner.error_code = inner.error_code.or(self.flat.error_code);
+                inner.code = inner.code.or(self.flat.code);
+                inner.message = inner.message.or(self.flat.message);
+                inner
+            }
+            None => self.flat,
+        };
+        if playback.view_info.is_none() {
+            playback.view_info = self.view_info;
+        }
+        if playback.play_view_business_info.is_none() {
+            playback.play_view_business_info = self.play_view_business_info;
+        }
+        playback
+    }
+}
+
+#[derive(Deserialize)]
+struct WireViewInfo {
+    qn_trial_info: Option<WireQnTrialInfo>,
+    strategy_trial_info: Option<WireStrategyTrialInfo>,
+}
+
+#[derive(Deserialize)]
+struct WireQnTrialInfo {
+    trial_able: Option<Flag>,
+    remaining_times: Option<u32>,
+    time_length: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct WireStrategyTrialInfo {
+    time_length: Option<u64>,
+    st_uuid: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -716,6 +827,34 @@ struct WireWatchProgress {
 }
 
 impl Playback {
+    pub(super) fn quality_trial(&self) -> Option<QualityTrial> {
+        let info = self.view_info.as_ref()?;
+        if let Some(strategy) = info.strategy_trial_info.as_ref()
+            && let Some(seconds) = strategy.time_length.and_then(NonZeroU64::new)
+        {
+            let strategy_id = strategy
+                .st_uuid
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+            return Some(QualityTrial {
+                kind: QualityTrialKind::Window { strategy_id },
+                duration: Duration::from_secs(seconds.get()),
+            });
+        }
+        let qn = info.qn_trial_info.as_ref()?;
+        if !enabled_flag(qn.trial_able) {
+            return None;
+        }
+        let remaining = qn.remaining_times.and_then(NonZeroU32::new)?;
+        let seconds = qn.time_length.and_then(NonZeroU64::new)?;
+        Some(QualityTrial {
+            kind: QualityTrialKind::Count { remaining },
+            duration: Duration::from_secs(seconds.get()),
+        })
+    }
+
     pub(super) fn resume_position(&self, cid: NonZeroU64) -> Option<Duration> {
         let millis = if self.last_play_cid == Some(cid.get()) {
             self.last_play_time
@@ -1262,5 +1401,78 @@ mod tests {
         assert_eq!(offline_group.id.get(), 42);
         assert_eq!(offline_group.title, "动画合集");
         assert_eq!(offline_group.order, 2);
+    }
+
+    #[test]
+    fn online_playback_parses_ugc_and_pgc_v2_quality_trials() {
+        let ugc: WireOnlinePlayback = serde_json::from_value(serde_json::json!({
+            "quality": 80,
+            "view_info": {
+                "qn_trial_info": {
+                    "trial_able": true,
+                    "remaining_times": 3,
+                    "time_length": 60
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            ugc.into_playback().quality_trial(),
+            Some(QualityTrial {
+                kind: QualityTrialKind::Count { remaining: NonZeroU32::new(3).unwrap() },
+                duration: Duration::from_secs(60),
+            })
+        );
+
+        let pgc: WireOnlinePlayback = serde_json::from_value(serde_json::json!({
+            "video_info": {
+                "quality": 80,
+                "timelength": 1440000,
+                "dash": {
+                    "video": [{"id": 120, "base_url": "https://cdn.example/4k.m4s"}]
+                }
+            },
+            "view_info": {
+                "qn_trial_info": {
+                    "trial_able": true,
+                    "remaining_times": 2,
+                    "time_length": 45
+                },
+                "strategy_trial_info": {
+                    "time_length": 90,
+                    "st_uuid": "  strat-42  "
+                }
+            },
+            "play_view_business_info": {
+                "user_status": {
+                    "watch_progress": {
+                        "current_watch_progress": 12500
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let playback = pgc.into_playback();
+        assert_eq!(
+            playback.quality_trial(),
+            Some(QualityTrial {
+                kind: QualityTrialKind::Window { strategy_id: Some("strat-42".into()) },
+                duration: Duration::from_secs(90),
+            })
+        );
+        assert_eq!(playback.resume_position(NonZeroU64::MIN), Some(Duration::from_millis(12500)));
+        assert_eq!(playback.dash.as_ref().and_then(|d| d.video.as_ref()).map(Vec::len), Some(1));
+
+        let disabled: WireOnlinePlayback = serde_json::from_value(serde_json::json!({
+            "view_info": {
+                "qn_trial_info": {
+                    "trial_able": false,
+                    "remaining_times": 3,
+                    "time_length": 60
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(disabled.into_playback().quality_trial(), None);
     }
 }

@@ -174,31 +174,41 @@ pub(super) fn video_choices(
         audio: None,
         unavailable: false,
     };
-    let options = streams.catalog.video_qualities();
+    let options = streams.video_qualities(view.playback_position());
     let member = matches!(view.catalog_membership(cx), Membership::Active { .. });
     let account_required = options.iter().any(|option| {
         matches!(
             option.availability,
-            QualityAvailability::Membership | QualityAvailability::SignIn
+            QualityAvailability::Membership | QualityAvailability::SignIn | QualityAvailability::Trial
         )
     });
+    let active_quality = streams.catalog.video[streams.selection.video].quality;
+    let playing_trial = streams.playing_trial_quality();
     std::iter::once(automatic)
         .chain(options.into_iter().map(|option| {
             let label = video_label(option.quality, option.label);
-            let reason = match option.availability {
-                QualityAvailability::Playable => None,
-                QualityAvailability::Membership if member => Some("未提供可播流"),
-                QualityAvailability::Membership => Some("大会员"),
-                QualityAvailability::SignIn => Some("取流需登录"),
-                QualityAvailability::Unavailable => Some("未提供可播流"),
+            let (tag, unavailable) = match option.availability {
+                QualityAvailability::Playable => (None, false),
+                QualityAvailability::Trial => (
+                    Some(if playing_trial && active_quality == option.quality {
+                        "试看中"
+                    } else {
+                        "限免试看"
+                    }),
+                    false,
+                ),
+                QualityAvailability::Membership if member => (Some("未提供可播流"), true),
+                QualityAvailability::Membership => (Some("大会员"), true),
+                QualityAvailability::SignIn => (Some("取流需登录"), true),
+                QualityAvailability::Unavailable => (Some("未提供可播流"), true),
             };
             QualityChoice {
                 action: QualityAction::Video(Some(option.quality)),
-                label: reason
-                    .map_or_else(|| label.to_owned(), |reason| format!("{label} · {reason}"))
+                label: tag
+                    .map_or_else(|| label.to_owned(), |tag| format!("{label} · {tag}"))
                     .into(),
                 audio: None,
-                unavailable: reason.is_some(),
+                unavailable,
             }
         }))
         .chain(

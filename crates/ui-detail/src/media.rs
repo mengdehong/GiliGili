@@ -4,13 +4,17 @@ mod translation;
 
 use quality_select::QualityAction;
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     Application, RequestError,
     pgc::{PlaybackEpisode, SeasonKind},
     streams::{
-        AudioQualityPreference, AudioTranslation, PlaybackAccess, QualityAvailability, Selection,
+        AudioQualityPreference, AudioTranslation, PlaybackAccess, QualityAvailability, QualityOption,
+        QualityTrial, QualityTrialAction, QualityTrialKind, QualityTrialSession, Selection,
         StreamCatalog, VideoQuality, VideoQualityPreference,
     },
 };
@@ -68,6 +72,8 @@ struct SelectedStreams {
     profile: StreamPrefs,
     automatic: bool,
     audio_preference: AudioQualityPreference,
+    trial: QualityTrialSession,
+    trial_fallback: Option<(bool, u32)>,
 }
 
 impl SelectedStreams {
@@ -84,14 +90,51 @@ impl SelectedStreams {
         (!self.automatic).then(|| self.catalog.video[self.selection.video].quality)
     }
 
+    fn video_qualities(&self, position: f64) -> Vec<QualityOption<'_>> {
+        self.catalog
+            .video_qualities_for_trial(self.trial.is_available(position))
+    }
+
+    fn playing_trial_quality(&self) -> bool {
+        self.catalog
+            .is_trial_quality(self.catalog.video[self.selection.video].quality)
+    }
+
+    fn regular_fallback_video(&self, fallback: Option<(bool, u32)>) -> Option<(bool, usize)> {
+        let current = &self.catalog.video[self.selection.video];
+        let (automatic, preferred_quality) = match fallback {
+            Some((automatic, quality)) => (automatic, Some(quality)),
+            None => (true, None),
+        };
+        let video = if automatic {
+            self.catalog.highest_video(&self.profile.codecs)
+        } else {
+            preferred_quality
+                .filter(|&quality| !self.catalog.is_trial_quality(quality))
+                .and_then(|quality| {
+                    self.catalog
+                        .video_for_quality(quality, current.codec, &self.profile.codecs)
+                })
+                .or_else(|| self.catalog.highest_video(&self.profile.codecs))
+        }?;
+        Some((automatic, video))
+    }
+
     fn selection_in(&self, catalog: &StreamCatalog, profile: &StreamPrefs) -> Selection {
         let video = &self.catalog.video[self.selection.video];
         let account_changed = self.catalog.account_uid != catalog.account_uid;
-        let preferred = VideoQuality::from_code(video.quality)
-            .map_or(profile.video_quality, VideoQualityPreference::Fixed);
+        let was_trial = self.catalog.is_trial_quality(video.quality);
+        let preferred = if was_trial {
+            profile.video_quality
+        } else {
+            VideoQuality::from_code(video.quality)
+                .map_or(profile.video_quality, VideoQualityPreference::Fixed)
+        };
         let defaults = catalog.default_selection(preferred, self.audio_preference, &profile.codecs);
-        let video = if account_changed && self.automatic {
+        let video = if account_changed && self.automatic || was_trial {
             catalog.highest_video(&profile.codecs)
+        } else if catalog.is_trial_quality(video.quality) {
+            None
         } else {
             catalog.video_for_quality(video.quality, video.codec, &profile.codecs)
         };
@@ -130,12 +173,19 @@ impl MediaState {
             ResolvedPlayback::Local(local) => Source::Local(*local),
             ResolvedPlayback::Online(catalog, profile) => {
                 let catalog = *catalog;
-                let automatic = self
-                    .streams
-                    .as_ref()
-                    .map_or(profile.video_quality == VideoQualityPreference::Automatic, |streams| {
-                        streams.automatic
-                    });
+                let automatic = self.streams.as_ref().map_or(
+                    profile.video_quality == VideoQualityPreference::Automatic,
+                    |streams| {
+                        if streams.playing_trial_quality() {
+                            streams.trial_fallback.map_or(
+                                profile.video_quality == VideoQualityPreference::Automatic,
+                                |(automatic, _)| automatic,
+                            )
+                        } else {
+                            streams.automatic
+                        }
+                    },
+                );
                 let audio_preference = self
                     .streams
                     .as_ref()
@@ -151,12 +201,15 @@ impl MediaState {
                     |streams| streams.selection_in(&catalog, &profile),
                 );
                 let media = api.vod_media(&catalog, selection, self.cdn_host(prefs), self.audio_only);
+                let trial = QualityTrialSession::new(catalog.quality_trial.clone());
                 self.streams = Some(SelectedStreams {
                     catalog,
                     selection,
                     profile,
                     automatic,
                     audio_preference,
+                    trial,
+                    trial_fallback: None,
                 });
                 Source::Online(media)
             }
@@ -171,6 +224,15 @@ impl MediaState {
         self.streams
             .as_ref()
             .map_or(PlaybackAccess::Full, |streams| streams.catalog.access)
+    }
+
+    pub(super) fn active_quality_trial(&self, position: f64) -> Option<(&QualityTrial, Duration)> {
+        let streams = self.streams.as_ref()?;
+        if !streams.playing_trial_quality() {
+            return None;
+        }
+        let remaining = streams.trial.remaining(position)?;
+        Some((streams.trial.trial()?, remaining))
     }
 
     pub(super) fn cancel_translation(&mut self) {
@@ -481,10 +543,14 @@ impl DetailView {
         std::iter::once((None, "自动".into()))
             .chain(
                 streams
-                    .catalog
-                    .video_qualities()
+                    .video_qualities(self.playback_position())
                     .into_iter()
-                    .filter(|option| option.availability == QualityAvailability::Playable)
+                    .filter(|option| {
+                        matches!(
+                            option.availability,
+                            QualityAvailability::Playable | QualityAvailability::Trial
+                        )
+                    })
                     .map(|option| {
                         (Some(option.quality), video_label(option.quality, option.label).to_owned())
                     }),
@@ -600,25 +666,143 @@ impl DetailView {
     }
 
     fn select_quality(&mut self, quality: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(streams) = &mut self.media.streams else {
-            return;
+        let position = self.playback_position();
+        let (selection, started_trial) = {
+            let Some(streams) = &mut self.media.streams else {
+                return;
+            };
+            let current = &streams.catalog.video[streams.selection.video];
+            let is_trial = streams.catalog.is_trial_quality(quality);
+            if is_trial && !streams.trial.is_available(position) {
+                return;
+            }
+            let video = if current.quality == quality {
+                streams.selection.video
+            } else if let Some(video) =
+                streams
+                    .catalog
+                    .video_for_quality(quality, current.codec, &streams.profile.codecs)
+            {
+                video
+            } else {
+                return;
+            };
+            let started_trial = if is_trial {
+                if !streams.playing_trial_quality() {
+                    streams.trial_fallback = Some((streams.automatic, current.quality));
+                }
+                streams
+                    .trial
+                    .start(position, Instant::now())
+                    .map(|trial| (streams.catalog.account_uid, trial))
+            } else {
+                streams.trial_fallback = None;
+                None
+            };
+            streams.automatic = false;
+            (Selection { video, ..streams.selection }, started_trial)
         };
-        let current = &streams.catalog.video[streams.selection.video];
-        let video = if current.quality == quality {
-            streams.selection.video
-        } else if let Some(video) =
-            streams
-                .catalog
-                .video_for_quality(quality, current.codec, &streams.profile.codecs)
-        {
-            video
-        } else {
-            return;
-        };
-        streams.automatic = false;
-        let selection = Selection { video, ..streams.selection };
         self.set_streams(selection, window, cx);
+        if let Some((uid, trial)) = started_trial {
+            let hint = quality_trial_start_hint(&trial);
+            self.report_quality_trial(uid, trial, QualityTrialAction::Start, cx);
+            self.player_hint(hint, window, cx);
+        }
         cx.notify();
+    }
+
+    pub(super) fn update_quality_trial(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.media.audio_only {
+            return false;
+        }
+        let (position, playing) = match &self.playback {
+            Playback::Active { status, .. } => {
+                (status.position, confirmed && status.phase == Phase::Playing)
+            }
+            _ => return false,
+        };
+        let Some(streams) = self.media.streams.as_mut() else {
+            return false;
+        };
+        let active_trial_playing = playing && streams.playing_trial_quality();
+        let tick = streams.trial.observe(position, active_trial_playing, Instant::now());
+        if tick.expired {
+            self.restore_from_quality_trial("高画质试看已结束", false, window, cx);
+            return true;
+        }
+        tick.display_changed
+            && (streams.trial.is_active() || self.control_menu.active() == Some(ControlPanel::Quality))
+    }
+
+    pub(super) fn close_quality_trial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let closed =
+            self.media.streams.as_mut().and_then(|streams| {
+                streams.trial.close().map(|trial| (streams.catalog.account_uid, trial))
+            });
+        let Some((uid, trial)) = closed else {
+            return;
+        };
+        self.report_quality_trial(uid, trial, QualityTrialAction::Close, cx);
+        self.restore_from_quality_trial("已退出高画质试看", true, window, cx);
+    }
+
+    fn restore_from_quality_trial(
+        &mut self,
+        reason: &str,
+        always_notify: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let switch = {
+            let Some(streams) = self.media.streams.as_mut() else {
+                return;
+            };
+            let fallback = streams.trial_fallback.take();
+            if !streams.playing_trial_quality() {
+                None
+            } else if let Some((automatic, video)) = streams.regular_fallback_video(fallback) {
+                streams.automatic = automatic;
+                let track = &streams.catalog.video[video];
+                let label = video_label(track.quality, &track.label).to_owned();
+                Some((Selection { video, ..streams.selection }, label))
+            } else {
+                None
+            }
+        };
+        if let Some((selection, label)) = switch {
+            self.set_streams(selection, window, cx);
+            self.player_hint(format!("{reason}，已切回 {label}"), window, cx);
+        } else if always_notify {
+            self.player_hint(reason, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn report_quality_trial(
+        &self,
+        uid: Option<NonZeroU64>,
+        trial: QualityTrial,
+        action: QualityTrialAction,
+        cx: &Context<Self>,
+    ) {
+        let Some(uid) = uid else {
+            return;
+        };
+        let aid = match &self.detail {
+            Load::Ready(video) => video.detail.aid(),
+            _ => None,
+        };
+        let api = self.api.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = api.report_quality_trial(uid, &trial, action, aid);
+            })
+            .detach();
     }
 
     fn select_automatic_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -632,6 +816,7 @@ impl DetailView {
             return;
         };
         streams.automatic = true;
+        streams.trial_fallback = None;
         let selection = Selection { video, ..streams.selection };
         self.set_streams(selection, window, cx);
         cx.notify();
@@ -748,7 +933,18 @@ impl DetailView {
         });
         let caption = label.map_or_else(
             || kind.to_owned(),
-            |label| format!("{kind} · {label}{}", if automatic { "（自动）" } else { "" }),
+            |label| {
+                let suffix = if !self.media.audio_only
+                    && streams.is_some_and(SelectedStreams::playing_trial_quality)
+                {
+                    "（试看中）"
+                } else if automatic {
+                    "（自动）"
+                } else {
+                    ""
+                };
+                format!("{kind} · {label}{suffix}")
+            },
         );
         let trigger = ui::player::vod::text_button(
             "track-settings",
@@ -1102,6 +1298,31 @@ impl DetailView {
     }
 }
 
+fn quality_trial_start_hint(trial: &QualityTrial) -> String {
+    let duration = format_trial_duration(trial.duration);
+    match trial.kind {
+        QualityTrialKind::Count { .. } => format!("已开启高画质试看（{duration}）"),
+        QualityTrialKind::Window { .. } => format!("已开启高画质试看（前 {duration}）"),
+    }
+}
+
+pub(super) fn format_trial_duration(duration: Duration) -> String {
+    let secs = duration
+        .as_secs()
+        .saturating_add(u64::from(duration.subsec_nanos() > 0));
+    if secs >= 60 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 {
+            format!("{mins} 分钟")
+        } else {
+            format!("{mins} 分 {rem} 秒")
+        }
+    } else {
+        format!("{secs} 秒")
+    }
+}
+
 fn enhancement_note(sr: Enhancement) -> Option<SharedString> {
     match sr.state {
         EnhancementState::Off if sr.selected != sr.requested => Some("已自动关闭".into()),
@@ -1125,6 +1346,7 @@ mod tests {
             translations: Vec::new(),
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: Vec::new(),
             account_uid: None,
             pgc_segments: Vec::new(),
@@ -1148,6 +1370,8 @@ mod tests {
             profile: StreamPrefs::default(),
             automatic: true,
             audio_preference: AudioQualityPreference::Automatic,
+            trial: QualityTrialSession::default(),
+            trial_fallback: None,
         };
         let mut status = media_core::playback::Status {
             phase: Phase::Failed(String::new()),
@@ -1180,5 +1404,58 @@ mod tests {
         sr.state = EnhancementState::Off;
         sr.selected = SuperResolution::Off;
         assert_eq!(enhancement_note(sr).as_deref(), Some("已自动关闭"));
+    }
+
+    #[test]
+    fn quality_trial_restores_previous_regular_track_and_never_carries_across_reloads() {
+        let trial = QualityTrial {
+            kind: QualityTrialKind::Count { remaining: std::num::NonZeroU32::new(2).unwrap() },
+            duration: Duration::from_secs(60),
+        };
+        let make_catalog = |with_trial: bool| {
+            let mut catalog = StreamCatalog {
+                volume: None,
+                video: Vec::new(),
+                audio: Vec::new(),
+                translations: Vec::new(),
+                translation: AudioTranslation::Off,
+                access: PlaybackAccess::Full,
+                quality_trial: with_trial.then(|| trial.clone()),
+                advertised_formats: Vec::new(),
+                account_uid: Some(NonZeroU64::MIN),
+                pgc_segments: Vec::new(),
+                resume_position: None,
+                referer: String::new(),
+            };
+            for quality in [120, 80, 64] {
+                catalog.add_video(
+                    quality,
+                    String::new(),
+                    None,
+                    app_core::streams::VideoSource {
+                        segments: vec![vec![format!("https://cdn.example/{quality}")]],
+                        separate_audio: true,
+                    },
+                );
+            }
+            catalog
+        };
+        let catalog = make_catalog(true);
+        let streams = SelectedStreams {
+            catalog,
+            selection: Selection { video: 0, audio: None },
+            profile: StreamPrefs::default(),
+            automatic: false,
+            audio_preference: AudioQualityPreference::Automatic,
+            trial: QualityTrialSession::new(Some(trial.clone())),
+            trial_fallback: Some((false, 64)),
+        };
+        assert!(streams.playing_trial_quality());
+        assert_eq!(streams.regular_fallback_video(Some((false, 64))), Some((false, 2)));
+        assert_eq!(streams.regular_fallback_video(Some((true, 80))), Some((true, 1)));
+
+        let reloaded = make_catalog(true);
+        let next = streams.selection_in(&reloaded, &StreamPrefs::default());
+        assert_eq!(reloaded.video[next.video].quality, 80);
     }
 }

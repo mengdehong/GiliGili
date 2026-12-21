@@ -65,7 +65,7 @@ fn payload(url: &Url) -> Option<Vec<u8>> {
                 "pages": [{"cid": id, "page": 1, "duration": 3}]
             })
         }
-        "/x/player/wbi/playurl" | "/x/player/playurl" => json!({
+        "/x/player/wbi/playurl" | "/x/player/playurl" | "/pgc/player/web/v2/playurl" => json!({
             "quality": 64, "format": "mp4", "timelength": 3000,
             "durl": [{"url": format!("https://media.invalid/{}.mp4", number("cid")?), "length": 3000}]
         }),

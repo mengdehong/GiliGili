@@ -235,6 +235,7 @@ mod tests {
             translations: vec![],
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: vec![],
             account_uid: None,
             pgc_segments: vec![],

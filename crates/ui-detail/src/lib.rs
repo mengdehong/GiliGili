@@ -2179,6 +2179,7 @@ impl DetailView {
         } else {
             self.update_segments();
         }
+        let quality_trial_changed = self.update_quality_trial(confirmed, window, cx);
         self.warm_finished_recommendations(cx);
         self.prepare_next_episode(cx);
         let behavior = self.end_behavior();
@@ -2207,6 +2208,7 @@ impl DetailView {
             || stats_changed
             || seeking
             || danmaku_changed
+            || quality_trial_changed
             || self.previewing_segment() != previewing
             || self.manual_segment() != manual_segment_before
             || self.interaction.presentation(self.playback_position()) != interaction_before;

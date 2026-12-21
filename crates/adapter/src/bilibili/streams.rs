@@ -11,10 +11,10 @@ use reqwest::{
     StatusCode,
     header::{self, HeaderValue},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
-    Api, LIVE_API, LIVE_SITE, RequestError,
+    API, Api, LIVE_API, LIVE_SITE, RequestError, SITE, WEB_ORIGIN,
     download::{
         Playback, PlaybackFormat, PlaybackId, WireQuality, audio_label, playback_referer,
         public_https_url, video_label,
@@ -51,6 +51,7 @@ impl StreamsPort for Api {
             cookie,
         )?;
         let access = playback.online_access(episode)?;
+        let mut quality_trial = authenticated.then(|| playback.quality_trial()).flatten();
         let current_translation = AudioTranslation::from_code(playback.cur_language.take());
         if translation.is_some_and(|expected| *expected != current_translation) {
             return Err(RequestError::Unavailable("哔哩哔哩未返回所选的原声翻译。".into()));
@@ -65,6 +66,7 @@ impl StreamsPort for Api {
                 .map_or_else(Vec::new, WireTranslations::languages),
             translation: current_translation,
             access,
+            quality_trial: None,
             advertised_formats: Vec::new(),
             account_uid: None,
             resume_position: authenticated.then(|| playback.resume_position(cid)).flatten(),
@@ -122,6 +124,9 @@ impl StreamsPort for Api {
                             .take()
                             .map_or_else(Vec::new, WireTranslations::languages);
                     }
+                    if authenticated && quality_trial.is_none() {
+                        quality_trial = playback.quality_trial();
+                    }
                     merge_formats(&mut formats, &playback);
                     add_playback(&mut catalog, playback, max_quality, id);
                 }
@@ -133,6 +138,11 @@ impl StreamsPort for Api {
         if catalog.video.is_empty() {
             return Err(RequestError::Unavailable("哔哩哔哩未提供可播放的视频流。".into()));
         }
+        catalog.quality_trial = quality_trial.filter(|_| {
+            authenticated
+                && catalog.access == PlaybackAccess::Full
+                && catalog.video.iter().any(|track| is_vip_trial_quality(track.quality))
+        });
         catalog.advertised_formats = formats
             .into_values()
             .map(|format| video_format(format, episode.is_none(), authenticated))
@@ -259,6 +269,55 @@ impl StreamsPort for Api {
             stream,
         })
     }
+
+    fn report_quality_trial(
+        &self,
+        trial: &QualityTrial,
+        action: QualityTrialAction,
+        aid: Option<NonZeroU64>,
+        cookie: &HeaderValue,
+        csrf: &str,
+    ) -> Result<(), RequestError> {
+        if csrf.is_empty() {
+            return Err(RequestError::SignIn("当前登录缺少 CSRF 凭据，请重新登录。".into()));
+        }
+        let modify_type = match action {
+            QualityTrialAction::Start => "reduce_cnt",
+            QualityTrialAction::Close => "close",
+        };
+        let (biz_type, st_uuid, aid) = match &trial.kind {
+            QualityTrialKind::Count { .. } => (2_u8, None, None),
+            QualityTrialKind::Window { strategy_id } => (
+                3_u8,
+                strategy_id.as_deref().filter(|id| !id.is_empty()),
+                aid.map(NonZeroU64::get),
+            ),
+        };
+        let payload = WireTrialModify { modify_type, biz_type, st_uuid, aid };
+        let response = self
+            .transport
+            .post(format!("{API}/x/vip/hd/trial_modify"))
+            .header(header::ACCEPT, "application/json")
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, WEB_ORIGIN)
+            .header(header::REFERER, SITE)
+            .query_pairs([("csrf", csrf)])
+            .send_json(payload)
+            .map_err(http_error)?;
+        self.read_envelope::<serde::de::IgnoredAny>(response)?
+            .checked()
+            .map(|_| ())
+    }
+}
+
+#[derive(Serialize)]
+struct WireTrialModify<'a> {
+    modify_type: &'static str,
+    biz_type: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    st_uuid: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aid: Option<u64>,
 }
 
 impl Api {
@@ -646,6 +705,7 @@ mod tests {
             translations: Vec::new(),
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: Vec::new(),
             account_uid: None,
             pgc_segments: Vec::new(),
@@ -660,6 +720,35 @@ mod tests {
                 .media(Selection { video: 0, audio: None }, None, true)
                 .audio_key
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn trial_modify_payload_matches_web_player_contract() {
+        let count = serde_json::to_value(WireTrialModify {
+            modify_type: "reduce_cnt",
+            biz_type: 2,
+            st_uuid: None,
+            aid: None,
+        })
+        .unwrap();
+        assert_eq!(count, serde_json::json!({"modify_type": "reduce_cnt", "biz_type": 2}));
+
+        let strategy = serde_json::to_value(WireTrialModify {
+            modify_type: "close",
+            biz_type: 3,
+            st_uuid: Some("uuid-1"),
+            aid: Some(12345),
+        })
+        .unwrap();
+        assert_eq!(
+            strategy,
+            serde_json::json!({
+                "modify_type": "close",
+                "biz_type": 3,
+                "st_uuid": "uuid-1",
+                "aid": 12345
+            })
         );
     }
 
@@ -824,6 +913,7 @@ mod tests {
             translations: Vec::new(),
             translation: AudioTranslation::Off,
             access: PlaybackAccess::Full,
+            quality_trial: None,
             advertised_formats: Vec::new(),
             account_uid: None,
             pgc_segments: Vec::new(),
