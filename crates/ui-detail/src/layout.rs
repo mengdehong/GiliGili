@@ -19,7 +19,7 @@ use ui_kit::ui::{
 };
 
 use super::{
-    ContentAccess, DetailView, PlaybackKind, SidebarTab,
+    ContentAccess, DetailView, PlaybackKind,
     overlay::{ExpandedLayout, ExpandedPlayerMode, PlayerLayout},
 };
 
@@ -254,12 +254,7 @@ impl DetailView {
 
         let has_related = self.has_page_related();
         if layout.sidebar_width.is_some() && has_related {
-            let access = if self.sidebar_tab == Some(SidebarTab::Recommendations) {
-                ContentAccess::Requested
-            } else {
-                ContentAccess::Automatic
-            };
-            self.ensure_recommendations(access, cx);
+            self.ensure_recommendations(ContentAccess::Automatic, cx);
         }
         let page_scroll_frame = self.page_scroll_latch.frame();
         let stage = self
