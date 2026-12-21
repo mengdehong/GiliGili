@@ -90,7 +90,8 @@ impl DetailView {
     ) -> impl IntoElement {
         let theater_available = self.theater_available(window);
         let compact = layout == ControlLayout::Compact;
-        let tools_width = 252. * cx.global::<CurrentSettings>().0.scale().max(1.);
+        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
+        let tools_width = 252. * scale;
         let active = self.control_menu.active();
         let tools = |width, content| (ControlPanel::Tools, width, content);
         let (trigger, panel_width, content) = match active {
@@ -123,16 +124,25 @@ impl DetailView {
                 (ControlPanel::Quality, tools_width, self.stream_options(cx))
             }
             Some(ControlPanel::Speed) if compact => {
-                (ControlPanel::Speed, tools_width, Some(self.speed_options(cx)))
+                (ControlPanel::Speed, super::speed::WIDTH * scale, Some(self.speed_options(cx)))
             }
-            Some(ControlPanel::Subtitles) if layout.compact() => {
-                (ControlPanel::Subtitles, 298., Some(self.subtitle_options(cx)))
+            Some(ControlPanel::Subtitles | ControlPanel::SubtitleList) if layout.compact() => {
+                let (width, content) = self.subtitle_panel(window, cx);
+                (ControlPanel::Subtitles, width, content)
             }
             _ => tools(tools_width, None),
         };
         let content = content.map(|body| {
             if self.keyboard_picker.is_some()
-                || matches!(active, Some(ControlPanel::Tools | ControlPanel::Info | ControlPanel::Cdn))
+                || matches!(
+                    active,
+                    Some(
+                        ControlPanel::Tools
+                            | ControlPanel::Info
+                            | ControlPanel::Cdn
+                            | ControlPanel::SubtitleList
+                    )
+                )
             {
                 return body;
             }

@@ -102,6 +102,7 @@ pub(super) enum ControlPanel {
     Quality,
     Cdn,
     Subtitles,
+    SubtitleList,
     Timer,
     Queue,
     Translation,
@@ -157,6 +158,7 @@ impl MenuPanel for ControlPanel {
     fn trigger(self) -> Self {
         match self {
             Self::Cdn => Self::Quality,
+            Self::SubtitleList => Self::Subtitles,
             Self::Seek
             | Self::Info
             | Self::Segments
@@ -522,16 +524,14 @@ impl DetailView {
                                     .child(self.speed_menu(popup_width, cx))
                             })
                             .when(!compact, |row| {
-                                row.when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
-                                    .when(!docked, |row| {
-                                        row.child(
-                                            div()
-                                                .w(px(1.))
-                                                .h(px(14.))
-                                                .mx(px(3.))
-                                                .bg(white().opacity(0.12)),
-                                        )
-                                    })
+                                row.when(video, |row| {
+                                    row.child(self.subtitle_menu(popup_width, window, cx))
+                                })
+                                .when(!docked, |row| {
+                                    row.child(
+                                        div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(white().opacity(0.12)),
+                                    )
+                                })
                             })
                             .child(vod::cached_control("volume-control", window, cx, move |view, cx| {
                                 view.volume_menu(popup_width, cx).into_any_element()

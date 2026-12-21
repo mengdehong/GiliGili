@@ -418,10 +418,7 @@ impl DetailView {
         let page = list.page;
         let total = self.danmaku_page_count();
         let rows = data.map(|data| data.rows.clone()).unwrap_or_default();
-        let time_width = rows.last().map_or(px(38.), |row| {
-            let length = timestamp(row.position.as_secs_f64()).len();
-            px(38. + length.saturating_sub("00:00".len()) as f32 * 7.)
-        });
+        let time_width = crate::sidebar_time_width(rows.last().map(|row| row.position));
         let selected = list.selected;
         let keyboard_row = match surface {
             ListSurface::Sidebar { focused, .. } => {

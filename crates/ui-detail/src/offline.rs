@@ -145,6 +145,7 @@ impl DetailView {
                             cached.info = info;
                         }
                         if event.kind == UpdateKind::PlayInfo {
+                            view.refresh_cached_subtitles(cx);
                             view.load_cached_timeline(cx);
                         }
                     }
@@ -540,7 +541,9 @@ impl DetailView {
     }
 
     pub(super) fn cached_has_lists(&self) -> bool {
-        self.has_cached_danmaku() || self.mode.cached().is_some_and(|cached| cached.completed.len() > 1)
+        self.captions_available()
+            || self.has_cached_danmaku()
+            || self.mode.cached().is_some_and(|cached| cached.completed.len() > 1)
     }
 
     fn has_cached_danmaku(&self) -> bool {
@@ -549,34 +552,45 @@ impl DetailView {
 
     pub(super) fn cached_lists(
         &mut self,
+        window: &mut Window,
         frame: &ScrollFrame<ElementId>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let playlist = self.mode.cached()?.completed.len() > 1;
         let danmaku = self.has_cached_danmaku();
-        let selected = CachedList::visible(playlist, danmaku, self.sidebar_tab)?;
+        let subtitles = self.captions_available();
+        let selected = CachedList::visible(playlist, danmaku, subtitles, self.sidebar_tab)?;
+        if selected == CachedList::Subtitles {
+            self.prepare_subtitle_list(window, cx);
+        }
         if selected == CachedList::Danmaku {
             self.ensure_cached_danmaku_list(cx);
         }
         let tabs = ui::player::sidebar_tabs(self.palette).children(
-            [(CachedList::Playlist, playlist), (CachedList::Danmaku, danmaku)]
-                .into_iter()
-                .filter(|&(_, available)| available)
-                .map(|(tab, _)| {
-                    let label = match tab {
-                        CachedList::Playlist => "播放列表",
-                        CachedList::Danmaku => "弹幕列表",
-                    };
-                    ui::chip(label, label, selected == tab, self.palette).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.sidebar_tab = match tab {
-                                CachedList::Playlist => None,
-                                CachedList::Danmaku => Some(SidebarTab::Danmaku),
-                            };
-                            cx.notify();
-                        },
-                    ))
-                }),
+            [
+                (CachedList::Playlist, playlist),
+                (CachedList::Danmaku, danmaku),
+                (CachedList::Subtitles, subtitles),
+            ]
+            .into_iter()
+            .filter(|&(_, available)| available)
+            .map(|(tab, _)| {
+                let label = match tab {
+                    CachedList::Playlist => "播放列表",
+                    CachedList::Danmaku => "弹幕列表",
+                    CachedList::Subtitles => "字幕列表",
+                };
+                ui::chip(label, label, selected == tab, self.palette).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.sidebar_tab = match tab {
+                            CachedList::Playlist => None,
+                            CachedList::Danmaku => Some(SidebarTab::Danmaku),
+                            CachedList::Subtitles => Some(SidebarTab::Subtitles),
+                        };
+                        cx.notify();
+                    },
+                ))
+            }),
         );
         let body = match selected {
             CachedList::Playlist => Some(self.episode_choices(
@@ -589,6 +603,9 @@ impl DetailView {
                 None,
                 cx,
             )),
+            CachedList::Subtitles => {
+                Some(self.subtitle_list(Some(280.), Some(frame), cx).into_any_element())
+            }
             CachedList::Danmaku => self
                 .sidebar_danmaku_list(Some(224.), false, frame, cx)
                 .map(IntoElement::into_any_element),
@@ -840,10 +857,19 @@ enum LocalPanel {
 enum CachedList {
     Playlist,
     Danmaku,
+    Subtitles,
 }
 
 impl CachedList {
-    fn visible(playlist: bool, danmaku: bool, requested: Option<SidebarTab>) -> Option<Self> {
+    fn visible(
+        playlist: bool,
+        danmaku: bool,
+        subtitles: bool,
+        requested: Option<SidebarTab>,
+    ) -> Option<Self> {
+        if subtitles && (requested == Some(SidebarTab::Subtitles) || !playlist && !danmaku) {
+            return Some(Self::Subtitles);
+        }
         match (playlist, danmaku, requested) {
             (_, true, Some(SidebarTab::Danmaku)) | (false, true, _) => Some(Self::Danmaku),
             (true, _, _) => Some(Self::Playlist),
@@ -1038,13 +1064,24 @@ mod tests {
 
     #[test]
     fn cached_lists_only_show_available_content() {
-        use CachedList::{Danmaku, Playlist};
+        use CachedList::{Danmaku, Playlist, Subtitles};
+        assert_eq!(CachedList::visible(false, false, true, None), Some(Subtitles));
+        assert_eq!(
+            CachedList::visible(true, true, true, Some(SidebarTab::Subtitles)),
+            Some(Subtitles)
+        );
 
-        assert_eq!(CachedList::visible(false, false, None), None);
-        assert_eq!(CachedList::visible(true, false, Some(SidebarTab::Danmaku)), Some(Playlist));
-        assert_eq!(CachedList::visible(false, true, None), Some(Danmaku));
-        assert_eq!(CachedList::visible(true, true, None), Some(Playlist));
-        assert_eq!(CachedList::visible(true, true, Some(SidebarTab::Danmaku)), Some(Danmaku));
+        assert_eq!(CachedList::visible(false, false, false, None), None);
+        assert_eq!(
+            CachedList::visible(true, false, false, Some(SidebarTab::Danmaku)),
+            Some(Playlist)
+        );
+        assert_eq!(CachedList::visible(false, true, false, None), Some(Danmaku));
+        assert_eq!(CachedList::visible(true, true, false, None), Some(Playlist));
+        assert_eq!(
+            CachedList::visible(true, true, false, Some(SidebarTab::Danmaku)),
+            Some(Danmaku)
+        );
     }
 
     #[test]

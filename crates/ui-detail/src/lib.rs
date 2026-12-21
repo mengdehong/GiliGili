@@ -2204,7 +2204,8 @@ impl DetailView {
             );
         }
         let seeking = self.seek_revision != seek_before;
-        let controls_changed = first_frame
+        let controls_changed = self.follow_subtitle_position()
+            || first_frame
             || transport_changed
             || stats_changed
             || seeking
@@ -3118,6 +3119,11 @@ fn join_metadata(fields: impl IntoIterator<Item = Option<String>>) -> Option<Str
         .collect::<Vec<_>>()
         .join(" · ");
     (!text.is_empty()).then_some(text)
+}
+
+fn sidebar_time_width(last: Option<Duration>) -> gpui_kit::Pixels {
+    let extra = last.map_or(0, |time| timestamp(time.as_secs_f64()).len().saturating_sub("00:00".len()));
+    px(38. + extra as f32 * 7.)
 }
 
 fn timestamp(seconds: f64) -> String {

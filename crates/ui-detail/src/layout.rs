@@ -579,7 +579,7 @@ impl DetailView {
     ) -> Option<AnyElement> {
         let mut rail = div().flex().flex_col().gap_4().min_w_0();
         if self.playback_kind().is_offline() {
-            rail = rail.child(self.cached_lists(frame, cx)?);
+            rail = rail.child(self.cached_lists(window, frame, cx)?);
         } else if let Some(episodes) = self.episode_lists(in_column, frame, window, cx) {
             rail = rail.child(episodes);
         } else if !in_column {
