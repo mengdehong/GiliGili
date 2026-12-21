@@ -79,11 +79,17 @@ pub struct Overlay {
     state: Rc<RefCell<State>>,
 }
 
+#[derive(Clone, Copy)]
+enum NextPaint {
+    Resume(f64),
+    At(f64),
+}
+
 #[derive(Default)]
 struct State {
     clock: Clock,
     paints: super::statistics::PaintRate,
-    next_paint: Option<f64>,
+    next_paint: Option<NextPaint>,
     seek_revision: u64,
     layout: Option<Layout>,
     interaction: Interaction,
@@ -186,14 +192,16 @@ impl Overlay {
 
     pub fn set_video_clock(&self, clock: Clock, window: &mut Window, cx: &mut Context<Self>) {
         let mut state = self.state.borrow_mut();
-        if state.clock == clock && clock.position(Instant::now()).is_none_or(|(_, moving)| !moving) {
+        let current = clock.position(Instant::now());
+        if state.clock == clock && current.is_none_or(|(_, moving)| !moving) {
             return;
         }
         state.clock = clock;
         if state.next_paint.is_some_and(|next| {
-            clock
-                .position(Instant::now())
-                .is_some_and(|(position, _)| position >= next)
+            current.is_some_and(|(position, moving)| match next {
+                NextPaint::Resume(paused_at) => moving || position != paused_at,
+                NextPaint::At(target) => position >= target,
+            })
         }) {
             state.next_paint = None;
             if !window.repaint_region(cx.entity_id()) {
@@ -365,8 +373,12 @@ impl Overlay {
                         paints.record(frame_time);
                     }
                     *next_paint = match timeline {
-                        Timeline::Video { .. } if !moving && has_animation => Some(position),
-                        Timeline::Video { .. } if !has_animation => layout.next_visual_change(),
+                        Timeline::Video { .. } if !moving && has_animation => {
+                            Some(NextPaint::Resume(position))
+                        }
+                        Timeline::Video { .. } if !has_animation => {
+                            layout.next_visual_change().map(NextPaint::At)
+                        }
                         _ => None,
                     };
                     let changed = hitbox.clone().is_some_and(|hitbox| {
@@ -1760,5 +1772,69 @@ mod tests {
         assert!(text.width > body_width);
         assert_eq!(body_width, image.bounds.right() + px(2.));
         assert!(text.height >= image.bounds.size.height);
+    }
+
+    #[test]
+    fn overlay_resumes_painting_when_clock_resumes_below_stalled_limit() {
+        use gpui_kit::{AppContext, Render, TestAppContext, TestDispatcher, ViewElement};
+
+        struct Player {
+            overlay: Entity<Overlay>,
+            cues: Arc<Vec<Cue>>,
+        }
+
+        impl Render for Player {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(ViewElement::new(VideoOverlay {
+                    overlay: self.overlay.clone(),
+                    cues: self.cues.clone(),
+                    style: Style { outline: color::STANDARD_OUTLINE, ..layout().style },
+                    timeline: Timeline::Video {
+                        duration: 120.,
+                        picture: size(px(608.), px(1080.)),
+                        seek_revision: 0,
+                        interaction: None,
+                        mask: None,
+                    },
+                }))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let stalled_at = Instant::now() - Duration::from_secs(1);
+        let (player, cx) = app.add_window_view(|_, cx| Player {
+            overlay: cx.new(|_| {
+                let overlay = Overlay::default();
+                overlay.state.borrow_mut().clock.observe(1., true, 1., stalled_at);
+                overlay
+            }),
+            cues: Arc::new(vec![Cue {
+                occurrences: Default::default(),
+                position: 0.,
+                mode: Mode::Scroll,
+                font_size: None,
+                color: 0xffffff,
+                colorful: false,
+                parts: smallvec::smallvec![Part::Text("moving".into())],
+                advanced: None,
+                own: false,
+            }]),
+        });
+        cx.run_until_parked();
+        let overlay = cx.update(|_, cx| player.read(cx).overlay.clone());
+        cx.update(|window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 0);
+            let mut resumed = Clock::default();
+            resumed.observe(1.05, true, 1., Instant::now());
+            overlay.update(cx, |overlay, cx| overlay.set_video_clock(resumed, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let state = overlay.read(cx).state.borrow();
+            let layout = state.layout.as_ref().unwrap();
+            assert!(layout.position < 1.14);
+            drop(state);
+            assert_eq!(window.simulate_next_frame(cx), 1);
+        });
     }
 }

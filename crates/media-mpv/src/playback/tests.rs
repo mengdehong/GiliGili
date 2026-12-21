@@ -1049,6 +1049,67 @@ fn playing_file_keeps_its_clock_and_output_during_track_switches() {
     backend.wait_for_stopped_players();
 }
 
+#[test]
+fn danmaku_clock_stays_continuous_across_speed_hold_transitions() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let audio = audio();
+    let media = Source::Local(LocalMedia {
+        tracks: LocalTracks::Video {
+            parts: vec![(video.path().to_owned(), 0)],
+            audio: Some(audio.path().to_owned()),
+        },
+        volume: None,
+    });
+    let (player, mut updates) = backend
+        .start(media, String::new(), video_options(false), "test")
+        .unwrap();
+
+    let mut last_clock = next_matching(&mut updates, |u| {
+        u.status
+            .as_ref()
+            .is_some_and(|s| s.phase == Phase::Playing && s.position >= 0.4)
+    })
+    .status
+    .unwrap()
+    .danmaku_clock;
+
+    let mut check_until = |updates: &mut Updates, target_speed: f64, hold: Duration| {
+        let start = Instant::now();
+        let mut settled = false;
+        while start.elapsed() < hold || !settled {
+            let update = next_matching(updates, |u| u.status.is_some());
+            let status = update.status.unwrap();
+            let now = Instant::now();
+            let before = last_clock.position(now).unwrap().0;
+            let (after, moving) = status.danmaku_clock.position(now).unwrap();
+            assert!(moving, "clock stalled at t={:.3} speed={}", status.position, status.speed);
+            assert!(
+                after >= before - 0.02 && (after - before).abs() < 0.06,
+                "clock jumped from {before:.4} to {after:.4} at t={:.3} speed={}",
+                status.position,
+                status.speed
+            );
+            last_clock = status.danmaku_clock;
+            if (status.speed - target_speed).abs() < 0.01
+                && start.elapsed() >= hold
+                && (after - status.position).abs() < 0.15
+            {
+                settled = true;
+            }
+            assert!(start.elapsed() < Duration::from_secs(4), "speed transition did not settle");
+        }
+    };
+
+    player.send(Command::SetSpeed(3.));
+    check_until(&mut updates, 3., Duration::from_millis(800));
+    player.send(Command::SetSpeed(1.));
+    check_until(&mut updates, 1., Duration::from_millis(1200));
+
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a single-layer Dolby Vision HEVC clip and VideoToolbox"]
