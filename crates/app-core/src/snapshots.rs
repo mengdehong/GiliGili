@@ -313,6 +313,18 @@ fn reader_scope(uid: Option<NonZeroU64>) -> SnapshotScope {
     uid.map_or(SnapshotScope::Public, SnapshotScope::Account)
 }
 
+pub(crate) fn emote_policy(uid: Option<NonZeroU64>) -> SnapshotPolicy {
+    if uid.is_some() {
+        SnapshotPolicy::new(Duration::from_hours(1), DAY)
+    } else {
+        SnapshotPolicy::new(DAY, WEEK)
+    }
+}
+
+pub fn comment_panel(uid: Option<NonZeroU64>) -> Snapshot<crate::comments::EmotePanel> {
+    Snapshot::new(reader_scope(uid), "comment-emotes", 1, emote_policy(uid))
+}
+
 pub fn danmaku_rules(uid: NonZeroU64) -> Snapshot<crate::danmaku::BlockRules> {
     Snapshot::new(
         SnapshotScope::Account(uid),

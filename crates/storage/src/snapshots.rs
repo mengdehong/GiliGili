@@ -420,6 +420,46 @@ mod tests {
     }
 
     #[test]
+    fn comment_panels_reopen_with_separate_guest_and_account_lifetimes() {
+        use app_core::{
+            comments::{EmoteChoice, EmotePackage, EmotePanel},
+            snapshots::comment_panel,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILENAME);
+        let clock = Clock::default();
+        let guest = comment_panel(None);
+        let account = comment_panel(Some(NonZeroU64::MIN));
+        let panel = EmotePanel::new(vec![EmotePackage {
+            name: "颜文字".into(),
+            cover: None,
+            items: vec![EmoteChoice::Text("(・ω・)".into())],
+        }]);
+        {
+            let store = clock.open(&path, MAX_BYTES);
+            account.write(&store, &panel);
+            assert!(matches!(guest.read(&store), SnapshotLookup::Miss));
+            assert!(matches!(comment_panel(NonZeroU64::new(2)).read(&store), SnapshotLookup::Miss));
+            guest.write(&store, &panel);
+        }
+        let store = clock.open(&path, MAX_BYTES);
+        clock.advance(Duration::from_hours(1));
+        assert!(
+            matches!(account.read(&store), SnapshotLookup::Stale(value) if value.packages == panel.packages)
+        );
+        assert!(matches!(guest.read(&store), SnapshotLookup::Fresh(_)));
+        clock.advance(Duration::from_hours(23));
+        assert!(matches!(account.read(&store), SnapshotLookup::Miss));
+        assert!(matches!(guest.read(&store), SnapshotLookup::Stale(_)));
+        clock.advance(Duration::from_hours(6 * 24));
+        assert!(matches!(guest.read(&store), SnapshotLookup::Miss));
+        let revision = store.revision();
+        store.clear();
+        assert_eq!(guest.write_at(&store, revision, &panel), SnapshotWrite::Skipped);
+        assert!(matches!(guest.read(&store), SnapshotLookup::Miss));
+    }
+
+    #[test]
     fn offline_danmaku_rules_are_scoped_to_the_saved_account() {
         use app_core::{
             danmaku::{AccountRule, BlockRule, BlockRules},

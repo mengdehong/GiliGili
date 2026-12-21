@@ -104,6 +104,7 @@ pub struct Application {
     vod_routes: Arc<Mutex<streams::RouteHistory>>,
     watch_later_toggle: Arc<Mutex<()>>,
     library_pages: Arc<list::FirstPages>,
+    comment_panel: Arc<Mutex<Option<comments::CachedPanel>>>,
 }
 
 impl Application {
@@ -125,6 +126,7 @@ impl Application {
             vod_routes: Arc::default(),
             watch_later_toggle: Arc::default(),
             library_pages: Arc::default(),
+            comment_panel: Arc::default(),
         }
     }
 

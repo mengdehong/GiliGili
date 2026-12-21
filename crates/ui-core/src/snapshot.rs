@@ -35,6 +35,10 @@ impl<T> Default for SnapshotRead<T> {
 }
 
 impl<T> SnapshotRead<T> {
+    pub fn loading(&self) -> bool {
+        self.refresh.is_some() || matches!(self.read, Read::Loading { .. })
+    }
+
     pub fn ready(&self) -> Option<&T> {
         match &self.read {
             Read::Ready(value) => Some(value),
@@ -48,7 +52,7 @@ impl<T> SnapshotRead<T> {
         lookup: impl FnOnce() -> SnapshotLookup<V>,
         hydrate: impl FnOnce(V) -> T,
     ) -> (bool, bool) {
-        if self.refresh.is_some() || matches!(self.read, Read::Loading { .. }) {
+        if self.loading() {
             return (false, false);
         }
         let (value, fetch) = mode.plan(lookup);

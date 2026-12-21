@@ -4,11 +4,14 @@ use gpui_kit::{
     AnyElement, Context, Pixels, ScrollHandle, Window, component::tooltip::Tooltip, div, prelude::*, px,
     rgb,
 };
-use ui_core::snapshot::Read;
 use ui_kit::ui::{self, browse::FilterBar, grid::CardGrid, rem};
 
 use super::{CommentsView, Editor, nested_picker};
-use crate::{compose::Picker, inline::emote_preview, scroll::Target};
+use crate::{
+    compose::{Emotes, Picker},
+    inline::emote_preview,
+    scroll::Target,
+};
 
 impl CommentsView {
     pub(super) fn emote_reveal_marker(
@@ -43,15 +46,15 @@ impl CommentsView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let packages = match &self.composers.emotes {
-            Read::Ready(packages) => packages,
-            Read::Failed(error) => {
+        let Some(packages) = self.composers.emotes.packages() else {
+            if let Emotes::Failed(error) = &self.composers.emotes {
                 return self
                     .request_notice("表情加载失败", error, Self::fetch_emotes, cx)
                     .into_any_element();
             }
-            _ => return ui::notice(self.palette, "正在加载表情…", None).into_any_element(),
+            return ui::notice(self.palette, "正在加载表情…", None).into_any_element();
         };
+        let verifying = self.uid().is_some() && matches!(self.composers.emotes, Emotes::Loading { .. });
         let composer = &self.composers[editor];
         let selected = composer.emote_package;
         let Some(package) = packages.get(selected) else {
@@ -66,9 +69,7 @@ impl CommentsView {
         let available = width - px(2.) - rem(16.).to_pixels(rem_size);
         let (grid, height) = package_grid(package, available, rem_size);
         let items = grid.items(package.items.len(), height, cx, move |view, index, cx| {
-            let Read::Ready(packages) = &view.composers.emotes else {
-                return None;
-            };
+            let packages = view.composers.emotes.packages()?;
             let item = packages.get(selected)?.items.get(index)?;
             let choice = item.clone();
             let button = view
@@ -77,7 +78,7 @@ impl CommentsView {
                 .min_w_0()
                 .px_0()
                 .justify_center()
-                .disabled(view.work.is_some())
+                .disabled(verifying || view.work.is_some())
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.insert_emote(editor, &choice, window, cx);
                 }));
@@ -144,7 +145,8 @@ impl CommentsView {
                     .text_sm()
                     .text_color(rgb(palette.muted))
                     .truncate()
-                    .child(package.name.clone()),
+                    .child(package.name.clone())
+                    .when(verifying, |label| label.child(" · 正在更新…")),
             )
             .child(
                 div().px_2().child(
