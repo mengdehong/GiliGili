@@ -320,6 +320,10 @@ impl StreamState {
                 && position > initial
             {
                 self.waiting_for_progress = false;
+                self.clock.reset();
+            }
+            if sample.ended {
+                self.clock.reset();
             }
             let moving = status.phase == Phase::Playing && !self.waiting_for_progress;
             self.clock.observe(position, moving, status.speed, observed_at);

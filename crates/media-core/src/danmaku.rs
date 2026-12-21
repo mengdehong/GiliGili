@@ -1,16 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const MAX_EXTRAPOLATION: f64 = 0.15;
-const TRANSITION_EXTRAPOLATION: f64 = 0.35;
-const MAX_PHASE_ERROR: f64 = 0.075;
-const TRANSITION_PHASE_ERROR: f64 = 1.5;
 const CORRECTION_HORIZON: f64 = 0.35;
-const MAX_RATE_CORRECTION: f64 = 0.12;
-const TRANSITION_MIN_VELOCITY_FACTOR: f64 = 0.4;
-const TRANSITION_MAX_VELOCITY_FACTOR: f64 = 1.5;
-const TRANSITION_MIN_DURATION: Duration = Duration::from_millis(350);
-const TRANSITION_MAX_DURATION: Duration = Duration::from_millis(1500);
-const SPEED_UP_PROGRESS_THRESHOLD: f64 = 0.06;
+const MIN_RATE_FACTOR: f64 = 0.4;
+const MAX_FORWARD_GAP: f64 = 1.5;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Clock {
@@ -18,40 +11,62 @@ pub struct Clock {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Transition {
-    started: Instant,
-    peak_rate: f64,
-    hold_rate: Option<(f64, f64)>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
 struct Sample {
-    position: f64,
+    progress: f64,
     observed: Instant,
-    playing: bool,
     rate: f64,
     anchor: f64,
     velocity: f64,
-    transition: Option<Transition>,
+    limit: f64,
+    speed_up_at: Option<f64>,
 }
 
 impl Sample {
+    fn follow(&mut self, prev: Self) {
+        let (projected, _) = prev.project(self.observed);
+        if self.progress - projected > MAX_FORWARD_GAP {
+            return;
+        }
+
+        self.progress = self.progress.max(prev.progress);
+        let advance = self.progress - prev.progress;
+        self.limit = if advance > 0. {
+            self.limit.max(prev.limit + MIN_RATE_FACTOR * advance)
+        } else {
+            prev.limit
+        };
+        self.anchor = projected;
+        if self.velocity == 0. {
+            if prev.velocity == 0. && advance > 0. {
+                self.anchor = projected.max(self.progress);
+            }
+            return;
+        }
+
+        self.speed_up_at = if prev.velocity == 0. || self.rate < prev.rate {
+            None
+        } else if self.rate > prev.rate {
+            Some(prev.limit)
+        } else {
+            prev.speed_up_at
+        }
+        .filter(|&target| self.progress < target);
+
+        let horizon = if self.speed_up_at.is_some() {
+            self.velocity = prev.velocity.min(prev.rate);
+            CORRECTION_HORIZON
+        } else {
+            let correction = (self.progress - self.anchor) / CORRECTION_HORIZON;
+            self.velocity = (self.rate + correction).clamp(self.rate * MIN_RATE_FACTOR, self.rate * 2.);
+            MAX_EXTRAPOLATION
+        };
+        self.limit = self.limit.min(self.progress.max(self.anchor + horizon * self.velocity));
+    }
+
     fn project(&self, now: Instant) -> (f64, bool) {
         let elapsed = now.saturating_duration_since(self.observed).as_secs_f64();
-        if let Some(transition) = self.transition {
-            let max_extrapolation = if transition.hold_rate.is_some() {
-                TRANSITION_EXTRAPOLATION
-            } else {
-                MAX_EXTRAPOLATION
-            };
-            let position = self.anchor + elapsed.min(max_extrapolation) * self.velocity;
-            let moving = self.playing && elapsed < max_extrapolation && self.velocity > 0.;
-            return (position, moving);
-        }
-        let limit = self.position + MAX_EXTRAPOLATION * self.rate;
-        let position = (self.anchor + elapsed.min(MAX_EXTRAPOLATION) * self.velocity).min(limit);
-        let moving = self.playing && elapsed < MAX_EXTRAPOLATION && position < limit;
-        (position, moving)
+        let position = (self.anchor + elapsed * self.velocity).min(self.limit);
+        (position, self.velocity > 0. && position < self.limit)
     }
 }
 
@@ -62,86 +77,22 @@ impl Clock {
 
     pub fn observe(&mut self, position: f64, playing: bool, rate: f64, observed: Instant) {
         let rate = rate.max(0.01);
-        let mut anchor = position;
-        let mut transition = None;
-        let mut slowing_initial = None;
-        if let Some(sample) = self.sample {
-            if (sample.position, sample.playing, sample.rate) == (position, playing, rate) {
+        let mut next = Sample {
+            progress: position,
+            observed,
+            rate,
+            anchor: position,
+            velocity: if playing { rate } else { 0. },
+            limit: position + MAX_EXTRAPOLATION * rate,
+            speed_up_at: None,
+        };
+        if let Some(prev) = self.sample {
+            if position <= prev.progress && playing == (prev.velocity > 0.) && rate == prev.rate {
                 return;
             }
-
-            let (projected, moving) = sample.project(observed);
-            let error = (projected - position).abs();
-            if playing && sample.playing {
-                if sample.rate != rate {
-                    let peak_rate = sample
-                        .transition
-                        .map_or(sample.rate, |current| current.peak_rate)
-                        .max(sample.rate)
-                        .max(rate);
-                    let hold_rate = (rate > sample.rate)
-                        .then_some((position, sample.velocity.min(sample.rate).max(0.01)));
-                    if rate < sample.rate {
-                        slowing_initial = Some((sample.rate + rate) * 0.5);
-                    }
-                    transition = Some(Transition { started: observed, peak_rate, hold_rate });
-                } else if let Some(mut current) = sample.transition {
-                    let threshold = SPEED_UP_PROGRESS_THRESHOLD * rate.min(1.);
-                    if current.hold_rate.is_some_and(|(at, _)| position >= at + threshold) {
-                        current.hold_rate = None;
-                    }
-                    let age = observed.saturating_duration_since(current.started);
-                    if age < TRANSITION_MAX_DURATION
-                        && (age < TRANSITION_MIN_DURATION
-                            || current.hold_rate.is_some()
-                            || error > MAX_PHASE_ERROR * 0.5 * rate)
-                    {
-                        transition = Some(current);
-                    }
-                }
-            }
-
-            if transition.is_some() {
-                if error <= TRANSITION_PHASE_ERROR {
-                    anchor = projected;
-                } else {
-                    transition = None;
-                }
-            } else if playing && moving && error <= MAX_PHASE_ERROR * rate {
-                anchor = projected;
-            }
+            next.follow(prev);
         }
-
-        let velocity = if !playing {
-            0.
-        } else if let Some(current) = transition {
-            if let Some((_, hold_rate)) = current.hold_rate {
-                hold_rate
-            } else if let Some(initial) = slowing_initial
-                && (position - anchor).abs() <= MAX_PHASE_ERROR * rate
-            {
-                initial
-            } else {
-                let min_velocity = rate * TRANSITION_MIN_VELOCITY_FACTOR;
-                let max_velocity = current.peak_rate.max(rate * TRANSITION_MAX_VELOCITY_FACTOR);
-                (rate + (position - anchor) / CORRECTION_HORIZON).clamp(min_velocity, max_velocity)
-            }
-        } else {
-            let max_correction = MAX_RATE_CORRECTION * rate;
-            let correction =
-                ((position - anchor) / CORRECTION_HORIZON).clamp(-max_correction, max_correction);
-            rate + correction
-        };
-
-        self.sample = Some(Sample {
-            position,
-            observed,
-            playing,
-            rate,
-            anchor,
-            velocity,
-            transition,
-        });
+        self.sample = Some(next);
     }
 
     pub fn position(&self, now: Instant) -> Option<(f64, bool)> {
@@ -197,7 +148,7 @@ mod tests {
         clock.observe(10.1, true, 2., at(300));
         assert_eq!(clock.position(at(400)), Some((limit, false)));
         clock.observe(10.35, true, 2., at(410));
-        assert_eq!(clock.position(at(410)), Some((10.35, true)));
+        assert_eq!(clock.position(at(410)), Some((limit, true)));
     }
 
     #[test]
@@ -207,10 +158,10 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         clock.observe(10., true, 1., start);
         clock.observe(10.08, false, 1., at(100));
-        assert_eq!(clock.position(at(100)), Some((10.08, false)));
-        assert_eq!(clock.position(at(150)), Some((10.08, false)));
+        assert_eq!(clock.position(at(100)), Some((10.1, false)));
+        assert_eq!(clock.position(at(150)), Some((10.1, false)));
         clock.observe(10.08, true, 1., at(200));
-        assert_eq!(clock.position(at(200)), Some((10.08, true)));
+        assert_eq!(clock.position(at(200)), Some((10.1, true)));
         clock.observe(20., true, 1., at(300));
         assert_eq!(clock.position(at(300)), Some((20., true)));
 
@@ -221,16 +172,117 @@ mod tests {
     }
 
     #[test]
-    fn speed_up_freeze_and_recovery_stay_monotonic_and_continuous() {
+    fn rate_changes_and_position_jitter_cannot_extend_a_stalled_clock() {
         let mut clock = Clock::default();
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
+        clock.observe(10., true, 1., start);
+        let limit = clock.position(at(1000)).unwrap().0;
+        for i in 1..=80 {
+            let now = at(i * 50);
+            let (position, rate) = if i % 2 == 0 { (10., 1.) } else { (9.99, 3.) };
+            let before = clock.position(now).unwrap().0;
+            clock.observe(position, true, rate, now);
+            let (after, moving) = clock.position(now).unwrap();
+            assert_eq!(after, before);
+            assert!(after <= limit, "advanced to {after} past {limit}");
+            if i >= 10 {
+                assert!(!moving);
+            }
+        }
+        clock.observe(10.05, true, 1., at(4100));
+        assert_eq!(clock.position(at(4100)), Some((limit, true)));
+    }
 
-        clock.observe(5.9, true, 1., at(0));
-        clock.observe(6.0, true, 1., at(100));
-        let mut prev = clock.position(at(100)).unwrap().0;
+    #[test]
+    fn slowing_after_a_freeze_converges_without_a_deadline_jump() {
+        for slow in [0.25, 0.5, 1.] {
+            let mut clock = Clock::default();
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            clock.observe(10., true, 2., start);
+            clock.observe(10.2, true, 3., at(100));
+            let mut lead = clock.position(at(450)).unwrap().0 - 10.2;
+            for i in 0..=60 {
+                let now = at(450 + i * 100);
+                let position = 10.2 + i as f64 * slow * 0.1;
+                let before = clock.position(now).unwrap().0;
+                clock.observe(position, true, slow, now);
+                let after = clock.position(now).unwrap().0;
+                assert_eq!(after, before, "jump at sample {i} with rate {slow}");
+                let error = after - position;
+                assert!(error >= -1e-9 && error <= lead + 1e-9);
+                lead = error;
+            }
+            assert!(lead < 0.001);
+        }
+    }
 
-        let samples = [
+    #[test]
+    fn pause_freezes_the_displayed_position_until_progress_resumes() {
+        let mut clock = Clock::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        clock.observe(10., true, 2.5, start);
+        clock.observe(10.25, true, 3., at(100));
+        let frozen = clock.position(at(400)).unwrap().0;
+        clock.observe(10.25, false, 3., at(400));
+        assert_eq!(clock.position(at(800)), Some((frozen, false)));
+        clock.observe(10.25, true, 1., at(800));
+        assert_eq!(clock.position(at(800)).unwrap().0, frozen);
+        clock.observe(10.35, true, 1., at(900));
+        assert!(clock.position(at(900)).unwrap().0 >= frozen);
+    }
+
+    #[test]
+    fn pausing_during_catch_up_preserves_the_remaining_error() {
+        let mut clock = Clock::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        clock.observe(10., true, 1., start);
+        clock.observe(10.5, true, 1., at(100));
+        let frozen = clock.position(at(150)).unwrap().0;
+        assert!(frozen < 10.5);
+        clock.observe(10.5, false, 1., at(150));
+        assert_eq!(clock.position(at(500)), Some((frozen, false)));
+        clock.observe(10.5, true, 1., at(500));
+        assert_eq!(clock.position(at(500)), Some((frozen, true)));
+        assert!(clock.position(at(550)).unwrap().0 > frozen + 0.05);
+    }
+
+    fn assert_continuous(samples: &[(u64, f64, f64)]) {
+        let mut clock = Clock::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (mut last_ms, mut last_position, rate) = samples[0];
+        clock.observe(last_position, true, rate, at(last_ms));
+        for &(ms, position, rate) in &samples[1..] {
+            for frame in (last_ms..ms).step_by(16) {
+                let (current, moving) = clock.position(at(frame)).unwrap();
+                assert!(moving, "stalled at {frame}ms");
+                assert!(current >= last_position, "moved backwards at {frame}ms");
+                last_position = current;
+            }
+            let before = clock.position(at(ms)).unwrap().0;
+            clock.observe(position, true, rate, at(ms));
+            let (after, moving) = clock.position(at(ms)).unwrap();
+            assert!(moving, "stalled at {ms}ms");
+            assert_eq!(after, before, "jumped at {ms}ms");
+            last_ms = ms;
+        }
+        let (_, target, _) = *samples.last().unwrap();
+        let final_position = clock.position(at(last_ms)).unwrap().0;
+        assert!(
+            (final_position - target).abs() < 0.06,
+            "did not converge: {final_position} vs {target}"
+        );
+    }
+
+    #[test]
+    fn speed_up_freeze_and_recovery_stay_monotonic_and_continuous() {
+        assert_continuous(&[
+            (0, 5.9, 1.),
+            (100, 6.0, 1.),
             (150, 6.05, 3.),
             (155, 6.05, 3.),
             (255, 6.05, 3.),
@@ -240,38 +292,13 @@ mod tests {
             (655, 7.05, 3.),
             (755, 7.35, 3.),
             (855, 7.65, 3.),
-        ];
-        let mut next = 0;
-        for ms in (116..=860).step_by(16) {
-            while next < samples.len() && samples[next].0 <= ms {
-                let (at_ms, pos, rate) = samples[next];
-                let before = clock.position(at(at_ms)).unwrap().0;
-                clock.observe(pos, true, rate, at(at_ms));
-                let (after, moving) = clock.position(at(at_ms)).unwrap();
-                assert!(moving, "stalled at {at_ms}ms");
-                assert!(
-                    (after - before).abs() < 1e-9,
-                    "jumped at {at_ms}ms: {before:.4} -> {after:.4}"
-                );
-                next += 1;
-            }
-            let (pos, moving) = clock.position(at(ms)).unwrap();
-            assert!(moving, "stopped moving at {ms}ms");
-            assert!(pos >= prev - 1e-9, "moved backwards at {ms}ms: {prev:.4} -> {pos:.4}");
-            prev = pos;
-        }
-        let final_pos = clock.position(at(855)).unwrap().0;
-        assert!((final_pos - 7.65).abs() < 0.06, "did not converge: {final_pos:.4} vs 7.65");
+        ]);
     }
 
     #[test]
     fn speed_down_forward_jump_absorbs_phase_error_smoothly() {
-        let mut clock = Clock::default();
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-
-        clock.observe(8.1, true, 3., at(0));
-        let samples = [
+        assert_continuous(&[
+            (0, 8.1, 3.),
             (100, 8.40, 1.),
             (105, 8.40, 1.),
             (205, 8.95, 1.),
@@ -283,39 +310,13 @@ mod tests {
             (805, 9.55, 1.),
             (905, 9.65, 1.),
             (1005, 9.75, 1.),
-        ];
-        let mut prev = clock.position(at(0)).unwrap().0;
-        let mut next = 0;
-        for ms in (16..=1010).step_by(16) {
-            while next < samples.len() && samples[next].0 <= ms {
-                let (at_ms, pos, rate) = samples[next];
-                let before = clock.position(at(at_ms)).unwrap().0;
-                clock.observe(pos, true, rate, at(at_ms));
-                let (after, moving) = clock.position(at(at_ms)).unwrap();
-                assert!(moving, "stalled at {at_ms}ms");
-                assert!(
-                    (after - before).abs() < 1e-9,
-                    "jumped at {at_ms}ms: {before:.4} -> {after:.4}"
-                );
-                next += 1;
-            }
-            let (pos, moving) = clock.position(at(ms)).unwrap();
-            assert!(moving, "stopped moving at {ms}ms");
-            assert!(pos >= prev - 1e-9, "moved backwards at {ms}ms: {prev:.4} -> {pos:.4}");
-            prev = pos;
-        }
-        let final_pos = clock.position(at(1005)).unwrap().0;
-        assert!((final_pos - 9.75).abs() < 0.06, "did not converge: {final_pos:.4} vs 9.75");
+        ]);
     }
 
     #[test]
     fn rapid_speed_toggle_stays_continuous_and_converges() {
-        let mut clock = Clock::default();
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-
-        clock.observe(5.0, true, 1., at(0));
-        let samples = [
+        assert_continuous(&[
+            (0, 5.0, 1.),
             (100, 5.10, 3.),
             (200, 5.10, 3.),
             (300, 5.10, 1.),
@@ -326,39 +327,13 @@ mod tests {
             (705, 5.95, 1.),
             (805, 6.05, 1.),
             (905, 6.15, 1.),
-        ];
-        let mut prev = clock.position(at(0)).unwrap().0;
-        let mut next = 0;
-        for ms in (16..=910).step_by(16) {
-            while next < samples.len() && samples[next].0 <= ms {
-                let (at_ms, pos, rate) = samples[next];
-                let before = clock.position(at(at_ms)).unwrap().0;
-                clock.observe(pos, true, rate, at(at_ms));
-                let (after, moving) = clock.position(at(at_ms)).unwrap();
-                assert!(moving, "stalled at {at_ms}ms");
-                assert!(
-                    (after - before).abs() < 1e-9,
-                    "jumped at {at_ms}ms: {before:.4} -> {after:.4}"
-                );
-                next += 1;
-            }
-            let (pos, moving) = clock.position(at(ms)).unwrap();
-            assert!(moving, "stopped moving at {ms}ms");
-            assert!(pos >= prev - 1e-9, "moved backwards at {ms}ms: {prev:.4} -> {pos:.4}");
-            prev = pos;
-        }
-        let final_pos = clock.position(at(905)).unwrap().0;
-        assert!((final_pos - 6.15).abs() < 0.06, "did not converge: {final_pos:.4} vs 6.15");
+        ]);
     }
 
     #[test]
     fn speed_up_ignores_in_flight_frame_before_audio_freeze() {
-        let mut clock = Clock::default();
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-
-        clock.observe(1.0, true, 1., at(0));
-        let samples = [
+        assert_continuous(&[
+            (0, 1.0, 1.),
             (100, 1.100, 3.),
             (106, 1.116, 3.),
             (206, 1.116, 3.),
@@ -367,28 +342,6 @@ mod tests {
             (510, 1.816, 3.),
             (610, 2.116, 3.),
             (710, 2.416, 3.),
-        ];
-        let mut prev = clock.position(at(0)).unwrap().0;
-        let mut next = 0;
-        for ms in (16..=720).step_by(16) {
-            while next < samples.len() && samples[next].0 <= ms {
-                let (at_ms, pos, rate) = samples[next];
-                let before = clock.position(at(at_ms)).unwrap().0;
-                clock.observe(pos, true, rate, at(at_ms));
-                let (after, moving) = clock.position(at(at_ms)).unwrap();
-                assert!(moving, "stalled at {at_ms}ms");
-                assert!(
-                    (after - before).abs() < 1e-9,
-                    "jumped at {at_ms}ms: {before:.4} -> {after:.4}"
-                );
-                next += 1;
-            }
-            let (pos, moving) = clock.position(at(ms)).unwrap();
-            assert!(moving, "stopped moving at {ms}ms");
-            assert!(pos >= prev - 1e-9, "moved backwards at {ms}ms: {prev:.4} -> {pos:.4}");
-            prev = pos;
-        }
-        let final_pos = clock.position(at(710)).unwrap().0;
-        assert!((final_pos - 2.416).abs() < 0.06, "did not converge: {final_pos:.4} vs 2.416");
+        ]);
     }
 }

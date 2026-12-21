@@ -112,6 +112,7 @@ fn end_overrides_pause_and_uses_duration_as_final_position() {
         assert!(status.phase == expected);
     }
     assert_eq!(status.confirmed_position, Some(Duration::from_millis(2500)));
+    assert_eq!(status.danmaku_clock.position(Instant::now()), Some((2.5, false)));
 }
 
 #[test]

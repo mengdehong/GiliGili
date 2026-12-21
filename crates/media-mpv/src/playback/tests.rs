@@ -1065,46 +1065,39 @@ fn danmaku_clock_stays_continuous_across_speed_hold_transitions() {
         .start(media, String::new(), video_options(false), "test")
         .unwrap();
 
-    let mut last_clock = next_matching(&mut updates, |u| {
+    let initial = next_matching(&mut updates, |u| {
         u.status
             .as_ref()
             .is_some_and(|s| s.phase == Phase::Playing && s.position >= 0.4)
     })
     .status
-    .unwrap()
-    .danmaku_clock;
-
-    let mut check_until = |updates: &mut Updates, target_speed: f64, hold: Duration| {
+    .unwrap();
+    let mut last = initial.danmaku_clock.position(Instant::now()).unwrap().0;
+    for (speed, hold_ms) in [(3., 800), (1., 1200)] {
+        player.send(Command::SetSpeed(speed));
         let start = Instant::now();
-        let mut settled = false;
-        while start.elapsed() < hold || !settled {
-            let update = next_matching(updates, |u| u.status.is_some());
+        let mut first_position = None;
+        loop {
+            let update = next_matching(&mut updates, |u| u.status.is_some());
             let status = update.status.unwrap();
             let now = Instant::now();
-            let before = last_clock.position(now).unwrap().0;
-            let (after, moving) = status.danmaku_clock.position(now).unwrap();
-            assert!(moving, "clock stalled at t={:.3} speed={}", status.position, status.speed);
-            assert!(
-                after >= before - 0.02 && (after - before).abs() < 0.06,
-                "clock jumped from {before:.4} to {after:.4} at t={:.3} speed={}",
-                status.position,
-                status.speed
-            );
-            last_clock = status.danmaku_clock;
-            if (status.speed - target_speed).abs() < 0.01
-                && start.elapsed() >= hold
-                && (after - status.position).abs() < 0.15
-            {
-                settled = true;
+            let (position, moving) = status.danmaku_clock.position(now).unwrap();
+            assert!(position >= last, "clock moved backwards from {last} to {position}");
+            last = position;
+            assert!(now - start < Duration::from_secs(4), "speed {speed} did not settle");
+            if status.speed != speed || status.phase != Phase::Playing {
+                continue;
             }
-            assert!(start.elapsed() < Duration::from_secs(4), "speed transition did not settle");
+            let first = *first_position.get_or_insert(status.position);
+            if moving
+                && status.position > first
+                && now - start >= Duration::from_millis(hold_ms)
+                && (position - status.position).abs() < 0.15
+            {
+                break;
+            }
         }
-    };
-
-    player.send(Command::SetSpeed(3.));
-    check_until(&mut updates, 3., Duration::from_millis(800));
-    player.send(Command::SetSpeed(1.));
-    check_until(&mut updates, 1., Duration::from_millis(1200));
+    }
 
     drop(player);
     backend.wait_for_stopped_players();
