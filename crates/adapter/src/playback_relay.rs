@@ -408,7 +408,7 @@ impl Track {
                 url = redirect_url(&url, headers)?;
                 continue;
             }
-            if response.status() != StatusCode::PARTIAL_CONTENT || !is_identity(headers) {
+            if !is_identity(headers) {
                 return None;
             }
             let MediaContent::Partial { start: first, end: last, total } =
@@ -416,11 +416,14 @@ impl Track {
             else {
                 return None;
             };
-            if first != start
-                || last != end.min(total - 1)
-                || response.content_length().is_some_and(|len| len != last - first + 1)
-            {
+            if first != start || last != end.min(total - 1) {
                 return None;
+            }
+            let length = response.content_length();
+            match response.status() {
+                StatusCode::PARTIAL_CONTENT if length.is_none_or(|len| len == last - first + 1) => {}
+                StatusCode::OK if first == 0 && last == total - 1 && length == Some(total) => {}
+                _ => return None,
             }
             let identity = Identity {
                 total,
@@ -967,6 +970,42 @@ mod tests {
         assert!(state.read(3, 9).is_none());
         state.write(2, b"2345");
         assert_eq!(state.read(0, 9).unwrap(), "01234567");
+    }
+
+    #[test]
+    fn full_range_with_ok_status_can_resume_on_another_route() {
+        let (relay, listener) = fixture(&["one", "two"]);
+        let server = thread::spawn(move || {
+            let mut socket = request(&listener, "one", "bytes=0-");
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Range: bytes 0-9/10\r\nContent-Length: 10\r\nETag: \"same\"\r\nConnection: close\r\n\r\n01234").unwrap();
+            drop(socket);
+            partial(request(&listener, "two", "bytes=5-9"), 5, "same", "56789");
+        });
+        let response = get(&relay.candidate().url, "bytes=0-");
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 0-9/10");
+        assert_eq!(response.text().unwrap(), "0123456789");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn ok_status_requires_a_verified_full_range() {
+        for (range, headers) in [
+            ("bytes=2-", "Content-Range: bytes 2-9/10\r\nContent-Length: 8"),
+            ("bytes=0-4", "Content-Range: bytes 0-9/10\r\nContent-Length: 10"),
+            ("bytes=0-", "Content-Range: bytes 0-9/10\r\nContent-Length: 9"),
+            ("bytes=0-", "Content-Range: bytes 0-8/10\r\nContent-Length: 9"),
+            ("bytes=0-", "Content-Range: bytes 0-9/10"),
+            ("bytes=0-", "Content-Length: 10"),
+        ] {
+            let (relay, listener) = fixture(&["one"]);
+            let server = thread::spawn(move || {
+                let mut socket = request(&listener, "one", range);
+                write!(socket, "HTTP/1.1 200 OK\r\n{headers}\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            assert_eq!(get(&relay.candidate().url, range).status(), StatusCode::BAD_GATEWAY);
+            server.join().unwrap();
+        }
     }
 
     #[test]
