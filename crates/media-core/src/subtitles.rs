@@ -1,9 +1,13 @@
+mod transcript;
+pub use transcript::{Transcript, TranscriptFormat};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextFormat {
     WebVtt,
     Srt,
 }
 
+#[derive(Debug)]
 pub enum CueTimingError {
     Start,
     End,

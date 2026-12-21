@@ -127,7 +127,8 @@ pub(super) struct WirePlayInfo {
     login_mid: Option<u64>,
     last_play_cid: Option<u64>,
     subtitle: Option<WireSubtitles>,
-    pub(super) view_points: Option<Vec<ViewPoint>>,
+    #[serde(default)]
+    pub(super) view_points: serde_json::Value,
     pub(super) dm_mask: Option<Box<RawValue>>,
 }
 
@@ -140,13 +141,6 @@ impl WirePlayInfo {
             .into_iter()
             .filter_map(WireSubtitle::into_track)
     }
-}
-
-#[derive(Deserialize)]
-pub(super) struct ViewPoint {
-    pub(super) from: f64,
-    pub(super) to: f64,
-    pub(super) content: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -192,12 +186,15 @@ struct WireSubtitle {
 impl WireSubtitle {
     fn into_track(self) -> Option<OnlineTrack> {
         let url = image_url(self.subtitle_url.as_deref()?)?;
+        let automatic =
+            self.kind == Some(1) || self.lan.as_deref().is_some_and(|lan| lan.starts_with("ai-"));
         let label = self
             .lan_doc
             .filter(|label| !label.is_empty())
             .or(self.lan.filter(|label| !label.is_empty()))
             .unwrap_or_else(|| "字幕".into());
-        Some(OnlineTrack::new(label, self.kind == Some(1), url))
+        let (label, automatic) = app_core::subtitles::track_label(&label, automatic);
+        Some(OnlineTrack::new(label.to_owned(), automatic, url))
     }
 }
 
@@ -245,5 +242,30 @@ impl Subtitles for Api {
     fn import_bcc(&self, source: &str) -> Result<String, String> {
         bcc::export_bilibili(source.trim_start_matches('\u{feff}'), SubtitleFormat::WebVtt)
             .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_tracks_survive_missing_type_and_redundant_labels() {
+        for (lan, label, kind, automatic) in [
+            ("ai-zh", "中文（自动生成）", None, true),
+            ("zh-Hans", "中文", Some(1), true),
+            ("zh-Hans", "中文", Some(0), false),
+        ] {
+            let track = WireSubtitle {
+                lan: Some(lan.into()),
+                lan_doc: Some(label.into()),
+                subtitle_url: Some("//i0.hdslb.com/subtitle.json".into()),
+                kind,
+            }
+            .into_track()
+            .unwrap();
+            assert_eq!(track.automatic, automatic);
+            assert_eq!(track.label, "中文");
+        }
     }
 }

@@ -89,6 +89,13 @@ pub(super) fn matches_setting(card: Card, title: &str, query: &str) -> bool {
                     "uid",
                 ])
         }
+        Card::Subtitles => {
+            title == crate::subtitles::AUTO
+                && (any(&["默认字幕", "人工字幕", "AI 字幕"])
+                    || media_core::playback::SubtitlePolicy::ALL
+                        .iter()
+                        .any(|(_, label)| label.contains(query)))
+        }
         Card::SubtitleStyle => title == "字体大小" && any(&["精细排版", "字幕字号"]),
         _ => false,
     }

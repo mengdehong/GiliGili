@@ -4971,6 +4971,7 @@ dependencies = [
  "fastrand",
  "futures-util",
  "gpui_video_frame",
+ "regex",
  "serde",
 ]
 
