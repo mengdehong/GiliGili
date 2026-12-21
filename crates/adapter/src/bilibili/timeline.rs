@@ -50,7 +50,7 @@ impl Timeline for Api {
             &[("bvid", bvid.as_str()), ("cid", &cid.to_string())],
             cookie,
         )?;
-        Ok(chapters(&data))
+        Ok(chapters(&data["view_points"]))
     }
 
     fn video_storyboard(
@@ -137,8 +137,8 @@ impl WireHeatResponse {
     }
 }
 
-fn chapters(data: &Value) -> Vec<Chapter> {
-    let mut chapters: Vec<_> = data["view_points"]
+pub(super) fn chapters(points: &Value) -> Vec<Chapter> {
+    let mut chapters: Vec<_> = points
         .as_array()
         .into_iter()
         .flatten()
@@ -302,7 +302,7 @@ mod tests {
                 { "type": 2, "from": 0, "to": 30, "content": " 分段章节介绍 " }
             ]
         });
-        let chapters = chapters(&data);
+        let chapters = chapters(&data["view_points"]);
         assert_eq!(chapters.len(), 2);
         assert_eq!(chapters[0].title, "分段章节介绍");
         assert_eq!(chapters[1].start, 30.);
