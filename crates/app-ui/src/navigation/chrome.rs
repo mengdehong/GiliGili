@@ -559,9 +559,14 @@ impl MainView {
                                         menu = menu.item(
                                             PopupMenuItem::new(destination.label())
                                                 .icon(destination.icon())
-                                                .on_click(move |_, window, cx| {
+                                                .on_click(move |event, window, cx| {
                                                     let _ = weak.update(cx, |view, cx| {
-                                                        view.navigate_sidebar(destination, window, cx)
+                                                        view.navigate_sidebar(
+                                                            destination,
+                                                            event,
+                                                            window,
+                                                            cx,
+                                                        )
                                                     });
                                                 }),
                                         );
@@ -630,20 +635,12 @@ impl MainView {
                 .icon(IconName::RefreshCw)
                 .with_size(icon_size)
                 .into_any_element(),
-            Some(action @ (Reselect::Refresh | Reselect::Top)) => {
-                let replacement = if action == Reselect::Top {
-                    IconName::ArrowUp
-                } else {
-                    IconName::RefreshCw
-                };
-                ActionIcon {
-                    icon,
-                    replacement,
-                    hovered: self.sidebar.hovered == Some(destination),
-                    size: icon_size,
-                }
-                .into_any_element()
+            Some(Reselect::Top { .. }) => TopIcon {
+                icon,
+                hovered: self.sidebar.hovered == Some(destination),
+                size: icon_size,
             }
+            .into_any_element(),
             _ => icon,
         };
         let (icon, trailing) = match hint {
@@ -684,9 +681,9 @@ impl MainView {
         }))
         .when_some(action.and_then(Reselect::label), |button, action| button.tooltip(action))
         .accessibility_label(label)
-        .on_click(
-            cx.listener(move |view, _, window, cx| view.navigate_sidebar(destination, window, cx)),
-        );
+        .on_click(cx.listener(move |view, event, window, cx| {
+            view.navigate_sidebar(destination, event, window, cx)
+        }));
         let button = if me {
             let anchor = if bottom {
                 Anchor::BottomCenter
@@ -765,14 +762,13 @@ impl MainView {
 }
 
 #[derive(IntoElement)]
-struct ActionIcon {
+struct TopIcon {
     icon: gpui_kit::AnyElement,
-    replacement: IconName,
     hovered: bool,
     size: Pixels,
 }
 
-impl RenderOnce for ActionIcon {
+impl RenderOnce for TopIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let reveal = Presence::new("navigation-action", self.hovered)
             .transition(Transition::new(ui::motion::HOVER))
@@ -794,7 +790,7 @@ impl RenderOnce for ActionIcon {
                         .absolute()
                         .inset_0()
                         .opacity(reveal.progress)
-                        .child(Icon::new(self.replacement).size(self.size)),
+                        .child(Icon::new(IconName::ArrowUp).size(self.size)),
                 )
             })
     }

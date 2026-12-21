@@ -1,7 +1,8 @@
 use std::time::Instant;
 
 use gpui_kit::{
-    App, Context, Entity, EntityId, Pixels, Subscription, Window, component::scroll::ScrollbarHandle, px,
+    App, ClickEvent, Context, Entity, EntityId, Pixels, Subscription, Window,
+    component::scroll::ScrollbarHandle, px,
 };
 
 use super::{Destination, Route};
@@ -14,8 +15,8 @@ pub(super) struct PageScroll<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Reselect {
-    Top,
-    Refresh,
+    Top { can_refresh: bool },
+    DoubleClickRefresh,
     Loading,
     Idle,
 }
@@ -23,20 +24,25 @@ pub(super) enum Reselect {
 impl Reselect {
     fn for_page(offset: Pixels, refreshing: bool, can_refresh: bool) -> Self {
         if offset < Pixels::ZERO {
-            Self::Top
+            Self::Top { can_refresh: can_refresh && !refreshing }
         } else if refreshing {
             Self::Loading
         } else if can_refresh {
-            Self::Refresh
+            Self::DoubleClickRefresh
         } else {
             Self::Idle
         }
     }
 
+    fn refresh_on_click(self, click_count: usize) -> bool {
+        click_count == 2 && matches!(self, Self::DoubleClickRefresh | Self::Top { can_refresh: true })
+    }
+
     pub(super) fn label(self) -> Option<&'static str> {
         match self {
-            Self::Top => Some("回到顶部"),
-            Self::Refresh => Some("刷新当前页面"),
+            Self::Top { can_refresh: true } => Some("单击回到顶部，双击刷新"),
+            Self::Top { can_refresh: false } => Some("回到顶部"),
+            Self::DoubleClickRefresh => Some("双击刷新"),
             Self::Loading => Some("正在刷新"),
             Self::Idle => None,
         }
@@ -140,14 +146,16 @@ impl MainView {
     pub(super) fn navigate_sidebar(
         &mut self,
         destination: Destination,
+        event: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let click_count = event.click_count();
         match self.reselect_action(destination, cx) {
             None => self.navigate(destination, window, cx),
-            Some(Reselect::Refresh) => self.refresh_page(window, cx),
-            Some(Reselect::Top) => self.return_to_top(window, cx),
-            Some(Reselect::Loading | Reselect::Idle) => {}
+            Some(action) if action.refresh_on_click(click_count) => self.refresh_page(window, cx),
+            Some(Reselect::Top { .. }) if click_count == 1 => self.return_to_top(window, cx),
+            Some(_) => {}
         }
     }
 
@@ -206,10 +214,16 @@ impl MainView {
 }
 
 #[test]
-fn reselection_preserves_reading_position_until_top_and_never_restarts_a_request() {
-    assert_eq!(Reselect::for_page(px(-30.), false, true), Reselect::Top);
-    assert_eq!(Reselect::for_page(px(-30.), true, true), Reselect::Top);
-    assert_eq!(Reselect::for_page(px(0.), false, true), Reselect::Refresh);
+fn only_a_double_click_refreshes_even_during_the_return_to_top_animation() {
+    for offset in [px(-30.), px(0.)] {
+        let action = Reselect::for_page(offset, false, true);
+        assert!(!action.refresh_on_click(1));
+        assert!(action.refresh_on_click(2));
+        assert!(!action.refresh_on_click(3));
+        assert!(!Reselect::for_page(offset, true, true).refresh_on_click(2));
+        assert!(!Reselect::for_page(offset, false, false).refresh_on_click(2));
+    }
+    assert!(matches!(Reselect::for_page(px(-30.), true, true), Reselect::Top { .. }));
     assert_eq!(Reselect::for_page(px(0.), true, true), Reselect::Loading);
     assert_eq!(Reselect::for_page(px(0.), false, false), Reselect::Idle);
 }
