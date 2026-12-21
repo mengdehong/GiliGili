@@ -699,19 +699,6 @@ impl MainView {
         self.apply_theme(window, cx);
     }
 
-    fn open_window(&mut self, cx: &mut Context<Self>) {
-        let opening = desktop::open_browser(cx);
-        cx.spawn(async move |view, cx| {
-            if let Err(error) = opening.await {
-                let _ = view.update(cx, |view, cx| {
-                    view.link_status = Some(format!("无法打开新窗口。{error}"));
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn navigate_sidebar(
         &mut self,
         destination: Destination,
@@ -879,10 +866,12 @@ impl MainView {
                                     cx,
                                 );
                             }
-                            OpenContent::NewWindow(target) => {
-                                view.cancel_pending_link(cx);
-                                view.open_link_in_new_window(target.clone(), window, cx);
-                            }
+                            OpenContent::NewWindow(target, open, mode) => match target {
+                                LinkTarget::Video(link) => {
+                                    view.open_video_window(link.clone(), open.clone(), *mode, window, cx)
+                                }
+                                _ => view.open_content_window(target.clone(), *mode, window, cx),
+                            },
                             OpenContent::Category(category) => {
                                 view.open_subpage(Subpage::Search(*category), window, cx);
                             }
@@ -1222,9 +1211,7 @@ impl MainView {
     }
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
-        self.push_route_on_entry(RouteTransition::new_live(), window, cx, |view, window, cx| {
-            (view.live_route(live_view::LiveVisit::Open(room), None, window, cx), None, ())
-        });
+        self.open_live_window(live_view::LiveVisit::Open(room), None, window, cx);
     }
 
     fn live_route(
@@ -1270,6 +1257,7 @@ impl MainView {
                 let chat = current.expanded_chat_state(window);
                 let pinned = current.player_pinned();
                 if theater_changed || title != last_title || chat != last_chat || pinned != last_pinned {
+                    if title != last_title { owner.sync_window_title(window, cx); }
                     last_title = title;
                     last_chat = chat;
                     last_pinned = pinned;
@@ -1499,6 +1487,7 @@ impl MainView {
                         != current.is_theater(window);
                 let title = current.playback_title();
                 if theater_changed || title != last_title {
+                    if title != last_title { owner.sync_window_title(window, cx); }
                     last_title = title;
                     cx.notify();
                 }
@@ -1586,13 +1575,16 @@ impl MainView {
                 }
             },
             |(view, window, cx)| change(view, window, cx),
-            |(view, window, cx), entry| match entry {
-                RouteEntry::Open | RouteEntry::NewLive => view.show_current(window, cx),
-                RouteEntry::History => view.show_current_on_entry(true, window, cx),
-                RouteEntry::NewDetail => {
-                    view.prune_history_snapshots(window, cx);
-                    view.enter_playback_history(window, cx);
-                    cx.notify();
+            |(view, window, cx), entry| {
+                view.sync_window_title(window, cx);
+                match entry {
+                    RouteEntry::Open | RouteEntry::NewLive => view.show_current(window, cx),
+                    RouteEntry::History => view.show_current_on_entry(true, window, cx),
+                    RouteEntry::NewDetail => {
+                        view.prune_history_snapshots(window, cx);
+                        view.enter_playback_history(window, cx);
+                        cx.notify();
+                    }
                 }
             },
         )
@@ -1793,6 +1785,7 @@ impl MainView {
     }
 
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_window_title(window, cx);
         if window.focused(cx).is_none() {
             window.focus(self.page_focus(), cx);
         }
@@ -2031,6 +2024,7 @@ impl MainView {
                 }
             };
             self.history.replace_current(route);
+            self.sync_window_title(window, cx);
         }
         if delayed {
             if let Route::Detail { view, .. } = self.history.current() {
@@ -2549,7 +2543,18 @@ impl Render for MainView {
                         view.navigate(destination, window, cx);
                     }
                 }))
-                .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
+                .on_action(cx.listener(|view, action: &ui_core::actions::OpenInWindow, window, cx| {
+                    view.open_content_window(action.0.clone(), action.1, window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &ui_core::actions::DetachPlayer, window, cx| {
+                    view.detach_player(window, cx)
+                }))
+                .on_action(cx.listener(|view, _: &NewWindow, window, cx| {
+                    view.launch_window(ui_core::actions::WindowMode::Browser, window, cx, |_, _, _| {})
+                }))
+                .on_action(cx.listener(|view, _: &ui_core::actions::DuplicatePage, window, cx| {
+                    view.duplicate_page(window, cx)
+                }))
                 .on_action(cx.listener(|view, action: &shortcuts::AdjustInterfaceScale, window, cx| {
                     let current = cx.global::<CurrentSettings>().0.scale;
                     let scale = action.value(current);

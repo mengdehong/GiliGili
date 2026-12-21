@@ -446,9 +446,13 @@ impl<'a> PgcCardPreview<'a> {
             Self::Following(item, _) => Some(item.id),
             _ => None,
         };
-        cx.listener(move |view, _, window, cx| {
+        cx.listener(move |view, event, window, cx| {
             if view.active_page(&visit).is_some() {
-                if let Some(id) = follow_id {
+                if ui_kit::gallery::WindowOpener::modified(event, cx)
+                    && let Some(link) = LinkTarget::parse(&target.address())
+                {
+                    view.open_link_in_new_window(link, window, cx);
+                } else if let Some(id) = follow_id {
                     view.activate_follow(kind, id, FollowAction::Resume, window, cx);
                 } else {
                     view.open_playback_link(PlaybackLink::Season(target, None), None, window, cx);
@@ -1683,7 +1687,8 @@ impl MainView {
                                 }
                                 menu.separator()
                                     .item(ui::feedback::copy_text_item("复制链接", target.address()))
-                            });
+                            })
+                            .with_target(LinkTarget::parse(&target.address()).as_ref());
                             menu.attach(tile.group(CardOverlay::GROUP).children(
                                 follow.map(|action| action.overlay(palette, scale).selected(selected)),
                             ))
@@ -1715,7 +1720,8 @@ impl MainView {
         selected: bool,
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let menu = CardMenu::new(None, self.follow_menu(item, kind, cx));
+        let menu = CardMenu::new(None, self.follow_menu(item, kind, cx))
+            .with_target(LinkTarget::parse(&item.card.target.address()).as_ref());
         let visit = Rc::downgrade(page);
         let id = item.id;
         let scale = self.settings.scale();
@@ -1790,7 +1796,9 @@ impl MainView {
             let poster = tile
                 .image
                 .on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
-                    if let Some(cover) = quick_look(cx) {
+                    if !event.modifiers.secondary(cx)
+                        && let Some(cover) = quick_look(cx)
+                    {
                         window
                             .dispatch_action(Box::new(CoverActivation::Hold(cover, event.position)), cx);
                     }

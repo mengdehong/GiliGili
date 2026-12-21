@@ -463,7 +463,13 @@ impl SearchView {
         let menu = VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator)?;
         Some(
             menu.metrics(video.duration, video.views, None)
-                .on_play(cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, cx))),
+                .on_window(cx.listener({
+                    let target = target.clone();
+                    move |view, mode, _, cx| view.open_result(index, &target, false, Some(*mode), cx)
+                }))
+                .on_play(
+                    cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, None, cx)),
+                ),
         )
     }
 
@@ -502,9 +508,6 @@ impl SearchView {
                 menu.as_ref(),
             ))
             .when(selected, |card| card.child(selection_outline(palette)));
-        let card = card.when_some(self.results.as_ref(), |card, results| {
-            results.ready.keyboard.borrow().track_hover(card, index)
-        });
         let card = self.open_card(card, result, cx);
         match menu {
             Some(menu) => menu.bind(card),

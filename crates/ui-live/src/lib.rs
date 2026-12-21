@@ -176,6 +176,7 @@ pub struct LiveView {
     player_window: PlayerWindow<Self>,
     fullscreen: Option<FullscreenMode>,
     auto_fullscreen: AutoFullscreen,
+    start_paused: bool,
     pressed_keys: PressedKeys,
     controls_locked: bool,
     overlay: ControlsOverlay,
@@ -240,7 +241,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let volume = VolumeControl::new(prefs.volume, window, cx, Self::on_volume_action);
+        let mut volume = VolumeControl::new(prefs.volume, window, cx, Self::on_volume_action);
         let timer_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let focus = cx.focus_handle().tab_stop(true);
         let controls_focus = cx.focus_handle();
@@ -267,6 +268,10 @@ impl LiveView {
         let chat = Chat::new(window, cx);
         let (room, theater) = visit.presentation(prefs.layouts.live);
         let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
+        let controls = snapshot.and_then(|snapshot| snapshot.playback.as_ref());
+        if let Some(controls) = controls {
+            volume.restore_mute(controls.muted, prefs.volume, window, cx);
+        }
         let (info, anchor, messages) = if let Some(snapshot) = snapshot {
             let info = &snapshot.info;
             (
@@ -306,10 +311,11 @@ impl LiveView {
             hint: Default::default(),
             volume,
             screenshot: None,
-            fit: PictureFit::Auto,
+            fit: controls.map_or(PictureFit::Auto, |controls| controls.fit),
+            start_paused: controls.is_some_and(|controls| controls.paused),
             streams: None,
-            quality: None,
-            cdn: CdnChoice::Preferred,
+            quality: controls.and_then(|controls| controls.quality),
+            cdn: controls.map_or(CdnChoice::Preferred, |controls| controls.cdn.clone()),
             audio_only: false,
             shortcut_hints: Default::default(),
             control_menu: ControlMenu::default(),
@@ -793,6 +799,7 @@ impl LiveView {
         let paused = match &self.state {
             State::Active(active) => active.paused,
             State::Loading { paused, .. } => *paused,
+            State::Idle => std::mem::take(&mut self.start_paused),
             _ => false,
         };
         self.request(paused, 0, window, cx);

@@ -51,6 +51,17 @@ enum VisitSource {
     File(PathBuf),
 }
 
+pub struct DetachedDetail {
+    visit: DetailVisit,
+    snapshot: Option<DetailSnapshot>,
+    picture: Picture,
+    rate: Option<u16>,
+    repeat: Option<bool>,
+    muted: bool,
+    subtitles: super::Subtitles,
+    media: super::media::MediaState,
+}
+
 pub struct DetailVisit {
     saved: SavedPlayback,
     scope: ui_core::playback::ResumeScope,
@@ -208,6 +219,55 @@ impl DetailView {
 
     pub fn seed_history_poster(&mut self, snapshot: &DetailSnapshot) {
         self.history_poster = snapshot.poster.clone().and_then(HistoryPoster::new);
+    }
+
+    pub fn take_detached(&mut self, cx: &App) -> Option<Box<DetachedDetail>> {
+        if !self.can_detach(cx) {
+            return None;
+        }
+        Some(Box::new(DetachedDetail {
+            visit: self.visit(cx),
+            snapshot: self.snapshot(cx),
+            picture: self.picture,
+            rate: self.current_rate,
+            repeat: self.repeat_current,
+            muted: self.volume.muted(),
+            subtitles: self.subtitles.take_detached(),
+            media: self.media.take_detached(),
+        }))
+    }
+
+    pub fn from_detached(
+        detached: Box<DetachedDetail>,
+        timer: Entity<shutdown::Timer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view =
+            Self::restore_with_snapshot(&detached.visit, detached.snapshot.as_ref(), timer, window, cx);
+        view.use_player_window_layout();
+        view.picture = detached.picture;
+        view.current_rate = detached.rate;
+        view.repeat_current = detached.repeat;
+        view.volume
+            .restore_mute(detached.muted, view.media_prefs.volume, window, cx);
+        view.subtitles = detached.subtitles;
+        view.media = detached.media;
+        view.sync_subtitles(cx);
+        view
+    }
+
+    pub fn can_detach(&self, cx: &App) -> bool {
+        !self.media.audio_only
+            && !self.player_window.in_pip()
+            && !self.previewing_segment()
+            && !self.media.is_preview()
+            && self.surface == ui_core::playback::PlaybackSurface::Page
+            && matches!(self.playback, Playback::Active { .. })
+            && self.restart_playback(cx).is_some()
+            && self
+                .playback_scope
+                .is_none_or(|scope| scope == ui_core::playback::ResumeScope::read(cx))
     }
 
     pub fn visit(&self, cx: &App) -> DetailVisit {
@@ -479,7 +539,7 @@ impl DetailView {
                 start.position = None;
             }
         }
-        self.play_from(start, window, cx);
+        self.play_from(start, true, window, cx);
         self.private_playback |= resume.private;
         true
     }

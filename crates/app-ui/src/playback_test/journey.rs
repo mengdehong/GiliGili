@@ -23,6 +23,9 @@ async fn playing(
         draw_frame(cx).await?;
         let sample = detail.update_in(cx, |view, window, _| {
             let status = view.sample_status()?;
+            if window.is_fullscreen_transitioning() {
+                return None;
+            }
             (status.phase == Phase::Playing).then_some(Progress {
                 position: status.confirmed_position?,
                 frames: view.sampled_frames(),
@@ -98,7 +101,7 @@ pub(super) async fn run(
             && p.position.abs_diff(resumed.position.saturating_sub(jump)) < Duration::from_millis(600)
     })
     .await?;
-    Ok(())
+    super::check_detach(&main, &restored, cx).await
 }
 
 #[derive(Default)]
@@ -123,7 +126,7 @@ async fn home(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpui_
     use gpui::px;
     let deadline = Instant::now() + Duration::from_secs(5);
     cx.update(|_, cx| cx.set_global(Covers::default()))?;
-    let (visit, offset, id, position) = loop {
+    let (visit, offset, id, position, hovered, pointer) = loop {
         draw_frame(cx).await?;
         let card = main.update_in(cx, |main, _, cx| {
             let page = main.current_page()?;
@@ -137,12 +140,21 @@ async fn home(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpui_
                 cx.notify();
                 return None;
             }
-            let (id, pos) = cx
+            let mut visible = cx
                 .global::<Covers>()
                 .0
                 .iter()
-                .find(|(_, p)| bounds.contains(p) && p.y > bounds.top() + px(40.))?;
-            Some((main.history.current_visit_id(), page.scroll.offset(), id.clone(), *pos))
+                .filter(|(_, p)| bounds.contains(p) && p.y > bounds.top() + px(40.));
+            let (id, pos) = visible.next()?;
+            let (hovered, pointer) = visible.find(|(other, p)| other != id && p.y > pos.y)?;
+            Some((
+                main.history.current_visit_id(),
+                page.scroll.offset(),
+                id.clone(),
+                *pos,
+                hovered.clone(),
+                *pointer,
+            ))
         })?;
         if let Some(card) = card {
             break card;
@@ -173,7 +185,42 @@ async fn home(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpui_
         }
         Ok(())
     })??;
-    println!("首页点击 {id:?} 并返回，恢复 {offset:?}");
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: pointer,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    draw_frame(cx).await?;
+    key("shift-enter", cx)?;
+    let start = Instant::now();
+    loop {
+        draw_frame(cx).await?;
+        if let Some(handle) =
+            super::other_player(cx, |detail, _| detail.sampled_video() == Some(&hovered))?
+        {
+            cx.update(|_, cx| {
+                handle.update(cx, |_, window, cx| crate::desktop::Desktop::close_window(window, cx))
+            })??;
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(3) {
+            return Err(io::Error::other(format!(
+                "返回后 Shift+Enter 未在新窗口打开悬浮卡片 {hovered:?}"
+            ))
+            .into());
+        }
+    }
+    if !main.read_with(cx, |view, _| {
+        view.history.current_visit_id() == visit
+            && view.current_page().is_some_and(|p| p.scroll.offset() == offset)
+    })? {
+        return Err(io::Error::other("新窗口打开后首页或滚动位置改变").into());
+    }
+    println!("首页点击 {id:?} 并返回，Shift+Enter 打开悬浮卡片 {hovered:?}，保留 {offset:?}");
     Ok(())
 }
 

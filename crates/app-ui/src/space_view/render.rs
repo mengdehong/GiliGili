@@ -732,10 +732,17 @@ impl SpaceView {
                 .cursor_pointer()
                 .hover(move |card| card.text_color(rgb(palette.accent)))
                 .focus_visible(move |card| card.bg(palette.hover_fill()))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Content(target.clone()))));
+                .on_click(cx.listener(move |_, event, window, cx| {
+                    if !ui_kit::gallery::WindowOpener::click_target(&target, event, window, cx) {
+                        cx.emit(SpaceEvent::Content(target.clone()));
+                    }
+                }));
             Some(match video {
                 Some(video) => video.attach(card, view.layout.scale, cx),
-                None => card.into_any_element(),
+                None => match CardMenu::managed(None, Some(link), None) {
+                    Some(menu) => menu.attach(card),
+                    None => card.into_any_element(),
+                },
             })
         }));
         (header, Some(div().child(section)))
@@ -1227,9 +1234,13 @@ impl SpaceView {
                                 .cursor_pointer()
                                 .hover(move |card| card.text_color(rgb(accent)))
                                 .focus_visible(move |card| card.text_color(rgb(accent)))
-                                .on_click(cx.listener(move |view, _, _, cx| match &target {
+                                .on_click(cx.listener(move |view, event, window, cx| match &target {
                                     ItemTarget::Link(target) => {
-                                        cx.emit(SpaceEvent::Content(target.clone()))
+                                        if !ui_kit::gallery::WindowOpener::click_target(
+                                            target, event, window, cx,
+                                        ) {
+                                            cx.emit(SpaceEvent::Content(target.clone()))
+                                        }
                                     }
                                     ItemTarget::Collection(id) => {
                                         view.select_collection(tab, kind, *id, &title, cx)
@@ -1240,6 +1251,7 @@ impl SpaceView {
                     let content = if let Some(video) = video {
                         video.attach(content, self.layout.scale, cx)
                     } else if let Some(link) = page_link {
+                        let target = LinkTarget::parse(&link);
                         CardMenu::new(None, move |mut menu, _, _| {
                             if let Some(share) = &share {
                                 menu =
@@ -1247,6 +1259,7 @@ impl SpaceView {
                             }
                             menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
                         })
+                        .with_target(target.as_ref())
                         .attach(content)
                     } else {
                         content.into_any_element()

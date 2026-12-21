@@ -762,7 +762,7 @@ impl MainView {
                                 rows.render(|index| {
                                     let room = &state.list.rooms[index];
                                     let cover = batch.render(index, room_cover(room), cx);
-                                    let id = room.room;
+                                    let menu = ui_kit::gallery::CardMenu::live(room.room);
                                     let tile = div()
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
@@ -770,6 +770,7 @@ impl MainView {
                                         .child(
                                             Self::live_room_card(
                                                 &page,
+                                                menu.window_opener(),
                                                 room,
                                                 view.live_card_cover(room, cover, size, window, cx),
                                                 |cover| {
@@ -785,7 +786,7 @@ impl MainView {
                                         .when(keyboard.active() == Some(&room.room), |card| {
                                             card.child(selection_outline(palette))
                                         });
-                                    ui_kit::gallery::CardMenu::live(id).attach(tile)
+                                    menu.attach(keyboard.track_hover(tile, room.room))
                                 })
                             })
                             .unwrap_or_default()
@@ -815,6 +816,7 @@ impl MainView {
 
     fn live_room_card(
         page: &Rc<PageState>,
+        opener: Option<ui_kit::gallery::WindowOpener>,
         card: &LiveRoomCard,
         cover: ui::reveal::CoverTile,
         hover: impl FnOnce(gpui_kit::Stateful<Div>) -> gpui_kit::Stateful<Div>,
@@ -837,9 +839,20 @@ impl MainView {
             .w_full()
             .min_w_0()
             .accessibility_label(card.title.clone())
-            .on_click(Self::live_click(page, cx, move |view, _, window, cx| {
-                view.open_live(room, window, cx);
-            }))
+            .on_click({
+                let open = Self::live_click(page, cx, move |view, _, window, cx| {
+                    view.open_live(room, window, cx)
+                });
+                move |event, window, cx| {
+                    if opener
+                        .as_ref()
+                        .is_some_and(|opener| opener.handle_click(event, window, cx))
+                    {
+                        return;
+                    }
+                    open(event, window, cx);
+                }
+            })
             .child(
                 div()
                     .w_full()

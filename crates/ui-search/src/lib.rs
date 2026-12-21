@@ -58,7 +58,7 @@ const SEARCH_WAIT_DELAY: Duration = Duration::from_millis(150);
 pub enum OpenContent {
     Video(VideoLink, VideoOpen),
     Link { target: LinkTarget, play_now: bool },
-    NewWindow(LinkTarget),
+    NewWindow(LinkTarget, VideoOpen, ui_core::actions::WindowMode),
     Category(Category),
     CancelPendingLink,
 }
@@ -784,8 +784,14 @@ impl SearchView {
                 drop(keyboard);
                 let target = ready.items[index].target.clone();
                 match command {
-                    GridCommand::Open => self.open_result(index, &target, true, cx),
-                    GridCommand::OpenInNewWindow => cx.emit(OpenContent::NewWindow(target)),
+                    GridCommand::Open => self.open_result(index, &target, true, None, cx),
+                    GridCommand::OpenInNewWindow => self.open_result(
+                        index,
+                        &target,
+                        false,
+                        Some(ui_core::actions::WindowMode::Browser),
+                        cx,
+                    ),
                     _ => self.results_focus.focus(window, cx),
                 }
             }
@@ -939,6 +945,7 @@ impl SearchView {
         index: usize,
         target: &LinkTarget,
         play_now: bool,
+        mode: Option<ui_core::actions::WindowMode>,
         cx: &mut Context<Self>,
     ) {
         let Some(Results { key, ready, .. }) = &self.results else {
@@ -976,7 +983,15 @@ impl SearchView {
         } else {
             None
         };
-        self.open_target(target, card, playlist, play_now, cx);
+        if let Some(mode) = mode {
+            cx.emit(OpenContent::NewWindow(
+                target,
+                VideoOpen { card, playlist, ..Default::default() },
+                mode,
+            ));
+        } else {
+            self.open_target(target, card, playlist, play_now, cx);
+        }
     }
 
     fn open_target(

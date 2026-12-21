@@ -179,6 +179,13 @@ impl RouteTransition {
         Self { departure, entry: RouteEntry::Open }
     }
 
+    pub(crate) fn detached() -> Self {
+        Self {
+            departure: Departure::Playback,
+            entry: RouteEntry::History,
+        }
+    }
+
     pub(crate) fn new_live() -> Self {
         Self {
             departure: Departure::Playback,
@@ -419,6 +426,14 @@ impl History {
                 _ => None,
             })
             .chain(self.retained_pages.iter().map(|(page, state)| (*page, state.as_ref())))
+    }
+
+    pub(crate) fn previous_browse_offset(&self) -> Option<isize> {
+        self.routes
+            .range(..self.current)
+            .rev()
+            .position(|entry| !entry.route.is_playback())
+            .map(|index| -(index as isize) - 1)
     }
 
     pub fn route_at_offset(&self, direction: isize) -> Option<&Route> {

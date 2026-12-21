@@ -918,8 +918,16 @@ impl DetailView {
         trigger: impl FnOnce(&'static str, &'static str, String) -> Button,
         cx: &Context<Self>,
     ) -> (Button, Option<Div>) {
-        self.volume
-            .menu(self.media_prefs.volume, menu, trigger, Self::on_volume_action, cx)
+        let background_muted =
+            matches!(&self.playback, Playback::Active { player, .. } if player.output_gate().muted());
+        self.volume.menu(
+            self.media_prefs.volume,
+            menu,
+            background_muted,
+            trigger,
+            Self::on_volume_action,
+            cx,
+        )
     }
 
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {

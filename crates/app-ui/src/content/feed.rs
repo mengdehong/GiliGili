@@ -1253,7 +1253,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         match target {
-            CardTarget::Video(id) => self.open_feed_video(feed, id, play_now, window, cx),
+            CardTarget::Video(id) => self.open_feed_video(feed, id, play_now, None, window, cx),
             CardTarget::Season(url) => self.open_pgc_url(url, window, cx),
             CardTarget::Dynamic(url) => {
                 if let Some(source) = app_core::comments::Source::from_url(url) {
@@ -1268,6 +1268,7 @@ impl MainView {
         feed: Feed,
         id: &VideoId,
         play_now: bool,
+        mode: Option<ui_core::actions::WindowMode>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1286,17 +1287,18 @@ impl MainView {
         if let Some(playlist) = Playlist::new(entries, index, Order::Forward) {
             let card = cards[index].0.preview();
             drop(feed_state);
-            self.open_detail(
-                playlist.current().playback_link(false),
-                VideoOpen {
-                    card,
-                    playlist: Some(playlist),
-                    play_now,
-                    ..Default::default()
-                },
-                window,
-                cx,
-            );
+            let link = playlist.current().playback_link(false);
+            let open = VideoOpen {
+                card,
+                playlist: Some(playlist),
+                play_now,
+                ..Default::default()
+            };
+            if let Some(mode) = mode {
+                self.open_video_window(link, open, mode, window, cx);
+            } else {
+                self.open_detail(link, open, window, cx);
+            }
         }
     }
 

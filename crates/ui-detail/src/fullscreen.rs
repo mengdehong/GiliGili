@@ -55,6 +55,12 @@ pub(super) struct Fullscreen {
 }
 
 impl DetailView {
+    pub fn use_player_window_layout(&mut self) {
+        self.fullscreen.on_start.cancel();
+        self.layout =
+            super::LayoutChoice::Selected(ui_core::preferences::media::PlaybackLayout::Theater);
+    }
+
     pub fn is_player_fullscreen(&self, window: &Window) -> bool {
         FullscreenMode::active(self.fullscreen.mode, window)
     }

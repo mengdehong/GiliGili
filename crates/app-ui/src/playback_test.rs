@@ -32,7 +32,7 @@ async fn measure(
             if cfg!(target_os = "macos") || touch {
                 check_playlist_fling(&main, cx).await?;
             }
-            let detail = open_file(&main, path, cx)?;
+            let detail = open_file(&main, path.clone(), cx)?;
             check_controls(&detail, cx).await?;
             if touch {
                 check_volume(&main, &detail, cx).await?;
@@ -43,7 +43,8 @@ async fn measure(
                 return check_picture(PathBuf::from(root), cx).await;
             }
             check_audio_shortcuts(&main, &detail, cx).await?;
-            return check_episode_shortcuts(&main, cx).await;
+            check_episode_shortcuts(&main, cx).await?;
+            return check_paused_detach(&main, path, cx).await;
         }
         Input::File(path) => {
             main.update_in(cx, |main, window, cx| main.open_local_video(path, window, cx))?
@@ -85,8 +86,11 @@ pub fn run(
     report: impl Fn(Sample) -> bool + 'static,
 ) {
     let backend = move |_: app_core::Application| backend;
-    let background =
-        !matches!(input, Input::Controls(_)) || std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_none();
+    let background = match &input {
+        Input::Journey(..) => !cfg!(target_os = "macos"),
+        Input::Controls(_) => std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_none(),
+        _ => true,
+    };
     crate::run_with(local, backend, connect, background, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             if let Err(error) = measure(main, input, cx, report).await {
@@ -784,8 +788,120 @@ async fn check_episode_shortcuts(
     Ok(())
 }
 
+async fn check_paused_detach(
+    main: &WeakEntity<MainView>,
+    path: PathBuf,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
+    let detail = open_file(main, path, cx)?;
+    wait_for_audio(&detail, cx, "分离前播放", |status| {
+        status.phase == Phase::Playing && status.position > 0.5
+    })
+    .await?;
+    key(PLAYBACK_SPACE, cx)?;
+    wait_for_audio(&detail, cx, "分离前暂停", |status| status.phase == Phase::Paused).await?;
+    if detail.read_with(cx, |view, _| view.sampled_volume().0 > 0)? {
+        key("m", cx)?;
+    }
+    check_detach(main, &detail, cx).await
+}
+
+async fn check_detach(
+    main: &WeakEntity<MainView>,
+    detail: &Detail,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
+    let (phase, position, volume, title) = detail
+        .read_with(cx, |view, _| {
+            view.sample_status().map(|status| {
+                (
+                    status.phase.clone(),
+                    status.position,
+                    view.sampled_volume().0,
+                    view.playback_title(),
+                )
+            })
+        })?
+        .ok_or_else(|| io::Error::other("分离前未收到播放进度"))?;
+    let center = detail.update_in(cx, |view, window, cx| {
+        let mut point = view.sample_controls(window, cx).timeline.center();
+        point.y -= gpui::px(90.);
+        point
+    })?;
+    click_button(center, gpui::MouseButton::Right, cx)?;
+    for action in ["up", "up", "enter"] {
+        draw_frame(cx).await?;
+        key(action, cx)?;
+    }
+    let start = Instant::now();
+    loop {
+        draw_frame(cx).await?;
+        let restored = other_player(cx, |detail, window| {
+            let Some(status) = detail.sample_status() else {
+                return false;
+            };
+            detail.is_theater(window)
+                && detail.sampled_volume().0 == volume
+                && detail.playback_title() == title
+                && status.phase == phase
+                && match phase {
+                    Phase::Paused => (status.position - position).abs() < 0.2,
+                    Phase::Playing => (0.1..1.5).contains(&(status.position - position)),
+                    _ => false,
+                }
+        })?
+        .is_some();
+        if restored
+            && main.read_with(cx, |view, _| {
+                !view.history.current().is_playback() && view.background_playback.is_none()
+            })?
+        {
+            println!(
+                "独立窗口已恢复影院模式、音量和播放状态，分离位置 {position:.2}s，原窗口已返回浏览页"
+            );
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err(io::Error::other("独立窗口未恢复播放状态或原窗口未返回浏览页").into());
+        }
+    }
+}
+
+fn other_player(
+    cx: &mut AsyncWindowContext,
+    matches: impl Fn(&ui_detail::DetailView, &gpui::Window) -> bool,
+) -> gpui_kit::Result<Option<gpui::AnyWindowHandle>> {
+    cx.update(|origin, cx| {
+        cx.windows()
+            .into_iter()
+            .filter(|handle| *handle != origin.window_handle())
+            .find(|handle| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        let root = window.root::<gpui_kit::base::Root>().flatten()?;
+                        let main = root.read(cx).view().clone().downcast::<MainView>().ok()?;
+                        let Route::Detail { view, .. } = main.read(cx).history.current() else {
+                            return None;
+                        };
+                        matches(view.read(cx), window).then_some(())
+                    })
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+    })
+}
+
 fn click(position: gpui::Point<gpui::Pixels>, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, MouseMoveEvent, PlatformInput};
+    click_button(position, gpui::MouseButton::Left, cx)
+}
+
+fn click_button(
+    position: gpui::Point<gpui::Pixels>,
+    button: gpui::MouseButton,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
+    use gpui::{MouseDownEvent, MouseUpEvent, MouseMoveEvent, PlatformInput};
     cx.update(|window, cx| {
         window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
@@ -793,7 +909,7 @@ fn click(position: gpui::Point<gpui::Pixels>, cx: &mut AsyncWindowContext) -> gp
         );
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
+                button,
                 position,
                 click_count: 1,
                 ..Default::default()
@@ -802,7 +918,7 @@ fn click(position: gpui::Point<gpui::Pixels>, cx: &mut AsyncWindowContext) -> gp
         );
         window.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
+                button,
                 position,
                 click_count: 1,
                 ..Default::default()

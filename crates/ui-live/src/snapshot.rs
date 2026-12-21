@@ -22,9 +22,18 @@ impl LiveVisit {
 
 pub struct LiveSnapshot {
     pub(super) room: NonZeroU64,
+    pub(super) playback: Option<LiveControls>,
     pub(super) info: Arc<LiveRoomInfo>,
     pub(super) anchor: Option<Profile>,
     pub(super) chat_rows: Vec<LiveDanmaku>,
+}
+
+pub(super) struct LiveControls {
+    pub(super) paused: bool,
+    pub(super) muted: bool,
+    pub(super) fit: media_core::playback::PictureFit,
+    pub(super) quality: Option<u32>,
+    pub(super) cdn: ui_core::preferences::media::CdnChoice,
 }
 
 impl LiveSnapshot {
@@ -46,12 +55,32 @@ impl LiveSnapshot {
 }
 
 impl LiveView {
+    pub fn can_detach(&self) -> bool {
+        !self.audio_only && !self.player_window.in_pip() && self.active().is_some()
+    }
+
+    pub fn detach(&self) -> Option<(LiveVisit, LiveSnapshot)> {
+        if !self.can_detach() {
+            return None;
+        }
+        let mut snapshot = self.snapshot()?;
+        snapshot.playback = Some(LiveControls {
+            paused: self.active()?.paused,
+            muted: self.volume.muted(),
+            fit: self.fit,
+            quality: self.quality,
+            cdn: self.cdn.clone(),
+        });
+        Some((LiveVisit::Restore { room: self.room, theater: true }, snapshot))
+    }
+
     pub fn visit(&self) -> LiveVisit {
         LiveVisit::Restore { room: self.room, theater: self.theater }
     }
 
     pub fn snapshot(&self) -> Option<LiveSnapshot> {
         Some(LiveSnapshot {
+            playback: None,
             room: self.room,
             info: self.info.clone()?,
             anchor: self.anchor.as_ref().and_then(|anchor| anchor.profile.clone()),

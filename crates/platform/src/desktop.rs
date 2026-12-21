@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{APP_NAME, desktop_id};
 #[cfg(target_os = "linux")]
 use entry::{desktop_entry_path, write_desktop_entry};
-pub use geometry::{PipZoom, Placement};
+pub use geometry::{PipZoom, Placement, WindowMode};
 use geometry::Screen;
 #[cfg(target_os = "linux")]
 pub use geometry::{place_x11, x11_has_compositor};
@@ -327,7 +327,8 @@ impl<T: DesktopView> Desktop<T> {
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
         let desktop = cx.global::<Self>();
-        let mut options = Self::window_options(desktop, desktop.placement.as_ref(), cx);
+        let mut options =
+            Self::window_options(desktop, desktop.placement.as_ref(), WindowMode::Browser, None, cx);
         #[cfg(target_os = "linux")]
         let position = match options.window_bounds {
             Some(gpui_kit::WindowBounds::Windowed(bounds))
@@ -404,8 +405,15 @@ impl<T: DesktopView> Desktop<T> {
         })
     }
 
-    fn window_options(desktop: &Self, placement: Option<&Placement>, cx: &App) -> WindowOptions {
-        let (bounds, display_id, min_size) = geometry::restore(&desktop.screens, placement);
+    fn window_options(
+        desktop: &Self,
+        placement: Option<&Placement>,
+        mode: WindowMode,
+        display: Option<gpui_kit::DisplayId>,
+        cx: &App,
+    ) -> WindowOptions {
+        let (bounds, display_id, min_size) =
+            geometry::restore(&desktop.screens, placement, mode, display);
         let wayland = cfg!(target_os = "linux") && cx.compositor_name() == "Wayland";
         let system = desktop.prefs.uses_system_titlebar(cx);
         let (defaults, decorations) = if system {
@@ -428,10 +436,18 @@ impl<T: DesktopView> Desktop<T> {
     }
 
     pub fn open_browser(
+        origin: &Window,
+        mode: WindowMode,
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
-        let options = Self::window_options(cx.global::<Self>(), None, cx);
+        let options = Self::window_options(
+            cx.global::<Self>(),
+            None,
+            mode,
+            origin.display(cx).map(|screen| screen.id()),
+            cx,
+        );
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             Self::leaving_tray(cx);
             let view = build(window, cx);

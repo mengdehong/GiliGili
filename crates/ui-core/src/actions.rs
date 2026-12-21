@@ -3,9 +3,15 @@ use std::num::NonZeroU64;
 use app_core::{links::SpaceLink, messages::ShareCard};
 use gpui_kit::actions;
 
+pub use platform::desktop::WindowMode;
+
 use crate::navigation::{PrimaryNavigationPosition, SettingsSection};
 #[cfg(target_os = "macos")]
 use crate::preferences::AppearanceMode;
+
+#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[action(no_json)]
+pub struct OpenInWindow(pub app_core::links::LinkTarget, pub WindowMode);
 
 actions!(
     giligili,
@@ -20,6 +26,8 @@ actions!(
         OpenCommandPalette,
         ShortcutHelp,
         NewWindow,
+        DuplicatePage,
+        DetachPlayer,
         ToggleSidebar,
         ToggleSidebarVisibility
     ]

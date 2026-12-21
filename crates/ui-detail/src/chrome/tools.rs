@@ -38,6 +38,7 @@ impl DetailView {
         let can_capture = video && self.frame.read(cx).current.is_some();
         let can_copy = self.share_position().is_some();
         let repeat = self.end_behavior() == Some(EndBehavior::RepeatCurrent);
+        let detach = self.can_detach(cx);
         let can_in_app = video && !self.is_player_fullscreen(window);
         let view = cx.weak_entity();
         stage.context_menu(move |menu, window, cx| {
@@ -69,14 +70,23 @@ impl DetailView {
             .item(row(statistics::title(!video), "chart-pie", active, |view, window, cx| {
                 view.open_control_panel(ControlPanel::Info, window, cx);
             }));
+            let menu = if video {
+                menu.separator().item(row("在独立窗口播放", "open-new-window", detach, DetailView::detach_player))
+            } else { menu };
             if can_in_app {
-                menu.separator().item(row(
+                menu.item(row(
                     "应用内全屏", "expand", true, |view, window, cx| {
                         view.change_fullscreen(FullscreenMode::InApp, window, cx)
                     },
                 ))
             } else { menu }
         }).into_any_element()
+    }
+
+    fn detach_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_control_panel();
+        window.focus(&self.focus, cx);
+        window.dispatch_action(Box::new(ui_core::actions::DetachPlayer), cx);
     }
 
     pub(super) fn tools_menu(
@@ -248,10 +258,18 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .when(video, |panel| {
-                panel.children(
-                    self.audio_mode_button(cx)
-                        .map(|button| row(button, "sound-high", Some(Shortcut::AudioOnly))),
-                )
+                panel
+                    .child(row(
+                        button("detach-player", "在独立窗口播放")
+                            .disabled(!self.can_detach(cx))
+                            .on_click(cx.listener(|view, _, window, cx| view.detach_player(window, cx))),
+                        "open-new-window",
+                        None,
+                    ))
+                    .children(
+                        self.audio_mode_button(cx)
+                            .map(|button| row(button, "sound-high", Some(Shortcut::AudioOnly))),
+                    )
             })
             .when(layout.compact(), |panel| {
                 panel.child(self.overflow_tools(

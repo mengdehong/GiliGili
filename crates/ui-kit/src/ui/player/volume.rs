@@ -77,6 +77,15 @@ impl VolumeControl {
         }
     }
 
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn restore_mute(&mut self, muted: bool, volume: Volume, window: &mut Window, cx: &mut App) {
+        self.muted = muted;
+        self.sync_slider(volume, window, cx);
+    }
+
     pub fn reset_input(&mut self) {
         self.muted = false;
         self.remainder = 0.;
@@ -182,15 +191,25 @@ impl VolumeControl {
         &self,
         volume: Volume,
         menu: VolumeMenu,
+        background_muted: bool,
         trigger: impl FnOnce(&'static str, &'static str, String) -> Button,
         handle: VolumeHandler<T>,
         cx: &Context<T>,
     ) -> (Button, Option<Div>) {
         self.slider.read(cx);
         let level = self.effective(volume).level;
-        let icon = if level == 0 { "sound-off" } else { "sound-high" };
-        let trigger = trigger("player-volume-button", icon, format!("音量 {level}%"))
-            .on_scroll(scroll_listener(handle, cx));
+        let icon = if level == 0 || background_muted {
+            "sound-off"
+        } else {
+            "sound-high"
+        };
+        let label = if background_muted && level > 0 {
+            format!("音量 {level}% · 其他窗口正在发声")
+        } else {
+            format!("音量 {level}%")
+        };
+        let trigger =
+            trigger("player-volume-button", icon, label.clone()).on_scroll(scroll_listener(handle, cx));
         if !menu.open {
             return (trigger, None);
         }
@@ -200,7 +219,7 @@ impl VolumeControl {
             .flex_col()
             .gap_2()
             .font_features(ui::tabular_numbers())
-            .child(format!("音量 {level}%"))
+            .child(label)
             .child(
                 div()
                     .px_3()

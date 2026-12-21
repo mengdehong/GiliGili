@@ -195,6 +195,7 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
         ]),
         Menu::new("文件").items([
             MenuItem::action("新窗口", NewWindow),
+            MenuItem::action("在新窗口打开当前页面", ui_core::actions::DuplicatePage),
             MenuItem::action("打开链接或 BV 号…", Command::OpenLink),
             MenuItem::action("打开本地视频…", Command::OpenFile),
             sep(),
@@ -227,6 +228,8 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
         Menu::new("窗口").window_menu().items([
             MenuItem::action("最小化", Command::Minimize),
             MenuItem::action("缩放", Command::Zoom),
+            MenuItem::action("在独立窗口播放", ui_core::actions::DetachPlayer)
+                .disabled(state.playback.is_none()),
             MenuItem::action("窗口置顶", Command::Pin)
                 .checked(state.playback.as_ref().is_some_and(|state| state.controls.pinned))
                 .disabled(state.playback.is_none()),

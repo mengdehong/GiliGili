@@ -197,6 +197,15 @@ impl MediaState {
         self.cdn_probe = CdnProbe::default();
     }
 
+    pub(super) fn take_detached(&mut self) -> Self {
+        Self {
+            streams: self.streams.take(),
+            cdn: self.cdn.clone(),
+            super_resolution: self.super_resolution,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn clear_streams(&mut self) {
         self.streams = None;
         self.cdn_probe = CdnProbe::default();
