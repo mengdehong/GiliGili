@@ -1049,6 +1049,60 @@ fn playing_file_keeps_its_clock_and_output_during_track_switches() {
     backend.wait_for_stopped_players();
 }
 
+#[test]
+fn danmaku_clock_stays_continuous_across_speed_hold_transitions() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let audio = audio();
+    let media = Source::Local(LocalMedia {
+        tracks: LocalTracks::Video {
+            parts: vec![(video.path().to_owned(), 0)],
+            audio: Some(audio.path().to_owned()),
+        },
+        volume: None,
+    });
+    let (player, mut updates) = backend
+        .start(media, String::new(), video_options(false), "test")
+        .unwrap();
+
+    let initial = next_matching(&mut updates, |u| {
+        u.status
+            .as_ref()
+            .is_some_and(|s| s.phase == Phase::Playing && s.position >= 0.4)
+    })
+    .status
+    .unwrap();
+    let mut last = initial.danmaku_clock.position(Instant::now()).unwrap().0;
+    for (speed, hold_ms) in [(3., 800), (1., 1200)] {
+        player.send(Command::SetSpeed(speed));
+        let start = Instant::now();
+        let mut first_position = None;
+        loop {
+            let update = next_matching(&mut updates, |u| u.status.is_some());
+            let status = update.status.unwrap();
+            let now = Instant::now();
+            let (position, moving) = status.danmaku_clock.position(now).unwrap();
+            assert!(position >= last, "clock moved backwards from {last} to {position}");
+            last = position;
+            assert!(now - start < Duration::from_secs(4), "speed {speed} did not settle");
+            if status.speed != speed || status.phase != Phase::Playing {
+                continue;
+            }
+            let first = *first_position.get_or_insert(status.position);
+            if moving
+                && status.position > first
+                && now - start >= Duration::from_millis(hold_ms)
+                && (position - status.position).abs() < 0.15
+            {
+                break;
+            }
+        }
+    }
+
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a single-layer Dolby Vision HEVC clip and VideoToolbox"]
