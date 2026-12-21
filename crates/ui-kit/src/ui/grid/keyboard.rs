@@ -65,6 +65,7 @@ impl<K: Clone + Eq> GridSelection<K> {
         self.keys.clear();
         self.keys.extend(keys);
         self.active = self.active.take().filter(|key| self.keys.contains(key));
+        self.hovered.borrow_mut().take_if(|key| !self.keys.contains(key));
         self.card_focus.retain(|(key, _)| self.keys.contains(key));
         self.segments.clear();
     }
@@ -190,6 +191,15 @@ impl<K: Clone + Eq> GridSelection<K> {
     }
 
     pub fn navigate(&mut self, command: GridCommand) -> Option<K> {
+        if matches!(command, GridCommand::Open | GridCommand::OpenInNewWindow)
+            && let Some(key) = self.pointed_or(None)
+        {
+            if command == GridCommand::Open {
+                self.active = Some(key.clone());
+                self.hovered.take();
+            }
+            return Some(key);
+        }
         self.hovered.take();
         let active = self
             .active
@@ -419,6 +429,39 @@ mod tests {
         assert_eq!(selection.navigate(GridCommand::Down), Some(4));
         assert_eq!(selection.navigate(GridCommand::Down), Some(6));
         assert_eq!(selection.navigate(GridCommand::Up), Some(4));
+    }
+
+    #[test]
+    fn opening_a_hovered_card_overrides_restored_focus_until_keyboard_navigation() {
+        let mut selection = GridSelection::default();
+        selection.layout(1..=6);
+        track(&mut selection, 0, 6, 3);
+        selection.hovered.replace(Some(5));
+        selection.select(&1);
+        assert_eq!(selection.navigate(GridCommand::OpenInNewWindow), Some(5));
+        assert_eq!(selection.navigate(GridCommand::OpenInNewWindow), Some(5));
+        assert_eq!(selection.navigate(GridCommand::Right), Some(2));
+        assert_eq!(selection.navigate(GridCommand::OpenInNewWindow), Some(2));
+        selection.hovered.replace(Some(6));
+        assert_eq!(selection.navigate(GridCommand::Open), Some(6));
+        assert_eq!(selection.active(), Some(&6));
+    }
+
+    #[test]
+    fn opening_ignores_a_hover_that_left_the_grid_or_disappeared() {
+        let mut selection = GridSelection::default();
+        selection.layout(1..=6);
+        selection.hovered.replace(Some(5));
+        assert_eq!(selection.navigate(GridCommand::OpenInNewWindow), Some(5));
+        selection.hovered.take();
+        selection.select(&2);
+        assert_eq!(selection.navigate(GridCommand::OpenInNewWindow), Some(2));
+        selection.hovered.replace(Some(5));
+        selection.layout(1..=4);
+        selection.layout(1..=6);
+        assert_eq!(selection.navigate(GridCommand::OpenInNewWindow), Some(2));
+        selection.clear();
+        assert_eq!(selection.navigate(GridCommand::OpenInNewWindow), Some(1));
     }
 
     #[test]
