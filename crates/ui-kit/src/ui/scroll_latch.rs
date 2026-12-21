@@ -19,7 +19,7 @@ use super::{
 };
 
 const SCROLL_IDLE: Duration = Duration::from_millis(350);
-const WHEEL_EDGE_IDLE: Duration = Duration::from_millis(150);
+pub const WHEEL_EDGE_IDLE: Duration = Duration::from_millis(150);
 const POINTER_SLOP: f32 = 4.;
 const EDGE_TRAVEL: Pixels = gpui_kit::px(24.);
 

@@ -6,7 +6,10 @@ use gpui_kit::{
 };
 
 use super::{AXIS_BIAS, Motion, alignment_feedback, feedback};
-use crate::{MainView, ui::Palette};
+use crate::{
+    MainView,
+    ui::{Palette, scroll_latch::WHEEL_EDGE_IDLE},
+};
 
 const THRESHOLD: f32 = 80.;
 const TOP_TRAVEL: f32 = 40.;
@@ -16,9 +19,15 @@ const HOLD: f32 = 26.;
 #[derive(Default)]
 pub(super) struct Pull {
     contact: Option<ScrollSource>,
+    impact: Option<Impact>,
     distance: f32,
     release: Option<Release>,
     snap: Option<Instant>,
+}
+
+enum Impact {
+    Momentum,
+    Wheel(Instant),
 }
 
 struct Release {
@@ -110,20 +119,37 @@ impl Pull {
         self.input(event, edge, refreshable, now)
     }
 
+    fn begin_impact(&mut self, event: &ScrollEvent, hit: bool, now: Instant) -> bool {
+        if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.impact = None;
+            return false;
+        }
+        if event.touch_phase == TouchPhase::Started {
+            self.impact = None;
+        }
+        if !hit {
+            return false;
+        }
+        if event.source == ScrollSource::TrackpadMomentum {
+            !matches!(self.impact.replace(Impact::Momentum), Some(Impact::Momentum))
+        } else {
+            !matches!(self.impact.replace(Impact::Wheel(now)), Some(Impact::Wheel(last))
+                if now.saturating_duration_since(last) < WHEEL_EDGE_IDLE)
+        }
+    }
+
     fn input(&mut self, event: &ScrollEvent, edge: bool, refreshable: bool, now: Instant) -> Outcome {
         let direct = matches!(event.source, ScrollSource::Touch | ScrollSource::Trackpad)
             && matches!(event.delta, ScrollDelta::Pixels(_));
         let delta = event.delta.pixel_delta(px(20.));
         let vertical = delta.y.abs() > delta.x.abs() * AXIS_BIAS;
-        if !direct || event.touch_phase == TouchPhase::Started {
+        if !direct {
             let cancelled = self.cancel(now);
-            if cancelled && !direct {
+            let impact = self.begin_impact(event, edge && vertical, now);
+            if cancelled {
                 return Outcome::Rebound;
             }
-            self.contact = direct.then_some(event.source);
-        }
-        if !direct {
-            if edge && vertical && self.release.is_none() {
+            if impact && self.release.is_none() {
                 let strength = if event.source == ScrollSource::TrackpadMomentum {
                     10.
                 } else {
@@ -137,6 +163,11 @@ impl Pull {
                 return Outcome::Rebound;
             }
             return Outcome::Pass;
+        }
+        self.impact = None;
+        if event.touch_phase == TouchPhase::Started {
+            self.cancel(now);
+            self.contact = Some(event.source);
         }
         if self.contact != Some(event.source) {
             return Outcome::Pass;
@@ -506,6 +537,57 @@ mod tests {
             assert_eq!(step(Moved, recoil), Outcome::Follow);
             assert_eq!(step(phase, 0.), Outcome::Rebound);
             assert_eq!(pull.sample(now, false, true), (0., false));
+        }
+    }
+
+    #[test]
+    fn long_momentum_hits_each_edge_only_once_until_a_new_gesture() {
+        for direction in [1., -1.] {
+            let mut pull = Pull::default();
+            let start = Instant::now();
+            let source = ScrollSource::TrackpadMomentum;
+            let mut impacts = 0;
+            for step in 0..60 {
+                let now = start + Duration::from_millis(step * 16);
+                pull.sample(now, false, false);
+                let event = scroll(
+                    source,
+                    if step == 0 { Started } else { Moved },
+                    direction * (60 - step) as f32,
+                );
+                if pull.input(&event, true, true, now) == Outcome::Rebound {
+                    impacts += 1;
+                }
+            }
+            assert_eq!(impacts, 1);
+            let later = start + Duration::from_secs(1);
+            assert_eq!(
+                pull.input(&scroll(source, Ended, direction), true, true, later),
+                Outcome::Pass
+            );
+            assert_eq!(
+                pull.input(&scroll(source, Started, direction), true, true, later),
+                Outcome::Rebound
+            );
+        }
+    }
+
+    #[test]
+    fn continuous_wheel_input_rebounds_once_and_resets_after_a_pause() {
+        for source in [ScrollSource::Wheel, ScrollSource::Pointer] {
+            let mut pull = Pull::default();
+            let start = Instant::now();
+            let event = scroll(source, Moved, 12.);
+            assert_eq!(pull.input(&event, true, true, start), Outcome::Rebound);
+            for step in 1..10 {
+                let now = start + Duration::from_millis(step * 60);
+                pull.sample(now, false, false);
+                assert_eq!(pull.input(&event, true, true, now), Outcome::Pass);
+            }
+            assert_eq!(
+                pull.input(&event, true, true, start + Duration::from_secs(1)),
+                Outcome::Rebound
+            );
         }
     }
 
