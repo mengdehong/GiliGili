@@ -57,6 +57,10 @@ pub(super) fn app_cursor(rows: &[Value]) -> Option<u32> {
     })
 }
 
+fn published(row: &Value) -> Option<i64> {
+    row["pubdate"].as_i64().filter(|date| *date > 0)
+}
+
 pub(super) fn video_card(row: &Value) -> Option<Card> {
     if !row.is_object() || !row["ad_info"].is_null() || !row["business_info"].is_null() {
         return None;
@@ -98,7 +102,7 @@ pub(super) fn video_card(row: &Value) -> Option<Card> {
         views: uint(&stat["view"]),
         danmaku: uint(&stat["danmaku"]),
         likes: uint(&stat["like"]),
-        published: row["pubdate"].as_i64().filter(|date| *date > 0),
+        published: published(row),
         category: text(&row["tname"]).map(str::to_owned),
         reason,
         badge,
@@ -149,7 +153,7 @@ pub(super) fn app_card(row: &Value) -> Option<Card> {
         views: text(&row["cover_left_text_1"]).and_then(display_count),
         danmaku: text(&row["cover_left_text_2"]).and_then(display_count),
         likes: None,
-        published: None,
+        published: published(row),
         category: text(&args["tname"]).map(str::to_owned),
         reason,
         badge,
@@ -377,7 +381,7 @@ mod tests {
         let rows = json!([
             {"card_goto":"ad_av", "title":"推广", "param":"170001", "can_play":1},
             {"card_goto":"av", "title":"视频", "param":"170001", "can_play":1,
-             "cover_left_text_1":"27.9万", "cover_left_text_2":"1055",
+             "cover_left_text_1":"27.9万", "cover_left_text_2":"1055", "pubdate":1754006400,
              "player_args":{"cid":123,"duration":965}, "rcmd_reason":"已关注"},
             {"card_goto":"bangumi", "title":"番剧", "param":"123456", "can_play":1},
             {"card_goto":"picture", "title":"动态", "param":"832703053858603029",
@@ -388,6 +392,8 @@ mod tests {
         assert_eq!(cards.len(), 3);
         assert_eq!(cards[0].bvid().unwrap().as_str(), "BV17x411w7KC");
         assert_eq!(cards[0].views, Some(279_000));
+        assert_eq!(cards[0].published, Some(1754006400));
+        assert_eq!(cards[1].published, None);
         assert_eq!(cards[0].duration, Some(965));
         assert!(cards[0].followed);
         assert_eq!(

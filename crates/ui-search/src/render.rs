@@ -27,7 +27,6 @@ use ui_kit::{
         grid::selection_outline,
     },
 };
-use chrono::Local;
 
 use super::{
     BrowseHints, Results, ResultsState, SearchAccount, SearchView, cards::ResultCard,
@@ -495,32 +494,13 @@ impl SearchView {
             .child(cover)
             .children(later)
             .child(title)
-            .child(
-                tile.metadata(palette)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette.ink))
-                            .children(video.author.clone()),
-                    )
-                    .children(video.views.map(|count| tile.metric(IconName::Eye, count)))
-                    .children(video.published.map(|date| {
-                        let date = date.with_timezone(&Local).format("%Y-%m");
-                        let label = if video.views.is_some() {
-                            format!("· {date}")
-                        } else {
-                            date.to_string()
-                        };
-                        div().flex_none().child(label)
-                    }))
-                    .children(
-                        menu.as_ref()
-                            .map(|menu| menu.trigger(tile.more_button("search-video-more"))),
-                    ),
-            )
+            .child(tile.video_metadata(
+                palette,
+                video.author.clone().unwrap_or_default(),
+                video.views,
+                video.published,
+                menu.as_ref(),
+            ))
             .when(selected, |card| card.child(selection_outline(palette)));
         let card = card.when_some(self.results.as_ref(), |card, results| {
             results.ready.keyboard.borrow().track_hover(card, index)

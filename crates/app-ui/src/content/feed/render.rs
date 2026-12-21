@@ -540,18 +540,13 @@ impl MainView {
             }
             _ => (None, None, None),
         };
-        let date = match feed {
-            Feed::Recommended(Source::Web | Source::Desktop) if width >= 350. * scale => card
-                .published
-                .and_then(|unix| DateTime::from_timestamp(unix, 0))
-                .map(|date| date.with_timezone(&Local).format("%Y-%m-%d").to_string()),
-            _ => None,
-        };
+        let published = card.published.and_then(|unix| DateTime::from_timestamp(unix, 0));
         let creator = match card.owner_id {
             Some(uid) => Button::new("card-creator")
                 .ghost()
                 .compact()
                 .p_0()
+                .min_w_0()
                 .w_full()
                 .h(px(22. * scale))
                 .max_w_full()
@@ -572,12 +567,7 @@ impl MainView {
                     view.open_space(SpaceLink::home(uid), window, cx);
                 }))
                 .into_any_element(),
-            None => div()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.panel_ink()))
-                .child(card.owner.clone())
-                .into_any_element(),
+            None => card.owner.clone().into_any_element(),
         };
         let shared = Rc::new(card.clone());
         let hover_card = shared.clone();
@@ -588,7 +578,7 @@ impl MainView {
         let cover_badge = match &card.target {
             CardTarget::Season(_) => card.badge.as_deref().or(Some("番剧")),
             CardTarget::Dynamic(_) => Some("动态"),
-            CardTarget::Video(_) => card.badge.as_deref(),
+            CardTarget::Video(_) => card.badge.as_deref().or(card.followed.then_some("已关注")),
         };
         let open = Rc::new(cx.listener(move |view, _: &gpui_kit::ClickEvent, window, cx| {
             if let Some(page) = view.active_page(&visit) {
@@ -617,6 +607,24 @@ impl MainView {
             CardTarget::Video(VideoId::Bv(id)) => format!("feed-card-{id}").into(),
             CardTarget::Season(url) => format!("feed-card-season-{url}").into(),
             CardTarget::Dynamic(url) => format!("feed-card-dynamic-{url}").into(),
+        };
+        let metadata = if matches!(card.target, CardTarget::Video(_)) {
+            layout.video_metadata(palette, creator, card.views, published, Some(&menu))
+        } else {
+            let date = published.filter(|_| {
+                matches!(feed, Feed::Recommended(Source::Web | Source::Desktop)) && width >= 350. * scale
+            });
+            layout
+                .metadata(palette, creator)
+                .children(card.followed.then(|| ui::badge(palette, "已关注", None, false)))
+                .children(date.map(|date| {
+                    div()
+                        .flex_none()
+                        .child(date.with_timezone(&Local).format("%Y-%m-%d").to_string())
+                }))
+                .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
+                .children(card.danmaku.map(|count| layout.metric(IconName::Captions, count)))
+                .child(menu.trigger(layout.more_button("feed-card-more")))
         };
         let cover_container = div();
         #[cfg(feature = "playback-test")]
@@ -662,17 +670,7 @@ impl MainView {
                     .hover(move |title| title.text_color(rgb(palette.panel_accent())))
                     .on_click(move |event, window, cx| open(event, window, cx)),
             )
-            .child(
-                layout
-                    .metadata(palette)
-                    .opacity(visual.text)
-                    .child(div().flex_1().min_w_0().truncate().child(creator))
-                    .children(card.followed.then(|| ui::badge(palette, "已关注", None, false)))
-                    .children(date.map(|date| div().flex_none().child(date)))
-                    .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
-                    .children(card.danmaku.map(|count| layout.metric(IconName::Captions, count)))
-                    .child(menu.trigger(layout.more_button("feed-card-more"))),
-            );
+            .child(metadata.opacity(visual.text));
         let element =
             element.when(selected, |element| element.child(super::super::selection_outline(palette)));
         let element = keyboard.borrow().track_hover(element, card.target.clone());

@@ -313,7 +313,7 @@ impl SettingsView {
             row(
                 Card::Recommendations,
                 "首页推荐来源",
-                "",
+                "扫码登录自动选桌面端，其余选 Web 端。",
                 segmented(
                     "settings-recommendation-source",
                     crate::preferences::feed::FeedPrefs::SOURCES,
