@@ -467,6 +467,12 @@ impl ImageCache {
         let Some(entry) = cache.entries.get_mut(key) else {
             return;
         };
+        if let Status::Pending { scope, priority } = &mut entry.status
+            && *priority == Priority::Background
+        {
+            *priority = Priority::Cover;
+            scope.promote(Priority::Cover);
+        }
         if !matches!(entry.status, Status::Failed) {
             entry.used = Instant::now();
         }

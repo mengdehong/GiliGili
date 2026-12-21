@@ -66,7 +66,7 @@ impl Job {
         self.readers
             .iter()
             .filter(|reader| !reader.context.cancelled())
-            .map(|reader| reader.context.priority)
+            .map(|reader| reader.context.effective_priority())
             .max()
     }
 
@@ -362,6 +362,24 @@ mod tests {
             },
             receive,
         )
+    }
+
+    #[test]
+    fn opening_a_prefetch_promotes_the_queued_read_without_resubmitting() {
+        let mut queue = queue();
+        let scope = ReadScope::default();
+        let (mut item, _reply) = submission("https://api.bilibili.com/x/a", Priority::Background);
+        item.reader.context = scope.context(Priority::Background);
+        queue.submit(item);
+        assert_eq!(queue.next(Instant::now(), 6), None);
+        scope.promote(Priority::Cover);
+        assert_eq!(queue.next(Instant::now(), 5), Some(0));
+        assert_eq!(queue.next(Instant::now(), 6), None);
+        scope.promote(Priority::Interactive);
+        assert_eq!(queue.next(Instant::now(), 6), Some(0));
+        assert_eq!(queue.next(Instant::now(), 10), None);
+        drop(scope);
+        assert_eq!(queue.next(Instant::now(), 0), None);
     }
 
     #[test]
