@@ -414,6 +414,7 @@ mod tests {
         for (entry, query) in [
             (USERS, "uid"),
             (Filter::Video.title(), "点赞率"),
+            (Filter::Video.title(), "分区屏蔽"),
             (Filter::Comments.title(), "复制视频简介"),
             (Filter::Dynamics.title(), "游戏推广"),
         ] {

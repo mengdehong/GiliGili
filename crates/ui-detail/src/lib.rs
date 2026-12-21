@@ -1729,10 +1729,12 @@ impl DetailView {
                 && (previous.titles != filters.titles
                     || previous.title_pattern.as_ref().map(|pattern| pattern.as_str())
                         != filters.title_pattern.as_ref().map(|pattern| pattern.as_str())
+                    || previous.categories != filters.categories
                     || previous.min_seconds != filters.min_seconds
                     || previous.min_views != filters.min_views));
         self.related_filters = filters.clone();
         if changed {
+            self.episode_queue.cancel_related();
             self.reset_related_videos();
         }
     }

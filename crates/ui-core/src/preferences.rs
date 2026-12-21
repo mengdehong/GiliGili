@@ -703,6 +703,14 @@ pub fn parse_keywords(input: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn append_keywords(words: &mut Vec<String>, input: &str) {
+    for word in parse_keywords(input) {
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+}
+
 pub fn contains_keyword(keywords: &[String], text: &str) -> bool {
     if keywords.is_empty() {
         return false;

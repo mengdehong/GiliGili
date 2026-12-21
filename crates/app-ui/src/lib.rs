@@ -328,6 +328,7 @@ impl MainView {
             }
             match view.playback_route() {
                 Some(Route::Detail { view: detail, .. }) => detail.update(cx, |detail, cx| {
+                    detail.set_related_filters(&view.settings.feed.filters);
                     detail.sync_danmaku_preferences(&view.settings.danmaku, cx);
                     detail.sync_picture_preferences(&view.settings.media, cx);
                 }),

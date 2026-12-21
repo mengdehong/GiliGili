@@ -776,6 +776,40 @@ impl MainView {
                     ));
                 }
             }
+            if !card.categories.is_empty() {
+                let view = view.clone();
+                let card = card.clone();
+                menu = menu.submenu("按分区关键词屏蔽", window, cx, move |mut menu, _, cx| {
+                    let filters = &cx.global::<ui_core::services::CurrentSettings>().0.feed.filters;
+                    if matches!(feed, Feed::Recommended(_)) && card.followed && filters.exempt_followed {
+                        menu = menu.label("已关注 UP 主仍会显示");
+                    }
+                    for name in &card.categories {
+                        let blocked = crate::preferences::contains_keyword(&filters.categories, name);
+                        let view = view.clone();
+                        let name = name.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(blocked)
+                                .disabled(blocked)
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        view.edit_settings(window, cx, |settings| {
+                                            crate::preferences::append_keywords(
+                                                &mut settings.feed.filters.categories,
+                                                &name,
+                                            );
+                                        });
+                                        if let Some(error) = view.settings_panel.error(cx) {
+                                            view.notify_feed_failure(error.to_owned(), cx);
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                });
+            }
             if let Some(uid) = card.owner_id {
                 if !matches!(card.target, CardTarget::Video(_)) {
                     menu = menu

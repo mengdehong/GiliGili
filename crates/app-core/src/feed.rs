@@ -78,11 +78,26 @@ pub struct Card {
     pub danmaku: Option<u64>,
     pub likes: Option<u64>,
     pub published: Option<i64>,
-    pub category: Option<String>,
+    #[serde(default, alias = "category", deserialize_with = "category_names")]
+    pub categories: Vec<String>,
     pub reason: Option<String>,
     pub badge: Option<String>,
     pub followed: bool,
     pub app_feedback: Option<AppFeedback>,
+}
+
+fn category_names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        List(Vec<String>),
+        Legacy(Option<String>),
+    }
+
+    Ok(match Names::deserialize(deserializer)? {
+        Names::List(names) => names,
+        Names::Legacy(name) => name.into_iter().collect(),
+    })
 }
 
 impl Card {
@@ -283,6 +298,22 @@ pub trait FeedActions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_snapshots_keep_legacy_and_multiple_category_names() {
+        let mut row = serde_json::json!({
+            "target": {"Video": {"Av": 1}}, "title": "测试", "owner": "", "followed": false,
+            "category": null
+        });
+        let missing: Card = serde_json::from_value(row.clone()).unwrap();
+        assert!(missing.categories.is_empty());
+        row["category"] = "乐评盘点".into();
+        let mut card: Card = serde_json::from_value(row).unwrap();
+        assert_eq!(card.categories, ["乐评盘点"]);
+        card.categories.push("音乐".into());
+        let saved = serde_json::to_vec(&card).unwrap();
+        assert_eq!(serde_json::from_slice::<Card>(&saved).unwrap(), card);
+    }
 
     #[test]
     fn legacy_weekly_issue_without_subject_still_deserializes() {

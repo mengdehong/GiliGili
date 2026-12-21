@@ -258,7 +258,7 @@ fn seed_home(app: &app_core::Application) -> std::result::Result<(), String> {
             danmaku: None,
             likes: None,
             published: None,
-            category: None,
+            categories: Vec::new(),
             reason: None,
             badge: None,
             followed: false,

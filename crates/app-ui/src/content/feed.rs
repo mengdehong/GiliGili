@@ -1506,7 +1506,7 @@ mod tests {
             danmaku: None,
             likes: None,
             published: None,
-            category: None,
+            categories: Vec::new(),
             reason: None,
             badge: None,
             followed: false,

@@ -61,6 +61,20 @@ fn published(row: &Value) -> Option<i64> {
     row["pubdate"].as_i64().filter(|date| *date > 0)
 }
 
+fn categories(row: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    for key in ["pid_name_v2", "tnamev2", "tname_v2", "tname"] {
+        for source in [row, &row["args"]] {
+            if let Some(name) = text(&source[key])
+                && !names.iter().any(|saved| saved == name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
 pub(super) fn video_card(row: &Value) -> Option<Card> {
     if !row.is_object() || !row["ad_info"].is_null() || !row["business_info"].is_null() {
         return None;
@@ -103,7 +117,7 @@ pub(super) fn video_card(row: &Value) -> Option<Card> {
         danmaku: uint(&stat["danmaku"]),
         likes: uint(&stat["like"]),
         published: published(row),
-        category: text(&row["tname"]).map(str::to_owned),
+        categories: categories(row),
         reason,
         badge,
         followed,
@@ -154,7 +168,7 @@ pub(super) fn app_card(row: &Value) -> Option<Card> {
         danmaku: text(&row["cover_left_text_2"]).and_then(display_count),
         likes: None,
         published: published(row),
-        category: text(&args["tname"]).map(str::to_owned),
+        categories: categories(row),
         reason,
         badge,
         followed,
@@ -183,7 +197,7 @@ pub(super) fn season_card(row: &Value) -> Option<Card> {
         danmaku: uint(&stat["danmaku"]),
         likes: None,
         published: None,
-        category: None,
+        categories: categories(row),
         reason: text(&row["new_ep"]["index_show"]).map(str::to_owned),
         badge,
         followed: false,
@@ -374,6 +388,28 @@ mod tests {
             assert!(issue.dates.is_none());
         }
         assert!(weekly_issue(&json!({"number":0, "name":"特别篇"})).is_none());
+    }
+
+    #[test]
+    fn video_categories_include_parent_current_and_legacy_names() {
+        let row = json!({
+            "aid": 170001, "title": "视频", "tname": "乐评盘点",
+            "tnamev2": "电台·歌单", "pid_name_v2": "音乐"
+        });
+        assert_eq!(video_card(&row).unwrap().categories, ["音乐", "电台·歌单", "乐评盘点"]);
+    }
+
+    #[test]
+    fn app_categories_merge_card_and_argument_names_without_guessing_from_other_text() {
+        let row = json!({
+            "card_goto": "av", "param": "170001", "title": "游戏", "pid_name_v2": " 音乐 ",
+            "args": {"tname_v2": "MV", "tname": "MV"}
+        });
+        assert_eq!(app_card(&row).unwrap().categories, ["音乐", "MV"]);
+        let row = json!({
+            "aid": 170001, "title": "游戏", "rcmd_reason": "音乐", "tname": "  ", "pid_v2": 0
+        });
+        assert!(video_card(&row).unwrap().categories.is_empty());
     }
 
     #[test]

@@ -99,7 +99,6 @@ impl Filters {
             _ => {}
         }
 
-        let category_filtered = matches!(scope, Scope::Recommendation(Source::App) | Scope::Browse);
         let duration_filtered = matches!(scope, Scope::Recommendation(_) | Scope::Related);
         let low_views = card.views.is_some_and(|views| views < self.min_views);
         let like_filtered =
@@ -113,11 +112,10 @@ impl Filters {
                 .title_pattern
                 .as_ref()
                 .is_some_and(|pattern| pattern.0.is_match(&card.title));
-        let category_matches = category_filtered
-            && card
-                .category
-                .as_ref()
-                .is_some_and(|category| contains_keyword(&self.categories, category));
+        let category_matches = card
+            .categories
+            .iter()
+            .any(|name| contains_keyword(&self.categories, name));
         let too_short =
             duration_filtered && card.duration.is_some_and(|duration| duration < self.min_seconds);
         !(title_matches || category_matches || too_short || low_views || low_likes)
@@ -138,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_titles_and_categories_in_their_respective_scopes() {
+    fn supplied_categories_apply_in_every_enabled_scope() {
         let card = Card {
             target: CardTarget::Video(VideoId::Av(1_u64.try_into().unwrap())),
             title: "GPUI Tutorial 2026".into(),
@@ -152,7 +150,7 @@ mod tests {
             danmaku: None,
             likes: None,
             published: None,
-            category: Some("软件·应用".into()),
+            categories: vec!["科技".into(), "软件·应用".into(), "PC".into()],
             reason: None,
             badge: None,
             followed: false,
@@ -180,12 +178,22 @@ mod tests {
             categories: parse_keywords("软件"),
             ..Filters::default()
         };
-        assert_eq!(
-            scopes.map(|scope| categories.allows(&card, scope)),
-            [false, true, true, false, true]
-        );
+        assert!(scopes.iter().all(|scope| !categories.allows(&card, *scope)));
+        for (keyword, allowed) in [("科技", false), ("pc", false), ("科技 / 软件", true)] {
+            let filters = Filters {
+                categories: parse_keywords(keyword),
+                ..Filters::default()
+            };
+            assert_eq!(filters.allows(&card, Scope::Browse), allowed);
+        }
+        let missing = Card { categories: Vec::new(), ..card.clone() };
+        assert!(scopes.iter().all(|scope| categories.allows(&missing, *scope)));
 
         let followed = Card { followed: true, ..card };
+        assert!(categories.allows(&followed, Scope::Recommendation(Source::Web)));
+        assert!(!categories.allows(&followed, Scope::Browse));
+        let disabled = Filters { apply_to_related: false, ..categories };
+        assert!(disabled.allows(&followed, Scope::Related));
         assert!(title_keywords.allows(&followed, Scope::Recommendation(Source::App)));
         assert!(!title_keywords.allows(&followed, Scope::Browse));
         let related_disabled = Filters { apply_to_related: false, ..title_keywords };
