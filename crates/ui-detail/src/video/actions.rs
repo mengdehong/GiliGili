@@ -806,7 +806,7 @@ impl DetailView {
                         RelationshipChange::Follow
                     };
                     client.edit_relations(uid, RelationEdit::Relationship(owner, change))?;
-                    Ok(!relationship.follows())
+                    Ok(change)
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
@@ -815,7 +815,14 @@ impl DetailView {
                 let current_revision = AccountChanges::revision(cx, Purpose::Main);
                 if account_revision == current_revision {
                     match result {
-                        Ok(following) => {
+                        Ok(change) => {
+                            ui_core::card_follow::CardFollows::apply_user_change(
+                                account_revision,
+                                owner,
+                                change,
+                                cx,
+                            );
+                            let following = change == RelationshipChange::Follow;
                             actions.owner_follow.following = following;
                             if view.is_player_fullscreen(window) {
                                 let message = if following {

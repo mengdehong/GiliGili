@@ -134,6 +134,21 @@ impl SpaceClient {
         .map(Into::into)
     }
 
+    pub fn followed_users(
+        &self,
+        owner: NonZeroU64,
+        targets: &[NonZeroU64],
+    ) -> Result<BTreeSet<NonZeroU64>, RequestError> {
+        self.require_owner(owner)?;
+        let mut followed = BTreeSet::new();
+        for batch in targets.chunks(50) {
+            let fids = batch.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+            let rows: WireRelations = self.get("/x/relation/relations", &[("fids", &fids)])?;
+            followed.extend(rows.followed(batch));
+        }
+        Ok(followed)
+    }
+
     pub fn followed_by(&self, owner: NonZeroU64, target: NonZeroU64) -> Result<bool, RequestError> {
         self.require_other(owner, target)?;
         #[derive(Deserialize)]
@@ -537,6 +552,32 @@ impl From<WireFollowGroup> for FollowGroup {
     }
 }
 
+#[derive(Deserialize)]
+struct WireRelations(std::collections::BTreeMap<NonZeroU64, WireAttribute>);
+
+#[derive(Deserialize)]
+struct WireAttribute {
+    attribute: i16,
+}
+
+impl WireRelations {
+    fn followed(&self, targets: &[NonZeroU64]) -> BTreeSet<NonZeroU64> {
+        targets
+            .iter()
+            .copied()
+            .filter(|uid| {
+                self.0.get(uid).is_some_and(|row| {
+                    Relationship::from(WireRelationship {
+                        attribute: row.attribute,
+                        ..Default::default()
+                    })
+                    .follows()
+                })
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct WireRelationship {
     #[serde(default)]
@@ -591,6 +632,19 @@ fn report_reason_code(reason: ReportReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_following_handles_sparse_relations_and_rejects_missing_attributes()
+    -> Result<(), serde_json::Error> {
+        let rows: WireRelations = serde_json::from_value(json!({
+            "1": {"attribute": 1}, "2": {"attribute": 2}, "3": {"attribute": 6},
+            "4": {"attribute": 128}, "5": {"attribute": 0}, "7": {"attribute": 2}
+        }))?;
+        let targets: Vec<_> = (1..=6).filter_map(NonZeroU64::new).collect();
+        assert_eq!(rows.followed(&targets), targets[..3].iter().copied().collect());
+        assert!(serde_json::from_value::<WireRelations>(json!({"1": {}})).is_err());
+        Ok(())
+    }
 
     #[test]
     fn fan_rows_distinguish_follow_back_and_mutual_status() -> Result<(), serde_json::Error> {

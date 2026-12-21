@@ -181,6 +181,8 @@ impl RelationsView {
             return;
         }
         self.notice = None;
+        let revision =
+            ui_core::accounts::AccountChanges::revision(cx, app_core::accounts::Purpose::Main);
         let request_edit = edit.clone();
         let request_targets = targets.clone();
         let scope = self.relation_list();
@@ -218,6 +220,11 @@ impl RelationsView {
                         for (uid, result) in batch.completed {
                             match result {
                                 Ok(()) => {
+                                    if let ConnectionEdit::Relationship(change) = edit {
+                                        ui_core::card_follow::CardFollows::apply_user_change(
+                                            revision, uid, change, cx,
+                                        );
+                                    }
                                     succeeded.insert(uid);
                                 }
                                 Err(error) => errors.push(error),

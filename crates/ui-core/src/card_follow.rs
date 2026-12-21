@@ -147,6 +147,22 @@ impl CardFollows {
         follows
     }
 
+    pub fn apply_user_change(revision: u64, uid: NonZeroU64, change: RelationshipChange, cx: &mut App) {
+        let followed = match change {
+            RelationshipChange::Follow => true,
+            RelationshipChange::Unfollow | RelationshipChange::Block => false,
+            RelationshipChange::Unblock | RelationshipChange::RemoveFan => return,
+        };
+        let target = FollowTarget::User(uid);
+        if revision == AccountChanges::revision(cx, Purpose::Main)
+            && !matches!(Self::state(target, cx), Some(FollowState::Saving))
+        {
+            Self::current(cx)
+                .states
+                .insert(target, FollowState::Confirmed(followed));
+        }
+    }
+
     pub fn apply_change(change: &FollowChange, cx: &mut App) {
         for kind in [BrowseKind::Anime, BrowseKind::Film] {
             let target = FollowTarget::Season(change.id, kind);
@@ -209,6 +225,24 @@ impl CardFollows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_changes_update_cards_only_for_the_original_account() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            let id = NonZeroU64::MIN;
+            let target = FollowTarget::User(id);
+            let revision = AccountChanges::revision(cx, Purpose::Main);
+            CardFollows::apply_user_change(revision, id, RelationshipChange::Follow, cx);
+            assert!(matches!(CardFollows::state(target, cx), Some(FollowState::Confirmed(true))));
+            CardFollows::apply_user_change(revision, id, RelationshipChange::Unfollow, cx);
+            assert!(matches!(CardFollows::state(target, cx), Some(FollowState::Confirmed(false))));
+            AccountChanges::notify(cx, Some(Purpose::Main));
+            CardFollows::apply_user_change(revision, id, RelationshipChange::Follow, cx);
+            assert!(CardFollows::state(target, cx).is_none());
+        });
+    }
 
     #[test]
     fn season_changes_follow_the_main_account_and_preserve_pending_writes() {

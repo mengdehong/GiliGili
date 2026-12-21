@@ -169,6 +169,14 @@ impl SpaceSession for SpaceClient {
         Self::relationship(self, owner, target)
     }
 
+    fn followed_users(
+        &self,
+        owner: NonZeroU64,
+        targets: &[NonZeroU64],
+    ) -> Result<BTreeSet<NonZeroU64>, RequestError> {
+        Self::followed_users(self, owner, targets)
+    }
+
     fn followed_by(&self, owner: NonZeroU64, target: NonZeroU64) -> Result<bool, RequestError> {
         Self::followed_by(self, owner, target)
     }

@@ -141,6 +141,7 @@ struct ReadyResults {
     live_scroll: ScrollHandle,
     live_selection: Cell<Option<(usize, f32)>>,
     following: Option<LiveFollowing>,
+    users: follow::UserFollowing,
     items: Rc<Vec<SearchItem>>,
     keyboard: Rc<RefCell<GridSelection<usize>>>,
 }
@@ -504,7 +505,7 @@ impl SearchView {
                     },
                     state: results.state.restore(),
                 });
-                self.load_live_preview(cx);
+                self.load_result_details(cx);
                 if let Some(Results { state: ResultsState::Waiting(page), ready, .. }) = &self.results
                     && ready.items.is_empty()
                 {
@@ -611,6 +612,7 @@ impl SearchView {
     pub fn refresh_account(&mut self, cx: &mut Context<Self>) {
         let revision = AccountChanges::revision(cx, Purpose::Recommendations);
         if self.account_revision == revision {
+            self.load_user_following(cx);
             self.load_live_following(cx);
             return;
         }
@@ -874,7 +876,8 @@ impl SearchView {
         }
     }
 
-    fn load_live_preview(&mut self, cx: &mut Context<Self>) {
+    fn load_result_details(&mut self, cx: &mut Context<Self>) {
+        self.load_user_following(cx);
         self.load_live_following(cx);
         let Some(results) = &mut self.results else { return };
         if !matches!(results.ready.live_supplement, Read::Idle) || !results.has_live_preview() {
@@ -911,7 +914,7 @@ impl SearchView {
                     && results.key.account == SearchAccount::current(cx)
                 {
                     results.accept(page, result);
-                    view.load_live_preview(cx);
+                    view.load_result_details(cx);
                     cx.notify();
                 }
             });

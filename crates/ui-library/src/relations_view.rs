@@ -610,7 +610,12 @@ impl RelationsView {
         let report = matches!(edit, RelationEdit::Report { .. });
         let creating_connection_group = matches!(edit, RelationEdit::CreateGroup(_))
             && matches!(self.presentation, Presentation::Connections(_));
-        let refresh_counts = matches!(edit, RelationEdit::Relationship(..));
+        let revision =
+            ui_core::accounts::AccountChanges::revision(cx, app_core::accounts::Purpose::Main);
+        let relationship = match &edit {
+            RelationEdit::Relationship(uid, change) => Some((*uid, *change)),
+            _ => None,
+        };
         let changes_blocks = matches!(
             edit,
             RelationEdit::Relationship(_, RelationshipChange::Block | RelationshipChange::Unblock)
@@ -631,6 +636,11 @@ impl RelationsView {
                 view.editing = false;
                 match result {
                     Ok(()) => {
+                        if let Some((uid, change)) = relationship {
+                            ui_core::card_follow::CardFollows::apply_user_change(
+                                revision, uid, change, cx,
+                            );
+                        }
                         view.close_editor(cx);
                         if changes_blocks {
                             cx.set_global(ui_core::feed::PlatformBlocksChanged);
@@ -653,7 +663,7 @@ impl RelationsView {
                         if !report {
                             if matches!(view.presentation, Presentation::Profile) {
                                 view.load_status(cx);
-                                if refresh_counts {
+                                if relationship.is_some() {
                                     view.load_counts(cx);
                                 }
                             }

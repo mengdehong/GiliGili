@@ -428,7 +428,7 @@ impl SearchView {
                     .children(focus.as_ref().and(item.uid).map(|uid| {
                         card_action(
                             "search-user-follow-action",
-                            self.follow_control(FollowTarget::User(uid), "关注", cx),
+                            self.follow_control(uid, "关注", cx),
                         )
                         .flex_none()
                         .self_center()

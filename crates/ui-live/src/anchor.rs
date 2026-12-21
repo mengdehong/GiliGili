@@ -140,6 +140,8 @@ impl LiveView {
         }
         let uid = anchor.uid;
         let api = ui_core::services::application(cx);
+        let revision =
+            ui_core::accounts::AccountChanges::revision(cx, app_core::accounts::Purpose::Main);
         let change = if follows {
             RelationshipChange::Unfollow
         } else {
@@ -161,6 +163,9 @@ impl LiveView {
                     anchor.follow_request = None;
                     match result {
                         Ok(()) => {
+                            ui_core::card_follow::CardFollows::apply_user_change(
+                                revision, uid, change, cx,
+                            );
                             anchor.following =
                                 Load::Ready(Following::Signed { account, follows: !follows })
                         }

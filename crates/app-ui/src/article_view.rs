@@ -454,6 +454,7 @@ impl ArticleView {
         let Some(writer) = self.writer(cx) else { return };
         let account = writer.session.account().mid;
         let api = self.api.clone();
+        let revision = AccountChanges::revision(cx, Purpose::Main);
         let change = if follows {
             RelationshipChange::Unfollow
         } else {
@@ -473,6 +474,7 @@ impl ArticleView {
             let _ = view.update(cx, |view, cx| {
                 view.following = result.map(|()| !follows).into();
                 if matches!(view.following, Read::Ready(_)) {
+                    ui_core::card_follow::CardFollows::apply_user_change(revision, uid, change, cx);
                     DynamicsView::note_change(cx);
                 }
                 cx.notify();

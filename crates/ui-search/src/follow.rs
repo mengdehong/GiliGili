@@ -1,3 +1,8 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    num::NonZeroU64,
+};
+use ui_core::snapshot::Read;
 use ui_core::network::{Priority, ReadExecutor};
 use app_core::{
     accounts::Purpose,
@@ -15,13 +20,40 @@ use gpui_kit::{
     px, rgb,
 };
 
-use ui_core::accounts::VideoIdentity;
-
-use ui_core::accounts::AccountChanges;
+use ui_core::accounts::{AccountChanges, VideoIdentity};
 use ui_core::card_follow::{CardFollows, FollowTarget, FollowState};
 use ui_kit::ui::page::soft_accent_colors;
 
 use super::{LiveFollowing, SearchAccount, SearchView};
+
+fn user_followed(state: Option<&FollowState>, initial: Option<bool>) -> Option<bool> {
+    state.map(FollowState::followed).or(initial)
+}
+
+#[derive(Default)]
+pub(super) struct UserFollowing {
+    revision: u64,
+    checked: usize,
+    states: HashMap<NonZeroU64, bool>,
+    request: Read<()>,
+}
+
+impl UserFollowing {
+    fn pending(&self, items: &[SearchItem]) -> Vec<NonZeroU64> {
+        items[self.checked..]
+            .iter()
+            .filter(|item| matches!(item.kind, SearchKind::User(_)))
+            .filter_map(|item| item.uid)
+            .collect()
+    }
+
+    fn accept(&mut self, end: usize, targets: Vec<NonZeroU64>, followed: BTreeSet<NonZeroU64>) {
+        self.states
+            .extend(targets.into_iter().map(|uid| (uid, followed.contains(&uid))));
+        self.checked = end;
+        self.request = Read::Ready(());
+    }
+}
 
 impl LiveFollowing {
     pub(super) fn contains(&self, item: &SearchItem, cx: &App) -> bool {
@@ -39,6 +71,62 @@ impl LiveFollowing {
 }
 
 impl SearchView {
+    pub(super) fn load_user_following(&mut self, cx: &mut Context<Self>) {
+        let Some(results) = &mut self.results else { return };
+        if results.key.account == SearchAccount::Incognito {
+            return;
+        }
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let users = &mut results.ready.users;
+        if users.revision != revision {
+            *users = UserFollowing { revision, ..Default::default() };
+            cx.notify();
+        }
+        if matches!(users.request, Read::Loading { .. }) {
+            return;
+        }
+        let end = results.ready.items.len();
+        let targets = users.pending(&results.ready.items);
+        if targets.is_empty() {
+            users.checked = end;
+            return;
+        }
+        let api = ui_core::services::application(cx);
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn_read(Priority::Interactive, async move {
+                    let client = api.space_client()?;
+                    let followed = match client.uid() {
+                        Some(owner) => client.followed_users(owner, &targets)?,
+                        None => Default::default(),
+                    };
+                    Ok::<_, app_core::RequestError>((targets, followed))
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if revision != AccountChanges::revision(cx, Purpose::Main) {
+                    return;
+                }
+                let Some(results) = &mut view.results else { return };
+                let users = &mut results.ready.users;
+                match result {
+                    Ok((targets, followed)) => {
+                        users.accept(end, targets, followed);
+                        view.load_user_following(cx);
+                    }
+                    Err(error) => {
+                        eprintln!("Search user relationships: {}", error.diagnostic());
+                        users.request = Read::Failed(error);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        users.request = Read::Loading { _task: task };
+        cx.notify();
+    }
+
     pub(super) fn load_live_following(&mut self, cx: &mut Context<Self>) {
         let Some(results) = &mut self.results else { return };
         let revision = AccountChanges::revision(cx, Purpose::Main);
@@ -100,13 +188,33 @@ impl SearchView {
 
     pub(super) fn follow_control(
         &self,
-        target: FollowTarget,
+        uid: NonZeroU64,
         label: &'static str,
         cx: &Context<Self>,
     ) -> Div {
+        let target = FollowTarget::User(uid);
         let state = CardFollows::state(target, cx);
+        let results = self.results.as_ref();
+        let users = results
+            .map(|r| &r.ready.users)
+            .filter(|users| users.revision == AccountChanges::revision(cx, Purpose::Main));
+        let initial = if results.is_some_and(|r| r.key.account == SearchAccount::Incognito) {
+            Some(false)
+        } else {
+            users.and_then(|users| users.states.get(&uid).copied())
+        };
+        let Some(followed) = user_followed(state, initial) else {
+            let button = Button::new("follow-search-result").small().ghost().h(px(26.));
+            return div().child(if let Some(Read::Failed(error)) = users.map(|users| &users.request) {
+                button
+                    .label("重试")
+                    .tooltip(error.to_string())
+                    .on_click(cx.listener(|view, _, _, cx| view.load_user_following(cx)))
+            } else {
+                button.label("查询中").disabled(true)
+            });
+        };
         let saving = matches!(state, Some(FollowState::Saving));
-        let followed = state.is_some_and(FollowState::followed);
         let colors = if !saving && !followed {
             const FOLLOW_PRESSED_OPACITY: f32 = 0.28;
             soft_accent_colors(self.palette, cx)
@@ -158,5 +266,47 @@ impl SearchView {
                     )
                 },
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pagination_checks_only_new_user_cards_and_keeps_previous_relationships() {
+        let user = |uid: NonZeroU64| SearchItem {
+            target: app_core::links::LinkTarget::Page(app_core::links::LinkTarget::user_home(uid)),
+            title: uid.to_string(),
+            kind: SearchKind::User(app_core::search::SearchUser {
+                followers: None,
+                videos: None,
+                bio: None,
+            }),
+            cover: None,
+            uid: Some(uid),
+        };
+        let first = NonZeroU64::MIN;
+        let second = NonZeroU64::MAX;
+        let mut users = UserFollowing::default();
+        let mut items = vec![user(first)];
+        let pending = users.pending(&items);
+        assert_eq!(pending, [first]);
+        items.push(user(second));
+        users.accept(1, pending, BTreeSet::from([first]));
+        assert_eq!(users.pending(&items), [second]);
+        assert_eq!(users.states.get(&second), None);
+        users.accept(2, users.pending(&items), BTreeSet::new());
+        assert_eq!(users.states.get(&first), Some(&true));
+        assert_eq!(users.states.get(&second), Some(&false));
+        assert!(users.pending(&items).is_empty());
+    }
+
+    #[test]
+    fn first_search_uses_account_relationship_until_a_user_action_overrides_it() {
+        assert_eq!(user_followed(None, Some(true)), Some(true));
+        assert_eq!(user_followed(None, Some(false)), Some(false));
+        assert_eq!(user_followed(None, None), None);
+        assert_eq!(user_followed(Some(&FollowState::Confirmed(false)), Some(true)), Some(false));
     }
 }

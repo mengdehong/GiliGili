@@ -15,6 +15,11 @@ pub type SpaceClient = Arc<dyn SpaceSession>;
 
 pub trait SpaceSession: Send + Sync {
     fn relationship(&self, owner: NonZeroU64, target: NonZeroU64) -> Result<Relationship, RequestError>;
+    fn followed_users(
+        &self,
+        owner: NonZeroU64,
+        targets: &[NonZeroU64],
+    ) -> Result<BTreeSet<NonZeroU64>, RequestError>;
     fn followed_by(&self, owner: NonZeroU64, target: NonZeroU64) -> Result<bool, RequestError>;
     fn relation_list(
         &self,
