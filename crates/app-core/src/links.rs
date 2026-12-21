@@ -38,24 +38,46 @@ impl PageOrigin {
 #[serde(try_from = "String")]
 pub struct Bvid(String);
 
+const BV_LIMIT: u64 = 1 << 51;
+const BV_XOR_MASK: u64 = 23_442_827_791_579;
+const BV_ALPHABET: &[u8] = b"FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf";
+
 impl Bvid {
     pub fn from_aid(aid: NonZeroU64) -> Option<Self> {
-        const LIMIT: u64 = 1 << 51;
-        const ALPHABET: &[u8] = b"FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf";
         let aid = aid.get();
-        if aid >= LIMIT {
+        if aid >= BV_LIMIT {
             return None;
         }
-        let base = ALPHABET.len() as u64;
-        let mut encoded = (LIMIT | aid) ^ 23_442_827_791_579;
+        let base = BV_ALPHABET.len() as u64;
+        let mut encoded = (BV_LIMIT | aid) ^ BV_XOR_MASK;
         let mut bytes = *b"BV1000000000";
         for digit in bytes[3..].iter_mut().rev() {
-            *digit = ALPHABET[(encoded % base) as usize];
+            *digit = BV_ALPHABET[(encoded % base) as usize];
             encoded /= base;
         }
         bytes.swap(3, 9);
         bytes.swap(4, 7);
         String::from_utf8(bytes.to_vec()).ok().map(Self)
+    }
+
+    pub fn to_aid(&self) -> Option<NonZeroU64> {
+        let mut bytes = <[u8; 12]>::try_from(self.0.as_bytes()).ok()?;
+        if !bytes.starts_with(b"BV1") {
+            return None;
+        }
+        bytes.swap(4, 7);
+        bytes.swap(3, 9);
+        let base = BV_ALPHABET.len() as u64;
+        let mut encoded = 0_u64;
+        for byte in &bytes[3..] {
+            let digit = BV_ALPHABET.iter().position(|candidate| candidate == byte)? as u64;
+            encoded = encoded.checked_mul(base)?.checked_add(digit)?;
+        }
+        let decoded = encoded ^ BV_XOR_MASK;
+        if !(BV_LIMIT..(BV_LIMIT << 1)).contains(&decoded) {
+            return None;
+        }
+        NonZeroU64::new(decoded & (BV_LIMIT - 1))
     }
 
     pub fn parse(input: &str) -> Option<Self> {
@@ -733,4 +755,20 @@ pub trait LinkResolver {
     fn web_preview(&self, url: &Url) -> Option<WebPreview>;
 
     fn resolve_short_link(&self, input: &Url) -> Result<LinkTarget, RequestError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bvid_decodes_known_aid_and_round_trips() {
+        let bvid = Bvid::parse("BV1GJ411x7h7").unwrap();
+        assert_eq!(bvid.to_aid(), NonZeroU64::new(80433022));
+        for aid in [1_u64, 2, 170001, 80433022, 1_145_141_919_810] {
+            let aid = NonZeroU64::new(aid).unwrap();
+            let encoded = Bvid::from_aid(aid).unwrap();
+            assert_eq!(encoded.to_aid(), Some(aid));
+        }
+    }
 }

@@ -344,10 +344,23 @@ impl Api {
             query.push(("ep_id", ep_id.as_str()));
             self.authenticated_envelope(API, endpoint, &referer, &query, cookie)
         } else {
+            let avid;
+            if let Some(aid) = id.bvid.to_aid() {
+                avid = aid.to_string();
+                query.push(("avid", avid.as_str()));
+            }
             if matches!(format, PlaybackFormat::Progressive) {
                 query.extend([("platform", "html5"), ("high_quality", "1")]);
             }
-            query.push(("web_location", "1315873"));
+            query.extend([
+                ("gaia_source", ""),
+                ("web_location", "1315873"),
+                (
+                    "x-bili-device-req-json",
+                    r#"{"platform":"web","device":"pc","mobi_app":"web_cn"}"#,
+                ),
+                ("x-bili-locale-json", r#"{"c_locale":{"language":"zh","region":"CN"}}"#),
+            ]);
             let signed = self
                 .sign_wbi_query(query.into_iter().map(|(key, value)| (key, value.to_owned())), cookie)?;
             let signed: Vec<_> = signed.iter().map(|(key, value)| (*key, value.as_str())).collect();

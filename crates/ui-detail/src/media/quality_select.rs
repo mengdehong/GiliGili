@@ -1,8 +1,8 @@
-use std::num::NonZeroU64;
+use std::{borrow::Cow, num::NonZeroU64};
 
 use app_core::{
     space::account::Membership,
-    streams::{AudioQuality, AudioQualityPreference, AudioTrack, QualityAvailability},
+    streams::{AudioQuality, AudioQualityPreference, AudioTrack, QualityAvailability, QualityTrialKind},
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, RenderOnce, SharedString, Subscription, WeakEntity,
@@ -184,23 +184,30 @@ pub(super) fn video_choices(
     });
     let active_quality = streams.catalog.video[streams.selection.video].quality;
     let playing_trial = streams.playing_trial_quality();
+    let trial_active = streams.trial.is_active();
+    let trial_remaining = match streams.trial.trial().map(|trial| &trial.kind) {
+        Some(QualityTrialKind::Count { remaining }) if !trial_active => Some(remaining.get()),
+        _ => None,
+    };
     std::iter::once(automatic)
         .chain(options.into_iter().map(|option| {
             let label = video_label(option.quality, option.label);
-            let (tag, unavailable) = match option.availability {
+            let (tag, unavailable): (Option<Cow<'static, str>>, bool) = match option.availability {
                 QualityAvailability::Playable => (None, false),
-                QualityAvailability::Trial => (
-                    Some(if playing_trial && active_quality == option.quality {
-                        "试看中"
+                QualityAvailability::Trial => {
+                    let tag = if playing_trial && active_quality == option.quality {
+                        Cow::Borrowed("试看中")
+                    } else if let Some(remaining) = trial_remaining {
+                        Cow::Owned(format!("试看 · 剩 {remaining} 次"))
                     } else {
-                        "限免试看"
-                    }),
-                    false,
-                ),
-                QualityAvailability::Membership if member => (Some("未提供可播流"), true),
-                QualityAvailability::Membership => (Some("大会员"), true),
-                QualityAvailability::SignIn => (Some("取流需登录"), true),
-                QualityAvailability::Unavailable => (Some("未提供可播流"), true),
+                        Cow::Borrowed("限免试看")
+                    };
+                    (Some(tag), false)
+                }
+                QualityAvailability::Membership if member => (Some(Cow::Borrowed("未提供可播流")), true),
+                QualityAvailability::Membership => (Some(Cow::Borrowed("大会员")), true),
+                QualityAvailability::SignIn => (Some(Cow::Borrowed("取流需登录")), true),
+                QualityAvailability::Unavailable => (Some(Cow::Borrowed("未提供可播流")), true),
             };
             QualityChoice {
                 action: QualityAction::Video(Some(option.quality)),
