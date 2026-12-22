@@ -807,11 +807,30 @@ pub fn submit_button(id: &'static str, label: &str, disabled: bool) -> Button {
     Button::new(id).label(label.to_owned()).primary().disabled(disabled)
 }
 
+pub fn content_badge(
+    palette: Palette,
+    label: impl Into<gpui_kit::SharedString>,
+    tone: Option<theme::StatusColor>,
+    account: bool,
+) -> Div {
+    badge_with_units(palette, label, tone, account, |value| rem(value).into())
+}
+
 pub fn badge(
     palette: Palette,
     label: impl Into<gpui_kit::SharedString>,
     tone: Option<theme::StatusColor>,
     account: bool,
+) -> Div {
+    badge_with_units(palette, label, tone, account, |value| px(value).into())
+}
+
+fn badge_with_units(
+    palette: Palette,
+    label: impl Into<gpui_kit::SharedString>,
+    tone: Option<theme::StatusColor>,
+    account: bool,
+    unit: impl Fn(f32) -> gpui_kit::AbsoluteLength,
 ) -> Div {
     let (background, foreground) =
         tone.map_or((palette.surface, palette.muted), |tone| (tone.tint, tone.ink));
@@ -819,13 +838,13 @@ pub fn badge(
         .flex()
         .items_center()
         .flex_none()
-        .min_h(px(if account { 20. } else { 18. }))
-        .px(px(4.))
-        .rounded(px(4.))
+        .min_h(unit(if account { 20. } else { 18. }))
+        .px(unit(4.))
+        .rounded(unit(4.))
         .bg(rgb(background).opacity(palette.interface_alpha()))
         .text_color(rgb(foreground))
-        .text_size(px(if account { 12. } else { 11. }))
-        .line_height(px(16.))
+        .text_size(unit(if account { 12. } else { 11. }))
+        .line_height(unit(16.))
         .child(label.into())
 }
 

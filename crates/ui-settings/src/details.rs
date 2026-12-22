@@ -250,7 +250,7 @@ impl SettingsView {
                     .map(|error| hint(error.clone(), cx).text_color(rgb(palette.danger.ink))),
             )
             .child(content);
-        detail.canvas(self.settings.scale(), &visit.detail_scroll, body, cx)
+        detail.canvas(self.content_scale(), &visit.detail_scroll, body, cx)
     }
 }
 

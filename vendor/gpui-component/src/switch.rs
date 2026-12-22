@@ -25,6 +25,7 @@ pub struct Switch {
     label_side: Side,
     on_click: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
     size: Size,
+    track_height: Option<gpui::AbsoluteLength>,
     color: Option<Hsla>,
     tooltip: ComponentTooltip,
     tab_stop: bool,
@@ -46,12 +47,18 @@ impl Switch {
             on_click: None,
             label_side: Side::Right,
             size: Size::Medium,
+            track_height: None,
             color: None,
             tooltip: ComponentTooltip::default(),
             tab_stop: true,
             tab_index: 0,
             focus_ring_enabled: true,
         }
+    }
+
+    pub fn track_height(mut self, height: impl Into<gpui::AbsoluteLength>) -> Self {
+        self.track_height = Some(height.into());
+        self
     }
 
     /// Set the checked state of the switch.
@@ -203,17 +210,18 @@ impl RenderOnce for Switch {
         let toggle_bg: Background = cx.theme().tokens.switch_thumb.into();
         let disabled_label_color = cx.theme().muted_foreground;
 
-        let (bg_width, bg_height) = match self.size {
-            Size::XSmall | Size::Small => (px(28.), px(16.)),
-            Size::Large => (px(44.), px(24.)),
-            _ => (px(36.), px(20.)),
+        let (width, height) = match self.size {
+            Size::XSmall | Size::Small => (28., 16.),
+            Size::Large => (44., 24.),
+            _ => (36., 20.),
         };
-        let bar_width = match self.size {
-            Size::XSmall | Size::Small => px(12.),
-            Size::Large => px(20.),
-            _ => px(16.),
-        };
-        let inset = px(2.);
+        let bg_height = self.track_height.map_or(px(height), |value| {
+            value.to_pixels(window.rem_size()).max(px(8.))
+        });
+        let scale = bg_height / px(height);
+        let bg_width = px(width * scale);
+        let inset = px(2. * scale).max(px(1.));
+        let bar_width = bg_height - inset * 2;
         let radius = if cx.theme().radius >= px(4.) {
             bg_height
         } else {

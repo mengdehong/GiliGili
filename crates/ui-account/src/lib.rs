@@ -270,7 +270,7 @@ fn account_identity(
                 .child(name.to_owned()),
         )
         .children(main.then(|| {
-            ui::badge(palette, "主账号", Some(palette.info), true)
+            ui::content_badge(palette, "主账号", Some(palette.info), true)
                 .debug_selector(|| "main-account-badge".into())
         }));
     div()
@@ -853,6 +853,7 @@ impl AccountView {
         &self,
         account: &Account,
         main: Identity,
+        diameter: Pixels,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
@@ -925,8 +926,8 @@ impl AccountView {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .min_h(px(40.))
-                    .child(avatar(url, px(36.), palette))
+                    .min_h(ui::rem(40.))
+                    .child(avatar(url, diameter, palette))
                     .child(account_identity(
                         &account.name,
                         account.mid,
@@ -1002,7 +1003,7 @@ impl AccountView {
 }
 
 impl Render for AccountView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let root = div()
             .w_full()
@@ -1039,10 +1040,11 @@ impl Render for AccountView {
                         cx,
                     ));
                 }
+                let diameter = ui::rem(36.).to_pixels(window.rem_size());
                 let account_rows = accounts.iter().map(|account| {
                     div()
                         .id(("saved-account", account.mid.get()))
-                        .child(self.account_row(account, main, palette, cx))
+                        .child(self.account_row(account, main, diameter, palette, cx))
                         .into_any_element()
                 });
                 let entry = detail_entry(

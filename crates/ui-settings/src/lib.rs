@@ -100,7 +100,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = visit.section.get();
-        let scale = self.settings.scale();
+        let scale = self.content_scale();
         let usable_width = content_width(width, scale).min(READING_WIDTH);
         let row_width = (usable_width - 2. * SECTION_PADDING).max(0.);
         let reading_column = || details::reading_column(scale);
@@ -156,7 +156,7 @@ impl SettingsView {
         let selected = visit.section.get();
         let filtering = !query.is_empty();
         let settings = &self.settings;
-        let scale = settings.scale();
+        let scale = self.content_scale();
         let show_shortcut_link = filtering
             && [
                 Section::Shortcuts.label(),

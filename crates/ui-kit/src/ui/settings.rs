@@ -33,6 +33,11 @@ pub const CONTROL_RADIUS_PX: f32 = 6.;
 pub const CONTROL_RADIUS: Rems = rems(CONTROL_RADIUS_PX / 14.);
 pub const SELECT_WIDTH: Rems = rems(11.);
 
+pub fn reading_scale(viewport: f32, scale: f32) -> f32 {
+    let extra = (viewport / scale - 1200.) / 6000.;
+    scale * (1. + extra.clamp(0., 0.2))
+}
+
 pub fn more_settings(section: SettingsSection, palette: Palette) -> Div {
     div().pt_1().border_t_1().border_color(palette.panel_border()).child(
         more_settings_button(section, format!("更多{}设置", section.label()), palette)
@@ -86,6 +91,7 @@ pub fn settings_switch(
 ) -> Switch {
     let theme = cx.theme();
     Switch::new(id)
+        .track_height(super::rem(16.))
         .accessibility_label(label)
         .small()
         .when(!Palette::wallpaper(cx).is_some_and(|p| p.follows_wallpaper()), |toggle| {
@@ -731,6 +737,48 @@ mod tests {
     use super::*;
     use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, point};
     use std::time::Duration;
+
+    #[test]
+    fn reading_controls_grow_only_inside_the_form_and_respect_interface_zoom() {
+        struct Form;
+
+        impl Render for Form {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(crate::ui::BASE_REM_SIZE);
+                let control =
+                    |id: &'static str| div().size(CONTROL_HEIGHT).debug_selector(move || id.into());
+                div()
+                    .child(crate::ui::page::scaled_content(reading_scale(2400., 1.), control("form")))
+                    .child(crate::ui::page::scaled_content(
+                        reading_scale(2400., 1.),
+                        div().flex().child(
+                            div().debug_selector(|| "toggle".into()).child(settings_switch(
+                                "test-toggle",
+                                "开关",
+                                true,
+                                cx,
+                            )),
+                        ),
+                    ))
+                    .child(control("toolbar"))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|_, _| Form);
+        cx.run_until_parked();
+        let form = cx.debug_bounds("form").unwrap().size.height;
+        let toolbar = cx.debug_bounds("toolbar").unwrap().size.height;
+        assert!((form - toolbar * 1.2).abs() <= px(1.));
+        assert_eq!(toolbar, px(28.));
+        let toggle = cx.debug_bounds("toggle").unwrap();
+        assert!((toggle.size.width - toolbar * 1.2).abs() <= px(1.));
+        assert_eq!(reading_scale(960., 1.), 1.);
+        assert_eq!(reading_scale(4800., 1.), 1.2);
+        assert_eq!(reading_scale(2400., 2.), 2.);
+        assert_eq!(reading_scale(3600., 2.), reading_scale(1800., 1.) * 2.);
+    }
 
     struct Rows;
 

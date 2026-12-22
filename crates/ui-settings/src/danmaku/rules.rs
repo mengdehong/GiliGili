@@ -544,7 +544,7 @@ impl RuleList {
         view: &SettingsView,
         cx: &Context<SettingsView>,
     ) -> Div {
-        let scale = view.settings.scale();
+        let scale = view.content_scale();
         let count = self.matches.len();
         let search = inset_input(&self.search, cx)
             .w_full()

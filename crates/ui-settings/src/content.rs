@@ -287,7 +287,12 @@ impl SettingsView {
                         "评论关键词过滤",
                         "",
                         self.comment_keywords
-                            .render("comment-keywords", &settings.comments.keywords, cx)
+                            .render(
+                                "comment-keywords",
+                                &settings.comments.keywords,
+                                self.content_scale(),
+                                cx,
+                            )
                             .into_any_element(),
                     ),
                     row(
@@ -368,7 +373,12 @@ impl SettingsView {
                         "动态关键词过滤",
                         "隐藏标题、正文或转发原文包含任一关键词的动态",
                         self.dynamic_keywords
-                            .render("dynamic-keywords", &settings.dynamics.keywords, cx)
+                            .render(
+                                "dynamic-keywords",
+                                &settings.dynamics.keywords,
+                                self.content_scale(),
+                                cx,
+                            )
                             .into_any_element(),
                     ),
                 ],

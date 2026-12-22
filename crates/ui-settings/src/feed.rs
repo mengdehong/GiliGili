@@ -157,11 +157,19 @@ impl SettingsView {
         let busy = DataWork::busy(cx);
         let pattern = Field::Pattern;
         let mut rows = vec![
-            editor_row(TITLES, "", draft.titles.render(TITLES, &filters.titles, cx), None, cx),
+            editor_row(
+                TITLES,
+                "",
+                draft.titles.render(TITLES, &filters.titles, self.content_scale(), cx),
+                None,
+                cx,
+            ),
             editor_row(
                 CATEGORIES,
                 "匹配列表返回的一级分区、子分区和旧版分区名。部分推荐来源不提供分区，这些视频会跳过此规则。",
-                draft.categories.render(CATEGORIES, &filters.categories, cx),
+                draft
+                    .categories
+                    .render(CATEGORIES, &filters.categories, self.content_scale(), cx),
                 None,
                 cx,
             ),

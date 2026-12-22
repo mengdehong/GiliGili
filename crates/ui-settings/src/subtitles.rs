@@ -231,7 +231,7 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> Div {
         let fullscreen = self.subtitle_fullscreen_preview;
-        let scale = preview_scale(options, fullscreen, width * self.settings.scale());
+        let scale = preview_scale(options, fullscreen, width * self.content_scale());
         let side = px(f32::from(options.side_margin) * scale);
         let bottom = px(f32::from(options.bottom_margin) * scale);
         div()

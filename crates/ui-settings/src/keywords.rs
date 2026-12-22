@@ -142,12 +142,18 @@ impl PreferenceKeywords {
         self.editor.clear(window, cx);
     }
 
-    pub(super) fn render(&self, id: &'static str, saved: &[String], cx: &Context<SettingsView>) -> Div {
+    pub(super) fn render(
+        &self,
+        id: &'static str,
+        saved: &[String],
+        scale: f32,
+        cx: &Context<SettingsView>,
+    ) -> Div {
         let preference = self.preference;
         self.editor.render(
             id,
             saved,
-            cx.global::<ui_core::services::CurrentSettings>().0.scale(),
+            scale,
             move |view, index| preference(&mut view.settings).get(index).cloned(),
             move |view, word, window, cx| {
                 view.edit_settings(window, cx, |settings| {
