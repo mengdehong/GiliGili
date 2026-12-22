@@ -100,7 +100,9 @@ impl Card {
     pub(super) fn note(self) -> Option<&'static str> {
         match self {
             Self::DanmakuDefaults => Some("播放器弹幕设置面板中的调整只影响当前分 P。"),
-            Self::Enhancement => Some("放大时启用超分，持续掉帧时自动降级"),
+            Self::Enhancement => Some(
+                "低于 1080p 的片源放大时启用超分，其余 4K 及以下片源启用画面修复。持续掉帧时自动降级",
+            ),
             _ => None,
         }
     }

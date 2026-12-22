@@ -5,13 +5,13 @@ use std::{ffi::CString, fs, path::Path, ptr};
 use libmpv2::{Mpv, events::Event};
 use libmpv2_sys as sys;
 use media_core::playback::{
-    Enhancement, EnhancementPipeline as Pipeline, EnhancementState, PerformanceMonitor, SuperResolution,
-    VideoCapabilities as Capabilities, FrameBackend, HdrOutput,
+    Enhancement, EnhancementPipeline as Pipeline, EnhancementState, EnhancementTier, PerformanceMonitor,
+    SuperResolution, VideoCapabilities as Capabilities, FrameBackend, HdrOutput,
 };
 use tempfile::TempDir;
 
 #[cfg(target_os = "macos")]
-use super::macos::Mode;
+use super::macos::{Anime4k, Mode};
 use super::check;
 use crate::playback::dimensions;
 
@@ -23,9 +23,13 @@ macro_rules! shader {
     };
 }
 
-const SMALL: Shader = shader!("Anime4K_Upscale_CNN_x2_S.glsl");
-const MEDIUM: Shader = shader!("Anime4K_Upscale_CNN_x2_M.glsl");
+pub(super) const SMALL: Shader = shader!("Anime4K_Upscale_CNN_x2_S.glsl");
+pub(super) const MEDIUM: Shader = shader!("Anime4K_Upscale_CNN_x2_M.glsl");
+pub(super) const RESTORE_S: Shader = shader!("Anime4K_Restore_CNN_Soft_S.glsl");
+pub(super) const RESTORE_M: Shader = shader!("Anime4K_Restore_CNN_M.glsl");
 const FSRCNNX: Shader = shader!("fsrcnnx/FSRCNNX_x2_8-0-4-1.glsl");
+const CAS: Shader = shader!("CAS.glsl");
+const DEBAND: Shader = shader!("Deband.glsl");
 const CFL: Shader = shader!("CfL_Prediction.glsl");
 const ART: Shader = shader!("ArtCNN_C4F16.glsl");
 
@@ -35,6 +39,15 @@ fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
     use SuperResolution::*;
 
     match pipeline {
+        Pipeline::Anime4kRestore(plan) => match (plan.tier, plan.upscale) {
+            (EnhancementTier::Performance, false) => &[RESTORE_S],
+            (EnhancementTier::Quality, false) => &[RESTORE_M],
+            (EnhancementTier::Performance, true) => &[RESTORE_S, SMALL],
+            (EnhancementTier::Quality, true) => &[RESTORE_M, MEDIUM],
+        },
+        Pipeline::Cas => &[CAS],
+        Pipeline::CasDeband => &[DEBAND, CAS],
+        Pipeline::CasCflDeband => &[DEBAND, CAS, CFL],
         Pipeline::Anime4kSCfl => &[CFL, SMALL],
         Pipeline::Anime4kMCfl => &[CFL, MEDIUM],
         Pipeline::FsrcnnxCfl => &[CFL, FSRCNNX],
@@ -46,13 +59,15 @@ fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
         Pipeline::Preset(Fsrcnnx) => &[FSRCNNX],
         Pipeline::Preset(Anime4kS) => &[SMALL],
         Pipeline::Preset(Anime4kM) => &[MEDIUM],
-        Pipeline::Preset(Off | Apple | Automatic | Eco)
+        Pipeline::Preset(Off | Apple | Automatic | Eco | ClassicAnime(_))
         | Pipeline::Bilinear
         | Pipeline::D3d11
         | Pipeline::Spatial(_)
         | Pipeline::MetalFsr
+        | Pipeline::MetalCas(_)
         | Pipeline::MetalFsrcnnx
         | Pipeline::MetalArtCnn
+        | Pipeline::MetalAnime4kRestore(_)
         | Pipeline::MetalAnime4kS
         | Pipeline::MetalAnime4kM => &[],
     }
@@ -87,18 +102,28 @@ impl Shaders {
                 &[shader!("fsrcnnx/COPYING"), shader!("fsrcnnx/COPYING.LESSER")]
             }
             Pipeline::Preset(SuperResolution::Fsr) => &[shader!("fsr/LICENSE.AMD")],
+            Pipeline::Cas | Pipeline::CasDeband | Pipeline::CasCflDeband => &[shader!("LICENSE.CAS")],
             _ => &[],
         };
         for &(name, bytes) in notices {
             write(name, bytes).map_err(|e| e.to_string())?;
         }
-        stages(pipeline, compute)
-            .iter()
-            .map(|&(name, bytes)| {
-                let path = write(name, bytes).map_err(|e| e.to_string())?;
-                shader_path(&path)
-            })
-            .collect()
+        let mut paths = Vec::new();
+        if let Pipeline::Anime4kRestore(plan) = pipeline
+            && let Some([w, h]) = plan.downscale
+        {
+            let name = format!("resize-{w}x{h}.glsl");
+            let shader = format!(
+                "//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH {w}\n//!HEIGHT {h}\nvec4 hook() {{ return HOOKED_tex(HOOKED_pos); }}\n"
+            );
+            let path = write(&name, shader.as_bytes()).map_err(|e| e.to_string())?;
+            paths.push(shader_path(&path)?);
+        }
+        for &(name, bytes) in stages(pipeline, compute) {
+            let path = write(name, bytes).map_err(|e| e.to_string())?;
+            paths.push(shader_path(&path)?);
+        }
+        Ok(paths)
     }
 
     fn drain_errors(&self) -> bool {
@@ -202,7 +227,7 @@ impl SuperResolutionState {
 
     pub fn downgrade(&mut self) {
         self.status.selected = match self.submitted {
-            Some(Pipeline::Preset(SuperResolution::Fsrcnnx)) => SuperResolution::Off,
+            Some(Pipeline::Preset(SuperResolution::Fsrcnnx) | Pipeline::Cas) => SuperResolution::Off,
             _ => self.status.selected.lighter(),
         };
         #[cfg(target_os = "macos")]
@@ -224,10 +249,16 @@ impl SuperResolutionState {
             Some(Pipeline::Preset(SuperResolution::Apple)) => Some(Mode::Apple),
             Some(Pipeline::Spatial(target)) => Some(Mode::Spatial(target)),
             Some(Pipeline::MetalFsr) => Some(Mode::Fsr),
+            Some(Pipeline::MetalCas(tier)) => Some(Mode::Cas(tier)),
             Some(Pipeline::MetalFsrcnnx) => Some(Mode::General { quality: false }),
             Some(Pipeline::MetalArtCnn) => Some(Mode::General { quality: true }),
-            Some(Pipeline::MetalAnime4kS) => Some(Mode::Anime4kS),
-            Some(Pipeline::MetalAnime4kM) => Some(Mode::Anime4kM),
+            Some(Pipeline::MetalAnime4kRestore(plan)) => Some(Mode::Anime4k(Anime4k::Restore(plan))),
+            Some(Pipeline::MetalAnime4kS) => {
+                Some(Mode::Anime4k(Anime4k::Upscale(EnhancementTier::Performance)))
+            }
+            Some(Pipeline::MetalAnime4kM) => {
+                Some(Mode::Anime4k(Anime4k::Upscale(EnhancementTier::Quality)))
+            }
             _ => None,
         }
     }

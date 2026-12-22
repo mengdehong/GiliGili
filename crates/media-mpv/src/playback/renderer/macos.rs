@@ -5,7 +5,7 @@ mod scaler;
 use std::sync::Arc;
 
 use libmpv2::Mpv;
-use media_core::playback::{Frame, SharedFrame, EnhancementState};
+use media_core::playback::{Frame, SharedFrame, EnhancementState, EnhancementTier, AnimeRestore};
 use video_frame::{
     ImportFeedback,
     macos::{Planes, Transfer},
@@ -24,14 +24,20 @@ struct FrameLayout {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Anime4k {
+    Upscale(EnhancementTier),
+    Restore(AnimeRestore),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Direct,
     Apple,
     Fsr,
     Spatial([u32; 2]),
     General { quality: bool },
-    Anime4kS,
-    Anime4kM,
+    Cas(EnhancementTier),
+    Anime4k(Anime4k),
 }
 
 pub(super) struct NativeRenderer<'mpv> {
@@ -254,11 +260,10 @@ impl<'mpv> NativeRenderer<'mpv> {
         let filter = match mode {
             Mode::Direct => metal::Filter::Transform { rotation, tone_map },
             Mode::Fsr => metal::Filter::Fsr(size),
+            Mode::Cas(tier) => metal::Filter::Cas(tier),
             Mode::General { quality } => metal::Filter::General { quality },
             Mode::Spatial(target) => metal::Filter::Spatial(target),
-            Mode::Anime4kS | Mode::Anime4kM => {
-                metal::Filter::Anime4k { quality: mode == Mode::Anime4kM }
-            }
+            Mode::Anime4k(model) => metal::Filter::Anime4k(model),
             Mode::Apple => return Err("Apple 低延迟超分尚未完成".into()),
         };
         self.pending = self.submit_metal(source.clone(), filter, mirrored, feedback)?;

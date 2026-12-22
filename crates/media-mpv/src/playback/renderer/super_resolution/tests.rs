@@ -167,8 +167,8 @@ fn shader_failure_recovers_and_switches_while_paused() {
     draw(&mut renderer, [128, 128]);
     assert_eq!(renderer.super_resolution.status.state, EnhancementState::Submitted);
     draw(&mut renderer, [64, 64]);
-    assert_eq!(renderer.super_resolution.status.state, EnhancementState::Bypassed);
-    assert!(!renderer.super_resolution.active());
+    assert_eq!(renderer.enhancement().state, EnhancementState::Submitted);
+    assert!(matches!(renderer.enhancement().pipeline, Some(Pipeline::Anime4kRestore(_))));
     draw(&mut renderer, [128, 128]);
     assert!(renderer.super_resolution.active());
     renderer.set_super_resolution(SuperResolution::Anime4kM);
@@ -428,6 +428,112 @@ fn corevideo_skips_redundant_bilinear_downgrades() {
     }
 }
 
+#[test]
+fn general_hd_submits_only_the_requested_filters() {
+    let mpv = player();
+    let mut state = SuperResolutionState::new(SuperResolution::ArtCnnC4F16, true, false);
+    let caps = Capabilities { chroma: true, ..Default::default() };
+    let pipeline = caps
+        .select(state.status.selected, Some([1920, 1080]), [1280, 720], 2048)
+        .1
+        .unwrap();
+    assert_eq!(stages(pipeline, false), &[DEBAND, CAS, CFL]);
+    assert_eq!(stages(Pipeline::CasDeband, false), &[DEBAND, CAS]);
+    assert_eq!(stages(Pipeline::Cas, true), &[CAS]);
+    state.apply(&mpv, Some(pipeline)).unwrap();
+    state.submitted = Some(pipeline);
+    state.fallback(&mpv, [1280, 720], 2048).unwrap();
+    assert_eq!(state.status.pipeline, Some(Pipeline::Cas));
+    let paths = mpv.get_property::<String>("glsl-shaders").unwrap();
+    assert!(paths.ends_with("CAS.glsl") && !paths.contains("Deband") && !paths.contains("CfL"));
+    state.downgrade();
+    assert_eq!(state.status.selected, SuperResolution::Off);
+    state.apply(&mpv, None).unwrap();
+    assert!(mpv.get_property::<String>("glsl-shaders").unwrap().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and Metal"]
+fn general_hd_switches_while_paused_without_readback() {
+    use media_core::playback::{EnhancementTier::*, SharedFrame, SuperResolution::*};
+    let mpv = player();
+    let mut renderer = gpu_renderer(&mpv, Off);
+    let hd = [1920, 1080];
+    let file = clip(
+        &GrayImage::from_fn(3840, 2160, |x, _| Luma([if x < 1920 { 50 } else { 190 }])),
+        3,
+    );
+    load(&mpv, file.path());
+    renderer.set_super_resolution(ArtCnnC4F16);
+    for (mode, pipeline, viewport) in [
+        (ArtCnnC4F16, Some(Pipeline::MetalCas(Quality)), [1280, 720]),
+        (Fsrcnnx, Some(Pipeline::MetalCas(Performance)), hd),
+        (Off, None, [3840, 2160]),
+    ] {
+        renderer.redraw();
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = renderer.frame(Some(hd), 0, viewport, true).unwrap() {
+                let Frame::Shared(SharedFrame::CoreVideo(frame)) = frame else {
+                    panic!("expected shared output")
+                };
+                assert_eq!(frame.size(), hd);
+                assert_eq!(renderer.enhancement().selected, mode);
+                assert_eq!(renderer.enhancement().pipeline, pipeline);
+                let image = frame.capture().unwrap().into_bgra();
+                assert!(image[(24, 24)][0] > 160 && image[(1800, 24)][0] < 80);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+        renderer.super_resolution.downgrade();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and Metal"]
+fn classic_anime_reconfigures_paused_hd_frame() {
+    use media_core::playback::{AnimeRestore, EnhancementTier::*, SharedFrame};
+    let mpv = player();
+    let mut renderer = gpu_renderer(&mpv, SuperResolution::Off);
+    let video = clip(&GrayImage::new(3840, 2160), 3);
+    load(&mpv, video.path());
+    renderer.set_super_resolution(SuperResolution::ClassicAnime(Quality));
+    let hd = [1920, 1080];
+    for (viewport, output, tier) in [
+        ([960, 540], [1280, 720], Some(Quality)),
+        (hd, [2560, 1440], Some(Quality)),
+        (hd, [2560, 1440], Some(Performance)),
+        (hd, hd, None),
+    ] {
+        let start = Instant::now();
+        loop {
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
+                renderer.frame(Some(hd), 0, viewport, false).unwrap()
+            {
+                let expected = tier.map(|tier| {
+                    Pipeline::MetalAnime4kRestore(AnimeRestore {
+                        tier,
+                        downscale: Some([1280, 720]),
+                        upscale: viewport == hd,
+                    })
+                });
+                assert_eq!(renderer.enhancement().pipeline, expected);
+                assert_eq!(frame.size(), output);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+        if viewport == hd {
+            renderer.super_resolution.downgrade();
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires bundled libmpv and VideoToolbox"]
@@ -557,6 +663,31 @@ fn apple_scaling_preserves_paused_frame_and_colors_across_resizes() {
 }
 
 #[test]
+fn classic_anime_submits_resize_before_restore_and_conditional_upscale() {
+    let mpv = player();
+    let shaders = Shaders::new(&mpv).unwrap();
+    for (tier, restore, upscale) in [
+        (EnhancementTier::Performance, RESTORE_S, SMALL),
+        (EnhancementTier::Quality, RESTORE_M, MEDIUM),
+    ] {
+        let plan = |input, output| {
+            Capabilities::default()
+                .select(SuperResolution::ClassicAnime(tier), Some(input), output, 4096)
+                .1
+                .unwrap()
+        };
+        let full = plan([3840, 2160], [1920, 1080]);
+        let files = shaders.paths(full, false).unwrap();
+        assert_eq!(files.len(), 3);
+        let resize = fs::read_to_string(Path::new(files[0].to_str().unwrap())).unwrap();
+        assert!(resize.contains("//!WIDTH 1280\n//!HEIGHT 720"));
+        assert_eq!(stages(full, false), &[restore, upscale]);
+        assert_eq!(stages(plan([1920, 1080], [960, 540]), false), &[restore]);
+        assert_eq!(shaders.paths(plan([1280, 720], [1920, 1080]), false).unwrap().len(), 2);
+    }
+}
+
+#[test]
 fn pipeline_uses_supported_stages() {
     use SuperResolution::*;
     use media_core::playback::{EnhancementPreset::*, EnhancementTier::*};
@@ -583,6 +714,10 @@ fn pipeline_uses_supported_stages() {
             assert_eq!(plain, Pipeline::Preset(mode));
             assert!(!stages(plain, compute).contains(&CFL));
         }
+    }
+    for (tier, shader) in [(Performance, RESTORE_S), (Quality, RESTORE_M)] {
+        let (_, selected) = caps.select(Anime(tier).mode(), Some([3840, 2160]), [960, 540], 4096);
+        assert_eq!(stages(selected.unwrap(), false), &[shader]);
     }
     assert_eq!(caps.pipeline(Eco), Pipeline::Bilinear);
     assert!(shader_error("libmpv_render", "Unrecognized PARAM TYPE"));

@@ -54,6 +54,7 @@ pub enum SuperResolution {
     ArtCnnC4F16,
     Anime4kS,
     Anime4kM,
+    ClassicAnime(EnhancementTier),
 }
 
 impl SuperResolution {
@@ -68,11 +69,17 @@ impl SuperResolution {
             Self::ArtCnnC4F16 => "通用 · 质量",
             Self::Anime4kS => "番剧 · 性能",
             Self::Anime4kM => "番剧 · 质量",
+            Self::ClassicAnime(EnhancementTier::Performance) => "老番修复 · 性能",
+            Self::ClassicAnime(EnhancementTier::Quality) => "老番修复 · 质量",
         }
     }
 
     pub fn lighter(self) -> Self {
         match self {
+            Self::ClassicAnime(EnhancementTier::Quality) => {
+                Self::ClassicAnime(EnhancementTier::Performance)
+            }
+            Self::ClassicAnime(EnhancementTier::Performance) => Self::Off,
             Self::Anime4kM => Self::Anime4kS,
             Self::ArtCnnC4F16 => Self::Fsrcnnx,
             Self::Fsrcnnx => Self::Off,
@@ -102,6 +109,66 @@ impl SuperResolution {
     }
 }
 
+pub fn fit_video(size: [u32; 2], bounds: [u32; 2]) -> [u32; 2] {
+    let [width, height] = size.map(|axis| u64::from(axis.max(1)));
+    let [bound_w, bound_h] = bounds.map(u64::from);
+    if bound_w == 0 || bound_h == 0 {
+        return [width as u32, height as u32];
+    }
+    if width * bound_h > height * bound_w {
+        [bound_w as u32, (height * bound_w / width).max(1) as u32]
+    } else {
+        [(width * bound_h / height).max(1) as u32, bound_h as u32]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AnimeRestore {
+    pub tier: EnhancementTier,
+    pub downscale: Option<[u32; 2]>,
+    pub upscale: bool,
+}
+
+impl AnimeRestore {
+    pub fn native(tier: EnhancementTier) -> Self {
+        Self { tier, downscale: None, upscale: false }
+    }
+
+    fn classic(tier: EnhancementTier, source: [u32; 2], target: [u32; 2]) -> Self {
+        let bounds = if source[0] >= source[1] {
+            [1280, 720]
+        } else {
+            [720, 1280]
+        };
+        let downscale = source
+            .into_iter()
+            .zip(bounds)
+            .any(|(v, max)| v > max)
+            .then(|| fit_video(source, bounds).map(|v| v.next_multiple_of(2)));
+        let upscale =
+            SuperResolution::ClassicAnime(tier).needs_upscale(downscale.unwrap_or(source), target);
+        Self { tier, downscale, upscale }
+    }
+
+    pub fn output_size(self, source: [u32; 2]) -> [u32; 2] {
+        let input = self.downscale.unwrap_or(source);
+        if self.upscale {
+            input.map(|v| v.saturating_mul(2))
+        } else {
+            input
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match (self.tier, self.upscale) {
+            (EnhancementTier::Performance, false) => "Anime4K Restore Soft S",
+            (EnhancementTier::Quality, false) => "Anime4K Restore M",
+            (EnhancementTier::Performance, true) => "Anime4K Restore Soft S + Upscale ×2 S",
+            (EnhancementTier::Quality, true) => "Anime4K Restore M + Upscale ×2 M",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnhancementPipeline {
     D3d11,
@@ -114,6 +181,12 @@ pub enum EnhancementPipeline {
     MetalFsrcnnx,
     MetalArtCnn,
     MetalFsr,
+    Cas,
+    CasDeband,
+    CasCflDeband,
+    MetalCas(EnhancementTier),
+    Anime4kRestore(AnimeRestore),
+    MetalAnime4kRestore(AnimeRestore),
     MetalAnime4kS,
     MetalAnime4kM,
     Spatial([u32; 2]),
@@ -149,8 +222,12 @@ impl EnhancementPipeline {
             Self::Preset(SuperResolution::ArtCnnC4F16) => "ArtCNN C4F16",
             Self::Preset(mode) => mode.label(),
             Self::MetalFsr => "Metal FSR 1.0",
+            Self::Cas | Self::MetalCas(EnhancementTier::Performance) => "CAS",
+            Self::CasDeband => "CAS + 弱去色带",
+            Self::CasCflDeband | Self::MetalCas(EnhancementTier::Quality) => "CfL + CAS + 弱去色带",
             Self::MetalFsrcnnx | Self::FsrcnnxCfl => "FSRCNNX 8 + CfL",
             Self::MetalArtCnn | Self::ArtCnnCfl => "ArtCNN C4F16 + CfL",
+            Self::Anime4kRestore(plan) | Self::MetalAnime4kRestore(plan) => plan.label(),
             Self::MetalAnime4kS | Self::Anime4kSCfl => "Anime4K ×2 S + CfL",
             Self::Spatial(_) => "Metal 空间缩放",
             Self::MetalAnime4kM | Self::Anime4kMCfl => "Anime4K ×2 M + CfL",
@@ -244,7 +321,9 @@ impl VideoCapabilities {
         size: [u32; 2],
         limit: u32,
     ) -> (EnhancementState, Option<EnhancementPipeline>) {
+        use EnhancementPipeline as Pipeline;
         use EnhancementState::*;
+        use EnhancementTier::{Performance, Quality};
         use SuperResolution as Mode;
         if mode == Mode::Off {
             return (Off, None);
@@ -252,7 +331,63 @@ impl VideoCapabilities {
         let Some(source) = source else {
             return (Pending, None);
         };
-        if !mode.needs_upscale(source, size) {
+        let short = source[0].min(source[1]);
+        let long = source[0].max(source[1]);
+        let sdr = matches!(self.range, None | Some(super::DynamicRange::Sdr));
+        let native = self.backend == FrameBackend::CoreVideo;
+        let upscale = mode.needs_upscale(source, size);
+        let restore = short >= 1080 || !upscale;
+        let above_4k = long > 3840 || short > 2160;
+        let anime = |plan: AnimeRestore| {
+            let pipeline = if native {
+                Pipeline::MetalAnime4kRestore(plan)
+            } else {
+                Pipeline::Anime4kRestore(plan)
+            };
+            (pipeline, plan.output_size(source))
+        };
+        let repair = match mode {
+            Mode::Anime4kS | Mode::Anime4kM if above_4k => {
+                return (Direct, None);
+            }
+            Mode::ClassicAnime(_) if !sdr => return (Direct, None),
+            Mode::ClassicAnime(tier) => Some(anime(AnimeRestore::classic(tier, source, size))),
+            Mode::Anime4kS if restore => Some(anime(AnimeRestore::native(Performance))),
+            Mode::Anime4kM if restore => Some(anime(AnimeRestore::native(Quality))),
+            Mode::Fsrcnnx | Mode::ArtCnnC4F16 if restore => {
+                if !sdr || above_4k {
+                    return (Direct, None);
+                }
+                if self.rgb {
+                    return (Unavailable, None);
+                }
+                let tier = if mode == Mode::Fsrcnnx {
+                    Performance
+                } else {
+                    Quality
+                };
+                let pipeline = match tier {
+                    _ if native => Pipeline::MetalCas(tier),
+                    Performance => Pipeline::Cas,
+                    Quality if self.chroma => Pipeline::CasCflDeband,
+                    Quality => Pipeline::CasDeband,
+                };
+                Some((pipeline, source))
+            }
+            _ => None,
+        };
+        if let Some((pipeline, output)) = repair {
+            if !sdr
+                || short == 0
+                || long > limit
+                || size.into_iter().chain(output).any(|v| v == 0 || v > limit)
+                || native && (!self.native_filters || self.bit_depth.is_some_and(|depth| depth != 8))
+            {
+                return (Unavailable, None);
+            }
+            return (Submitted, Some(pipeline));
+        }
+        if !upscale {
             return (Bypassed, None);
         }
         if !mode.fits(source, size, limit)
@@ -260,9 +395,8 @@ impl VideoCapabilities {
         {
             return (Unavailable, None);
         }
-        if self.backend == FrameBackend::CoreVideo {
+        if native {
             use super::DynamicRange::{DolbyVision, Hdr10, Pq};
-            use EnhancementPipeline as Pipeline;
             if mode == Mode::Eco {
                 return (Submitted, Some(Pipeline::Bilinear));
             }
@@ -272,9 +406,7 @@ impl VideoCapabilities {
             if mode == Mode::Automatic && matches!(self.range, Some(Pq | Hdr10 | DolbyVision { .. })) {
                 return (Direct, None);
             }
-            if self.bit_depth.is_some_and(|depth| depth != 8)
-                || !matches!(self.range, None | Some(super::DynamicRange::Sdr))
-            {
+            if self.bit_depth.is_some_and(|depth| depth != 8) || !sdr {
                 return (Unavailable, None);
             }
             let pipeline = match mode {
@@ -296,7 +428,7 @@ impl VideoCapabilities {
                 Mode::ArtCnnC4F16 => Pipeline::MetalArtCnn,
                 Mode::Anime4kS => Pipeline::MetalAnime4kS,
                 Mode::Anime4kM => Pipeline::MetalAnime4kM,
-                Mode::Off | Mode::Eco => return (Bypassed, None),
+                Mode::Off | Mode::Eco | Mode::ClassicAnime(_) => return (Bypassed, None),
             };
             return (Submitted, Some(pipeline));
         }
@@ -320,6 +452,7 @@ impl EnhancementPipeline {
     pub fn basic(self) -> Option<Self> {
         use SuperResolution::*;
         match self {
+            Self::CasCflDeband | Self::CasDeband => Some(Self::Cas),
             Self::FsrcnnxCfl | Self::ArtCnnCfl | Self::Preset(ArtCnnC4F16) => {
                 Some(Self::Preset(Fsrcnnx))
             }
@@ -336,8 +469,10 @@ impl EnhancementPipeline {
                 | Self::Bilinear
                 | Self::Spatial(_)
                 | Self::MetalFsr
+                | Self::MetalCas(_)
                 | Self::MetalFsrcnnx
                 | Self::MetalArtCnn
+                | Self::MetalAnime4kRestore(_)
                 | Self::MetalAnime4kM
                 | Self::MetalAnime4kS
                 | Self::Preset(SuperResolution::Apple)
@@ -410,6 +545,187 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classic_anime_limits_processing_and_scales_from_the_working_size() {
+        use EnhancementTier::*;
+        use SuperResolution::ClassicAnime;
+        for backend in [
+            FrameBackend::CoreVideo,
+            FrameBackend::D3d11,
+            FrameBackend::DmaBuf,
+            FrameBackend::Pixels,
+        ] {
+            let caps = VideoCapabilities {
+                backend,
+                native_filters: true,
+                ..Default::default()
+            };
+            for tier in [Performance, Quality] {
+                for (input, target, downscale, upscale) in [
+                    ([854, 480], [1920, 1080], None, true),
+                    ([1280, 720], [1280, 720], None, false),
+                    ([1280, 720], [2560, 1440], None, true),
+                    ([1920, 1080], [1344, 756], Some([1280, 720]), true),
+                    ([1920, 1080], [1920, 1080], Some([1280, 720]), true),
+                    ([3840, 2160], [960, 540], Some([1280, 720]), false),
+                    ([3840, 2160], [3840, 2160], Some([1280, 720]), true),
+                    ([1440, 1080], [1440, 1080], Some([960, 720]), true),
+                    ([1080, 1920], [1080, 1920], Some([720, 1280]), true),
+                    ([2560, 1080], [2560, 1080], Some([1280, 540]), true),
+                ] {
+                    let plan = AnimeRestore { tier, downscale, upscale };
+                    let expected = if backend == FrameBackend::CoreVideo {
+                        EnhancementPipeline::MetalAnime4kRestore(plan)
+                    } else {
+                        EnhancementPipeline::Anime4kRestore(plan)
+                    };
+                    assert_eq!(
+                        caps.select(ClassicAnime(tier), Some(input), target, 4096),
+                        (EnhancementState::Submitted, Some(expected))
+                    );
+                }
+            }
+            let select = |caps: VideoCapabilities| {
+                caps.select(ClassicAnime(Quality), Some([1280, 720]), [1920, 1080], 2048)
+            };
+            assert_eq!(select(caps), (EnhancementState::Unavailable, None));
+            use super::super::DynamicRange::*;
+            for range in [Pq, Hdr10, Hlg, DolbyVision { profile: 8, level: None }] {
+                assert_eq!(
+                    select(VideoCapabilities { range: Some(range), ..caps }),
+                    (EnhancementState::Direct, None)
+                );
+            }
+        }
+        assert_eq!(ClassicAnime(Quality).lighter(), ClassicAnime(Performance));
+        assert_eq!(ClassicAnime(Performance).lighter(), SuperResolution::Off);
+    }
+
+    #[test]
+    fn anime_restores_hd_sources_independently_of_viewport_size() {
+        use EnhancementState::*;
+        use SuperResolution::*;
+        for backend in [
+            FrameBackend::CoreVideo,
+            FrameBackend::DmaBuf,
+            FrameBackend::D3d11,
+            FrameBackend::Pixels,
+        ] {
+            let caps = VideoCapabilities {
+                backend,
+                native_filters: true,
+                chroma: true,
+                ..Default::default()
+            };
+            let select = |mode, source, size| caps.select(mode, Some(source), size, 4096);
+            for (mode, tier) in [
+                (Anime4kM, EnhancementTier::Quality),
+                (Anime4kS, EnhancementTier::Performance),
+            ] {
+                let expected = if backend == FrameBackend::CoreVideo {
+                    EnhancementPipeline::MetalAnime4kRestore(AnimeRestore::native(tier))
+                } else {
+                    EnhancementPipeline::Anime4kRestore(AnimeRestore::native(tier))
+                };
+                assert_eq!(expected.uses_mpv(), backend != FrameBackend::CoreVideo);
+                for input in [
+                    [1920, 1080],
+                    [1440, 1080],
+                    [1440, 2560],
+                    [3200, 1800],
+                    [3840, 2160],
+                    [2160, 3840],
+                ] {
+                    for size in [[960, 540], input, [3840, 2160]] {
+                        assert_eq!(select(mode, input, size), (Submitted, Some(expected)));
+                    }
+                }
+                for input in [[3842, 2160], [2162, 3840], [7680, 4320]] {
+                    assert_eq!(select(mode, input, [3840, 2160]), (Direct, None));
+                }
+                for size in [[960, 540], [1280, 720]] {
+                    assert_eq!(select(mode, [1280, 720], size), (Submitted, Some(expected)));
+                }
+                for size in [[1281, 720], [1344, 756], [1920, 1080]] {
+                    assert!(select(mode, [1280, 720], size).1.unwrap().label().contains("×2"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn general_hd_repairs_at_source_resolution_and_keeps_low_resolution_scalers() {
+        use super::super::DynamicRange::*;
+        use EnhancementState::*;
+        use SuperResolution::{ArtCnnC4F16, Fsrcnnx};
+        for backend in [
+            FrameBackend::CoreVideo,
+            FrameBackend::D3d11,
+            FrameBackend::DmaBuf,
+            FrameBackend::Pixels,
+        ] {
+            let caps = VideoCapabilities {
+                backend,
+                native_filters: true,
+                chroma: true,
+                ..Default::default()
+            };
+            for (mode, label, low) in [
+                (Fsrcnnx, "CAS", "FSRCNNX 8 + CfL"),
+                (ArtCnnC4F16, "CfL + CAS + 弱去色带", "ArtCNN C4F16 + CfL"),
+            ] {
+                let select = |input, output| caps.select(mode, Some(input), output, 4096);
+                for source in [[1920, 1080], [1440, 1080], [1440, 2560], [3840, 2160], [2160, 3840]] {
+                    for target in [[960, 540], source, [3840, 2160]] {
+                        let (state, pipeline) = select(source, target);
+                        assert_eq!(state, Submitted);
+                        let pipeline = pipeline.unwrap();
+                        assert_eq!(pipeline.label(), label);
+                        assert_eq!(pipeline.uses_mpv(), backend != FrameBackend::CoreVideo);
+                    }
+                }
+                let hd = [1920, 1080];
+                for size in [[960, 540], [1280, 720]] {
+                    assert_eq!(select([1280, 720], size).1.unwrap().label(), label);
+                }
+                for size in [[1281, 720], [1344, 756], hd] {
+                    assert_eq!(select([1280, 720], size).1.unwrap().label(), low);
+                }
+                assert_eq!(select([7680, 4320], hd), (Direct, None));
+                assert_eq!(caps.select(mode, Some(hd), hd, 1919), (Unavailable, None));
+                for range in [Pq, Hdr10, Hlg, DolbyVision { profile: 8, level: None }] {
+                    let hdr = VideoCapabilities { range: Some(range), ..caps };
+                    assert_eq!(hdr.select(mode, Some(hd), hd, 4096), (Direct, None));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restore_respects_native_format_and_texture_limits_without_doubling() {
+        let caps = VideoCapabilities {
+            backend: FrameBackend::CoreVideo,
+            native_filters: true,
+            ..Default::default()
+        };
+        let select = |caps: VideoCapabilities, limit| {
+            caps.select(SuperResolution::Anime4kS, Some([3840, 2160]), [1280, 720], limit)
+                .0
+        };
+        assert_eq!(select(caps, 3840), EnhancementState::Submitted);
+        for unsupported in [
+            VideoCapabilities { native_filters: false, ..caps },
+            VideoCapabilities { bit_depth: Some(10), ..caps },
+            VideoCapabilities {
+                range: Some(super::super::DynamicRange::Pq),
+                ..caps
+            },
+        ] {
+            assert_eq!(select(unsupported, 3840), EnhancementState::Unavailable);
+        }
+        assert_eq!(select(caps, 2048), EnhancementState::Unavailable);
+    }
+
+    #[test]
     fn selection_matches_frame_transport_and_texture_limits() {
         use EnhancementPipeline::*;
         use FrameBackend::{CoreVideo, DmaBuf};
@@ -452,10 +768,7 @@ mod tests {
             Some(FsrcnnxCfl)
         );
         assert_eq!(caps.select(Eco, Some([3000, 1500]), [4000, 2000], 4096).1, Some(Bilinear));
-        assert_eq!(
-            caps.select(Fsrcnnx, Some([3000, 1500]), [4000, 2000], 4096).0,
-            EnhancementState::Unavailable
-        );
+        assert_eq!(caps.select(Fsrcnnx, Some([3000, 1500]), [4000, 2000], 4096).1, Some(Cas));
     }
 
     #[test]

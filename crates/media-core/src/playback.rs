@@ -21,8 +21,8 @@ use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 
 pub use enhancement::{
-    Enhancement, EnhancementPipeline, EnhancementPreset, EnhancementState, EnhancementTier,
-    FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
+    fit_video, AnimeRestore, Enhancement, EnhancementPipeline, EnhancementPreset, EnhancementState,
+    EnhancementTier, FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
 };
 pub use interpolation::Interpolation;
 pub use presentation::{DisplayTiming, FramePacer};

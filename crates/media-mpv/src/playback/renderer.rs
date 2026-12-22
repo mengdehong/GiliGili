@@ -17,7 +17,7 @@ use std::{
 use libmpv2::{Error as MpvError, Mpv, mpv_error};
 use libmpv2_sys as sys;
 use media_core::playback::{
-    BgraImage, Frame, FrameBackend, HardwareDecode, SharedFrame, SuperResolution, Target,
+    fit_video, BgraImage, Frame, FrameBackend, HardwareDecode, SharedFrame, SuperResolution, Target,
 };
 
 use super::software::SoftwareRenderer;
@@ -180,13 +180,13 @@ impl<'mpv> Renderer<'mpv> {
         mirrored: bool,
     ) -> Result<Option<Frame>, String> {
         let video_size = display_size.unwrap_or(DEFAULT_SIZE);
-        let size = fit(video_size, orient(viewport, rotation));
+        let size = fit_video(video_size, orient(viewport, rotation));
         let frame = match &mut self.output {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             Output::Gpu(renderer) => {
                 let mut size = orient(size, rotation);
                 if size[0].max(size[1]) > renderer.max_size {
-                    size = fit(size, [renderer.max_size; 2]);
+                    size = fit_video(size, [renderer.max_size; 2]);
                 }
                 let sr = &mut self.super_resolution;
                 let rotated = rotation.rem_euclid(360) != 0;
@@ -251,8 +251,7 @@ impl<'mpv> Renderer<'mpv> {
             return Ok(frame);
         }
         #[cfg(target_os = "macos")]
-        if matches!(&frame, Some(Frame::Shared(SharedFrame::CoreVideo(frame))) if frame.yuv().is_some())
-        {
+        if matches!(&frame, Some(Frame::Shared(SharedFrame::CoreVideo(_)))) {
             return Ok(frame);
         }
         let Some(frame) = frame else {
@@ -387,19 +386,6 @@ impl<'mpv> Renderer<'mpv> {
             }
             Output::Software(_) => Err("视频画面不可用".into()),
         }
-    }
-}
-
-fn fit(size: [u32; 2], bounds: [u32; 2]) -> [u32; 2] {
-    let [width, height] = size.map(|axis| u64::from(axis.max(1)));
-    let [bound_w, bound_h] = bounds.map(u64::from);
-    if bound_w == 0 || bound_h == 0 {
-        return [width as u32, height as u32];
-    }
-    if width * bound_h > height * bound_w {
-        [bound_w as u32, (height * bound_w / width).max(1) as u32]
-    } else {
-        [(width * bound_h / height).max(1) as u32, bound_h as u32]
     }
 }
 
