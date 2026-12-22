@@ -41,6 +41,14 @@ impl RenderedFrame {
         Self { image: Arc::new(image), shared }
     }
 
+    fn atlas_image(self) -> Option<Arc<RenderImage>> {
+        #[cfg(target_os = "macos")]
+        if matches!(self.shared, Some(SharedFrame::CoreVideo(_))) {
+            return None;
+        }
+        Some(self.image)
+    }
+
     pub fn capture(
         &self,
         player: Option<&dyn Player>,
@@ -283,8 +291,8 @@ impl VideoFrame {
     }
 
     fn swap_image(&mut self, new: Option<RenderedFrame>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(old) = self.take_image() {
-            cx.drop_image(old.image, Some(window));
+        if let Some(image) = self.take_image().and_then(RenderedFrame::atlas_image) {
+            cx.drop_image(image, Some(window));
         }
         self.current = new;
     }
@@ -294,7 +302,9 @@ impl VideoFrame {
         self.paints = PaintRate::default();
         let tracking = self.first_paint.take().is_some();
         if let Some(old) = self.take_image() {
-            cx.drop_image(old.image, window);
+            if let Some(image) = old.atlas_image() {
+                cx.drop_image(image, window);
+            }
             cx.notify();
         } else if tracking {
             cx.notify();
@@ -508,6 +518,26 @@ fn write_png(image: BgraImage) -> Result<PathBuf, String> {
 mod tests {
     use gpui_kit::{DisplayId, TestAppContext, TestDispatcher};
     use super::*;
+
+    #[test]
+    fn software_images_still_reach_atlas_cleanup_when_current_or_held() {
+        for held in [false, true] {
+            let pixels = BgraImage::from_bgra(image::RgbaImage::new(2, 2));
+            let frame = RenderedFrame::new(Frame::Pixels(pixels));
+            let image = Arc::downgrade(&frame.image);
+            let mut video = VideoFrame::default();
+            if held {
+                video.held = Some((frame, None));
+            } else {
+                video.current = Some(frame);
+            }
+            let atlas = video.take_image().unwrap().atlas_image().unwrap();
+            assert!(Arc::ptr_eq(&atlas, &image.upgrade().unwrap()));
+            drop(atlas);
+            assert!(image.upgrade().is_none());
+            assert!(video.take_image().is_none());
+        }
+    }
 
     #[test]
     fn brightness_preserves_a_visible_picture_and_can_restore_full_output() {

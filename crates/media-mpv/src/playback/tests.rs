@@ -11,6 +11,45 @@ use media_core::source::{LocalMedia, Media};
 
 use super::*;
 
+#[test]
+fn observed_properties_merge_without_invalidating_unrelated_groups() {
+    let mut changes = PropertyChanges::default();
+    assert!(!changes.changed());
+    changes.observe("volume", PropertyData::Double(13.2));
+    changes.observe("volume", PropertyData::Double(23.7));
+    changes.observe("speed", PropertyData::Double(1.5));
+    changes.observe("seekable", PropertyData::Flag(true));
+    assert!(changes.changed());
+    assert!(!changes.geometry && !changes.subtitle && !changes.transport);
+    let mut status = Status::default();
+    changes.apply(&mut status);
+    assert_eq!(status.volume, Some(24));
+    assert_eq!(status.speed, 1.5);
+    assert!(status.seekable);
+    changes.observe("sub-text", PropertyData::None);
+    assert!(changes.subtitle && !changes.geometry && !changes.transport);
+    changes.observe("video-out-params/rotate", PropertyData::Int64(90));
+    assert!(changes.geometry && changes.subtitle && !changes.transport);
+}
+
+#[test]
+fn transport_and_unavailable_values_require_a_synchronous_snapshot() {
+    for name in [
+        "pause",
+        "seeking",
+        "paused-for-cache",
+        "eof-reached",
+        "duration",
+        "volume",
+        "speed",
+    ] {
+        let mut changes = PropertyChanges::default();
+        changes.observe(name, PropertyData::None);
+        changes.observe("volume", PropertyData::Double(45.0));
+        assert!(changes.transport);
+    }
+}
+
 fn cached_player(paused: bool) -> Mpv {
     let (mpv, configured) = initialize_mpv(|init| {
         init.set_option("pause", paused)?;
