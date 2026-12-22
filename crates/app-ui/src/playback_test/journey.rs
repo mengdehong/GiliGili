@@ -105,7 +105,7 @@ pub(super) async fn run(
 }
 
 #[derive(Default)]
-struct Covers(Vec<(VideoId, gpui::Point<gpui::Pixels>)>);
+struct Covers(Vec<(VideoId, gpui::Bounds<gpui::Pixels>)>);
 impl gpui::Global for Covers {}
 
 pub(crate) fn track_cover(element: gpui::Div, target: &app_core::feed::CardTarget) -> gpui::Div {
@@ -117,7 +117,7 @@ pub(crate) fn track_cover(element: gpui::Div, target: &app_core::feed::CardTarge
         if let Some(cover) = bounds.first()
             && cx.has_global::<Covers>()
         {
-            cx.global_mut::<Covers>().0.push((id.clone(), cover.center()));
+            cx.global_mut::<Covers>().0.push((id.clone(), *cover));
         }
     })
 }
@@ -140,20 +140,19 @@ async fn home(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpui_
                 cx.notify();
                 return None;
             }
-            let mut visible = cx
-                .global::<Covers>()
-                .0
-                .iter()
-                .filter(|(_, p)| bounds.contains(p) && p.y > bounds.top() + px(40.));
+            let mut visible = cx.global::<Covers>().0.iter().filter_map(|(id, cover)| {
+                let area = cover.intersect(&bounds);
+                (area.size.width >= px(80.) && area.size.height >= px(80.)).then(|| (id, area.center()))
+            });
             let (id, pos) = visible.next()?;
-            let (hovered, pointer) = visible.find(|(other, p)| other != id && p.y > pos.y)?;
+            let (hovered, pointer) = visible.find(|(other, p)| *other != id && p.y > pos.y)?;
             Some((
                 main.history.current_visit_id(),
                 page.scroll.offset(),
                 id.clone(),
-                *pos,
+                pos,
                 hovered.clone(),
-                *pointer,
+                pointer,
             ))
         })?;
         if let Some(card) = card {
