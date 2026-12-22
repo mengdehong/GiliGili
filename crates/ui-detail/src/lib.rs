@@ -639,7 +639,7 @@ impl DetailView {
             cx,
         );
         if matches!(open, content_links::SeasonOpen::PlayerWindow) {
-            view.use_player_window_layout();
+            view.cancel_auto_fullscreen();
         }
         view.prepare_season_episode(cx);
         if matches!(open, ui_core::content_links::SeasonOpen::Episodes) {

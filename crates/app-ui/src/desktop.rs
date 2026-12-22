@@ -265,10 +265,7 @@ impl MainView {
             if mode == WindowMode::Player
                 && let Route::Detail { view, .. } = view.history.current()
             {
-                view.update(cx, |detail, cx| {
-                    detail.use_player_window_layout();
-                    cx.notify();
-                });
+                view.update(cx, |detail, _| detail.cancel_auto_fullscreen());
             }
         });
     }
@@ -307,7 +304,7 @@ impl MainView {
                 {
                     match playback {
                         PlaybackLink::Live(room) => view.open_live_window(
-                            live_view::LiveVisit::Restore { room, theater: true },
+                            live_view::LiveVisit::PlayerWindow(room),
                             None,
                             window,
                             cx,

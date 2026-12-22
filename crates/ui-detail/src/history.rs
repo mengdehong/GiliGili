@@ -245,7 +245,6 @@ impl DetailView {
     ) -> Self {
         let mut view =
             Self::restore_with_snapshot(&detached.visit, detached.snapshot.as_ref(), timer, window, cx);
-        view.use_player_window_layout();
         view.picture = detached.picture;
         view.current_rate = detached.rate;
         view.repeat_current = detached.repeat;

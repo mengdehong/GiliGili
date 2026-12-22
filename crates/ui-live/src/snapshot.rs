@@ -9,12 +9,13 @@ use super::{LiveView, anchor::Profile};
 pub enum LiveVisit {
     Open(NonZeroU64),
     Restore { room: NonZeroU64, theater: bool },
+    PlayerWindow(NonZeroU64),
 }
 
 impl LiveVisit {
     pub(super) fn presentation(self, layout: PlaybackLayout) -> (NonZeroU64, bool) {
         match self {
-            Self::Open(room) => (room, layout == PlaybackLayout::Theater),
+            Self::Open(room) | Self::PlayerWindow(room) => (room, layout == PlaybackLayout::Theater),
             Self::Restore { room, theater } => (room, theater),
         }
     }
@@ -71,7 +72,7 @@ impl LiveView {
             quality: self.quality,
             cdn: self.cdn.clone(),
         });
-        Some((LiveVisit::Restore { room: self.room, theater: true }, snapshot))
+        Some((self.visit(), snapshot))
     }
 
     pub fn visit(&self) -> LiveVisit {
@@ -117,6 +118,7 @@ mod tests {
         let room = NonZeroU64::MIN;
         for (layout, theater) in [(PlaybackLayout::Standard, false), (PlaybackLayout::Theater, true)] {
             assert_eq!(LiveVisit::Open(room).presentation(layout), (room, theater));
+            assert_eq!(LiveVisit::PlayerWindow(room).presentation(layout), (room, theater));
             let visit = LiveVisit::Restore { room, theater: !theater };
             assert_eq!(visit.presentation(layout), (room, !theater));
         }
