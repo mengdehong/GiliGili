@@ -282,6 +282,7 @@ pub struct CommentsView {
     keyboard: KeyboardList,
     feed_layout: feed::FeedLayout,
     player_pane: bool,
+    resizable_width: bool,
     api: Application,
     source: Option<Source>,
     url: Url,
@@ -351,8 +352,12 @@ impl CommentsView {
     ) -> Self {
         let anchor = CommentAnchor::parse(&url);
         let mut view = Self::inline(content, url, anchor, ScrollHandle::new(), window, cx);
-        view.scroll.page = ScrollBinding::new(Target::List(list));
+        view.set_parent_list(list);
         view
+    }
+
+    pub fn set_parent_list(&mut self, list: ListState) {
+        self.scroll.page = ScrollBinding::new(Target::List(list));
     }
 
     pub fn page(source: Source, url: Url, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -424,6 +429,7 @@ impl CommentsView {
             feed_layout: feed::FeedLayout::default(),
             keyboard_focus,
             player_pane: false,
+            resizable_width: false,
             api: application(cx),
             source,
             url,
@@ -668,7 +674,12 @@ impl CommentsView {
         None
     }
 
+    pub fn set_resizable_width(&mut self) {
+        self.resizable_width = true;
+    }
+
     pub fn as_player_pane(mut self) -> Self {
+        self.set_resizable_width();
         self.player_pane = true;
         self
     }

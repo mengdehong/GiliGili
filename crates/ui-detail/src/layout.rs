@@ -15,7 +15,7 @@ use ui_kit::ui::{
         shell::{ColumnWidths, ExpandedSurface, InlineSidebar, PlaybackShell, footer_section},
     },
     scroll_latch::ScrollFrame,
-    width::{WidthHost, WidthPane, WidthRails, WidthResize, HIT_WIDTH, MIN_READING_WIDTH},
+    width::{WidthHost, WidthPane, WidthResize},
 };
 
 use super::{
@@ -522,15 +522,7 @@ impl DetailView {
             self.comment_resize.cancel();
             return (content, true, None);
         }
-        let viewport = layout.comment_width();
-        let minimum = MIN_READING_WIDTH * layout.shell.scale();
-        let maximum = (viewport - 2. * HIT_WIDTH).max(minimum).min(viewport);
-        let pane = WidthPane {
-            target: (),
-            viewport,
-            minimum: minimum.min(maximum),
-            maximum,
-        };
+        let pane = WidthPane::comments(layout.comment_width(), layout.shell.scale());
         let available = self.prepare_resize(pane, window, cx);
         let preview = self.comment_resize.preview(pane);
         let saved = self.comment_width;
@@ -547,11 +539,10 @@ impl DetailView {
             .w_full()
             .child(div().w(px(width)).max_w_full().mx_auto().child(comments));
         let hud = if available {
-            let offset = (pane.gutter(width) - HIT_WIDTH * 1.5).max(0.);
             let scroll = self.scroll.clone();
             section = section.child(self.width_overlay(
                 pane,
-                WidthRails { width, offset, scroll: Some(&scroll) },
+                pane.comment_rails(width, &scroll),
                 self.palette,
                 window,
                 cx,

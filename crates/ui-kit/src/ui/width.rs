@@ -45,6 +45,27 @@ pub struct WidthPane<T> {
     pub maximum: f32,
 }
 
+impl WidthPane<()> {
+    pub fn comments(viewport: f32, scale: f32) -> Self {
+        let minimum = MIN_READING_WIDTH * scale;
+        let maximum = (viewport - 2. * HIT_WIDTH).max(minimum).min(viewport);
+        Self {
+            target: (),
+            viewport,
+            minimum: minimum.min(maximum),
+            maximum,
+        }
+    }
+
+    pub fn comment_rails(self, width: f32, scroll: &ScrollHandle) -> WidthRails<'_> {
+        WidthRails {
+            width,
+            offset: (self.gutter(width) - HIT_WIDTH * 1.5).max(0.),
+            scroll: Some(scroll),
+        }
+    }
+}
+
 impl<T: WidthTarget> WidthPane<T> {
     pub fn fit(self, saved: ui_core::preferences::FeedWidth) -> f32 {
         if saved.is_auto() {
