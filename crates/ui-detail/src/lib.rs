@@ -996,10 +996,7 @@ impl DetailView {
             )?;
             let season = detail
                 .redirected_episode
-                .map(|episode| {
-                    api.seasons()
-                        .playback_season(SeasonLink::Episode(episode), &account)
-                })
+                .map(|episode| api.seasons().playback_season(SeasonLink::Episode(episode), &account))
                 .transpose()?;
             Ok(match season {
                 Some(season) => DetailMetadata::Season(season),
@@ -2042,7 +2039,8 @@ impl DetailView {
             video.save_position(progress, cx.global::<LocalHistory>())
         };
         if error.is_none() && (self.mode.season().is_some() || self.episode_queue.has_history_rows()) {
-            if progress == WatchProgress::Completed || !matches!(self.playback, Playback::Active { .. }) {
+            if progress == WatchProgress::Completed || !matches!(self.playback, Playback::Active { .. })
+            {
                 self.refresh_episode_history(cx);
             } else {
                 cx.notify();
