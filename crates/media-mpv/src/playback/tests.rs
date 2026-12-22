@@ -213,6 +213,109 @@ fn changing_the_shader_restarts_profiling_before_the_next_sample() {
     backend.wait_for_stopped_players();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and Metal"]
+fn paused_resize_switches_between_restore_and_upscale() {
+    use media_core::playback::{EnhancementState, EnhancementTier::Quality, SuperResolution::*};
+    let backend = MpvBackend::default();
+    let mut video = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
+    video
+        .write_all(include_bytes!("renderer/super_resolution/bt709.mp4"))
+        .unwrap();
+    let (player, mut updates) = start(&backend, video.path(), true);
+    player.resize(640., 360., 1.);
+    next_matching(&mut updates, |u| u.frame.is_some());
+    for mode in [Anime4kS, Anime4kM, Fsrcnnx, ArtCnnC4F16, ClassicAnime(Quality)] {
+        player.send(Command::SetSuperResolution(mode));
+        for (width, height, size) in [
+            (640., 360., [640, 360]),
+            (641., 361., [1280, 720]),
+            (480., 270., [640, 360]),
+        ] {
+            player.resize(width, height, 1.);
+            let mut submitted = false;
+            let mut rendered = false;
+            next_matching(&mut updates, |update| {
+                if let Some(status) = &update.status
+                    && status.super_resolution.selected == mode
+                {
+                    assert!(status.phase == Phase::Paused);
+                    submitted = status.super_resolution.state == EnhancementState::Submitted;
+                }
+                if let Some(Frame::Shared(frame)) = &update.frame {
+                    rendered = frame.size() == size;
+                }
+                submitted && rendered
+            });
+        }
+    }
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and Metal"]
+fn paused_player_repaints_when_switching_enhancement() {
+    use media_core::playback::{EnhancementTier::Quality, SharedFrame, SuperResolution::*};
+    let backend = MpvBackend::default();
+    let mut video = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
+    video
+        .write_all(b"YUV4MPEG2 W1920 H1080 F24:1 Ip A1:1 C420jpeg\n")
+        .unwrap();
+    let mut pixels = vec![128; 1920 * 1080 * 3 / 2];
+    for (i, y) in pixels[..1920 * 1080].iter_mut().enumerate() {
+        *y = if (i % 1920 + i / 1920) % 64 < 32 { 72 } else { 152 };
+    }
+    for _ in 0..3 {
+        video.write_all(b"FRAME\n").unwrap();
+        video.write_all(&pixels).unwrap();
+    }
+    let (player, mut updates) = start(&backend, video.path(), true);
+    player.resize(1920., 1080., 1.);
+    let mut picture = |mode| {
+        let mut frame = None;
+        let mut position = None;
+        next_matching(&mut updates, |update| {
+            if let Some(status) = &update.status
+                && status.super_resolution.selected == mode
+            {
+                assert!(status.phase == Phase::Paused);
+                position = status.confirmed_position;
+            }
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(output))) = &update.frame {
+                frame = Some(output.clone());
+            }
+            frame.is_some() && position.is_some()
+        });
+        let pixels = frame.unwrap().capture_within([640, 360]).unwrap().into_bgra();
+        (position.unwrap(), pixels)
+    };
+    let (paused_at, original) = picture(Off);
+    let mut previous = original.clone();
+    for mode in [
+        Anime4kS,
+        Anime4kM,
+        Off,
+        ClassicAnime(Quality),
+        Fsrcnnx,
+        ArtCnnC4F16,
+        Off,
+    ] {
+        player.send(Command::SetSuperResolution(mode));
+        let (position, pixels) = picture(mode);
+        assert_eq!(position, paused_at);
+        assert!(pixels != previous, "unchanged after switching to {mode:?}");
+        if mode == Off {
+            assert!(pixels == original);
+        }
+        previous = pixels;
+    }
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
 #[test]
 fn hidden_video_advances_without_frames_and_repaints_a_paused_seek_on_return() {
     let backend = MpvBackend::default();
