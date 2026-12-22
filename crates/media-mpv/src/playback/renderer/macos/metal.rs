@@ -39,6 +39,7 @@ impl Submission {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Filter {
     Transform { rotation: i64, tone_map: bool },
     Fsr([u32; 2]),
@@ -62,7 +63,6 @@ pub(super) struct Metal {
     restore: Option<Pipeline>,
     network: Option<AnimePipeline>,
     general: Option<LumaNetwork>,
-    pool: Option<Pool>,
 }
 
 fn pipeline(
@@ -100,13 +100,32 @@ impl Metal {
             restore: None,
             network: None,
             general: None,
-            pool: None,
         })
+    }
+
+    pub(super) fn probe(
+        source: Source,
+        filter: Filter,
+    ) -> Result<(Self, [std::time::Duration; 3]), String> {
+        let mut metal = Self::new()?;
+        let mut pool = None;
+        let wake = Wake::new();
+        let mut run = || {
+            let start = std::time::Instant::now();
+            let submission = metal
+                .submit(&mut pool, source.clone(), filter.clone(), false, Arc::default(), wake.clone())?
+                .ok_or("Metal 试运行缺少输出缓冲区")?;
+            submission.command.waitUntilCompleted();
+            submission.complete()?;
+            Ok::<_, String>(start.elapsed())
+        };
+        run()?;
+        let samples = [run()?, run()?, run()?];
+        Ok((metal, samples))
     }
 
     pub(super) fn trim(&mut self) {
         self.network = None;
-        self.pool = None;
         self.fsr = None;
         self.repair = None;
         self.general = None;
@@ -114,6 +133,7 @@ impl Metal {
 
     pub(super) fn submit(
         &mut self,
+        pool: &mut Option<Pool>,
         source: Source,
         filter: Filter,
         mirrored: bool,
@@ -141,7 +161,7 @@ impl Metal {
             self.repair = None;
             CVPixelBufferGetPixelFormatType(input.image_buffer())
         };
-        let pool = Pool::get(&mut self.pool, output_size, format)?;
+        let pool = Pool::get(pool, output_size, format)?;
         let Some(buffer) = pool.allocate()? else {
             return Ok(None);
         };
@@ -1007,6 +1027,7 @@ mod tests {
     fn render(metal: &mut Metal, frame: &Arc<Frame>, filter: Filter, mirrored: bool) -> Arc<Frame> {
         let job = metal
             .submit(
+                &mut None,
                 Source { frame: frame.clone(), dovi: None },
                 filter,
                 mirrored,
@@ -1071,6 +1092,7 @@ mod tests {
         let source = Source { frame: sample(true), dovi: Some(Arc::new(mapping)) };
         let job = metal
             .submit(
+                &mut None,
                 source,
                 Filter::Transform { rotation: 0, tone_map: false },
                 false,

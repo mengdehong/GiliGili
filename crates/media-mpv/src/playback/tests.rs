@@ -216,6 +216,33 @@ fn changing_the_shader_restarts_profiling_before_the_next_sample() {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires bundled libmpv and Metal"]
+fn playing_video_delivers_original_frames_before_upscaling() {
+    use media_core::playback::SuperResolution;
+    let backend = MpvBackend::default();
+    let video = video();
+    let (player, mut updates) = start(&backend, video.path(), false);
+    player.resize(64., 64., 1.);
+    next_matching(&mut updates, |u| u.frame.is_some());
+    player.send(Command::SetSuperResolution(SuperResolution::Fsrcnnx));
+    let mut originals = 0;
+    next_matching(&mut updates, |update| {
+        if let Some(Frame::Shared(frame)) = &update.frame {
+            if frame.size() == [32, 32] {
+                return true;
+            }
+            assert_eq!(frame.size(), [16, 16]);
+            originals += 1;
+        }
+        false
+    });
+    assert!(originals >= 3, "only {originals} original frames");
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and Metal"]
 fn paused_resize_switches_between_restore_and_upscale() {
     use media_core::playback::{EnhancementState, EnhancementTier::Quality, SuperResolution::*};
     let backend = MpvBackend::default();

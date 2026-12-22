@@ -1,6 +1,12 @@
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
-use std::{ffi::CString, fs, path::Path, ptr};
+use std::{
+    ffi::CString,
+    fs,
+    path::Path,
+    ptr, thread,
+    time::{Duration, Instant},
+};
 
 use libmpv2::{Mpv, events::Event};
 use libmpv2_sys as sys;
@@ -11,7 +17,7 @@ use media_core::playback::{
 use tempfile::TempDir;
 
 #[cfg(target_os = "macos")]
-use super::macos::{Anime4k, Mode};
+use super::macos::{Anime4k, Mode, Prepared};
 use super::check;
 use crate::playback::dimensions;
 
@@ -80,15 +86,26 @@ struct Shaders {
 
 impl Shaders {
     fn new(mpv: &Mpv) -> Result<Self, String> {
-        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        Self::with_directory(mpv, tempfile::tempdir().map_err(|e| e.to_string())?)
+    }
+
+    fn with_directory(mpv: &Mpv, directory: TempDir) -> Result<Self, String> {
         let logs = mpv.create_client(None).map_err(|e| e.to_string())?;
         check(unsafe { sys::mpv_request_log_messages(logs.ctx.as_ptr(), c"warn".as_ptr()) })?;
         Ok(Self { directory, logs })
     }
 
     fn paths(&self, pipeline: Pipeline, compute: bool) -> Result<Vec<CString>, String> {
+        Self::write_paths(&self.directory, pipeline, compute)
+    }
+
+    fn write_paths(
+        directory: &TempDir,
+        pipeline: Pipeline,
+        compute: bool,
+    ) -> Result<Vec<CString>, String> {
         let write = |name: &str, bytes: &[u8]| -> std::io::Result<_> {
-            let path = self.directory.path().join(name);
+            let path = directory.path().join(name);
             if !path.exists() {
                 if let Some(parent) = path.parent() {
                     fs::create_dir_all(parent)?;
@@ -166,12 +183,68 @@ fn shader_error(prefix: &str, text: &str) -> bool {
         .any(|s| message.contains(s))
 }
 
+#[cfg(not(target_os = "macos"))]
+struct Prepared {
+    directory: TempDir,
+    paths: Vec<CString>,
+}
+
+#[derive(Default)]
+struct Startup {
+    candidate: Option<(Pipeline, [u32; 2])>,
+    first: Option<Instant>,
+    last: Option<Instant>,
+    job: Option<thread::JoinHandle<Result<Prepared, String>>>,
+    stale: bool,
+}
+
+impl Startup {
+    fn reset(&mut self) {
+        self.candidate = None;
+        self.first = None;
+        self.last = None;
+        if self.job.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+            self.job = None;
+        }
+        self.stale = self.job.is_some();
+    }
+
+    fn delivered(&mut self, now: Instant, fps: Option<f64>) {
+        let max_gap = fps
+            .filter(|fps| fps.is_finite() && *fps > 0.)
+            .map_or(1., |fps| (2.5 / fps).max(0.25));
+        if self
+            .last
+            .is_none_or(|last| now.duration_since(last).as_secs_f64() > max_gap)
+        {
+            self.first = Some(now);
+        }
+        self.last = Some(now);
+    }
+
+    fn stable(&mut self, pipeline: Pipeline, size: [u32; 2]) -> bool {
+        if self.candidate != Some((pipeline, size)) {
+            self.reset();
+            self.candidate = Some((pipeline, size));
+        }
+        self.first
+            .zip(self.last)
+            .is_some_and(|(first, last)| last.duration_since(first) >= Duration::from_millis(500))
+    }
+}
+
 pub(in crate::playback) struct SuperResolutionState {
+    startup: Startup,
+    pub progressive: bool,
+    pub fps: Option<f64>,
     pub available: bool,
     pub status: Enhancement,
     pub monitor: PerformanceMonitor,
     shaders: Option<Shaders>,
+    #[cfg(not(target_os = "macos"))]
+    prepared: Option<Prepared>,
     submitted: Option<Pipeline>,
+    submitted_size: Option<[u32; 2]>,
     source: Option<[u32; 2]>,
     caps: Capabilities,
     compute: bool,
@@ -184,11 +257,17 @@ pub(in crate::playback) struct SuperResolutionState {
 impl SuperResolutionState {
     pub fn new(mode: SuperResolution, available: bool, compute: bool) -> Self {
         let mut this = Self {
+            startup: Startup::default(),
+            progressive: false,
+            fps: None,
             available,
             status: Enhancement::default(),
             monitor: PerformanceMonitor::default(),
             shaders: None,
+            #[cfg(not(target_os = "macos"))]
+            prepared: None,
             submitted: None,
+            submitted_size: None,
             source: None,
             caps: Capabilities::default(),
             compute,
@@ -218,11 +297,26 @@ impl SuperResolutionState {
         self.invalidate();
     }
 
+    pub fn interrupt(&mut self) {
+        self.startup.reset();
+        self.monitor = PerformanceMonitor::default();
+    }
+
+    pub fn delivered(&mut self, now: Instant) -> bool {
+        if self.status.state == EnhancementState::Pending {
+            self.startup.delivered(now, self.fps);
+        }
+        self.status.pipeline.is_some() && self.monitor.frame_overloaded(now, self.fps)
+    }
+
     pub fn invalidate(&mut self) {
+        self.interrupt();
+        if !self.active() {
+            self.submitted_size = None;
+        }
         self.source = None;
         self.caps.range = None;
         self.caps.apple_unavailable = false;
-        self.monitor = PerformanceMonitor::default();
     }
 
     pub fn downgrade(&mut self) {
@@ -244,7 +338,12 @@ impl SuperResolutionState {
 
     #[cfg(target_os = "macos")]
     pub(super) fn native_mode(&self) -> Option<Mode> {
-        match self.submitted {
+        Self::mode(self.submitted)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mode(pipeline: Option<Pipeline>) -> Option<Mode> {
+        match pipeline {
             None | Some(Pipeline::Bilinear) => Some(Mode::Direct),
             Some(Pipeline::Preset(SuperResolution::Apple)) => Some(Mode::Apple),
             Some(Pipeline::Spatial(target)) => Some(Mode::Spatial(target)),
@@ -313,14 +412,71 @@ impl SuperResolutionState {
         Ok(())
     }
 
+    fn prepare(
+        &mut self,
+        renderer: &mut super::NativeRenderer<'_>,
+        pipeline: Pipeline,
+        size: [u32; 2],
+    ) -> Result<bool, String> {
+        if !self.startup.stable(pipeline, size) {
+            return Ok(false);
+        }
+        if self.startup.job.as_ref().is_some_and(|job| !job.is_finished()) {
+            return Ok(false);
+        }
+        if let Some(job) = self.startup.job.take()
+            && !self.startup.stale
+        {
+            let prepared = job.join().map_err(|_| "超分准备线程异常退出")??;
+            #[cfg(target_os = "macos")]
+            {
+                if PerformanceMonitor::probe_overloaded(prepared.samples, self.fps) {
+                    self.downgrade();
+                    self.startup.reset();
+                    return Ok(false);
+                }
+                renderer.activate(prepared);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                self.prepared = Some(prepared);
+            }
+            return Ok(true);
+        }
+        #[cfg(target_os = "macos")]
+        let Some(task) = Self::mode(Some(pipeline)).and_then(|mode| renderer.preparation(mode, size))
+        else {
+            return Ok(true);
+        };
+        #[cfg(not(target_os = "macos"))]
+        let task = {
+            let _ = renderer;
+            let compute = self.compute;
+            move || {
+                let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let paths = Shaders::write_paths(&directory, pipeline, compute)?;
+                Ok(Prepared { directory, paths })
+            }
+        };
+        self.startup.stale = false;
+        self.startup.job = Some(
+            thread::Builder::new()
+                .name("video-enhancement".into())
+                .spawn(task)
+                .map_err(|e| e.to_string())?,
+        );
+        Ok(false)
+    }
+
     pub(super) fn update(
         &mut self,
         mpv: &Mpv,
         size: [u32; 2],
-        limit: u32,
+        renderer: &mut super::NativeRenderer<'_>,
         backend: FrameBackend,
         #[cfg(target_os = "macos")] native: bool,
     ) -> Result<bool, String> {
+        let limit = renderer.max_size;
         self.caps.backend = backend;
         if self.source.is_none() {
             self.source = dimensions(mpv, "video-out-params/w", "video-out-params/h");
@@ -351,6 +507,33 @@ impl SuperResolutionState {
             self.status.state = EnhancementState::Recovered;
             next = Some(basic);
         }
+        let resource_size = match next {
+            Some(Pipeline::MetalFsr) => Some(size),
+            Some(_) => self.source,
+            None => None,
+        };
+        if let Some(pipeline) = next
+            && self.progressive
+            && (next != self.submitted || self.submitted_size != resource_size)
+            && !matches!(pipeline, Pipeline::Bilinear | Pipeline::D3d11)
+        {
+            match self.prepare(renderer, pipeline, size) {
+                Ok(true) => self.startup.reset(),
+                Ok(false) => {
+                    self.status.state = EnhancementState::Pending;
+                    next = None;
+                }
+                Err(error) => {
+                    eprintln!("超分准备失败（{error}）");
+                    self.downgrade();
+                    self.startup.reset();
+                    next = None;
+                }
+            }
+        } else {
+            self.startup.reset();
+        }
+        self.submitted_size = next.and(resource_size);
         self.status.pipeline = next;
         if next == self.submitted {
             return Ok(false);
@@ -390,6 +573,16 @@ impl SuperResolutionState {
         let Some(pipeline) = pipeline else {
             return submit(mpv, &[]);
         };
+        #[cfg(not(target_os = "macos"))]
+        if let Some(prepared) = self.prepared.take() {
+            if let Some(shaders) = &mut self.shaders {
+                shaders.drain_errors();
+                shaders.directory = prepared.directory;
+            } else {
+                self.shaders = Some(Shaders::with_directory(mpv, prepared.directory)?);
+            }
+            return submit(mpv, &prepared.paths);
+        }
         let shaders = match &mut self.shaders {
             Some(shaders) => {
                 shaders.drain_errors();

@@ -1289,7 +1289,7 @@ impl Playback<'_> {
                     self.discard_frames(frames, measurements);
                     if let Some(renderer) = renderer {
                         renderer.trim();
-                        renderer.super_resolution.monitor = Default::default();
+                        renderer.super_resolution.interrupt();
                     }
                     changes.status = true;
                 }
@@ -1350,6 +1350,11 @@ enum PlayOutcome {
     Finished,
     Retarget,
     Stalled(Duration),
+}
+
+fn target_fps(status: &Status, pacer: &FramePacer) -> Option<f64> {
+    let fps = status.info.as_ref()?.video.as_ref()?.source_fps? * status.speed;
+    Some(pacer.refresh_rate().map_or(fps, |hz| fps.min(hz)))
 }
 
 fn play_url(
@@ -1573,7 +1578,7 @@ fn play_url(
                     }
                     stream.observe(StreamEvent::Seeking);
                     if let Some(renderer) = renderer {
-                        renderer.super_resolution.monitor = Default::default();
+                        renderer.super_resolution.interrupt();
                     }
                     status_changed = true;
                 }
@@ -1596,7 +1601,7 @@ fn play_url(
             video_visible = visible;
             playback.discard_frames(&mut frames, &mut measurements);
             if let Some(renderer) = renderer {
-                renderer.super_resolution.monitor = Default::default();
+                renderer.super_resolution.interrupt();
                 if visible {
                     renderer.redraw();
                     redraw = true;
@@ -1692,6 +1697,8 @@ fn play_url(
             && render_due
             && let Some(renderer) = renderer
         {
+            renderer.super_resolution.progressive = !playback.pause.paused;
+            renderer.super_resolution.fps = target_fps(&status, &playback.geometry.pacer);
             let faster_than_display = status
                 .info
                 .as_ref()
@@ -1854,6 +1861,21 @@ fn play_url(
             }
         }
         let delivered_frame = advanced || frame.is_some();
+        if let Some(renderer) = renderer {
+            let sr = &mut renderer.super_resolution;
+            if !active
+                || !video_visible
+                || playback.pause.paused
+                || status.phase != Phase::Playing
+                || position_sample.seeking != Some(false)
+                || playback.seeks.latest.is_some()
+            {
+                sr.interrupt();
+            } else if sr.progressive && delivered_frame && sr.delivered(Instant::now()) {
+                sr.downgrade();
+                wake.request_render();
+            }
+        }
         let position_due = active
             && video_visible
             && ((running && now >= next_position) || (delivered_frame && stream.waiting_for_progress()));
@@ -1930,12 +1952,7 @@ fn play_url(
                 );
                 if let Some(renderer) = renderer {
                     let sr = &mut renderer.super_resolution;
-                    let fps = info
-                        .video
-                        .as_ref()
-                        .and_then(|v| v.source_fps)
-                        .map(|fps| fps * current.speed)
-                        .map(|fps| playback.geometry.pacer.refresh_rate().map_or(fps, |hz| fps.min(hz)));
+                    let fps = target_fps(&current, &playback.geometry.pacer);
                     if !playing || sr.status.pipeline.is_none() || current.speed != status.speed {
                         sr.monitor = Default::default();
                     } else if sr.monitor.overloaded(observed_at, &current.stats, fps) {

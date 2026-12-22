@@ -200,7 +200,7 @@ impl<'mpv> Renderer<'mpv> {
                 let changed = sr.update(
                     self.mpv,
                     orient(size, rotation),
-                    renderer.max_size,
+                    renderer,
                     backend,
                     #[cfg(target_os = "macos")]
                     {

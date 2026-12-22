@@ -40,12 +40,33 @@ pub(super) enum Mode {
     Anime4k(Anime4k),
 }
 
+impl Mode {
+    fn filter(self, size: [u32; 2]) -> Option<metal::Filter> {
+        Some(match self {
+            Self::Fsr => metal::Filter::Fsr(size),
+            Self::Cas(tier) => metal::Filter::Cas(tier),
+            Self::General { quality } => metal::Filter::General { quality },
+            Self::Spatial(target) => metal::Filter::Spatial(target),
+            Self::Anime4k(model) => metal::Filter::Anime4k(model),
+            Self::Direct | Self::Apple => return None,
+        })
+    }
+}
+
+pub(super) struct Prepared {
+    metal: metal::Metal,
+    pub(super) samples: [std::time::Duration; 3],
+}
+
+unsafe impl Send for Prepared {}
+
 pub(super) struct NativeRenderer<'mpv> {
     mpv: &'mpv Mpv,
     context: RenderContext<'mpv>,
     native: corevideo::CoreVideo,
     visible: Option<Presentation>,
     metal: Option<metal::Metal>,
+    pool: Option<metal::Pool>,
     scaler: Option<scaler::Scaler>,
     pending: Option<metal::Submission>,
     layout: Option<FrameLayout>,
@@ -72,6 +93,7 @@ impl<'mpv> NativeRenderer<'mpv> {
             native,
             visible: None,
             metal: None,
+            pool: None,
             scaler: None,
             pending: None,
             layout: None,
@@ -79,6 +101,28 @@ impl<'mpv> NativeRenderer<'mpv> {
             submission: Submission::Idle,
             max_size: 16384,
         })
+    }
+
+    pub(super) fn preparation(
+        &self,
+        mode: Mode,
+        size: [u32; 2],
+    ) -> Option<impl FnOnce() -> Result<Prepared, String> + use<>> {
+        let source = self.visible.as_ref()?.source.clone();
+        if source.dovi.is_some() || source.frame.yuv()?.planes != Planes::EightBit {
+            return None;
+        }
+        let filter = mode.filter(size)?;
+        Some(move || {
+            objc2::rc::autoreleasepool(|_| {
+                let (metal, samples) = metal::Metal::probe(source, filter)?;
+                Ok(Prepared { metal, samples })
+            })
+        })
+    }
+
+    pub(super) fn activate(&mut self, prepared: Prepared) {
+        self.metal = Some(prepared.metal);
     }
 
     pub(super) fn backend(&self) -> media_core::playback::FrameBackend {
@@ -257,14 +301,10 @@ impl<'mpv> NativeRenderer<'mpv> {
             self.accept_native(source.clone(), mode);
             return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(source.frame))));
         }
-        let filter = match mode {
-            Mode::Direct => metal::Filter::Transform { rotation, tone_map },
-            Mode::Fsr => metal::Filter::Fsr(size),
-            Mode::Cas(tier) => metal::Filter::Cas(tier),
-            Mode::General { quality } => metal::Filter::General { quality },
-            Mode::Spatial(target) => metal::Filter::Spatial(target),
-            Mode::Anime4k(model) => metal::Filter::Anime4k(model),
-            Mode::Apple => return Err("Apple 低延迟超分尚未完成".into()),
+        let filter = if mode == Mode::Direct {
+            metal::Filter::Transform { rotation, tone_map }
+        } else {
+            mode.filter(size).ok_or("Apple 低延迟超分尚未完成")?
         };
         self.pending = self.submit_metal(source.clone(), filter, mirrored, feedback)?;
         self.accept_native(source, mode);
@@ -285,6 +325,7 @@ impl<'mpv> NativeRenderer<'mpv> {
     }
 
     fn trim_metal(&mut self) {
+        self.pool = None;
         if let Some(metal) = &mut self.metal {
             metal.trim();
         }
@@ -307,7 +348,7 @@ impl<'mpv> NativeRenderer<'mpv> {
                 Some(metal) => metal,
                 None => self.metal.insert(metal::Metal::new()?),
             };
-            metal.submit(source, filter, mirrored, feedback, wake)
+            metal.submit(&mut self.pool, source, filter, mirrored, feedback, wake)
         })
     }
 

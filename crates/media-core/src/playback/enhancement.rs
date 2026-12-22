@@ -505,9 +505,45 @@ pub enum EnhancementState {
 pub struct PerformanceMonitor {
     previous: Option<(Instant, Option<u64>)>,
     slow: u8,
+    last_frame: Option<Instant>,
+    late: Duration,
+    consecutive: u8,
 }
 
 impl PerformanceMonitor {
+    pub fn probe_overloaded(samples: [Duration; 3], fps: Option<f64>) -> bool {
+        let Some(fps) = fps.filter(|fps| fps.is_finite() && *fps > 0.) else {
+            return false;
+        };
+        samples
+            .into_iter()
+            .filter(|time| time.as_secs_f64() * fps > 1.1)
+            .count()
+            >= 2
+    }
+
+    pub fn frame_overloaded(&mut self, now: Instant, fps: Option<f64>) -> bool {
+        let elapsed = self
+            .last_frame
+            .replace(now)
+            .map(|last| now.saturating_duration_since(last));
+        if let Some((elapsed, fps)) = elapsed.zip(fps)
+            && fps.is_finite()
+            && elapsed.as_secs_f64() * fps > 1.5
+        {
+            self.late += elapsed.min(Duration::from_millis(150));
+            self.consecutive = self.consecutive.saturating_add(1);
+            if self.consecutive >= 3 && self.late >= Duration::from_millis(350) {
+                *self = Self::default();
+                return true;
+            }
+        } else {
+            self.late = Duration::ZERO;
+            self.consecutive = 0;
+        }
+        false
+    }
+
     pub fn overloaded(&mut self, now: Instant, stats: &PlaybackStats, fps: Option<f64>) -> bool {
         let drops = stats.output_dropped_frames;
         let Some((last, previous)) = self.previous else {
@@ -543,6 +579,25 @@ impl PerformanceMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_probe_uses_a_majority_and_respects_the_playback_rate() {
+        let samples = [18, 20, 80].map(Duration::from_millis);
+        assert!(!PerformanceMonitor::probe_overloaded(samples, Some(30.)));
+        assert!(PerformanceMonitor::probe_overloaded(samples, Some(60.)));
+        assert!(!PerformanceMonitor::probe_overloaded(samples, None));
+    }
+
+    #[test]
+    fn severe_overload_requires_repeated_late_frames() {
+        let mut monitor = PerformanceMonitor::default();
+        let mut now = Instant::now();
+        for millis in [0, 900, 33, 70, 70, 33, 70, 70, 70, 70] {
+            now += Duration::from_millis(millis);
+            assert!(!monitor.frame_overloaded(now, Some(30.)));
+        }
+        assert!(monitor.frame_overloaded(now + Duration::from_millis(70), Some(30.)));
+    }
 
     #[test]
     fn classic_anime_limits_processing_and_scales_from_the_working_size() {

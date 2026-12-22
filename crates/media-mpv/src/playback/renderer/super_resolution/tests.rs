@@ -865,3 +865,60 @@ fn software_ten_bit_keeps_precision_in_corevideo() {
         thread::sleep(Duration::from_millis(1));
     }
 }
+
+#[test]
+fn preparation_needs_continuous_delivery_at_a_stable_size() {
+    let mut startup = Startup::default();
+    let start = Instant::now();
+    let pipeline = Pipeline::MetalArtCnn;
+    let size = [1920, 1080];
+    assert!(!startup.stable(pipeline, size));
+    for ms in [0, 100, 200, 300, 400, 900, 1000, 1100, 1200, 1300] {
+        startup.delivered(start + Duration::from_millis(ms), Some(30.));
+        assert!(!startup.stable(pipeline, size));
+    }
+    startup.delivered(start + Duration::from_millis(1400), Some(30.));
+    assert!(startup.stable(pipeline, size));
+    assert!(!startup.stable(pipeline, [2560, 1440]));
+    assert!(!startup.stable(pipeline, size));
+    for ms in [1500, 2000] {
+        startup.delivered(start + Duration::from_millis(ms), Some(2.));
+    }
+    assert!(startup.stable(pipeline, size));
+    assert!(!startup.stable(Pipeline::MetalFsrcnnx, size));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and Metal"]
+fn over_budget_probe_downgrades_before_presenting_any_enhanced_frame() {
+    use SuperResolution::*;
+    let mpv = player();
+    let mut renderer = gpu_renderer(&mpv, ArtCnnC4F16);
+    let source = [320, 180];
+    let target = [640, 360];
+    let file = clip(&GrayImage::from_pixel(640, 360, Luma([128])), 3);
+    load(&mpv, file.path());
+    renderer.super_resolution.progressive = true;
+    renderer.super_resolution.fps = Some(1_000_000.);
+    let start = Instant::now();
+    let mut delivered = false;
+    while renderer.enhancement().selected == ArtCnnC4F16 {
+        if let Some(frame) = renderer.frame(Some(source), 0, target, false).unwrap() {
+            let Frame::Shared(frame) = frame else {
+                panic!("expected shared output")
+            };
+            assert_eq!(frame.size(), source);
+            delivered = true;
+            for ms in [0, 100, 200, 300, 400, 500] {
+                renderer.super_resolution.delivered(start + Duration::from_millis(ms));
+            }
+        }
+        assert!(renderer.enhancement().pipeline.is_none());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(delivered);
+    assert_eq!(renderer.enhancement().requested, ArtCnnC4F16);
+    assert_eq!(renderer.enhancement().selected, Fsrcnnx);
+}
