@@ -2496,7 +2496,7 @@ impl DetailView {
             #[cfg(target_os = "macos")]
             MenuAction::Screenshot => self.save_screenshot(window, cx),
             #[cfg(target_os = "macos")]
-            MenuAction::Rotate => self.rotate_clockwise(cx),
+            MenuAction::Rotate => self.rotate_counterclockwise(cx),
             #[cfg(target_os = "macos")]
             MenuAction::CopyTimeLink => {
                 self.copy_time_link(window, cx);

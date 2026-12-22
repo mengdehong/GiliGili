@@ -273,7 +273,7 @@ fn playback(state: Option<&MenuPlayback>) -> [MenuItem; 15] {
         item("影院模式", MenuAction::Theater),
         item(pip, MenuAction::PictureInPicture),
         item("截图", MenuAction::Screenshot),
-        item("顺时针旋转画面", MenuAction::Rotate),
+        item("逆时针旋转画面", MenuAction::Rotate),
         MenuItem::separator(),
         item("弹幕显示", MenuAction::Danmaku),
         item("字幕显示", MenuAction::Captions),

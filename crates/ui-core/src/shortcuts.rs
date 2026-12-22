@@ -154,7 +154,7 @@ const PICTURE: &[ShortcutSpec] = &[
     (Shortcut::Pip, "切换画中画", &["p"]),
     (Shortcut::Screenshot, "截图", &["s"]),
     (Shortcut::Quality, "切换清晰度", &["shift-q"]),
-    (Shortcut::Rotate, "顺时针旋转画面", &["shift-r"]),
+    (Shortcut::Rotate, "逆时针旋转画面", &["shift-r"]),
     (Shortcut::Lock, "锁定或解锁全屏／画中画控件", &["l"]),
 ];
 

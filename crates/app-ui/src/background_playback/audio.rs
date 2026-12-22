@@ -202,7 +202,6 @@ impl MainView {
                 (window.viewport_size().height * 0.75).min(ui::rem(380.).to_pixels(window.rem_size())),
             )
             .overflow_y_scroll()
-            .text_sm()
             .text_color(rgb(palette.ink))
             .children(back)
             .child(body)

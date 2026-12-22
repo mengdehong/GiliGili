@@ -1,7 +1,9 @@
 use gpui_kit::{
     Anchor, Context, Div,
     component::{
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
+        switch::Switch,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -14,16 +16,33 @@ use media_core::{
 };
 
 use ui_core::services::LocalHistory;
-use ui_kit::ui;
+use ui_kit::ui::{self, settings::segmented_control};
 use ui_core::playback::FITS;
 
 use super::{DetailView, Playback};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Picture {
     fit: PictureFit,
     rotation: u16,
     mirrored: bool,
+}
+
+impl Picture {
+    fn fit_label(self) -> &'static str {
+        FITS.iter()
+            .find(|(fit, _)| *fit == self.fit)
+            .map_or("自动", |item| item.1)
+    }
+
+    pub(super) fn summary(self) -> String {
+        match (self.fit, self.rotation, self.mirrored) {
+            (_, 0, false) => self.fit_label().into(),
+            (PictureFit::Auto, 0, true) => "水平镜像".into(),
+            (PictureFit::Auto, angle, false) => format!("{angle}°"),
+            _ => "已调整".into(),
+        }
+    }
 }
 
 impl DetailView {
@@ -132,15 +151,15 @@ impl DetailView {
     }
 
     pub(super) fn picture_options(&self, cx: &Context<Self>) -> Div {
+        const ROTATIONS: [u16; 4] = [0, 90, 180, 270];
         let video = self.video_options();
-        let label = FITS
-            .iter()
-            .find_map(|(fit, label)| (*fit == video.fit).then_some(*label))
-            .unwrap_or("自动");
+        let label = self.picture.fit_label();
         let view = cx.weak_entity();
         let fit = Button::new("picture-fit")
             .ghost()
+            .small()
             .label(label)
+            .dropdown_caret(true)
             .accessibility_label(format!("画面比例 · {label}"))
             .dropdown_menu_with_anchor(Anchor::BottomCenter, move |mut menu, _, _| {
                 for (fit, label) in FITS {
@@ -159,26 +178,56 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(self.option_row("画面比例").child(fit))
-            .child(self.option_row("旋转画面").children([0, 90, 180, 270].map(|rotation| {
-                ui::chip(
-                    ("rotate", usize::from(rotation)),
-                    format!("{rotation}°"),
-                    video.rotation == rotation,
-                    self.palette.player(),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit_picture(cx, |picture| picture.rotation = rotation);
-                }))
-            })))
+            .child(self.option_row("画面比例").justify_between().child(fit))
+            .child(self.option_row("旋转画面").justify_between().child(segmented_control(
+                "picture-rotation",
+                ROTATIONS.map(|rotation| format!("{rotation}°")),
+                ROTATIONS.iter().position(|&rotation| rotation == video.rotation),
+                false,
+                cx.listener(|view, &index, _, cx| {
+                    view.edit_picture(cx, |picture| picture.rotation = ROTATIONS[index]);
+                }),
+                cx,
+            )))
+            .child(
+                self.option_row("水平镜像").justify_between().child(
+                    Switch::new("mirror-picture")
+                        .small()
+                        .checked(video.mirrored)
+                        .color(rgb(self.palette.player().accent))
+                        .accessibility_label("水平镜像")
+                        .on_change(cx.listener(|view, &mirrored, _, cx| {
+                            view.edit_picture(cx, |picture| picture.mirrored = mirrored);
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(self.palette.player().border))
+                    .child(
+                        self.menu_row(
+                            ui::button("reset-picture", "恢复默认", false)
+                                .disabled(self.picture == Picture::default())
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.edit_picture(cx, |picture| *picture = Picture::default());
+                                })),
+                            "refresh",
+                            None,
+                            cx,
+                        ),
+                    ),
+            )
+    }
+
+    pub(super) fn rotate_counterclockwise(&mut self, cx: &mut Context<Self>) {
+        self.edit_picture(cx, |picture| picture.rotation = (picture.rotation + 270) % 360);
     }
 
     pub(super) fn rotate_clockwise(&mut self, cx: &mut Context<Self>) {
         self.edit_picture(cx, |picture| picture.rotation = (picture.rotation + 90) % 360);
-    }
-
-    pub(super) fn toggle_mirror(&mut self, cx: &mut Context<Self>) {
-        self.edit_picture(cx, |picture| picture.mirrored = !picture.mirrored);
     }
 
     pub(super) fn end_behavior(&self) -> Option<EndBehavior> {
@@ -219,12 +268,19 @@ impl DetailView {
     }
 
     pub(super) fn option_row(&self, label: &'static str) -> Div {
-        div().flex().flex_wrap().items_center().gap_2().child(
-            div()
-                .text_sm()
-                .text_color(rgb(self.palette.player().muted))
-                .child(label),
-        )
+        div()
+            .flex()
+            .flex_wrap()
+            .min_h(ui::player::MENU_ROW_HEIGHT)
+            .px_2()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.palette.player().muted))
+                    .child(label),
+            )
     }
 }
 

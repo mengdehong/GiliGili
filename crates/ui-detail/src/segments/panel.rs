@@ -7,7 +7,7 @@ use app_core::{
 use gpui_kit::{
     Context, Div, Task, Window,
     component::{
-        Disableable, Selectable, WindowExt,
+        Disableable, Icon, Selectable, WindowExt,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -31,8 +31,6 @@ pub(super) struct Panel {
     feedback: Option<RequestError>,
 }
 
-impl Panel {}
-
 enum Write {
     Vote { uuid: String, vote: Vote, detail: String },
     Submit(Vec<SegmentSpec>),
@@ -53,7 +51,7 @@ impl DetailView {
         self.control_menu.active() == Some(ControlPanel::Segments)
     }
 
-    pub(super) fn editing_segments(&self) -> bool {
+    pub(crate) fn editing_segments(&self) -> bool {
         self.segment_panel_open() && self.segments.panel.editor
     }
 
@@ -115,6 +113,15 @@ impl DetailView {
         )
     }
 
+    pub(crate) fn segment_panel_width(&self) -> f32 {
+        let panel = &self.segments.panel;
+        if panel.editor || panel.confirmation.is_some() {
+            540.
+        } else {
+            340.
+        }
+    }
+
     pub(crate) fn segment_panel(&self, cx: &Context<Self>) -> Option<Div> {
         let Playback::Active { status, .. } = &self.playback else {
             return None;
@@ -123,36 +130,13 @@ impl DetailView {
             return None;
         }
         let panel = &self.segments.panel;
-        let title = if panel.editor {
-            "提交片段"
-        } else {
-            "空降片段"
-        };
         let mut layout = div()
-            .px_4()
-            .py_3()
+            .pt_1()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .border_t_1()
-            .border_color(rgb(self.palette.player().border))
-            .child(
-                buttons()
-                    .justify_between()
-                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
-                    .child(
-                        Button::new("close-segment-panel")
-                            .outline()
-                            .label("关闭")
-                            .accessibility_label("关闭空降片段")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.close_control_panel();
-                                view.show_controls(window, cx);
-                                window.focus(&view.focus, cx);
-                                cx.notify();
-                            })),
-                    ),
-            );
+            .border_color(rgb(self.palette.player().border));
 
         if panel.pending.is_some() {
             layout = layout.child(div().text_sm().child("正在发送…"));
@@ -161,7 +145,7 @@ impl DetailView {
             layout = layout.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(self.palette.player().accent))
+                    .text_color(rgb(self.palette.player().danger.ink))
                     .child(error.to_string()),
             );
         }
@@ -186,22 +170,92 @@ impl DetailView {
             .clips
             .visible(&self.segments.prefs, duration)
             .collect::<Vec<_>>();
+        let palette = self.palette.player();
+        let loading = self.segments.request.is_some();
+        let issue = notice
+            .map(|notice| notice.message().to_owned())
+            .or_else(|| self.segments.error.as_ref().map(ToString::to_string));
+        let warning = issue.is_some() && !loading;
+        let settings = notice.is_some()
+            && !loading
+            && !ui_core::sponsor::connection(cx)
+                .read(cx)
+                .can_lookup(std::time::Instant::now());
+        let status = if loading {
+            "正在加载片段…".to_owned()
+        } else if let Some(message) = issue {
+            message
+        } else if clips.is_empty() {
+            "当前分 P 暂无片段".to_owned()
+        } else {
+            format!("{} 个片段", clips.len())
+        };
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .text_color(rgb(if warning {
+                        palette.warning.ink
+                    } else {
+                        palette.muted
+                    }))
+                    .when(warning, |row| {
+                        row.child(
+                            Icon::empty()
+                                .path("iconoir/warning-circle.svg")
+                                .size(ui::rem(16.))
+                                .flex_none(),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().child(status))
+                    .when(settings, |row| {
+                        row.child(ui::settings::more_settings_button(
+                            ui_core::navigation::SettingsSection::Playback,
+                            "播放设置",
+                            palette,
+                        ))
+                    })
+                    .when(enabled && !settings, |row| {
+                        let refresh = ui::player::menu_action(Button::new("refresh-segments"))
+                            .ghost()
+                            .icon(Icon::empty().path("iconoir/refresh.svg"))
+                            .disabled(loading)
+                            .on_click(cx.listener(|view, _, _, cx| view.fetch_segments(true, cx)));
+                        row.child(if warning {
+                            refresh.label("重试").text_color(rgb(palette.accent))
+                        } else {
+                            refresh
+                                .w(ui::player::MENU_ROW_HEIGHT)
+                                .accessibility_label("刷新片段")
+                                .tooltip("刷新片段")
+                        })
+                    }),
+            )
+            .when(!clips.is_empty(), |panel| {
+                panel.child(
+                    ui::nested_vertical_scroll(div().id("segment-list"))
+                        .max_h(rems(16.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(clips.into_iter().enumerate().map(|(index, (clip, behavior, _))| {
+                            self.segment_row(index, clip, behavior, duration, cx)
+                        })),
+                )
+            })
             .when(enabled, |panel| {
                 panel.child(
-                    buttons()
-                        .child(
-                            Button::new("refresh-segments")
-                                .outline()
-                                .label("刷新片段")
-                                .disabled(self.segments.request.is_some())
-                                .on_click(cx.listener(|view, _, _, cx| view.fetch_segments(true, cx))),
-                        )
-                        .child(Button::new("submit-segments").outline().label("提交片段").on_click(
-                            cx.listener(|view, _, window, cx| {
+                    div().pt_1().border_t_1().border_color(rgb(palette.border)).child(
+                        ui::player::menu_row(Button::new("submit-segments").label("提交片段"), "plus")
+                            .child(Icon::empty().path("iconoir/chevron-right.svg").size(ui::rem(14.)))
+                            .on_click(cx.listener(|view, _, window, cx| {
                                 view.segments.panel.editor = true;
                                 view.segments.panel.feedback = None;
                                 view.release_segment_effects();
@@ -209,52 +263,10 @@ impl DetailView {
                                     view.add_segment_draft(window, cx);
                                 }
                                 cx.notify();
-                            }),
-                        )),
+                            })),
+                    ),
                 )
             })
-            .children(
-                self.segments
-                    .request
-                    .as_ref()
-                    .map(|_| div().text_sm().child("正在加载片段…")),
-            )
-            .children(notice.map(|notice| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.player().warning.ink))
-                    .child(notice.message())
-            }))
-            .children(self.segments.error.as_ref().filter(|_| notice.is_none()).map(|error| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.player().accent))
-                    .child(error.to_string())
-            }))
-            .when(
-                clips.is_empty()
-                    && self.segments.request.is_none()
-                    && self.segments.error.is_none()
-                    && notice.is_none(),
-                |panel| {
-                    panel.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.player().muted))
-                            .child("当前分 P 没有可显示的片段。"),
-                    )
-                },
-            )
-            .child(
-                ui::nested_vertical_scroll(div().id("segment-list"))
-                    .max_h(rems(16.))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(clips.into_iter().enumerate().map(|(index, (clip, behavior, _))| {
-                        self.segment_row(index, clip, behavior, duration, cx)
-                    })),
-            )
     }
 
     fn segment_row(
@@ -304,13 +316,16 @@ impl DetailView {
                         } else {
                             "跳到起点"
                         };
-                        row.child(Button::new("locate-segment").outline().label(text).on_click(
-                            cx.listener(move |view, _, window, cx| {
-                                view.seek_to(target);
-                                window.focus(&view.focus, cx);
-                                cx.notify();
-                            }),
-                        ))
+                        row.child(
+                            ui::player::menu_action(Button::new("locate-segment"))
+                                .ghost()
+                                .label(text)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.seek_to(target);
+                                    window.focus(&view.focus, cx);
+                                    cx.notify();
+                                })),
+                        )
                     })
                     .when_some(
                         community.and_then(|segment| {
@@ -328,12 +343,13 @@ impl DetailView {
                                 |(text, vote)| {
                                     let uuid = uuid.clone();
                                     let detail = format!("{text} · {label} · {time}");
-                                    Button::new(text).outline().label(text).on_click(cx.listener(
-                                        move |view, _, _, cx| {
+                                    ui::player::menu_action(Button::new(text))
+                                        .ghost()
+                                        .label(text)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
                                             view.review_vote(uuid.clone(), vote, detail.clone());
                                             cx.notify();
-                                        },
-                                    ))
+                                        }))
                                 },
                             ));
                             if choices.is_empty() {
@@ -342,8 +358,8 @@ impl DetailView {
                             let view = cx.weak_entity();
                             let uuid = uuid.clone();
                             row.child(
-                                Button::new("change-segment-category")
-                                    .outline()
+                                ui::player::menu_action(Button::new("change-segment-category"))
+                                    .ghost()
                                     .label("更改类别")
                                     .dropdown_menu_with_anchor(
                                         gpui_kit::Anchor::TopCenter,

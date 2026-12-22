@@ -2069,6 +2069,24 @@ impl DetailView {
         self.edit_options(cx, |options| options.end_behavior = Some(behavior));
     }
 
+    fn queue_label(order: Option<Order>, behavior: EndBehavior) -> String {
+        let policy = Self::POLICIES
+            .iter()
+            .find(|(value, _)| *value == behavior)
+            .map_or("连播推荐", |item| item.1);
+        match Self::ORDERS.iter().find(|(value, _)| Some(*value) == order) {
+            Some((_, label)) => format!("{label} · {policy}"),
+            None => policy.into(),
+        }
+    }
+
+    pub(super) fn queue_summary(&self) -> String {
+        Self::queue_label(
+            self.queue_order().filter(|_| self.episode_step_available()),
+            self.queue_behavior(self.end_behavior()),
+        )
+    }
+
     pub(super) fn audio_queue_controls(&self, cx: &Context<Self>) -> Option<Div> {
         if !self.media.audio_only {
             return None;
@@ -2077,15 +2095,10 @@ impl DetailView {
         let order = self.queue_order()?;
         let behavior = self.queue_behavior(self.end_behavior());
         let owner = cx.weak_entity();
-        let label = Self::ORDERS.iter().find(|(value, _)| *value == order)?.1;
-        let policy = Self::POLICIES
-            .iter()
-            .find(|(value, _)| *value == behavior)
-            .map_or("连播推荐", |item| item.1);
         let button = Button::new("queue-settings")
             .ghost()
             .small()
-            .label(format!("{label} · {policy}"))
+            .label(Self::queue_label(Some(order), behavior))
             .tooltip("播放顺序与循环")
             .dropdown_caret(true);
         Some(
@@ -2130,26 +2143,49 @@ impl DetailView {
     }
 
     pub(super) fn queue_options(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette.player();
         let selected = self.queue_behavior(self.end_behavior());
-        let options = self
-            .option_row("播完后")
+        let order = self.queue_order().filter(|_| self.episode_step_available());
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(ui::player::menu_heading("播完后", palette))
             .children(Self::POLICIES.map(|(behavior, label)| {
-                ui::button(label, label, selected == behavior).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.select_policy(behavior, cx);
-                    },
-                ))
-            }));
-        div().flex().flex_col().gap_2().child(options).children(
-            self.queue_order()
-                .filter(|_| self.episode_step_available())
-                .map(|order| {
-                    self.option_row("播放顺序").children(Self::ORDERS.map(|(value, label)| {
-                        ui::button(label, label, order == value)
-                            .on_click(cx.listener(move |view, _, _, cx| view.set_queue_order(value, cx)))
-                    }))
-                }),
-        )
+                let icon = match behavior {
+                    EndBehavior::Advance | EndBehavior::Related => "skip-next",
+                    EndBehavior::RepeatCurrent => "repeat",
+                    EndBehavior::RepeatList => "list-video",
+                    EndBehavior::Stop => "pause",
+                };
+                ui::player::menu_choice(label, selected == behavior, palette, div().child(label))
+                    .icon(Icon::empty().path(format!("iconoir/{icon}.svg")).size(ui::rem(16.)))
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |view, _, _, cx| view.select_policy(behavior, cx)))
+            }))
+            .when_some(order, |panel, order| {
+                panel.child(
+                    self.option_row("播放顺序")
+                        .mt_1()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgb(palette.border))
+                        .justify_between()
+                        .child(ui::settings::segmented_control(
+                            "queue-order",
+                            Self::ORDERS.map(|(_, label)| label),
+                            Self::ORDERS.iter().position(|(value, _)| *value == order),
+                            false,
+                            cx.listener(move |view, &index: &usize, _, cx| {
+                                let next = Self::ORDERS[index].0;
+                                if next != order {
+                                    view.set_queue_order(next, cx);
+                                }
+                            }),
+                            cx,
+                        )),
+                )
+            })
     }
 
     fn episode_list(

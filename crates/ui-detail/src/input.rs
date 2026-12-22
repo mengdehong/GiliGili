@@ -372,7 +372,7 @@ impl DetailView {
             Shortcut::Quality if self.keyboard_quality_available(window) => {
                 self.open_keyboard_quality(window, cx);
             }
-            Shortcut::Rotate if !self.media.audio_only => self.rotate_clockwise(cx),
+            Shortcut::Rotate if !self.media.audio_only => self.rotate_counterclockwise(cx),
             Shortcut::AudioOnly => self.toggle_audio_only(window, cx),
             Shortcut::Repeat => self.toggle_repeat(cx),
             Shortcut::Stats if matches!(self.playback, Playback::Active { .. }) => {
