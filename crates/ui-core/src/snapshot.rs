@@ -25,12 +25,13 @@ pub fn publish_follow_change(cx: &mut App, change: FollowChange, snapshot_revisi
 
 pub struct SnapshotRead<T> {
     pub read: Read<T>,
+    retained: bool,
     refresh: Option<Task<()>>,
 }
 
 impl<T> Default for SnapshotRead<T> {
     fn default() -> Self {
-        Self { read: Read::Idle, refresh: None }
+        Self { read: Read::Idle, refresh: None, retained: false }
     }
 }
 
@@ -52,7 +53,7 @@ impl<T> SnapshotRead<T> {
         lookup: impl FnOnce() -> SnapshotLookup<V>,
         hydrate: impl FnOnce(V) -> T,
     ) -> (bool, bool) {
-        if self.loading() {
+        if self.loading() || mode == LoadMode::Open && self.retained && self.ready().is_some() {
             return (false, false);
         }
         let (value, fetch) = mode.plan(lookup);
@@ -62,6 +63,11 @@ impl<T> SnapshotRead<T> {
             self.read = Read::Ready(hydrate(value));
         }
         (hydrated, fetch)
+    }
+
+    pub fn retain_until_refresh(&mut self) {
+        self.cancel();
+        self.retained = self.ready().is_some();
     }
 
     pub fn cancel(&mut self) {
@@ -85,6 +91,9 @@ impl<T> SnapshotRead<T> {
 impl<T: PartialEq> SnapshotRead<T> {
     pub fn finish(&mut self, result: Result<T, RequestError>) -> bool {
         self.refresh = None;
+        if result.is_ok() {
+            self.retained = false;
+        }
         match result {
             Ok(value) if self.ready() == Some(&value) => false,
             Err(_) if self.ready().is_some() => false,
@@ -133,7 +142,7 @@ impl<T> From<Result<T, RequestError>> for Read<T> {
 
 pub enum AppendPage {
     Available(NonZeroU32),
-    Loading { _task: Task<()> },
+    Loading { page: NonZeroU32, _task: Task<()> },
     Failed { page: NonZeroU32, error: RequestError },
     LoginRequired,
     Finished,
@@ -146,6 +155,12 @@ impl Default for AppendPage {
 }
 
 impl AppendPage {
+    pub fn cancel(&mut self) {
+        if let Self::Loading { page, .. } = self {
+            *self = Self::Available(*page);
+        }
+    }
+
     pub fn available(&self) -> Option<NonZeroU32> {
         match self {
             Self::Available(page) => Some(*page),

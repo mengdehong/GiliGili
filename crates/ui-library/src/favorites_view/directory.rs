@@ -208,7 +208,7 @@ impl FavoritesView {
                 cx.notify();
             });
         });
-        directory.next = AppendPage::Loading { _task: task };
+        directory.next = AppendPage::Loading { page, _task: task };
         cx.notify();
     }
 }

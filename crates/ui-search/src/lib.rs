@@ -74,6 +74,7 @@ pub struct SavedSearch {
 
 #[derive(Clone)]
 pub struct SearchVisit {
+    account_revision: u64,
     input: String,
     category: Category,
     filters: FilterVisit,
@@ -121,6 +122,7 @@ struct Results {
 
 enum ResultsState {
     Waiting(NonZeroU32),
+    Paused(NonZeroU32),
     Loading {
         page: NonZeroU32,
         delay: Option<Task<()>>,
@@ -137,6 +139,7 @@ enum ResultsState {
 #[derive(Default)]
 struct ReadyResults {
     fetched: Option<Instant>,
+    mixed_identity: bool,
     live_supplement: Read<()>,
     live_scroll: ScrollHandle,
     live_selection: Cell<Option<(usize, f32)>>,
@@ -156,6 +159,7 @@ struct LiveFollowing {
 struct ResultsVisit {
     key: SearchKey,
     fetched: Option<Instant>,
+    mixed_identity: bool,
     items: Rc<Vec<SearchItem>>,
     state: ResultsVisitState,
     live_supplement_loaded: bool,
@@ -165,6 +169,7 @@ struct ResultsVisit {
 #[derive(Clone)]
 enum ResultsVisitState {
     Waiting(NonZeroU32),
+    Paused(NonZeroU32),
     Failed(NonZeroU32, RequestError),
     End,
     InvalidFilters(&'static str),
@@ -175,6 +180,7 @@ impl ResultsVisitState {
         match state {
             ResultsState::Waiting(page) | ResultsState::Loading { page, .. } => Self::Waiting(*page),
             ResultsState::Failed { page, error } => Self::Failed(*page, error.clone()),
+            ResultsState::Paused(page) => Self::Paused(*page),
             ResultsState::End => Self::End,
             ResultsState::InvalidFilters(message) => Self::InvalidFilters(message),
         }
@@ -184,6 +190,7 @@ impl ResultsVisitState {
         match self {
             Self::Waiting(page) => ResultsState::Waiting(page),
             Self::Failed(page, error) => ResultsState::Failed { page, error },
+            Self::Paused(page) => ResultsState::Paused(page),
             Self::End => ResultsState::End,
             Self::InvalidFilters(message) => ResultsState::InvalidFilters(message),
         }
@@ -191,6 +198,31 @@ impl ResultsVisitState {
 }
 
 impl Results {
+    fn change_privacy(&mut self, account: SearchAccount) {
+        if self.key.account == account {
+            return;
+        }
+        self.key.account = account;
+        self.ready.mixed_identity = true;
+        self.ready.fetched = None;
+        self.ready.following = None;
+        self.ready.users = Default::default();
+        if matches!(self.ready.live_supplement, Read::Loading { .. }) {
+            self.ready.live_supplement = Read::Idle;
+        }
+        if let ResultsState::Waiting(page)
+        | ResultsState::Loading { page, .. }
+        | ResultsState::Paused(page)
+        | ResultsState::Failed { page, .. } = self.state
+        {
+            self.state = if account == SearchAccount::Incognito {
+                ResultsState::Waiting(page)
+            } else {
+                ResultsState::Paused(page)
+            };
+        }
+    }
+
     fn reusable(&self, key: &SearchKey) -> bool {
         &self.key == key
             && (matches!(self.state, ResultsState::Loading { page: NonZeroU32::MIN, .. })
@@ -422,7 +454,8 @@ impl EventEmitter<OpenContent> for SearchView {}
 impl SearchView {
     pub fn save_session(&self, cx: &App) -> Option<SavedSearch> {
         let results = self.results.as_ref()?;
-        if results.key.account != SearchAccount::current(cx)
+        if results.ready.mixed_identity
+            || results.key.account != SearchAccount::current(cx)
             || results.key.filters != Ok(Filters::default())
             || results.ready.items.len() > 400
         {
@@ -433,7 +466,7 @@ impl SearchView {
             | ResultsState::Loading { page, .. }
             | ResultsState::Failed { page, .. } => Some(page),
             ResultsState::End => None,
-            ResultsState::InvalidFilters(_) => return None,
+            ResultsState::Paused(_) | ResultsState::InvalidFilters(_) => return None,
         };
         Some(SavedSearch {
             keyword: results.key.keyword.clone(),
@@ -446,6 +479,7 @@ impl SearchView {
 
     pub fn resume(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
         let visit = SearchVisit {
+            account_revision: self.account_revision,
             input: saved.keyword.clone(),
             category: saved.category,
             filters: self.filters.visit(cx),
@@ -457,6 +491,7 @@ impl SearchView {
                     filters: Ok(Filters::default()),
                 },
                 fetched: None,
+                mixed_identity: false,
                 items: Rc::new(saved.items),
                 state: saved.next.map_or(ResultsVisitState::End, ResultsVisitState::Waiting),
                 live_supplement_loaded: false,
@@ -468,12 +503,14 @@ impl SearchView {
 
     pub fn visit(&self, cx: &App) -> SearchVisit {
         SearchVisit {
+            account_revision: self.account_revision,
             input: self.input.read(cx).value().to_string(),
             category: self.category,
             filters: self.filters.visit(cx),
             results: self.results.as_ref().map(|results| ResultsVisit {
                 key: results.key.clone(),
                 fetched: results.ready.fetched,
+                mixed_identity: results.ready.mixed_identity,
                 items: results.ready.items.clone(),
                 state: ResultsVisitState::capture(&results.state),
                 live_supplement_loaded: matches!(results.ready.live_supplement, Read::Ready(())),
@@ -489,12 +526,13 @@ impl SearchView {
             .update(cx, |input, cx| input.set_value(visit.input, window, cx));
         self.suggestions = Suggestions::default();
         if let Some(results) = visit.results {
-            if results.key.account == SearchAccount::current(cx) {
+            if visit.account_revision == self.account_revision {
                 self.scroll.set_offset(results.offset);
-                self.results = Some(Results {
+                let mut restored = Results {
                     key: results.key,
                     ready: ReadyResults {
                         fetched: results.fetched,
+                        mixed_identity: results.mixed_identity,
                         items: results.items,
                         live_supplement: if results.live_supplement_loaded {
                             Read::Ready(())
@@ -504,7 +542,9 @@ impl SearchView {
                         ..ReadyResults::default()
                     },
                     state: results.state.restore(),
-                });
+                };
+                restored.change_privacy(SearchAccount::current(cx));
+                self.results = Some(restored);
                 self.load_result_details(cx);
                 if let Some(Results { state: ResultsState::Waiting(page), ready, .. }) = &self.results
                     && ready.items.is_empty()
@@ -518,6 +558,7 @@ impl SearchView {
     }
 
     pub fn new(window: &mut Window, settings: &Settings, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<Incognito>(Self::incognito_changed).detach();
         cx.observe_global::<ui_core::feed::WatchLater>(|_, cx| cx.notify())
             .detach();
         let (input, browse_hints) = BrowseHints::input(PLACEHOLDER, window, cx);
@@ -630,10 +671,12 @@ impl SearchView {
         cx.notify();
     }
 
-    pub fn incognito_changed(&mut self, cx: &mut Context<Self>) {
+    fn incognito_changed(&mut self, cx: &mut Context<Self>) {
         self.suggestions = Suggestions::default();
-        if let Some(results) = &self.results {
-            self.start_results(results.key.keyword.clone(), cx);
+        if let Some(results) = &mut self.results {
+            results.change_privacy(SearchAccount::current(cx));
+            self.load_user_following(cx);
+            self.load_live_following(cx);
         }
         cx.notify();
     }
@@ -875,6 +918,14 @@ impl SearchView {
         }
     }
 
+    fn resume_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(Results { key, state: ResultsState::Paused(page), .. }) = &self.results
+            && key.account == SearchAccount::current(cx)
+        {
+            self.load_page(*page, Priority::Interactive, cx);
+        }
+    }
+
     fn retry_page(&mut self, cx: &mut Context<Self>) {
         if let Some(Results {
             key, state: ResultsState::Failed { page, error }, ..
@@ -890,7 +941,10 @@ impl SearchView {
         self.load_user_following(cx);
         self.load_live_following(cx);
         let Some(results) = &mut self.results else { return };
-        if !matches!(results.ready.live_supplement, Read::Idle) || !results.has_live_preview() {
+        if results.ready.mixed_identity
+            || !matches!(results.ready.live_supplement, Read::Idle)
+            || !results.has_live_preview()
+        {
             return;
         }
         let request =
@@ -1140,6 +1194,32 @@ mod tests {
             ready: ReadyResults::default(),
             state: ResultsState::Waiting(first),
         }
+    }
+
+    #[test]
+    fn privacy_change_keeps_search_results_and_never_automatically_resends_a_private_query() {
+        let mut results = combined_results();
+        results.accept(
+            NonZeroU32::MIN,
+            Ok(SearchPage { items: vec![room(1, Some(true))], has_next: true }),
+        );
+        let second = NonZeroU32::new(2).unwrap();
+        results.state = ResultsState::Loading {
+            page: second,
+            delay: None,
+            _request: Task::ready(()),
+        };
+        results.ready.live_supplement = Read::Loading { _task: Task::ready(()) };
+        let items = results.ready.items.clone();
+        results.change_privacy(SearchAccount::Recommendations(1));
+        assert!(Rc::ptr_eq(&results.ready.items, &items));
+        assert!(matches!(results.state, ResultsState::Paused(page) if page == second));
+        assert!(matches!(results.ready.live_supplement, Read::Idle));
+        assert!(results.ready.mixed_identity);
+        assert!(!results.reusable(&results.key));
+        results.change_privacy(SearchAccount::Incognito);
+        assert!(matches!(results.state, ResultsState::Waiting(page) if page == second));
+        assert!(Rc::ptr_eq(&results.ready.items, &items));
     }
 
     #[test]

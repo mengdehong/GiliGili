@@ -387,8 +387,9 @@ impl PgcLibrary {
 
     pub(super) fn invalidate_reads(&mut self) {
         for list in [&mut self.anime, &mut self.film] {
-            list.fetch = None;
-            list.revalidate = true;
+            if list.fetch.take().is_some() {
+                list.revalidate = true;
+            }
         }
     }
 

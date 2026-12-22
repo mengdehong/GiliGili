@@ -401,6 +401,10 @@ impl SearchView {
             }
         };
         match state {
+            ResultsState::Paused(_) => footer.child(
+                ui::button("resume-search-page", "使用当前身份继续搜索", false)
+                    .on_click(cx.listener(|view, _, _, cx| view.resume_page(cx))),
+            ),
             ResultsState::Loading { delay, .. } if empty => footer
                 .min_h(px(EMPTY_RESULTS_HEIGHT))
                 .when(delay.is_none(), |footer| footer.child(loading())),

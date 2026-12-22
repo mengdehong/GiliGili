@@ -714,9 +714,12 @@ impl DetailView {
         let recommendations = ui_core::feed::BrowseIdentity::recommendations(cx);
         let playback = ui_core::feed::BrowseIdentity::playback(cx);
         if self.recommendations != recommendations {
+            let privacy_changed = self.recommendations.privacy_changed(recommendations);
             self.recommendations = recommendations;
             self.episode_queue.cancel_related();
-            self.reset_related_videos();
+            if !privacy_changed || !matches!(self.tools.related, Some(Load::Ready(_))) {
+                self.reset_related_videos();
+            }
         }
         if self.metadata_identity != playback {
             self.metadata_identity = playback;

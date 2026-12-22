@@ -133,16 +133,16 @@ impl Feed {
         let cookie = cookie.as_ref();
         let unpaged = |cards| CardPage { cards, next: None };
         let page = match operation {
-            LoadKind::More(page) => page,
+            LoadKind::More(Continuation::Cursor(page)) => page,
             _ => 1,
         };
         match self {
             Self::Recommended(source) => api.feeds().recommendations(
                 source,
                 match operation {
-                    LoadKind::Initial => PageRequest::Initial,
+                    LoadKind::Initial | LoadKind::More(Continuation::Restart) => PageRequest::Initial,
                     LoadKind::Refresh(index) => PageRequest::Refresh(index),
-                    LoadKind::More(index) => PageRequest::More(index),
+                    LoadKind::More(Continuation::Cursor(index)) => PageRequest::More(index),
                 },
                 cookie,
                 reader.session.as_ref().and_then(|session| session.access_key()),
@@ -165,7 +165,22 @@ impl Feed {
 enum LoadKind {
     Initial,
     Refresh(u32),
-    More(u32),
+    More(Continuation),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Continuation {
+    Restart,
+    Cursor(u32),
+}
+
+impl Continuation {
+    fn cursor(self) -> Option<u32> {
+        match self {
+            Self::Restart => None,
+            Self::Cursor(cursor) => Some(cursor),
+        }
+    }
 }
 
 struct FeedRequest {
@@ -198,7 +213,8 @@ enum Status {
 struct FeedState {
     keyboard: RefCell<super::GridSelection<CardTarget>>,
     cards: Vec<Card>,
-    next: Option<u32>,
+    next: Option<Continuation>,
+    mixed_identity: bool,
     loaded_cursors: VecDeque<u32>,
     retained: Option<Range<usize>>,
     refresh_buffer: Vec<Card>,
@@ -218,6 +234,7 @@ impl FeedState {
             keyboard: RefCell::default(),
             cards: Vec::new(),
             next: None,
+            mixed_identity: false,
             loaded_cursors: VecDeque::new(),
             retained: None,
             refresh_buffer: Vec::new(),
@@ -245,7 +262,8 @@ impl FeedState {
     fn replace_snapshot(&mut self, mut page: CardPage) -> bool {
         let mut seen = HashSet::new();
         page.cards.retain(|card| seen.insert(card.target.clone()));
-        if self.cards == page.cards && self.next == page.next {
+        self.mixed_identity = false;
+        if self.cards == page.cards && self.next == page.next.map(Continuation::Cursor) {
             return false;
         }
         let positions: HashMap<_, _> = self
@@ -261,7 +279,7 @@ impl FeedState {
         );
         self.cards = page.cards;
         *self.titles.get_mut() = None;
-        self.next = page.next;
+        self.next = page.next.map(Continuation::Cursor);
         self.loaded_cursors.clear();
         self.last_prefetch_card_count = None;
         true
@@ -272,7 +290,7 @@ impl FeedState {
         cards.iter().any(|card| !visible.contains(&card.target))
     }
 
-    fn ready_cursor(&self) -> Option<u32> {
+    fn ready_cursor(&self) -> Option<Continuation> {
         match self.status {
             Status::Ready => self.next,
             _ => None,
@@ -291,7 +309,8 @@ impl FeedState {
         allows: impl Fn(&Card) -> bool,
     ) -> bool {
         match operation {
-            LoadKind::More(cursor) => {
+            LoadKind::More(Continuation::Restart) => {}
+            LoadKind::More(Continuation::Cursor(cursor)) => {
                 if self.loaded_cursors.len() == MAX_RECENT_CURSORS {
                     self.loaded_cursors.pop_front();
                 }
@@ -302,7 +321,10 @@ impl FeedState {
                 self.last_prefetch_card_count = None;
             }
         }
-        self.next = page.next.filter(|cursor| !self.loaded_cursors.contains(cursor));
+        self.next = page
+            .next
+            .filter(|cursor| !self.loaded_cursors.contains(cursor))
+            .map(Continuation::Cursor);
         self.status = Status::Ready;
         let mut seen = HashSet::new();
         if matches!(operation, LoadKind::More(_)) {
@@ -357,6 +379,7 @@ impl FeedState {
                 let cards: Vec<_> = page.cards.into_iter().filter(unique).collect();
                 let changed = matches!(operation, LoadKind::Refresh(_)) && self.has_new_cards(&cards);
                 self.cards = cards;
+                self.mixed_identity = false;
                 *self.titles.get_mut() = None;
                 self.retained = None;
                 self.refresh_buffer.clear();
@@ -499,13 +522,16 @@ impl HomeFeed {
             return None;
         }
         let state = self.lists.get(&feed)?;
-        if state.cards.is_empty() || state.cards.len() > MAX_FEED_CARDS {
+        if state.mixed_identity || state.cards.is_empty() || state.cards.len() > MAX_FEED_CARDS {
             return None;
         }
         Some((
             self.source,
             self.region,
-            CardPage { cards: state.cards.clone(), next: state.next },
+            CardPage {
+                cards: state.cards.clone(),
+                next: state.next.and_then(Continuation::cursor),
+            },
         ))
     }
 
@@ -570,6 +596,38 @@ impl HomeFeed {
             self.prune_focus();
         }
         self.lists.insert(feed, state);
+    }
+
+    fn change_privacy(&mut self, source: Source, uid: Option<NonZeroU64>) {
+        self.cancel_fetches();
+        self.weekly.retain_until_refresh();
+        self.source = source;
+        if let Read::Ready(weekly) = &mut self.weekly.read {
+            weekly.uid = uid;
+        }
+        self.lists = self
+            .lists
+            .drain()
+            .filter_map(|(feed, mut list)| {
+                if list.cards.is_empty() {
+                    return None;
+                }
+                list.mixed_identity = true;
+                list.status = Status::Ready;
+                let feed = match feed {
+                    Feed::Recommended(_) => {
+                        list.next = Some(Continuation::Restart);
+                        list.loaded_cursors.clear();
+                        list.refresh_buffer.clear();
+                        list.last_prefetch_card_count = None;
+                        Feed::Recommended(source)
+                    }
+                    Feed::Weekly { number, .. } => Feed::Weekly { number, uid },
+                    other => other,
+                };
+                Some((feed, list))
+            })
+            .collect();
     }
 
     fn cancel_fetches(&mut self) {
@@ -696,6 +754,32 @@ impl MainView {
         }
     }
 
+    pub(crate) fn home_privacy_changed(&mut self, cx: &mut Context<Self>) {
+        let identity = BrowseIdentity::recommendations(cx);
+        if self.home_feeds.account_revision.recommendations == identity {
+            return;
+        }
+        self.home_feeds.account_revision.recommendations = identity;
+        self.home_feeds.recommendation_account = recommendation_account(cx);
+        let source = self.home_feeds.recommendation_source(&self.settings.feed);
+        let uid = self
+            .home_feeds
+            .recommendation_account
+            .as_ref()
+            .map(|account| account.mid);
+        for (_, page) in self.history.pages() {
+            if let PageContent::HomeFeed(home) = &page.content {
+                home.borrow_mut().change_privacy(source, uid);
+            }
+        }
+        if let Route::List(Page::Home(tab), page) = self.history.current() {
+            if *tab == HomeTab::Weekly && page.feed().borrow().weekly.ready().is_none() {
+                Self::load_weekly_issues(page, LoadMode::Open, cx);
+            }
+            Self::ensure_home_feed(page, *tab, cx);
+        }
+    }
+
     pub fn home_accounts_changed(&mut self, cx: &mut Context<Self>) {
         let revision = AccountRevision::read(cx);
         let previous = std::mem::replace(&mut self.home_feeds.account_revision, revision);
@@ -808,7 +892,8 @@ impl MainView {
         let Some(state) = home.lists.get_mut(&feed) else {
             return;
         };
-        if !matches!(state.status, Status::Ready) || state.revalidation.is_some() {
+        if state.mixed_identity || !matches!(state.status, Status::Ready) || state.revalidation.is_some()
+        {
             return;
         }
         let api = crate::application(cx);
@@ -884,14 +969,18 @@ impl MainView {
         if let Some(feed) = state.current(tab) {
             let loaded = state.lists.get(&feed);
             if tab == HomeTab::Recommend
-                && loaded
-                    .is_some_and(|list| list.request_started.elapsed() < RECOMMENDATION_REFRESH_INTERVAL)
+                && loaded.is_some_and(|list| {
+                    !list.mixed_identity
+                        && list.request_started.elapsed() < RECOMMENDATION_REFRESH_INTERVAL
+                })
             {
                 return;
             }
             let kind = match loaded {
                 _ if feed.snapshot().is_some() => LoadKind::Refresh(1),
-                Some(state) if !state.cards.is_empty() => LoadKind::Refresh(state.next.unwrap_or(1)),
+                Some(state) if !state.cards.is_empty() => {
+                    LoadKind::Refresh(state.next.and_then(Continuation::cursor).unwrap_or(1))
+                }
                 _ => LoadKind::Initial,
             };
             drop(state);
@@ -1043,7 +1132,7 @@ impl MainView {
         &self,
         page: &Rc<PageState>,
         feed: Feed,
-        cursor: u32,
+        cursor: Continuation,
         trigger: AppendTrigger,
         cx: &mut Context<Self>,
     ) {
@@ -1112,6 +1201,7 @@ impl MainView {
                     return;
                 }
                 let retained_columns = (matches!(feed, Feed::Recommended(_))
+                    && !state.mixed_identity
                     && view.settings.feed.keep_on_refresh
                     && !state.cards.is_empty())
                 .then_some(columns);
@@ -1414,14 +1504,56 @@ mod tests {
         assert!(state.fail(LoadKind::Refresh(1), error()).is_none());
         assert!(matches!(state.status, Status::Failed(LoadKind::Refresh(1), _)));
         state.cards.push(card(1));
-        state.next = Some(42);
+        state.next = Some(Continuation::Cursor(42));
         let message = state.fail(LoadKind::Refresh(1), error()).unwrap();
         assert!(message.contains("请求限流"));
         assert!(matches!(state.status, Status::Ready));
         assert_eq!(state.cards, [card(1)]);
-        assert_eq!(state.next, Some(42));
-        assert!(state.fail(LoadKind::More(42), error()).is_none());
-        assert!(matches!(state.status, Status::Failed(LoadKind::More(42), _)));
+        assert_eq!(state.next, Some(Continuation::Cursor(42)));
+        assert!(state.fail(LoadKind::More(Continuation::Cursor(42)), error()).is_none());
+        assert!(matches!(
+            state.status,
+            Status::Failed(LoadKind::More(Continuation::Cursor(42)), _)
+        ));
+    }
+
+    #[test]
+    fn privacy_change_retains_cards_but_restarts_recommendations_and_excludes_mixed_sessions() {
+        let mut home = HomeFeed::new(Source::App);
+        let mut list = ready_feed();
+        list.cards.push(card(1));
+        list.next = Some(Continuation::Cursor(42));
+        list.loaded_cursors.push_back(2);
+        list.refresh_buffer.push(card(3));
+        list.revalidation = Some(Task::ready(()));
+        home.insert_feed(Feed::Recommended(Source::App), list);
+        home.change_privacy(Source::Web, None);
+        assert!(home.unloaded_feed(HomeTab::Recommend).is_none());
+        assert!(home.save(HomeTab::Recommend).is_none());
+        let list = home.lists.get_mut(&Feed::Recommended(Source::Web)).unwrap();
+        assert!(list.revalidation.is_none());
+        assert!(list.refresh_buffer.is_empty());
+        assert_eq!(list.cards, [card(1)]);
+        assert_eq!(list.ready_cursor(), Some(Continuation::Restart));
+        list.accept(
+            CardPage { cards: vec![card(1), card(2)], next: Some(2) },
+            LoadKind::More(Continuation::Restart),
+            None,
+            |_| true,
+        );
+        assert_eq!(list.cards, [card(1), card(2)]);
+        assert_eq!(list.ready_cursor(), Some(Continuation::Cursor(2)));
+        assert!(home.save(HomeTab::Recommend).is_none());
+        home.change_privacy(Source::App, Some(NonZeroU64::MIN));
+        let list = home.lists.get_mut(&Feed::Recommended(Source::App)).unwrap();
+        assert_eq!(list.ready_cursor(), Some(Continuation::Restart));
+        list.accept(
+            CardPage { cards: vec![card(4)], next: Some(1) },
+            LoadKind::Refresh(1),
+            None,
+            |_| true,
+        );
+        assert_eq!(home.save(HomeTab::Recommend).unwrap().2.cards, [card(4)]);
     }
 
     #[test]
@@ -1439,7 +1571,7 @@ mod tests {
         home.insert_feed(Feed::Classics, initial);
         let mut more = ready_feed();
         more.cards.push(card(1));
-        more.next = Some(42);
+        more.next = Some(Continuation::Cursor(42));
         more.last_prefetch_card_count = Some(1);
         more.status = loading(true);
         home.insert_feed(Feed::Popular, more);
@@ -1447,7 +1579,7 @@ mod tests {
         assert!(!home.lists.contains_key(&Feed::Classics));
         let list = &home.lists[&Feed::Popular];
         assert_eq!(list.cards.len(), 1);
-        assert_eq!(list.ready_cursor(), Some(42));
+        assert_eq!(list.ready_cursor(), Some(Continuation::Cursor(42)));
         assert!(list.can_prefetch(1));
     }
 
@@ -1617,7 +1749,7 @@ mod tests {
             let mut list = ready_feed();
             let cursor = u32::try_from(index + 2).unwrap();
             list.cards.push(card(index + 1));
-            list.next = Some(cursor);
+            list.next = Some(Continuation::Cursor(cursor));
             home.lists.insert(feed, list);
         }
         for (index, tab) in HomeTab::ALL.into_iter().enumerate() {
@@ -1629,7 +1761,7 @@ mod tests {
             assert!(home.unloaded_feed(tab).is_none());
             let list = &home.lists[&home.current(tab).unwrap()];
             assert_eq!(list.cards[0].target, card(index + 1).target);
-            assert_eq!(list.next, u32::try_from(index + 2).ok());
+            assert_eq!(list.next, u32::try_from(index + 2).ok().map(Continuation::Cursor));
         }
     }
 
@@ -1647,7 +1779,7 @@ mod tests {
         assert_eq!(state.retained, Some(2..MAX_FEED_CARDS));
         assert_eq!(state.cards[2].target, card(3).target);
         assert_eq!(state.cards.last().unwrap().target, card(MAX_FEED_CARDS).target);
-        assert_eq!(state.ready_cursor(), Some(5));
+        assert_eq!(state.ready_cursor(), Some(Continuation::Cursor(5)));
     }
 
     #[test]
@@ -1656,12 +1788,12 @@ mod tests {
         let page = |next| CardPage { cards: Vec::new(), next: Some(next) };
 
         state.accept(page(1), LoadKind::Initial, None, |_| true);
-        state.accept(page(2), LoadKind::More(1), None, |_| true);
-        assert_eq!(state.ready_cursor(), Some(2));
-        state.accept(page(1), LoadKind::More(2), None, |_| true);
+        state.accept(page(2), LoadKind::More(Continuation::Cursor(1)), None, |_| true);
+        assert_eq!(state.ready_cursor(), Some(Continuation::Cursor(2)));
+        state.accept(page(1), LoadKind::More(Continuation::Cursor(2)), None, |_| true);
         assert_eq!(state.ready_cursor(), None);
         state.accept(page(1), LoadKind::Refresh(2), None, |_| true);
-        assert_eq!(state.ready_cursor(), Some(1));
+        assert_eq!(state.ready_cursor(), Some(Continuation::Cursor(1)));
     }
 
     #[test]
@@ -1703,7 +1835,7 @@ mod tests {
         state.accept(page(1), LoadKind::Initial, None, |_| true);
         assert!(state.can_prefetch(0));
         state.last_prefetch_card_count = Some(0);
-        state.accept(page(2), LoadKind::More(1), None, |_| true);
+        state.accept(page(2), LoadKind::More(Continuation::Cursor(1)), None, |_| true);
         assert!(!state.can_prefetch(0));
         assert!(state.can_prefetch(1));
         state.last_prefetch_card_count = Some(1);

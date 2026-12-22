@@ -441,8 +441,8 @@ impl LiveView {
     fn browse_changed(&mut self, cx: &mut Context<Self>) {
         let next = ui_core::feed::BrowseIdentity::recommendations(cx);
         if self.accounts.recommendations != next {
-            self.accounts.recommendations = next;
-            self.refresh_nearby_rooms(cx);
+            let previous = std::mem::replace(&mut self.accounts.recommendations, next);
+            self.refresh_nearby_rooms(previous.privacy_changed(next), cx);
         }
     }
 

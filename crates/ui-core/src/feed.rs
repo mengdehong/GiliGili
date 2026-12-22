@@ -297,6 +297,10 @@ pub enum BrowseIdentity {
 }
 
 impl BrowseIdentity {
+    pub fn privacy_changed(self, next: Self) -> bool {
+        matches!(self, Self::Anonymous) != matches!(next, Self::Anonymous)
+    }
+
     pub fn recommendations(cx: &App) -> Self {
         Self::current(cx, Purpose::Recommendations)
     }

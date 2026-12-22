@@ -133,8 +133,14 @@ enum RelatedState {
 }
 
 impl LiveView {
-    pub(super) fn refresh_nearby_rooms(&mut self, cx: &mut Context<Self>) {
-        if self.related.tab == Tab::Nearby {
+    pub(super) fn refresh_nearby_rooms(&mut self, retain: bool, cx: &mut Context<Self>) {
+        if self.related.tab == Tab::Nearby
+            && !(retain
+                && matches!(
+                    &self.related.request,
+                    Some(RelatedRequest { state: RelatedState::Ready(_), .. })
+                ))
+        {
             self.related.request = None;
             self.load_related_rooms(false, cx);
         }

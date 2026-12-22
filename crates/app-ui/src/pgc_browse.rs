@@ -270,14 +270,22 @@ struct PagedCards {
     cards: Vec<PgcCard>,
     head: Option<(usize, bool)>,
     query_changed: bool,
+    retained: bool,
     status: AppendPage,
     refresh: Option<Task<()>>,
 }
 
 impl PagedCards {
+    fn retain_until_refresh(&mut self) {
+        self.refresh = None;
+        self.status.cancel();
+        self.retained = self.head.is_some() && !self.query_changed;
+    }
+
     fn replace_head(&mut self, page: CardPage, covers: Option<&mut CoverReveal>) -> bool {
         let head = (page.cards.len(), page.has_next);
-        if !self.query_changed
+        if !self.retained
+            && !self.query_changed
             && self.head == Some(head)
             && self.cards.get(..head.0) == Some(page.cards.as_slice())
         {
@@ -288,6 +296,7 @@ impl PagedCards {
         }
         self.cards = page.cards;
         self.head = Some(head);
+        self.retained = false;
         self.query_changed = false;
         self.status = AppendPage::after(NonZeroU32::MIN, page.has_next);
         true
@@ -657,8 +666,29 @@ impl MainView {
     }
 
     pub(crate) fn refresh_pgc_privacy(&mut self, cx: &mut Context<Self>) {
+        for (_, page) in self.history.pages() {
+            if let PageContent::Pgc(state) = &page.content {
+                let mut state = state.borrow_mut();
+                state.index.filters.retain_until_refresh();
+                state.schedule.days.retain_until_refresh();
+                state.recommendations.retain_until_refresh();
+                state.index.cards.retain_until_refresh();
+            }
+        }
+        if let Some(kind) = self.history.current().pgc_kind()
+            && let Some(page) = self.pgc_page()
+        {
+            Self::enter_pgc(page, kind, cx);
+        }
+        let interrupted = self
+            .history
+            .current()
+            .pgc_kind()
+            .is_some_and(|kind| self.pgc_library.refreshing(kind));
         self.pgc_library.invalidate_reads();
-        self.ensure_pgc_follows(true, cx);
+        if interrupted {
+            self.ensure_pgc_follows(true, cx);
+        }
     }
 
     fn ensure_pgc_follows(&mut self, refresh: bool, cx: &mut Context<Self>) {
@@ -736,7 +766,7 @@ impl MainView {
                 cx.notify();
             });
         });
-        state.cards_mut(list).status = AppendPage::Loading { _task: task };
+        state.cards_mut(list).status = AppendPage::Loading { page, _task: task };
         cx.notify();
     }
 
@@ -754,6 +784,7 @@ impl MainView {
         let cards = state.cards(list);
         if mode == LoadMode::Open
             && (cards.refresh.is_some()
+                || cards.retained && !cards.query_changed
                 || matches!(&request, CardRequest::Index(_, filters) if !filters.is_default())
                     && cards.head.is_some()
                     && !cards.query_changed
@@ -827,7 +858,7 @@ impl MainView {
         if cards.head.is_some() {
             cards.refresh = Some(task);
         } else {
-            cards.status = AppendPage::Loading { _task: task };
+            cards.status = AppendPage::Loading { page: NonZeroU32::MIN, _task: task };
             cx.notify();
         }
     }
@@ -1939,6 +1970,14 @@ mod tests {
         assert!(!cards.replace_head(first(), None));
         assert_eq!(cards.cards.len(), 2);
         assert!(matches!(cards.status, AppendPage::Finished));
+
+        let next = std::num::NonZeroU32::new(3).unwrap();
+        cards.status = AppendPage::Loading { page: next, _task: gpui_kit::Task::ready(()) };
+        cards.retain_until_refresh();
+        assert_eq!(cards.status.available(), Some(next));
+        assert_eq!(cards.cards.len(), 2);
+        assert!(cards.replace_head(first(), None));
+        assert_eq!(cards.cards.len(), 1);
 
         let store = Snapshots::stale();
         request.write_snapshot(&store, None, 0, &first());

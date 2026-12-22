@@ -36,11 +36,6 @@ impl MainView {
             if let Some(Route::Detail { view, .. }) = self.playback_route() {
                 view.update(cx, |detail, cx| detail.incognito_changed(cx));
             }
-            for (_, page) in self.history.pages() {
-                if let crate::PageContent::Search { view, .. } = &page.content {
-                    view.update(cx, |search, cx| search.incognito_changed(cx));
-                }
-            }
         }
         cx.notify();
     }

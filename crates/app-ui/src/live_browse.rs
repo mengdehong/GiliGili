@@ -279,8 +279,16 @@ impl MainView {
             if let PageContent::Live(state) = &page.content {
                 let mut state = state.borrow_mut();
                 let previous = std::mem::replace(&mut state.main_account_revision, revision);
-                let changed =
-                    std::mem::replace(&mut state.recommendations, recommendations) != recommendations;
+                let prior = std::mem::replace(&mut state.recommendations, recommendations);
+                if prior.privacy_changed(recommendations) {
+                    state.areas.retain_until_refresh();
+                    if state.tab != LiveTab::Following {
+                        state.list.refresh = None;
+                        state.list.load.cancel();
+                    }
+                    continue;
+                }
+                let changed = prior != recommendations;
                 if changed {
                     state.areas = SnapshotRead::default();
                     state.area = None;
@@ -434,7 +442,7 @@ impl MainView {
         if retain {
             state.list.refresh = Some(task);
         } else {
-            state.list.load = AppendPage::Loading { _task: task };
+            state.list.load = AppendPage::Loading { page: page_number, _task: task };
             cx.notify();
         }
     }
@@ -973,6 +981,17 @@ mod tests {
         assert_eq!(page.area.map(|selection| selection.parent), Some(NonZeroU32::MIN));
         assert_eq!(page.areas.ready().unwrap()[0].children[0].id, NonZeroU32::MAX);
         assert!(!page.areas.finish(Ok(areas())));
+        page.areas.track(Task::ready(()));
+        page.areas.retain_until_refresh();
+        assert!(!page.areas.loading());
+        assert_eq!(
+            page.areas.begin(
+                LoadMode::Open,
+                || app_core::snapshots::SnapshotLookup::Miss,
+                |value| value
+            ),
+            (false, false)
+        );
         assert_eq!(
             page.areas.begin(
                 LoadMode::Refresh,
