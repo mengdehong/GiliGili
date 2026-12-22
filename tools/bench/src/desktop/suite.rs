@@ -132,9 +132,9 @@ pub fn run(options: Options) -> Result<()> {
         Ok(format!("冷启动 {cold:.3} s"))
     })?;
     apps.run(None, |session| {
-        let stats = home(session, home_seconds)?;
+        let (stats, summary) = home(session, home_seconds)?;
         client(&mut result.clients, session.target.name)?.home.push(stats);
-        Ok(format!("首页 {stats}"))
+        Ok(summary)
     })?;
     for (load, video) in [(Load::Daily, daily), (Load::FourK, four_k)] {
         let play = Playback {

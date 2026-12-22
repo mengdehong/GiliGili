@@ -1,5 +1,9 @@
 use super::Macos;
-use objc2_core_foundation::CGRect;
+use objc2_core_foundation::{CGPoint, CGRect};
+use objc2_core_graphics::{
+    CGError, CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, CGPreflightPostEventAccess,
+    CGWarpMouseCursorPosition,
+};
 use crate::{
     metrics::ProcessIdentity,
     platform::{Display, WindowObserver},
@@ -156,4 +160,110 @@ pub fn primary_display(fallback_hz: Option<f64>) -> Option<Display> {
         scale: width_px as f64 / logical_width as f64,
         refresh_hz: if rate > 0.0 { Some(rate) } else { fallback_hz },
     })
+}
+
+pub struct RestoreCursor(CGPoint);
+
+impl Drop for RestoreCursor {
+    fn drop(&mut self) {
+        move_cursor(self.0, "恢复");
+    }
+}
+
+fn cursor() -> Option<CGPoint> {
+    CGEvent::new(None).map(|event| CGEvent::location(Some(&event)))
+}
+
+fn move_cursor(point: CGPoint, action: &str) {
+    let status = CGWarpMouseCursorPosition(point);
+    if status != CGError::Success {
+        eprintln!("警告：{action}鼠标位置失败（{status:?}），请检查辅助功能权限");
+        return;
+    }
+    if CGPreflightPostEventAccess()
+        && let Some(event) =
+            CGEvent::new_mouse_event(None, CGEventType::MouseMoved, point, CGMouseButton::Left)
+    {
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    } else {
+        eprintln!("警告：无法发送鼠标移动事件，请检查辅助功能权限，悬停状态可能未更新");
+    }
+    if !cursor().is_some_and(|p| (p.x - point.x).abs() < 1.0 && (p.y - point.y).abs() < 1.0) {
+        eprintln!("警告：无法确认鼠标位置已{action}，请检查辅助功能权限");
+    }
+}
+
+fn outside(point: CGPoint, windows: &[CGRect]) -> bool {
+    windows.iter().all(|rect| {
+        point.x < rect.origin.x
+            || point.y < rect.origin.y
+            || point.x >= rect.origin.x + rect.size.width
+            || point.y >= rect.origin.y + rect.size.height
+    })
+}
+
+fn safe_position(width: usize, height: usize, windows: &[CGRect]) -> Option<CGPoint> {
+    let right = width.checked_sub(1)? as f64;
+    let bottom = height.checked_sub(1)? as f64;
+    [0.0, bottom]
+        .into_iter()
+        .flat_map(|y| [right / 2.0, 0.0, right].map(|x| CGPoint::new(x, y)))
+        .find(|&p| outside(p, windows))
+}
+
+pub fn prepare_home(members: Result<Vec<ProcessIdentity>>) -> (String, Option<RestoreCursor>) {
+    let display = primary_display(None);
+    let mut summary = display.as_ref().map_or_else(
+        || "主屏未知".to_owned(),
+        |d| format!("主屏 {}×{} px @{:.2}×", d.width_px, d.height_px, d.scale),
+    );
+    let entries =
+        members.and_then(|members| visible_windows(|pid| members.iter().any(|m| m.pid == pid)));
+    if entries.is_err() {
+        summary.push_str(" · 可见主窗口数量与尺寸未知");
+    }
+    let result = entries.and_then(|entries| {
+        let windows: Vec<_> = entries.into_iter().map(|(_, _, rect)| rect).collect();
+        let sizes = windows
+            .iter()
+            .map(|r| format!("{}×{}", r.size.width, r.size.height))
+            .collect::<Vec<_>>()
+            .join(", ");
+        summary.push_str(&format!(" · 可见主窗口 {} 个", windows.len()));
+        if windows.is_empty() {
+            return Err(anyhow!("未找到目标窗口"));
+        }
+        summary.push_str(&format!("（{sizes} pt）"));
+        let original = cursor().ok_or_else(|| anyhow!("无法读取鼠标位置，请检查系统权限"))?;
+        if outside(original, &windows) {
+            return Ok(None);
+        }
+        let target = display
+            .and_then(|d| safe_position(d.logical_width, d.logical_height, &windows))
+            .ok_or_else(|| anyhow!("主屏未找到窗口外安全位置"))?;
+        let guard = RestoreCursor(original);
+        move_cursor(target, "移出");
+        Ok(Some(guard))
+    });
+    match result {
+        Ok(guard) => (summary, guard),
+        Err(error) => {
+            eprintln!("警告：{error:#}，无法排除首页悬停预览干扰");
+            (summary, None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+    use objc2_core_foundation::CGSize;
+
+    #[test]
+    fn avoids_all_windows_in_logical_coordinates() {
+        let left = CGRect::new(CGPoint::new(-50., 0.), CGSize::new(650., 800.));
+        let right = CGRect::new(CGPoint::new(600., 0.), CGSize::new(400., 800.));
+        assert_eq!(safe_position(1000, 800, &[left]), Some(CGPoint::new(999., 0.)));
+        assert_eq!(safe_position(1000, 800, &[left, right]), None);
+    }
 }

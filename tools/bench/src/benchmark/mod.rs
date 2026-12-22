@@ -274,8 +274,6 @@ mod tests {
         data.validate()?;
         let (md, html) = render::report(&data)?;
         assert_eq!(md, include_str!("../../../../docs/BENCHMARK.md"));
-        assert_eq!(html.matches("<section").count(), 10);
-        assert!(html.contains("780 条") && html.contains("<strong>48.89</strong>"));
         assert!(!html.contains("<table"));
         assert!(html.contains("安装包（MB）"));
         for value in [&data.codec, &data.daily, &data.four_k] {
@@ -303,12 +301,26 @@ mod tests {
     }
 
     #[test]
-    fn old_reports_omit_the_danmaku_comparison() -> Result<()> {
+    fn danmaku_charts_require_separate_measurements() -> Result<()> {
         let mut data = Benchmark::published()?;
         data.clients[0].danmaku = None;
         let (_, html) = render::report(&data)?;
         assert_eq!(html.matches("<section").count(), 8);
         assert!(!html.contains("弹幕测试"));
+
+        let usage = |cpu| Usage { cpu, memory_mb: 200. };
+        data.clients[0].danmaku = Some(DanmakuComparison {
+            video: "BV1yt4y1Q7SS".into(),
+            start_s: 56,
+            seconds: 15,
+            conditions: "高密度弹幕".into(),
+            counts: vec![775, 791, 780],
+            off: vec![usage(8.); 3],
+            on: vec![usage(49.65), usage(48.89), usage(48.25)],
+        });
+        let (_, html) = render::report(&data)?;
+        assert_eq!(html.matches("<section").count(), 10);
+        assert!(html.contains("780 条") && html.contains("<strong>48.89</strong>"));
         Ok(())
     }
 

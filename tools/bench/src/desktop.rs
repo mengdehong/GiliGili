@@ -107,7 +107,7 @@ pub fn run(scenario: Scenario) -> Result<()> {
         }),
         Scenario::Home(obs) => obs
             .apps
-            .run(None, |session| Ok(format!("首页 {}", home(session, obs.seconds)?))),
+            .run(None, |session| home(session, obs.seconds).map(|(_, summary)| summary)),
         Scenario::Daily(video) => video.run(Load::Daily),
         Scenario::Stress { video, dense_danmaku } => {
             video.run(if dense_danmaku { Load::Dense } else { Load::FourK })
@@ -189,11 +189,13 @@ fn startup(session: &mut Session) -> Result<(f64, Option<f64>)> {
     }
 }
 
-fn home(session: &mut Session, seconds: u64) -> Result<Usage> {
+fn home(session: &mut Session, seconds: u64) -> Result<(Usage, String)> {
     let started = Macos.launch(session)?;
     let root = ready(session, started)?;
+    let (environment, _cursor) = macos::prepare_home(session.observe().map(|tree| tree.members));
     settle(HOME_SETTLE_SECS, seconds)?;
-    sample(session, root, seconds, |_| Ok(()))
+    let stats = sample(session, root, seconds, |_| Ok(()))?;
+    Ok((stats, format!("首页 {stats} · {environment}")))
 }
 
 fn playback(session: &mut Session, play: &Playback, seconds: u64) -> Result<Usage> {

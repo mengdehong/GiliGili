@@ -362,6 +362,25 @@ mod tests {
     }
 
     #[test]
+    fn vision_stream_requires_the_label_and_codec_on_the_same_row() {
+        let mut rows = vec![
+            (
+                CGRect::new(CGPoint::new(0.507, 0.846), CGSize::new(0.031, 0.017)),
+                "视频流".into(),
+            ),
+            (
+                CGRect::new(CGPoint::new(0.574, 0.849), CGSize::new(0.154, 0.014)),
+                "3840x2160•H.264 （AVC）•15.9".into(),
+            ),
+        ];
+        assert_eq!(video_stream(&rows, true), Some((3840, 2160)));
+        rows[1].1 = "3840x2160•H.265 （HEVC）•36.3".into();
+        assert_eq!(video_stream(&rows, true), None);
+        rows[0].1 = "音频流".into();
+        assert_eq!(video_stream(&rows, false), None);
+    }
+
+    #[test]
     fn dimensions_require_a_stream_label_and_plausible_pixel_counts() {
         let rows = [
             label(0., 0., "视频流"),

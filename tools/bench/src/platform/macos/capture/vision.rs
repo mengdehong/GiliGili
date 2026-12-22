@@ -22,6 +22,10 @@ pub fn missing_dimensions() -> anyhow::Error {
 
 pub type Rows = Vec<(CGRect, String)>;
 
+fn capture_scale(width: f64, small: bool, native: f64) -> f64 {
+    if small { 320.0 / width } else { native }
+}
+
 fn snapshot<T: Send + 'static>(
     pid: i32,
     id: u32,
@@ -47,7 +51,7 @@ fn snapshot<T: Send + 'static>(
         let filter =
             SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window);
         let config = SCStreamConfiguration::new();
-        let scale = if small { 320.0 / size.width } else { 2.0 };
+        let scale = capture_scale(size.width, small, f64::from(filter.pointPixelScale()));
         config.setWidth((size.width * scale) as usize);
         config.setHeight((size.height * scale) as usize);
         config.setShowsCursor(false);
@@ -161,4 +165,17 @@ pub fn moving(pid: i32, id: u32) -> bool {
         previous = pixels;
     }
     changes >= 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_preserves_native_pixels_and_motion_uses_thumbnails() {
+        for scale in [1., 2.] {
+            assert_eq!(capture_scale(1280., false, scale), scale);
+            assert_eq!(capture_scale(1280., true, scale), 0.25);
+        }
+    }
 }
