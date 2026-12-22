@@ -1,0 +1,6 @@
+crates/media-mpv/src/playback/renderer/shaders/Anime4K_*.glsl linguist-vendored
+crates/media-mpv/src/playback/renderer/shaders/ArtCNN_*.glsl linguist-vendored
+crates/media-mpv/src/playback/renderer/shaders/CfL_Prediction.glsl linguist-vendored
+crates/media-mpv/src/playback/renderer/shaders/fsrcnnx/** linguist-vendored
+crates/ui-kit/assets/iconoir/** linguist-vendored
+scripts/windows/languages/zh-CN/ChineseSimplified.isl linguist-vendored
