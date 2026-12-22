@@ -12,7 +12,7 @@ use crate::ui::raster::{self, Fit as Crop, Decoded as Preview};
 use crate::{
     gallery::{Lightbox, OpenLightbox, export::Save},
     ui::{
-        BASE_REM_SIZE, Palette, cover_size,
+        BASE_REM_SIZE, Palette, cover_size, is_gif_url,
         image_cache::{ImageCache, ImageKey, PageImage},
         page::RowActions,
         rem,
@@ -123,15 +123,6 @@ impl ThumbnailTarget {
         preview.dimensions = dimensions(preview.dimensions);
         Some(preview)
     }
-}
-
-fn is_gif_url(url: &str) -> bool {
-    app_core::image_url(url).is_some_and(|url| {
-        url.path()
-            .split('@')
-            .next()
-            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".gif"))
-    })
 }
 
 impl PageImage for ThumbnailAsset {

@@ -4,7 +4,7 @@ use std::{
     fmt,
     str::FromStr,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
@@ -78,6 +78,15 @@ impl ReadContext {
         context
     }
 
+    pub fn notify_on_change(&self, sender: &async_channel::Sender<()>) {
+        if let Some(scope) = &self.scope {
+            let mut listeners = scope.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+            if !listeners.iter().any(|listener| listener.same_channel(sender)) {
+                listeners.push(sender.clone());
+            }
+        }
+    }
+
     pub fn cancelled(&self) -> bool {
         self.scope
             .as_ref()
@@ -119,6 +128,16 @@ impl ReadContext {
 struct ReadState {
     cancelled: AtomicBool,
     promotion: AtomicU8,
+    listeners: Mutex<Vec<async_channel::Sender<()>>>,
+}
+
+impl ReadState {
+    fn notify(&self) {
+        let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+        listeners.retain(|sender| {
+            !matches!(sender.try_send(()), Err(async_channel::TrySendError::Closed(_)))
+        });
+    }
 }
 
 #[derive(Default)]
@@ -130,11 +149,15 @@ impl ReadScope {
     }
 
     pub fn promote(&self, priority: Priority) {
-        self.0.promotion.fetch_max(priority as u8, Ordering::Relaxed);
+        if self.0.promotion.fetch_max(priority as u8, Ordering::Relaxed) < priority as u8 {
+            self.0.notify();
+        }
     }
 
     pub fn cancel(&self) {
-        self.0.cancelled.store(true, Ordering::Relaxed);
+        if !self.0.cancelled.swap(true, Ordering::Relaxed) {
+            self.0.notify();
+        }
     }
 }
 

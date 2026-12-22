@@ -161,6 +161,19 @@ impl Photos {
         preview_row(text, images, self.mode == Layout::Quote, scale)
     }
 
+    fn actions(self, photos: Arc<[Picture]>, index: usize, palette: Palette) -> Option<Div> {
+        let actions = move || pictures::actions(photos, index, self.cell_width(), self.height, palette);
+        if self.visible > 9 {
+            Some(
+                ui::deferred_content(move |_, _, _| div().size_full().children(actions()))
+                    .absolute()
+                    .inset_0(),
+            )
+        } else {
+            actions()
+        }
+    }
+
     fn thumbnail(
         self,
         gallery: Arc<[Picture]>,
@@ -168,7 +181,7 @@ impl Photos {
         id: DynamicId,
         palette: Palette,
     ) -> Button {
-        let actions = pictures::actions(gallery.clone(), index, self.cell_width(), self.height, palette);
+        let actions = self.actions(gallery.clone(), index, palette);
         let badge = if index + 1 == self.visible && gallery.len() > self.visible {
             Some(format!("+{}", gallery.len() - self.visible))
         } else {
@@ -281,5 +294,62 @@ mod tests {
         let narrow = Photos::layout(&photos, Layout::Grid, true, 320., 1., 1.).unwrap();
         assert!(!narrow.beside && !narrow.crop && narrow.width <= 320.);
         assert!((grid.width / grid.height - 16. / 9.).abs() < 0.001);
+    }
+
+    #[test]
+    fn large_album_actions_follow_the_picture_across_viewport_edges() {
+        use gpui_kit::{Context, TestAppContext, TestDispatcher, Window, point};
+        struct View {
+            album: Arc<[Picture]>,
+            offset: f32,
+            opens: usize,
+        }
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let layout = Photos::layout(&self.album, Layout::Feed, true, 296., 1., 1.).unwrap();
+                div().size(px(96.)).overflow_hidden().child(
+                    div()
+                        .id("photo")
+                        .absolute()
+                        .top(px(self.offset))
+                        .size(px(96.))
+                        .children(layout.actions(self.album.clone(), 12, Palette::LIGHT))
+                        .on_click(cx.listener(|view, _, _, _| view.opens += 1)),
+                )
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|window, _| {
+            window.set_rem_size(ui::BASE_REM_SIZE);
+            View {
+                album: vec![photo(800, 600); 18].into(),
+                offset: 100.,
+                opens: 0,
+            }
+        });
+        cx.run_until_parked();
+        for offset in [8., -100., 8.] {
+            view.update(cx, |view, cx| {
+                view.offset = offset;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let gap = point(px(43.), px(23.));
+            cx.simulate_mouse_move(gap, None, Default::default());
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    window
+                        .painted_quads()
+                        .iter()
+                        .any(|quad| quad.background == Palette::LIGHT.card_action_fill().into()),
+                    offset == 8.
+                );
+            });
+            cx.simulate_click(gap, Default::default());
+        }
+        cx.simulate_click(point(px(45.), px(64.)), Default::default());
+        view.update(cx, |view, _| assert_eq!(view.opens, 1));
     }
 }

@@ -121,6 +121,8 @@ struct Queue {
     jobs: Vec<Job>,
     running: JoinSet<Attempt>,
     next_retry: Instant,
+    change_tx: Sender<()>,
+    changes: Receiver<()>,
 }
 
 enum Attempt {
@@ -129,20 +131,24 @@ enum Attempt {
 }
 
 const RETRY_SPACING: Duration = Duration::from_millis(100);
-const CANCEL_INTERVAL: Duration = Duration::from_millis(40);
+const RETRY_INTERVAL: Duration = Duration::from_millis(40);
 
 impl Queue {
     fn new(cooldowns: Arc<Mutex<Cooldowns>>) -> Self {
+        let (change_tx, changes) = async_channel::bounded(1);
         Self {
             cooldowns,
             jobs: Vec::new(),
             running: JoinSet::new(),
             next_retry: Instant::now(),
+            change_tx,
+            changes,
         }
     }
 
     async fn run(mut self, recv: Receiver<Submission>) {
         loop {
+            let retry_pending = self.jobs.iter().any(|job| job.running.is_none() && job.attempts > 0);
             tokio::select! {
                 item = recv.recv() => {
                     let Ok(item) = item else { break };
@@ -157,7 +163,8 @@ impl Queue {
                     });
                     self.complete(id, attempt);
                 }
-                _ = tokio::time::sleep(CANCEL_INTERVAL), if !self.jobs.is_empty() => {}
+                _ = self.changes.recv(), if !self.jobs.is_empty() => {}
+                _ = tokio::time::sleep(RETRY_INTERVAL), if retry_pending => {}
             }
             self.cancel_abandoned();
             self.dispatch();
@@ -210,6 +217,7 @@ impl Queue {
     }
 
     fn submit(&mut self, item: Submission) {
+        item.reader.context.notify_on_change(&self.change_tx);
         if let Some(job) = self.jobs.iter_mut().find(|job| job.query.matches(&item.query)) {
             if job.running.is_none() {
                 job.query.limit = job.query.limit.max(item.query.limit);
@@ -373,12 +381,15 @@ mod tests {
         queue.submit(item);
         assert_eq!(queue.next(Instant::now(), 6), None);
         scope.promote(Priority::Cover);
+        assert!(queue.changes.try_recv().is_ok());
         assert_eq!(queue.next(Instant::now(), 5), Some(0));
         assert_eq!(queue.next(Instant::now(), 6), None);
         scope.promote(Priority::Interactive);
+        assert!(queue.changes.try_recv().is_ok());
         assert_eq!(queue.next(Instant::now(), 6), Some(0));
         assert_eq!(queue.next(Instant::now(), 10), None);
         drop(scope);
+        assert!(queue.changes.try_recv().is_ok());
         assert_eq!(queue.next(Instant::now(), 0), None);
     }
 

@@ -846,6 +846,11 @@ fn cover_dimensions(size: CoverSize) -> (u16, u16) {
     if width < 96 {
         return (width, height);
     }
+    if width == height {
+        let step = if width < 192 { 8 } else { 16 };
+        let side = width.checked_next_multiple_of(step).unwrap_or(width);
+        return (side, side);
+    }
     let (widths, x, y) = if size.is_video() {
         (VIDEO_WIDTHS, 16, 9)
     } else if (u32::from(width) * 4).abs_diff(u32::from(height) * 3) <= 5 {
@@ -1089,6 +1094,11 @@ mod tests {
         assert_eq!(request(192, 109), request(193, 109));
         assert_eq!(request(575, 323), request(576, 324));
         assert_eq!(request(612, 345), request(640, 360));
+        for side in 369..=384 {
+            assert_eq!(request(side, side), request(384, 384));
+        }
+        assert_ne!(request(385, 385), request(384, 384));
+        assert_eq!(request(376, 375).path(), "/cover.jpg@376w_375h_1c.webp");
         assert_eq!(request(384, 384).path(), "/cover.jpg@384w_384h_1c.webp");
         assert_eq!(request(384, 480).path(), "/cover.jpg@384w_480h_1c.webp");
     }

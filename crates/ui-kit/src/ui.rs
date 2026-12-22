@@ -447,6 +447,27 @@ pub(crate) fn thumbnail_or_original<T>(
     }
 }
 
+pub(crate) fn is_gif_url(url: &str) -> bool {
+    app_core::image_url(url).is_some_and(|url| {
+        url.path().split('@').next().is_some_and(|path| {
+            path.rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif"))
+        })
+    })
+}
+
+fn static_cover<T>(
+    url: &str,
+    thumbnail: impl FnOnce() -> Result<Arc<[u8]>, RequestError>,
+    decode: impl FnOnce(Arc<[u8]>) -> Option<T>,
+    original: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if !url.contains('@') && is_gif_url(url) {
+        return original();
+    }
+    thumbnail_or_original(thumbnail(), decode, original)
+}
+
 impl Asset for CoverImage {
     type Source = CoverSource;
     type Output = Option<Arc<RenderImage>>;
@@ -456,19 +477,17 @@ impl Asset for CoverImage {
         let context = ImageCache::read_context(&Self::key(&source), cx);
         ui_core::network::load_image(context, move || {
             let catalog = app.catalog();
-            let decode = |bytes: Arc<[u8]>, size, fit| {
-                raster::decode(&bytes, |_| (size, fit)).map(|decoded| decoded.image)
-            };
-            let resized = |result, size, fit| {
-                thumbnail_or_original(
-                    result,
-                    |bytes| decode(bytes, size, fit),
-                    || decode(catalog.original_cover(&source.url).ok()?, size, fit),
-                )
-            };
             match source.variant {
                 CoverVariant::Contained(size) => {
-                    resized(catalog.width_cover(&source.url, size.width), size, Fit::Inside)
+                    let decode = |bytes: Arc<[u8]>| {
+                        raster::decode(&bytes, |_| (size, Fit::Inside)).map(|decoded| decoded.image)
+                    };
+                    static_cover(
+                        &source.url,
+                        || catalog.width_cover(&source.url, size.width),
+                        decode,
+                        || decode(catalog.original_cover(&source.url).ok()?),
+                    )
                 }
                 CoverVariant::Emote => emote::decode(&catalog.original_cover(&source.url).ok()?),
             }
@@ -1072,6 +1091,19 @@ pub fn after_next_draw(window: &Window, callback: impl FnOnce(&mut Window, &mut 
 mod tests {
     use super::*;
     use image::DynamicImage;
+
+    #[test]
+    fn static_gif_previews_read_the_original_only_once() {
+        for url in ["//i0.hdslb.com/test.gif", "https://i0.hdslb.com/test.GIF?token=fixture"] {
+            let preview =
+                static_cover(url, || panic!("unexpected thumbnail request"), |_| Some(1), || Some(2));
+            assert_eq!(preview, Some(2));
+        }
+        for url in ["//i0.hdslb.com/test.gif@200w.webp", "//i0.hdslb.com/test.jpg"] {
+            let preview = static_cover(url, || Ok(Arc::from([1])), |bytes| Some(bytes[0]), || None);
+            assert_eq!(preview, Some(1));
+        }
+    }
 
     #[test]
     fn thumbnail_fallback_skips_network_and_permission_failures() {

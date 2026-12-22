@@ -99,6 +99,15 @@ struct LoadingCover {
     state: Arc<CoverLoad>,
 }
 
+impl LoadingCover {
+    fn observe(&mut self, view: EntityId) {
+        if self.views.is_empty() {
+            self.state.scope.promote(Priority::Cover);
+        }
+        self.views.insert(view);
+    }
+}
+
 impl Drop for LoadingCover {
     fn drop(&mut self) {
         self.state.cancel_and_release_slot();
@@ -392,7 +401,7 @@ impl FeedCovers {
             if let Some(pending) = pending
                 && let Some(loading) = covers.loading.get_mut(&pending)
             {
-                loading.views.insert(view);
+                loading.observe(view);
                 current.observe(&pending, cx);
                 current.use_cover(pending, CoverUse::Visible);
             } else if !motion.fast() {
@@ -444,12 +453,17 @@ impl FeedCovers {
                     }
                     raster::decode(&bytes, |_| (size, Fit::Center)).map(|decoded| decoded.image)
                 };
-                super::thumbnail_or_original(catalog.sized_cover(&source.url, size), decode, || {
-                    if loading_state.cancelled() {
-                        return None;
-                    }
-                    decode(catalog.original_cover(&source.url).ok()?)
-                })
+                super::static_cover(
+                    &source.url,
+                    || catalog.sized_cover(&source.url, size),
+                    decode,
+                    || {
+                        if loading_state.cancelled() {
+                            return None;
+                        }
+                        decode(catalog.original_cover(&source.url).ok()?)
+                    },
+                )
             }),
         );
         let task = cx.spawn({
@@ -553,7 +567,7 @@ impl FeedCovers {
             if let Some(view) = view
                 && let Some(loading) = covers.loading.get_mut(&key)
             {
-                loading.views.insert(view);
+                loading.observe(view);
             }
             covers
                 .windows
@@ -1083,6 +1097,7 @@ mod tests {
         app.update(gpui_kit::init);
         let mut entity = None;
         let state = Arc::new(CoverLoad::default());
+        let prefetch = state.scope.context(Priority::Background);
         let (_, cx) = app.add_window_view(|window, cx| {
             FeedCovers::ensure(cx);
             let key = CoverKey {
@@ -1104,6 +1119,7 @@ mod tests {
         });
         let view = entity.unwrap();
         cx.run_until_parked();
+        assert_eq!(prefetch.effective_priority(), Priority::Cover);
         assert!(!state.cancelled());
         cx.update(|_, cx| cx.notify(view.entity_id()));
         cx.run_until_parked();
