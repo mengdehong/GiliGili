@@ -493,7 +493,6 @@ struct CardFocus {
 pub(crate) struct HomeFeed {
     focus: RefCell<HashMap<CardTarget, CardFocus>>,
     lists: HashMap<Feed, FeedState>,
-    pub(super) columns: BrowseColumns,
     next_request: u64,
     region: RankCategory,
     weekly: SnapshotRead<Weekly>,
@@ -505,7 +504,6 @@ impl HomeFeed {
         Self {
             focus: RefCell::default(),
             lists: HashMap::new(),
-            columns: BrowseColumns::default(),
             next_request: 0,
             region: RankCategory::All,
             weekly: SnapshotRead::default(),
@@ -649,6 +647,7 @@ impl HomeFeed {
 }
 
 pub(crate) struct HomeFeeds {
+    pub(super) columns: BrowseColumns,
     account_revision: AccountRevision,
     recommendation_account: Option<Account>,
     platform_owner: Option<NonZeroU64>,
@@ -667,6 +666,7 @@ impl HomeFeeds {
             .and_then(|saved| saved.selected_account(Purpose::Recommendations))
             .cloned();
         Self {
+            columns: BrowseColumns::default(),
             account_revision: AccountRevision::read(cx),
             recommendation_account,
             platform_owner: None,
@@ -1186,7 +1186,6 @@ impl MainView {
                 let mut home = target.feed().borrow_mut();
                 let current = matches!(view.history.current(), Route::List(Page::Home(tab), page)
                     if Rc::ptr_eq(page, &target) && home.current(*tab) == Some(feed));
-                let columns = home.columns.count();
                 let Some(state) = home.lists.get_mut(&feed) else {
                     return;
                 };
@@ -1197,7 +1196,7 @@ impl MainView {
                     && !state.mixed_identity
                     && view.settings.feed.keep_on_refresh
                     && !state.cards.is_empty())
-                .then_some(columns);
+                .then_some(view.home_feeds.columns.count());
                 match result {
                     Ok(response) => {
                         let FeedResponse { page, revalidate } = response;

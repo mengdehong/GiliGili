@@ -1,7 +1,4 @@
-use std::{
-    cell::RefMut,
-    rc::{Rc, Weak},
-};
+use std::rc::{Rc, Weak};
 
 mod cover;
 mod feed;
@@ -29,18 +26,25 @@ use crate::{
 };
 
 impl PageContent {
-    fn browse_columns(&self) -> Option<(GridKind, RefMut<'_, ui::grid::BrowseColumns>)> {
+    fn grid_kind(&self) -> Option<GridKind> {
         match self {
-            Self::Pgc(page) => {
-                Some((GridKind::Posters, RefMut::map(page.borrow_mut(), |page| &mut page.columns)))
-            }
-            Self::HomeFeed(page) => {
-                Some((GridKind::Home, RefMut::map(page.borrow_mut(), |page| &mut page.columns)))
-            }
-            Self::Live(page) => {
-                Some((GridKind::Live, RefMut::map(page.borrow_mut(), |page| &mut page.columns)))
-            }
+            Self::HomeFeed(_) => Some(GridKind::Home),
+            Self::Pgc(_) => Some(GridKind::Posters),
+            Self::Live(_) => Some(GridKind::Live),
             _ => None,
+        }
+    }
+
+    fn with_grid_columns<T>(
+        &self,
+        home: &mut ui::grid::BrowseColumns,
+        layout: impl FnOnce(&mut ui::grid::BrowseColumns) -> T,
+    ) -> T {
+        match self {
+            Self::HomeFeed(_) => layout(home),
+            Self::Pgc(page) => layout(&mut page.borrow_mut().columns),
+            Self::Live(page) => layout(&mut page.borrow_mut().columns),
+            _ => unreachable!(),
         }
     }
 }
@@ -173,15 +177,16 @@ impl MainView {
 
         let inset = px(INSET * self.settings.scale());
         let home = matches!(page, Page::Home(_));
-        let (pane, grid) = {
-            let Some((kind, mut columns)) = state.content.browse_columns() else {
-                return div().into_any_element();
-            };
-            let mut pane = self.grid_pane(width, kind, &state.scroll, window, cx);
-            let available = (height - f32::from(inset)).max(1.);
-            let grid = pane.browse_grid(&mut columns, available, &self.settings);
-            (pane, grid)
+        let Some(kind) = state.content.grid_kind() else {
+            return div().into_any_element();
         };
+        let mut pane = self.grid_pane(width, kind, &state.scroll, window, cx);
+        let available = (height - f32::from(inset)).max(1.);
+        let grid = state
+            .content
+            .with_grid_columns(&mut self.home_feeds.columns, |columns| {
+                pane.browse_grid(columns, available, &self.settings)
+            });
         let inner = pane.width();
         let body = match (pgc, page) {
             (Some(kind), _) => ui::page::scaled_content(

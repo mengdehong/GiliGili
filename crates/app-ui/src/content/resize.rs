@@ -390,11 +390,37 @@ mod tests {
     }
 
     #[test]
+    fn home_tabs_share_column_breakpoints_in_both_resize_directions() {
+        use crate::{PageContent, content::HomeFeed, navigation::HomeTab};
+        use app_core::feed::Source;
+
+        let pages = HomeTab::ALL.map(|_| PageContent::HomeFeed(HomeFeed::new(Source::Web).into()));
+        let settings = Settings::default();
+        let mut home = ui_kit::ui::grid::BrowseColumns::default();
+        let mut layout = |page: &PageContent, width| {
+            let kind = page.grid_kind().unwrap();
+            page.with_grid_columns(&mut home, |columns| {
+                columns.layout(kind, width, 600., false, &settings).1
+            })
+        };
+        assert_eq!(layout(&pages[0], 976.).columns, 4);
+        for page in &pages {
+            let grid = layout(page, 975.);
+            assert_eq!(grid.columns, 4);
+            assert_eq!(grid.width, 231.75);
+        }
+        assert_eq!(layout(&pages[1], 948.).columns, 3);
+        for page in pages.iter().rev() {
+            assert_eq!(layout(page, 975.).columns, 3);
+        }
+    }
+
+    #[test]
     fn live_rooms_follow_window_height_and_keep_the_chosen_width() {
         let page = crate::PageContent::Live(Default::default());
         let scroll = ScrollHandle::default();
         let layout = |viewport, height, settings: &Settings| {
-            let (kind, mut columns) = page.browse_columns().unwrap();
+            let kind = page.grid_kind().unwrap();
             let geometry = grid_pane(viewport, kind, settings);
             let mut pane = GridPane {
                 scroll: &scroll,
@@ -403,7 +429,9 @@ mod tests {
                 interactive: true,
                 adaptive: settings.feed_max_width.adaptive(kind),
             };
-            let grid = pane.browse_grid(&mut columns, height, settings);
+            let grid = page.with_grid_columns(&mut Default::default(), |columns| {
+                pane.browse_grid(columns, height, settings)
+            });
             (pane.width(), grid)
         };
         let mut settings = Settings::default();
