@@ -3,7 +3,7 @@ use gpui_kit::{
     assets::IconName,
     base::Button as BaseButton,
     component::{
-        Sizable, Size,
+        Icon, Sizable, Size,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
     },
@@ -30,7 +30,7 @@ use ui_kit::{
 
 use super::{
     BrowseHints, Results, ResultsState, SearchAccount, SearchView, cards::ResultCard,
-    filters::SearchFilters, hints::BrowseHint, numeric_uid,
+    filters::SearchFilters, hints::BrowseHint,
 };
 
 const EMPTY_RESULTS_HEIGHT: f32 = 192.;
@@ -41,8 +41,7 @@ impl Render for SearchView {
         let inset = self.layout.inset;
         let width = self.layout.width;
         let center_content = |content: Div| content.w(width).max_w_full().mx_auto();
-        let uid = numeric_uid(self.input.read(cx).value().trim());
-        let feedback = (uid.is_some() || self.notice.is_some()).then(|| {
+        let feedback = self.notice.as_ref().map(|notice| {
             div()
                 .flex_none()
                 .bg(self.palette.surface_fill())
@@ -50,37 +49,9 @@ impl Render for SearchView {
                 .border_color(self.palette.panel_border())
                 .px(inset)
                 .py_2()
-                .child(
-                    center_content(div())
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(uid.map(|uid| {
-                            div()
-                                .flex()
-                                .child(ui::button("open-uid", "打开 UID 主页", false).on_click(
-                                    cx.listener(move |view, _, _, cx| {
-                                        view.open_target(
-                                            LinkTarget::Page(LinkTarget::user_home(uid)),
-                                            None,
-                                            None,
-                                            false,
-                                            cx,
-                                        );
-                                    }),
-                                ))
-                        }))
-                        .children(self.notice.as_ref().map(|notice| self.note(notice.clone()))),
-                )
+                .child(center_content(self.note(notice.clone())))
         });
-        let suggestions = &self.suggestions.words;
-        let sections = BrowseSections::new().leading((!suggestions.is_empty()).then(|| {
-            self.panel().child(title("搜索联想")).child(self.word_buttons(
-                "suggestions",
-                suggestions,
-                cx,
-            ))
-        }));
+        let sections = BrowseSections::new().leading(self.suggestion_panel(cx));
         let (header, body) = match &self.results {
             Some(results) => {
                 (Some(self.results_header(window, cx)), self.results_body(results, window, cx))
@@ -299,6 +270,31 @@ impl SearchView {
                 }),
             )
         })
+    }
+
+    fn suggestion_panel(&self, cx: &Context<Self>) -> Option<Div> {
+        let suggestions = &self.suggestions;
+        if suggestions.words.is_empty() && suggestions.uid.is_none() {
+            return None;
+        }
+        let words = self.word_buttons("suggestions", &suggestions.words, cx);
+        let uid_button = suggestions.uid.map(|uid| {
+            ui::soft_pill("open-uid", format!("UID {uid}"), self.palette)
+                .flex_row_reverse()
+                .gap_1()
+                .child(Icon::new(IconName::User).size(ui::rem(14.)))
+                .accessibility_label(format!("打开 UID {uid} 的个人主页"))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.open_target(
+                        LinkTarget::Page(LinkTarget::user_home(uid)),
+                        None,
+                        None,
+                        false,
+                        cx,
+                    );
+                }))
+        });
+        Some(self.panel().child(title("搜索联想")).child(words.children(uid_button)))
     }
 
     fn word_buttons(&self, id: &'static str, words: &[String], cx: &Context<Self>) -> Div {

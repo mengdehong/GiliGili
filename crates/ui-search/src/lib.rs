@@ -373,6 +373,7 @@ fn video_preview(item: &SearchItem) -> Option<VideoCard> {
 
 #[derive(Default)]
 struct Suggestions {
+    uid: Option<NonZeroU64>,
     words: Vec<String>,
     request: Option<Task<()>>,
 }
@@ -1081,6 +1082,7 @@ impl SearchView {
         {
             return;
         }
+        let uid = numeric_uid(term);
         let api = ui_core::services::application(cx);
         let anonymous = cx.global::<Incognito>().is_enabled();
         let keyword = term.to_owned();
@@ -1094,8 +1096,11 @@ impl SearchView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.suggestions.request.take();
-                view.suggestions.words = response.unwrap_or_default();
+                view.suggestions = Suggestions {
+                    uid,
+                    words: response.unwrap_or_default(),
+                    request: None,
+                };
                 cx.notify();
             });
         }));
