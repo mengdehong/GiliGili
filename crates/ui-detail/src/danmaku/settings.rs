@@ -57,8 +57,6 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_2()
-            .text_size(ui::rem(13.))
-            .line_height(ui::rem(16.))
             .font_features(ui::tabular_numbers())
             .child(
                 div()
@@ -174,7 +172,7 @@ impl DetailView {
                     div()
                         .px_2()
                         .pt_1()
-                        .text_size(ui::rem(11.))
+                        .text_xs()
                         .text_color(rgb(palette.danger.ink))
                         .child(error.clone()),
                 ),
@@ -275,14 +273,12 @@ impl DetailView {
         let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
         let NumericSetting { label, format, .. } = setting;
         let palette = self.palette.player();
-        player::danmaku_setting(div().flex().flex_col().child(label).children(
-            (!AREA_PRESETS.contains(&value)).then(|| {
-                div()
-                    .text_size(ui::rem(11.))
-                    .text_color(rgb(palette.muted))
-                    .child(format(value))
-            }),
-        ))
+        player::danmaku_setting(
+            div().flex().flex_col().child(label).children(
+                (!AREA_PRESETS.contains(&value))
+                    .then(|| div().text_xs().text_color(rgb(palette.muted)).child(format(value))),
+            ),
+        )
         .h_8()
         .child(player::danmaku_presets(palette).children(AREA_PRESETS.map(|area| {
             let display = format(area);

@@ -59,22 +59,23 @@ impl DetailView {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(self.option_row("原声翻译").children(choices.enumerate().map(
-                |(index, (translation, label))| {
-                    ui::button(
-                        ("translation-language", index),
-                        &label,
-                        translation == streams.catalog.translation,
-                    )
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.select_translation(translation.clone(), window, cx)
-                    }))
-                },
-            )))
+            .gap_1()
+            .child(ui::player::menu_heading("原声翻译", self.palette.player()))
+            .children(choices.enumerate().map(|(index, (translation, label))| {
+                ui::player::menu_choice(
+                    ("translation-language", index),
+                    translation == streams.catalog.translation,
+                    self.palette.player(),
+                    div().truncate().child(label.clone()),
+                )
+                .accessibility_label(label)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.select_translation(translation.clone(), window, cx)
+                }))
+            }))
             .children(status.map(|status| {
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(rgb(self.palette.player().muted))
                     .child(status.to_owned())
             }))

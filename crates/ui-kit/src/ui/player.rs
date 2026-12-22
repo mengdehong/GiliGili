@@ -253,7 +253,7 @@ pub fn danmaku_preset(
         .flex_1()
         .min_w_0()
         .px_0()
-        .h(px(24.))
+        .h(rem(24.))
         .toggled(selected)
 }
 
@@ -366,14 +366,27 @@ pub fn control_group() -> Div {
     div().flex_none().flex().items_center().gap_1()
 }
 
-pub fn menu_row(button: Button, icon: &'static str) -> Button {
+const MENU_LINE_HEIGHT: gpui_kit::Rems = rem(14.);
+pub const MENU_ROW_HEIGHT: gpui_kit::Rems = rem(24.);
+
+pub fn menu_heading(label: &'static str, palette: Palette) -> Div {
+    div().px_2().text_xs().text_color(rgb(palette.muted)).child(label)
+}
+
+pub fn menu_action(button: Button) -> Button {
     button
-        .ghost()
         .small()
-        .w_full()
-        .justify_start()
-        .icon(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(16.)))
-        .child(div().flex_1())
+        .h(MENU_ROW_HEIGHT)
+        .min_h(MENU_ROW_HEIGHT)
+        .line_height(MENU_LINE_HEIGHT)
+}
+
+pub fn menu_button(button: Button) -> Button {
+    menu_action(button).ghost().w_full().flex_none().px_2().justify_start()
+}
+
+pub fn menu_row(button: Button, icon: &'static str) -> Button {
+    menu_button(button).icon(control_glyph(icon)).child(div().flex_1())
 }
 
 pub fn menu_shortcut(shortcut: Shortcut, cx: &App) -> Option<Kbd> {
@@ -386,21 +399,15 @@ pub fn menu_shortcut(shortcut: Shortcut, cx: &App) -> Option<Kbd> {
 
 pub fn menu_choice(id: impl Into<ElementId>, selected: bool, palette: Palette, content: Div) -> Button {
     let accent = rgb(palette.accent);
-    Button::new(id)
-        .ghost()
-        .small()
-        .w_full()
-        .px_1()
-        .justify_start()
+    menu_button(Button::new(id))
         .toggled(selected)
         .selected(selected)
         .when(selected, |row| row.bg(accent.opacity(0.09)).text_color(rgb(palette.ink)))
         .child(content.flex_1().min_w_0())
         .child(
-            div()
-                .flex_none()
-                .w(px(14.))
-                .children(selected.then(|| Icon::new(IconName::Check).size(px(14.)).text_color(accent))),
+            div().flex_none().w(rem(14.)).children(
+                selected.then(|| Icon::new(IconName::Check).size(rem(14.)).text_color(accent)),
+            ),
         )
 }
 

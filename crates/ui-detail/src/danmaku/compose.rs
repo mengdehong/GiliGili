@@ -528,8 +528,6 @@ impl DetailView {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .text_size(ui_kit::ui::rem(13.))
-                .line_height(ui_kit::ui::rem(16.))
                 .child(player::danmaku_setting("弹幕字号").child(
                     player::danmaku_presets(palette).children(SIZES.map(|(size, label)| {
                         preset(StyleChoice::Size(size), label, composer.size == size)
@@ -607,12 +605,7 @@ impl DetailView {
                 .child(div().flex().justify_between().items_center().child("专属样式").when(
                     !text.is_empty(),
                     |title| {
-                        title.child(
-                            div()
-                                .text_size(ui_kit::ui::rem(12.))
-                                .text_color(rgb(palette.muted))
-                                .child("再次点击取消"),
-                        )
+                        title.child(div().text_xs().text_color(rgb(palette.muted)).child("再次点击取消"))
                     },
                 ))
                 .child(div().grid().grid_cols(2).gap_2().children(expressions.enumerate().map(
@@ -657,13 +650,7 @@ impl DetailView {
                             .h(ui_kit::ui::rem(22.))
                             .child(ui_kit::ui::emote::image(url.as_str())),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui_kit::ui::rem(13.))
-                            .child(label.clone()),
-                    ),
+                    .child(div().min_w_0().truncate().text_sm().child(label.clone())),
             )
             .on_click(cx.listener(move |view, _, window, cx| view.choose_expression(&label, window, cx)))
     }

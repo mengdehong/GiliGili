@@ -985,7 +985,7 @@ impl DetailView {
         let palette = self.palette.player();
         let ink = rgb(palette.ink);
         let muted = rgb(palette.muted);
-        let heading = |label| div().text_size(rems(0.85)).text_color(muted).child(label);
+        let heading = |label| ui::player::menu_heading(label, palette);
         div()
             .flex()
             .flex_col()
@@ -1047,18 +1047,15 @@ impl DetailView {
                 let name = host.map_or_else(|| "默认".into(), |host| lines.name(host));
                 panel.child(
                     div().pt_1().border_t_1().border_color(palette.panel_border()).child(
-                        Button::new("quality-cdn")
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .px_1()
-                            .justify_start()
+                        ui::player::menu_button(Button::new("quality-cdn"))
                             .label("线路 (CDN)")
                             .accessibility_label(format!("线路 (CDN) · {name}"))
                             .when_some(host, |row, host| row.tooltip(host.to_owned()))
                             .child(div().flex_1())
                             .child(div().min_w_0().truncate().text_xs().text_color(ink).child(name))
-                            .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(muted))
+                            .child(
+                                Icon::new(IconName::ChevronRight).size(ui::rem(14.)).text_color(muted),
+                            )
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.open_control_panel(ControlPanel::Cdn, window, cx)
                             })),
@@ -1079,7 +1076,6 @@ impl DetailView {
         let current = self.current_cdn();
         let preferred = CdnKind::Video.preferred(&cx.global::<CurrentSettings>().0.media);
         let lines = CdnLines::new(hosts.iter().map(String::as_str), &self.media.cdn_probe).compact();
-        let muted = rgb(self.palette.player().muted);
         div()
             .flex()
             .flex_col()
@@ -1090,14 +1086,8 @@ impl DetailView {
                     .border_b_1()
                     .border_color(rgb(self.palette.player().border))
                     .child(
-                        Button::new("cdn-back")
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .px_1()
+                        ui::player::menu_row(Button::new("cdn-back").label("切换线路"), "chevron-left")
                             .accessibility_label("返回画质与音质")
-                            .child(Icon::new(IconName::ChevronLeft).size(px(14.)).text_color(muted))
-                            .child(div().flex_1().child("切换线路"))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.open_control_panel(ControlPanel::Quality, window, cx)
                             })),
@@ -1186,9 +1176,8 @@ impl DetailView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(rems(0.85))
-                    .text_color(rgb(self.palette.player().muted))
-                    .child(div().flex_none().child("画面增强"))
+                    .text_color(rgb(palette.muted))
+                    .child(ui::player::menu_heading("画面增强", palette).flex_none())
                     .when_some(note, |row, note| {
                         row.child(div().min_w_0().truncate().text_xs().child(note))
                     }),

@@ -40,10 +40,13 @@ pub fn reading_scale(viewport: f32, scale: f32) -> f32 {
 
 pub fn more_settings(section: SettingsSection, palette: Palette) -> Div {
     div().pt_1().border_t_1().border_color(palette.panel_border()).child(
-        more_settings_button(section, format!("更多{}设置", section.label()), palette)
-            .w_full()
-            .child(div().flex_1())
-            .child(div().child("↗")),
+        super::player::menu_button(more_settings_button(
+            section,
+            format!("更多{}设置", section.label()),
+            palette,
+        ))
+        .child(div().flex_1())
+        .child(div().child("↗")),
     )
 }
 

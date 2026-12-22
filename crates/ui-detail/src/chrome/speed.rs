@@ -195,8 +195,7 @@ impl DetailView {
                     row.child(
                         Button::new("make-default-rate")
                             .ghost()
-                            .small()
-                            .text_xs()
+                            .xsmall()
                             .px_1()
                             .label("设为默认")
                             .on_click(cx.listener(move |view, _, _, cx| {

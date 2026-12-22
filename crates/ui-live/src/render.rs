@@ -361,16 +361,19 @@ impl LiveView {
                 let view = view.clone();
                 menu.item(
                     PopupMenuItem::new("在独立窗口播放")
+                        .icon(IconName::ExternalLink)
                         .disabled(!detach)
                         .action(Box::new(ui_core::actions::DetachPlayer)),
                 )
-                .item(PopupMenuItem::new("应用内全屏").on_click(
-                    move |_, window, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            view.change_fullscreen(FullscreenMode::InApp, window, cx)
-                        });
-                    },
-                ))
+                .item(
+                    PopupMenuItem::new("应用内全屏")
+                        .icon(Icon::empty().path("iconoir/expand.svg"))
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.change_fullscreen(FullscreenMode::InApp, window, cx)
+                            });
+                        }),
+                )
             })
             .into_any_element()
     }
@@ -723,7 +726,7 @@ impl LiveView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap_1()
                             .when(page != ToolPage::Menu, |panel| {
                                 panel.child(
                                     player::menu_row(
@@ -777,7 +780,7 @@ impl LiveView {
                 tools.child(
                     player::menu_row(
                         Button::new("live-detach").label("在独立窗口播放"),
-                        "open-new-window",
+                        "external-link",
                     )
                     .disabled(!self.can_detach())
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -956,7 +959,7 @@ impl LiveView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().text_color(muted).child("清晰度"))
+            .child(player::menu_heading("清晰度", palette))
             .children(streams.qualities.iter().map(|(code, label)| {
                 let code = *code;
                 player::menu_choice(
@@ -973,7 +976,7 @@ impl LiveView {
             .child(
                 div().border_t_1().border_color(palette.panel_border()).pt_1().child(
                     player::menu_row(Button::new("live-line-menu").label("播放线路"), "network")
-                        .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(muted))
+                        .child(Icon::new(IconName::ChevronRight).size(ui::rem(14.)).text_color(muted))
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.open_control_panel(Panel::Lines, window, cx);
                         })),
@@ -1110,13 +1113,7 @@ impl LiveView {
                 },
             )))
         };
-        let panel = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_size(ui::rem(13.))
-            .line_height(ui::rem(16.))
-            .font_features(ui::tabular_numbers());
+        let panel = div().flex().flex_col().gap_1().font_features(ui::tabular_numbers());
         if style {
             return panel
                 .child(
@@ -1284,26 +1281,29 @@ impl LiveView {
                     .flex_wrap()
                     .gap_2()
                     .child(copy_button("copy-live-link", "复制直播间链接", self.url(), |button| {
-                        button.primary().text_size(ui::rem(13.)).min_w(px(120.)).min_h_8()
+                        player::menu_action(button.primary()).min_w(ui::rem(120.))
                     }))
-                    .child(ui::button("open-live-browser", "在浏览器中打开", false).on_click(
-                        cx.listener(|view, _, window, cx| {
-                            view.dismiss_control_menu(window, cx);
-                            cx.open_url(&view.url());
-                        }),
-                    ))
+                    .child(
+                        player::menu_action(Button::new("open-live-browser").label("在浏览器中打开"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.dismiss_control_menu(window, cx);
+                                cx.open_url(&view.url());
+                            })),
+                    )
                     .child(copy_button(
                         "share-live-text",
                         "复制分享文案",
                         format!("{}\n{}", self.title(), self.url()),
-                        |button| button.text_size(ui::rem(13.)).min_w(px(108.)).min_h_8(),
+                        |button| player::menu_action(button).min_w(ui::rem(108.)),
                     ))
-                    .child(ui::button("share-live-message", "分享至站内私信", false).on_click(
-                        cx.listener(|view, _, window, cx| {
-                            view.dismiss_control_menu(window, cx);
-                            window.dispatch_action(Box::new(ShareMessage(view.room_share_card())), cx);
-                        }),
-                    )),
+                    .child(
+                        player::menu_action(Button::new("share-live-message").label("分享至站内私信"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.dismiss_control_menu(window, cx);
+                                window
+                                    .dispatch_action(Box::new(ShareMessage(view.room_share_card())), cx);
+                            })),
+                    ),
             )
     }
 }

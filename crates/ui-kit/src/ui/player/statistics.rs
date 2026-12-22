@@ -5,17 +5,17 @@ use std::{
 
 use gpui_kit::{
     App, ClickEvent, Div, Window,
-    component::{Disableable, Icon, Sizable, Size, button::ButtonVariants},
+    component::{Disableable, Icon, button::ButtonVariants},
     div,
     prelude::*,
-    px, rgb,
+    rgb,
 };
 use media_core::playback::{
     AudioStreamInfo, DynamicRange, EnhancementState, HardwareDecoder, Mode, PlaybackInfo, PlaybackStats,
     Status, VideoColor,
 };
 
-use crate::ui::{Palette, quality::enhancement_status, tabular_numbers};
+use crate::ui::{Palette, quality::enhancement_status, rem, tabular_numbers};
 
 pub const WIDTH: f32 = 306.;
 pub const AUDIO_TITLE: &str = "音频统计信息";
@@ -90,13 +90,10 @@ impl Panel<'_> {
             .as_ref()
             .and_then(|groups| copy_text(self.status?, groups, audio));
         let disabled = copy.is_none();
-        let action = |id, label, icon, tooltip| {
-            super::text_button(id, label, cx)
-                .small()
-                .h(px(26.))
+        let action = |id, label, icon| {
+            super::menu_action(super::text_button(id, label, cx))
                 .px_1()
                 .icon(Icon::empty().path(format!("iconoir/{icon}.svg")))
-                .tooltip(tooltip)
         };
         let (title, back_tip) = if audio {
             (AUDIO_TITLE, "返回播放设置")
@@ -117,8 +114,8 @@ impl Panel<'_> {
                     .px_1()
                     .pb_1()
                     .child(
-                        action("tools-back", title, "arrow-left", back_tip)
-                            .with_size(Size::Size(px(26.)))
+                        action("tools-back", title, "chevron-left")
+                            .accessibility_label(back_tip)
                             .on_click(back),
                     )
                     .child(
@@ -130,10 +127,8 @@ impl Panel<'_> {
                                 "复制",
                                 copy.unwrap_or_default(),
                                 move |button| {
-                                    button
+                                    super::menu_action(button)
                                         .ghost()
-                                        .small()
-                                        .h(px(26.))
                                         .px_1()
                                         .icon(Icon::empty().path("iconoir/copy.svg"))
                                         .tooltip("复制完整播放统计")
@@ -141,7 +136,8 @@ impl Panel<'_> {
                                 },
                             ))
                             .child(
-                                action("reload-playback", "重载", "refresh", reload_tip)
+                                action("reload-playback", "重载", "refresh")
+                                    .tooltip(reload_tip)
                                     .on_click(reload),
                             ),
                     ),
@@ -157,7 +153,7 @@ pub fn body(status: Option<&Status>, rates: ViewRates, palette: Palette) -> Div 
 }
 
 fn render_groups(status: Option<&Status>, groups: Option<Groups>, palette: Palette) -> Div {
-    let body = div().text_size(px(12.)).line_height(px(18.));
+    let body = div().text_sm().line_height(super::MENU_LINE_HEIGHT);
     match groups {
         Some(groups) => {
             body.children(groups.into_iter().filter(|group| !group.is_empty()).map(|group| {
@@ -404,10 +400,10 @@ impl Row {
             .flex()
             .items_center()
             .min_w_0()
-            .h(px(22.))
+            .h(rem(22.))
             .child(
                 div()
-                    .w(px(KEY_WIDTH))
+                    .w(rem(KEY_WIDTH))
                     .flex_none()
                     .truncate()
                     .text_color(rgb(palette.muted))

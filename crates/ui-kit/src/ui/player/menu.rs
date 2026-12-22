@@ -186,20 +186,22 @@ pub fn render_popover<T: 'static>(
     let container = div()
         .id((ElementId::from("control-menu"), id))
         .key_context(super::input::CONTROL_POPOVER);
+    let body = || {
+        div()
+            .id("control-popover-content")
+            .text_sm()
+            .line_height(super::MENU_LINE_HEIGHT)
+    };
     let on_event = match activation {
         MenuActivation::Click => {
-            return container
-                .child(popover.children(
-                    content.map(|content| div().id("control-popover-content").child(content)),
-                ));
+            return container.child(popover.children(content.map(|content| body().child(content))));
         }
         MenuActivation::Hover(on_event) => Rc::new(cx.listener(on_event)),
     };
     let content = content.map(|content| {
         let on_hover = on_event.clone();
         let on_press = on_event.clone();
-        div()
-            .id("control-popover-content")
+        body()
             .p_3()
             .on_hover(move |hovered, window, cx| {
                 on_hover(&MenuEvent::Content(*hovered), window, cx);
