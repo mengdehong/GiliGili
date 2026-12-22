@@ -81,6 +81,15 @@ impl FullscreenMode {
     }
 }
 
+pub fn playback_character(key: &Keystroke) -> bool {
+    let modifiers = key.modifiers;
+    !modifiers.platform
+        && !modifiers.control
+        && !modifiers.alt
+        && !modifiers.function
+        && release_key(key).chars().count() == 1
+}
+
 pub fn editing_input(window: &Window) -> bool {
     !player_shortcuts_allowed(&window.context_stack())
 }
@@ -96,7 +105,7 @@ pub fn control_shortcuts_allowed(contexts: &[KeyContext]) -> bool {
 }
 
 fn modal_or_menu(context: &KeyContext) -> bool {
-    ["Modal", "Dialog", "PopupMenu", "Sheet"]
+    ["Modal", "Dialog", "PopupMenu", "Sheet", "AppMenuBar"]
         .iter()
         .any(|id| context.contains(id))
 }
@@ -432,6 +441,16 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_playback_actions_reserve_only_character_keys() {
+        for key in ["c", "l", "shift-q", "/", "comma", "period"] {
+            assert!(playback_character(&Keystroke::parse(key).unwrap()), "{key}");
+        }
+        for key in ["enter", "space", "up", "shift-right", "ctrl-c", "alt-l"] {
+            assert!(!playback_character(&Keystroke::parse(key).unwrap()), "{key}");
+        }
+    }
+
+    #[test]
     fn playback_space_allows_player_popovers_but_does_not_toggle_behind_menus() {
         let context = |name| KeyContext::parse(name).unwrap();
         let player = context("Global PlayerPage");
@@ -445,7 +464,7 @@ mod tests {
         popover.insert(3, context(CONTROL_POPOVER));
         assert_eq!(PlaybackSpace::for_focus(&popover), PlaybackSpace::Playback);
 
-        for overlay in ["Dialog", "PopupMenu", "Sheet", "Modal", POPOVER_CONTENT] {
+        for overlay in ["Dialog", "PopupMenu", "Sheet", "Modal", "AppMenuBar", POPOVER_CONTENT] {
             let mut stack = popover.clone();
             stack.push(context(overlay));
             assert_eq!(PlaybackSpace::for_focus(&stack), PlaybackSpace::Reserved);

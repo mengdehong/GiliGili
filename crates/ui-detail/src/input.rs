@@ -7,10 +7,12 @@ use gpui_kit::{
 };
 use media_core::playback::NORMAL_RATE;
 
+use ui_core::services::CurrentSettings;
 use ui_core::shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key};
 use ui_kit::ui::player::{
     input::{
-        TouchSeek, ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed, player_shortcuts_allowed,
+        TouchSeek, ScrollAction, X11_RELEASE_DELAY, control_shortcuts_allowed, playback_character,
+        player_shortcuts_allowed,
     },
     volume::{STEP, VolumeAction},
 };
@@ -73,7 +75,15 @@ fn dismiss_action(
 impl PlayerPane {
     fn permits_playback_shortcut(self, shortcut: Shortcut, in_theater: bool) -> bool {
         self == Self::Player
-            || matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute | Shortcut::AudioOnly)
+            || matches!(
+                shortcut,
+                Shortcut::PlayPause
+                    | Shortcut::Mute
+                    | Shortcut::AudioOnly
+                    | Shortcut::Fullscreen
+                    | Shortcut::Danmaku
+                    | Shortcut::Captions
+            )
             || self == Self::Sidebar && in_theater && shortcut == Shortcut::Theater
     }
 
@@ -265,33 +275,26 @@ impl DetailView {
         if self.player_window.in_pip() {
             return;
         }
-        let Some(pane) = self.keyboard_pane(window, cx) else {
+        let shortcut = ShortcutBindings::resolve(&event.keystroke, cx);
+        let Some(pane) = self.shortcut_pane(shortcut, window, cx) else {
             return;
         };
-        let shortcut = ShortcutBindings::resolve(&event.keystroke, cx);
-        if !accepts_shortcut_focus(self.control_menu.active(), shortcut, &window.context_stack()) {
-            return;
-        }
         let Some(shortcut) = shortcut else {
             if pane == PlayerPane::Player && self.seek_by_digit(event, window, cx) {
                 cx.stop_propagation();
             }
             return;
         };
-        if shortcut == Shortcut::PlayerSidebar {
-            if !self.player_sidebar_shortcut_available(pane, window) {
-                return;
-            }
-            if !event.is_held && self.pressed_keys.accept(event, shortcut, cx) {
+        let handled = if shortcut == Shortcut::PlayerSidebar {
+            let available = self.player_sidebar_toggle_available(window);
+            if available && !event.is_held && self.pressed_keys.accept(event, shortcut, cx) {
                 self.toggle_player_sidebar(window, cx);
             }
-            cx.stop_propagation();
-            return;
-        }
-        if !pane.permits_playback_shortcut(shortcut, self.is_theater(window)) {
-            return;
-        }
-        if self.handle_playback_key(shortcut, event, window, cx) {
+            available
+        } else {
+            self.handle_playback_key(shortcut, event, window, cx)
+        };
+        if handled || playback_character(&event.keystroke) {
             cx.stop_propagation();
         }
     }
@@ -812,32 +815,42 @@ impl DetailView {
         }
     }
 
-    fn player_sidebar_shortcut_available(&self, pane: PlayerPane, window: &Window) -> bool {
-        self.player_sidebar_toggle_available(window)
-            && (pane == PlayerPane::Player
-                || (pane == PlayerPane::Sidebar && self.player_sidebar_open()))
+    fn shortcut_pane(
+        &self,
+        shortcut: Option<Shortcut>,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<PlayerPane> {
+        let pane = self.keyboard_pane(window, cx)?;
+        let contexts = window.context_stack();
+        if !accepts_shortcut_focus(self.control_menu.active(), shortcut, &contexts) {
+            return None;
+        }
+        let Some(shortcut) = shortcut else {
+            return Some(pane);
+        };
+        if pane != PlayerPane::Player {
+            let bindings = &cx.global::<CurrentSettings>().0.shortcuts;
+            if bindings.conflicts_with_list(shortcut, &contexts) {
+                return None;
+            }
+        }
+        let allowed = if shortcut == Shortcut::PlayerSidebar {
+            pane == PlayerPane::Player || pane == PlayerPane::Sidebar && self.player_sidebar_open()
+        } else {
+            pane.permits_playback_shortcut(shortcut, self.is_theater(window))
+        };
+        allowed.then_some(pane)
     }
 
     pub fn shortcut_available(&self, shortcut: Shortcut, window: &Window, cx: &gpui_kit::App) -> bool {
         let fullscreen = self.is_player_fullscreen(window);
         let active = matches!(self.playback, Playback::Active { .. });
-        if self.player_window.in_pip()
-            || !accepts_shortcut_focus(
-                self.control_menu.active(),
-                Some(shortcut),
-                &window.context_stack(),
-            )
-        {
+        if self.player_window.in_pip() || self.shortcut_pane(Some(shortcut), window, cx).is_none() {
             return false;
         }
-        let Some(pane) = self.keyboard_pane(window, cx) else {
-            return false;
-        };
         if shortcut == Shortcut::PlayerSidebar {
-            return self.player_sidebar_shortcut_available(pane, window);
-        }
-        if !pane.permits_playback_shortcut(shortcut, self.is_theater(window)) {
-            return false;
+            return self.player_sidebar_toggle_available(window);
         }
         if self.controls_locked(window)
             && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
@@ -969,6 +982,111 @@ mod tests {
             focus.push(KeyContext::parse(overlay).unwrap());
             assert!(!accepts_shortcut_focus(info, stats, &focus));
             focus.pop();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn composing_chinese_blocks_player_keys_until_focus_returns() {
+        use gpui_kit::{
+            ElementInputHandler, Entity, FocusHandle, Render, TestAppContext, TestDispatcher,
+            component::{
+                Root,
+                input::{Input, InputState},
+            },
+            div,
+            prelude::*,
+            test::{TestInput, TestWindowExt},
+        };
+
+        struct Player {
+            focus: FocusHandle,
+            input: Entity<InputState>,
+        }
+
+        impl Render for Player {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .key_context("PlayerControls")
+                    .track_focus(&self.focus)
+                    .child(Input::new(&self.input).id("composer"))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let focus = app.update(|cx| cx.focus_handle());
+        let mut field = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            field = Some(input.clone());
+            let player = cx.new(|_| Player { focus: focus.clone(), input });
+            Root::new(player, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = field.unwrap();
+            field.update(cx, |input, cx| input.focus(window, cx));
+            window.render_frame(cx);
+            let bounds = window.find("composer").bounds();
+            let handler = ElementInputHandler::new(bounds, field.clone());
+            let mut input = TestInput::new(handler, window);
+            input.compose_text(None, "danmu", Some(5..5), cx);
+            assert_eq!(input.marked_text_range(cx), Some(0..5));
+            drop(input);
+            for key in [
+                Shortcut::Fullscreen,
+                Shortcut::Danmaku,
+                Shortcut::PlayPause,
+                Shortcut::ComposeDanmaku,
+            ] {
+                assert!(!accepts_shortcut_focus(None, Some(key), &window.context_stack()));
+            }
+            TestInput::new(ElementInputHandler::new(bounds, field.clone()), window)
+                .commit_text("弹幕", cx);
+            assert_eq!(field.read(cx).value().as_ref(), "弹幕");
+            let fullscreen_allowed = |window: &Window| {
+                accepts_shortcut_focus(None, Some(Shortcut::Fullscreen), &window.context_stack())
+            };
+            assert!(!fullscreen_allowed(window));
+            window.press("f", cx);
+            assert_eq!(field.read(cx).value().as_ref(), "弹幕f");
+            window.focus(&focus, cx);
+            assert!(fullscreen_allowed(window));
+        });
+    }
+
+    #[test]
+    fn list_focus_keeps_common_playback_keys_outside_editors() {
+        for (pane, region) in [
+            (PlayerPane::Comments, "CommentList PlayerLists"),
+            (PlayerPane::Sidebar, "RightSidebar PlayerLists"),
+        ] {
+            for shortcut in [
+                Shortcut::Fullscreen,
+                Shortcut::Danmaku,
+                Shortcut::Captions,
+                Shortcut::Mute,
+            ] {
+                assert!(pane.permits_playback_shortcut(shortcut, false));
+                let mut focus = vec![KeyContext::parse(region).unwrap()];
+                assert!(accepts_shortcut_focus(None, Some(shortcut), &focus));
+                for overlay in ["Input", "PopupMenu", "Dialog", "PopoverContent", "Sheet", "AppMenuBar"]
+                {
+                    focus.push(KeyContext::parse(overlay).unwrap());
+                    assert!(!accepts_shortcut_focus(None, Some(shortcut), &focus));
+                    focus.pop();
+                }
+            }
+            for shortcut in [
+                Shortcut::SeekForward,
+                Shortcut::VolumeDown,
+                Shortcut::ComposeDanmaku,
+                Shortcut::Lock,
+                Shortcut::Screenshot,
+            ] {
+                assert!(!pane.permits_playback_shortcut(shortcut, false));
+            }
         }
     }
 

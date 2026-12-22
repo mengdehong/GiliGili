@@ -96,7 +96,9 @@ impl Render for LiveView {
                 if !view.shortcut_region(shortcut, window, cx) {
                     return;
                 }
-                if view.handle_playback_key(shortcut, event, window, cx) {
+                if view.handle_playback_key(shortcut, event, window, cx)
+                    || player::input::playback_character(&event.keystroke)
+                {
                     cx.stop_propagation();
                 }
             }))

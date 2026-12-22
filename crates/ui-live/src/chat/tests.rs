@@ -78,6 +78,17 @@ fn live_window(cx: &mut TestAppContext) -> (Entity<LiveView>, &mut gpui_kit::Vis
 }
 
 #[test]
+fn unavailable_playback_key_stops_before_text_input_but_unbound_key_passes() {
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    let (live, cx) = live_window(&mut app);
+    cx.update(|window, cx| {
+        window.focus(&live.read(cx).focus.clone(), cx);
+        assert!(window.dispatch_keystroke(gpui_kit::Keystroke::parse("c").unwrap(), cx));
+        assert!(!window.dispatch_keystroke(gpui_kit::Keystroke::parse("x").unwrap(), cx));
+    });
+}
+
+#[test]
 fn player_chat_switches_to_a_popup_and_restores_trigger_focus() {
     let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
     let (live, cx) = live_window(&mut cx);
