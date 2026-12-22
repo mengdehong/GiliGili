@@ -336,6 +336,19 @@ impl SettingsView {
                 )
                 .into_any_element(),
             ),
+            row(
+                Card::Layout,
+                dynamics::MASONRY,
+                dynamics::MASONRY_HINT,
+                self.settings_toggle(
+                    "dynamics-masonry-feed",
+                    dynamics::MASONRY,
+                    settings.dynamics.masonry_feed,
+                    |settings| &mut settings.dynamics.masonry_feed,
+                    cx,
+                )
+                .into_any_element(),
+            ),
             row(Card::Comments, content::DISPLAY, "", comment_sections.into_any_element()),
             row(Card::Comments, content::INFO, "", comment_info.into_any_element()),
             row(Card::Comments, content::FOLD, "", self.comment_folding(cx).into_any_element()),

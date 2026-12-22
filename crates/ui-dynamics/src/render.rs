@@ -31,9 +31,16 @@ use ui_kit::ui::{
     toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, icon_button},
 };
 
+use std::rc::Rc;
+
 use super::{
     Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedRow, FeedTab, Listing, Reader,
-    ReadingPage, Screen, actions::ReactionKind, allows_post, compose::ComposeMode, feed::Feed,
+    ReadingPage, Screen,
+    actions::ReactionKind,
+    allows_post,
+    compose::ComposeMode,
+    feed::Feed,
+    masonry::{FEED_CARD_PADDING, card_content_width, feed_card_metrics},
 };
 
 fn dynamic_video(post: &Post) -> Option<Episode> {
@@ -93,8 +100,8 @@ impl Render for DynamicsView {
                 let blocked = &self.blocked_authors;
                 let restoring = listing.viewport.resume.is_some();
                 listing.sync(|post| allows_post(prefs, blocked, post));
-                if restoring && listing.viewport.resume.is_none() {
-                    let state = listing.viewport.state.clone();
+                if restoring && listing.viewport.resume.is_none() && !listing.viewport.is_masonry() {
+                    let state = listing.viewport.active_state().clone();
                     let anchor = state.logical_scroll_top();
                     let owner = cx.weak_entity();
                     window.on_next_frame(move |_, cx| {
@@ -148,7 +155,10 @@ impl Render for DynamicsView {
             .children(
                 palette
                     .reading_surface()
-                    .filter(|_| self.space.is_none() || panel.is_some() || self.body.listing().is_none())
+                    .filter(|_| {
+                        !self.masonry_feed()
+                            && (self.space.is_none() || panel.is_some() || self.body.listing().is_none())
+                    })
                     .map(|fill| div().absolute().inset_0().w_full().max_w(max_width).mx_auto().bg(fill)),
             )
             .children((header.is_some() || self.notice.is_some()).then(|| {
@@ -234,7 +244,7 @@ impl Render for DynamicsView {
 const AVATAR_SIZE: f32 = 36.;
 const AUTHOR_GAP: f32 = 12.;
 const DETAIL_GUTTER: f32 = 16.;
-const SPACE_CARD_PADDING: f32 = 14.;
+const SPACE_CARD_PADDING: f32 = FEED_CARD_PADDING;
 const FEED_PADDING: f32 = 17.;
 const INLINE_COMMENTS_PADDING: f32 = 10.5;
 
@@ -250,9 +260,20 @@ impl DynamicsView {
         }
     }
 
+    fn masonry_feed(&self) -> bool {
+        matches!(self.body, Body::Feed(_)) && self.prefs.masonry_feed && self.space.is_none()
+    }
+
     pub fn reading_width(&self) -> f32 {
         let (reference, inset) = match (&self.panel, &self.body) {
-            (None, Body::Feed(_)) => (ReadingPage::DynamicsFeed.default_width(self.scale), 0.),
+            (None, Body::Feed(_)) => {
+                let reference = if self.masonry_feed() {
+                    (self.width - 2. * INSET * self.scale).max(1.)
+                } else {
+                    ReadingPage::DynamicsFeed.default_width(self.scale)
+                };
+                (reference, 0.)
+            }
             (None, Body::Post(..)) => (ReadingPage::DynamicDetail.default_width(self.scale), 0.),
             (None, Body::User(..)) if self.space.is_some() => (self.width, 0.),
             (None, Body::Topics { .. }) => (920. * self.scale, INSET),
@@ -263,6 +284,12 @@ impl DynamicsView {
     }
 
     fn post_body_width(&self, detail: bool) -> f32 {
+        if !detail && self.masonry_feed() {
+            let available = (self.reading_width() - 2. * FEED_PADDING * self.scale).max(1.);
+            let metrics = feed_card_metrics(available, self.scale);
+            let indent = (AVATAR_SIZE + AUTHOR_GAP) * self.scale;
+            return (card_content_width(metrics.width, self.scale) - indent).max(1.);
+        }
         let inset = if detail {
             2. * DETAIL_GUTTER
         } else {
@@ -722,8 +749,11 @@ impl DynamicsView {
     }
 
     fn listing(&self, listing: &Listing, cx: &Context<Self>) -> Div {
+        if listing.viewport.is_masonry() {
+            return self.masonry_listing(listing, cx);
+        }
         let count = listing.viewport.len();
-        let state = listing.viewport.state.clone();
+        let state = listing.viewport.active_state().clone();
         let owner = cx.weak_entity();
         let source = listing.source;
         let rows = list(state.clone(), move |index, _, cx| {
@@ -804,12 +834,97 @@ impl DynamicsView {
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .size_full();
+        self.listing_frame(
+            listing,
+            &state,
+            rows,
+            move |state| {
+                let viewport = state.viewport_bounds();
+                state
+                    .bounds_for_item(count + 1)
+                    .is_some_and(|last| last.top() <= viewport.bottom() + viewport.size.height / 2.)
+            },
+            cx,
+        )
+    }
+
+    fn masonry_listing(&self, listing: &Listing, cx: &Context<Self>) -> Div {
+        let count = listing.viewport.len();
+        let masonry = listing.viewport.masonry.clone();
+        let state = listing.viewport.active_state().clone();
         let owner = cx.weak_entity();
+        let source = listing.source;
+        let view_id = cx.entity_id();
+        let rows = list(state.clone(), move |index, _, cx| {
+            if index != 0 {
+                return div().into_any_element();
+            }
+            owner
+                .update(cx, |view, cx| {
+                    let Some(listing) = view.body.listing().filter(|listing| listing.source == source)
+                    else {
+                        return div().into_any_element();
+                    };
+                    let build_owner = cx.weak_entity();
+                    let build: Rc<super::masonry::Builder> = Rc::new(move |row, width, _window, cx| {
+                        build_owner
+                            .update(cx, |view, cx| view.masonry_card(source, row, width, cx))
+                            .unwrap_or_else(|_| div().into_any_element())
+                    });
+                    let width = view.reading_width();
+                    let inner_width = (width - 2. * FEED_PADDING * view.scale).max(1.);
+                    let grid = masonry.element(view_id, inner_width, view.scale, build);
+                    let status = view.listing_status(listing, count == 0, cx);
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(width))
+                                .mx_auto()
+                                .px(ui::rem(FEED_PADDING))
+                                .flex()
+                                .flex_col()
+                                .child(grid)
+                                .child(status),
+                        )
+                        .into_any_element()
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full();
+        self.listing_frame(
+            listing,
+            &state,
+            rows,
+            move |state| {
+                let viewport = state.viewport_bounds();
+                state
+                    .bounds_for_item(0)
+                    .is_some_and(|last| last.bottom() <= viewport.bottom() + viewport.size.height / 2.)
+            },
+            cx,
+        )
+    }
+
+    fn listing_frame(
+        &self,
+        listing: &Listing,
+        state: &gpui_kit::ListState,
+        rows: gpui_kit::List,
+        near_bottom: impl Fn(&gpui_kit::ListState) -> bool + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        let owner = cx.weak_entity();
+        let source = listing.source;
         let cursor = listing.posts.next.clone();
         let can_append = cursor.is_some()
             && !listing.pagination_paused()
             && listing.posts.request.is_none()
             && listing.posts.error.is_none();
+        let state = state.clone();
         div().flex().flex_col().flex_1().min_h_0().w_full().child(
             div()
                 .relative()
@@ -818,16 +933,13 @@ impl DynamicsView {
                 .w_full()
                 .child(ui::scrolling_list("dynamic-timeline", &state, rows))
                 .child(ui::theme::EdgeScrollbarTheme::scope(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&listing.viewport.state),
+                    gpui_kit::component::scroll::Scrollbar::vertical(&state),
                     cx,
                 ))
                 .when(can_append, |body| {
                     body.on_children_prepainted(move |_, window, cx| {
                         let viewport = state.viewport_bounds();
-                        let near_bottom = state.bounds_for_item(count + 1).is_some_and(|last| {
-                            last.top() <= viewport.bottom() + viewport.size.height / 2.
-                        });
-                        if viewport.size.height <= px(0.) || !near_bottom {
+                        if viewport.size.height <= px(0.) || !near_bottom(&state) {
                             return;
                         }
                         let owner = owner.clone();
@@ -850,6 +962,52 @@ impl DynamicsView {
                     })
                 }),
         )
+    }
+
+    fn masonry_card(
+        &mut self,
+        source: Source,
+        row_index: usize,
+        card_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let prepared = {
+            let Some(listing) = self.body.listing_mut().filter(|listing| listing.source == source)
+            else {
+                return div().into_any_element();
+            };
+            let Some(position) = listing.viewport.visible_row(row_index) else {
+                return div().into_any_element();
+            };
+            listing.posts.rows.prepare(position);
+            position
+        };
+        let Some(listing) = self.body.listing().filter(|listing| listing.source == source) else {
+            return div().into_any_element();
+        };
+        let Some(row) = listing.posts.rows.get(prepared) else {
+            return div().into_any_element();
+        };
+        let card = div()
+            .w(px(card_width))
+            .rounded_lg()
+            .border_1()
+            .border_color(self.palette.panel_border())
+            .bg(self.palette.surface_fill())
+            .px(ui::rem(FEED_CARD_PADDING));
+        match row {
+            FeedRow::Post(post) => card.child(self.post_card(post, false, cx)).into_any_element(),
+            FeedRow::Folded(label) => card
+                .child(
+                    self.section().child(
+                        Button::new(("dynamic-folded-topic", prepared))
+                            .ghost()
+                            .label(label.clone())
+                            .disabled(true),
+                    ),
+                )
+                .into_any_element(),
+        }
     }
 
     fn listing_status(&self, listing: &Listing, empty: bool, cx: &Context<Self>) -> Div {

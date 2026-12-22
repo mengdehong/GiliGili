@@ -3,6 +3,7 @@ use app_core::accounts::LoginTarget;
 mod actions;
 pub mod compose;
 mod feed;
+mod masonry;
 mod render;
 mod snapshot;
 pub use render::upload_title;
@@ -65,6 +66,10 @@ impl ReadingPage {
             Self::DynamicsFeed => settings.dynamics.feed_width,
             Self::DynamicDetail => settings.dynamics.detail_width,
         }
+    }
+
+    pub fn prefers_fill(self, masonry_feed: bool) -> bool {
+        matches!(self, Self::DynamicsFeed) && masonry_feed
     }
 
     pub fn save(self, settings: &mut Settings, preference: Option<BrowseWidth>) {
@@ -721,7 +726,16 @@ impl DynamicsView {
         cx: &mut Context<Self>,
     ) {
         let scale = settings.scale();
-        if self.width == width
+        let masonry_changed = if let Body::Feed(feed) = &mut self.body {
+            feed.set_masonry(settings.dynamics.masonry_feed)
+        } else {
+            false
+        };
+        if masonry_changed {
+            self.comments = None;
+        }
+        if !masonry_changed
+            && self.width == width
             && self.column_width == column_width
             && self.scale == scale
             && self.palette == palette
@@ -736,7 +750,7 @@ impl DynamicsView {
             || self.scale != scale
             || self.prefs != settings.dynamics
         {
-            self.body.for_each_listing(|listing| listing.viewport.state.remeasure());
+            self.body.for_each_listing(|listing| listing.viewport.remeasure());
         }
         self.width = width;
         self.column_width = column_width;
@@ -780,7 +794,8 @@ impl DynamicsView {
 
     pub fn feed_scroll(&self) -> Option<&gpui_kit::ListState> {
         let Body::Feed(feed) = &self.body else { return None };
-        self.can_refresh().then_some(&feed.active.listing.viewport.state)
+        self.can_refresh()
+            .then_some(feed.active.listing.viewport.active_state())
     }
 
     fn scroll_handle(&self) -> &ScrollHandle {
@@ -865,7 +880,8 @@ impl DynamicsView {
 
     pub fn feed_anchor(&self) -> Option<(DynamicId, f32)> {
         let Body::Feed(feed) = &self.body else { return None };
-        feed.active.listing.viewport.anchor()
+        let listing = &feed.active.listing;
+        listing.viewport.anchor()
     }
 
     pub fn resume_tab(&mut self, tab: FeedTab, anchor: Option<(DynamicId, f32)>) {

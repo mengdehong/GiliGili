@@ -23,6 +23,7 @@ const RETAINED_FEEDS: usize = 5;
 pub(super) struct Feed {
     owner: Option<NonZeroU64>,
     pub(super) tab: FeedTab,
+    masonry: bool,
     pub(super) active: FeedEntry,
     pub(super) followed: Pages<FollowedAuthor>,
     pub(super) followed_scroll: VirtualListScrollHandle,
@@ -37,7 +38,8 @@ impl Feed {
         Self {
             owner,
             tab,
-            active: FeedEntry::new(tab.source()),
+            masonry: false,
+            active: FeedEntry::new(tab.source(), false),
             followed: Pages::default(),
             followed_scroll: VirtualListScrollHandle::new(),
             followed_sizes: Default::default(),
@@ -61,7 +63,7 @@ impl Feed {
             tab == self.tab && self.active.listing.source == tab.source(),
             click_count,
             || {
-                self.active.listing.viewport.state.scroll_to(Default::default());
+                self.active.listing.viewport.scroll_to_top();
             },
         )
     }
@@ -144,20 +146,36 @@ impl Feed {
 
     pub(super) fn set_owner(&mut self, owner: Option<NonZeroU64>) {
         if self.owner != owner {
-            *self = Self::new(self.tab, owner);
+            let masonry = self.masonry;
+            let mut next = Self::new(self.tab, owner);
+            next.set_masonry(masonry);
+            *self = next;
         }
+    }
+
+    pub(super) fn set_masonry(&mut self, enabled: bool) -> bool {
+        let mut changed = self.masonry != enabled;
+        self.masonry = enabled;
+        for entry in self.entries_mut() {
+            if entry.listing.viewport.is_masonry() != enabled {
+                entry.listing.viewport.set_masonry(enabled);
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn select(&mut self, source: Source) -> bool {
         if self.active.listing.source == source {
             return false;
         }
+        let masonry = self.masonry;
         let entry = self
             .recent
             .iter()
             .position(|entry| entry.listing.source == source)
             .and_then(|index| self.recent.remove(index))
-            .unwrap_or_else(|| FeedEntry::new(source));
+            .unwrap_or_else(|| FeedEntry::new(source, masonry));
         self.recent.push_front(std::mem::replace(&mut self.active, entry));
         if self.recent.len() > RETAINED_FEEDS
             && let Some(oldest) = self
@@ -220,9 +238,11 @@ enum OnEntry {
 }
 
 impl FeedEntry {
-    fn new(source: Source) -> Self {
+    fn new(source: Source, masonry: bool) -> Self {
+        let mut listing = Listing::new(source);
+        listing.viewport.set_masonry(masonry);
         Self {
-            listing: Listing::new(source),
+            listing,
             refresh_error: None,
             refreshed_unchanged: None,
             fetched_at: None,
@@ -570,12 +590,15 @@ mod tests {
                 FeedTab::All
             };
             feed.active.replace(page(10, "cursor"), Instant::now(), false);
-            feed.active.listing.viewport.state.scroll_to(offset);
+            feed.active.listing.viewport.active_state().scroll_to(offset);
             assert!(!feed.scroll_reselected_feed(tab, 1));
             assert!(!feed.scroll_reselected_feed(other, 2));
-            assert_eq!(feed.active.listing.viewport.state.logical_scroll_top(), offset);
+            assert_eq!(feed.active.listing.viewport.active_state().logical_scroll_top(), offset);
             assert!(feed.scroll_reselected_feed(tab, 2));
-            assert_eq!(feed.active.listing.viewport.state.logical_scroll_top(), Default::default());
+            assert_eq!(
+                feed.active.listing.viewport.active_state().logical_scroll_top(),
+                Default::default()
+            );
             assert_eq!(feed.active.listing.posts.next.as_deref(), Some("cursor"));
         }
     }
@@ -596,6 +619,18 @@ mod tests {
             assert!(feed.shows_followed());
             assert_eq!(feed.active.listing.source, Source::All);
         }
+    }
+
+    #[test]
+    fn new_feed_entries_inherit_masonry_mode() {
+        let uid = NonZeroU64::MIN;
+        let mut feed = Feed::new(FeedTab::All, Some(uid));
+        assert!(feed.set_masonry(true));
+        assert!(feed.active.listing.viewport.is_masonry());
+        assert!(feed.select_tab(FeedTab::Video));
+        assert!(feed.active.listing.viewport.is_masonry());
+        feed.set_owner(NonZeroU64::new(2));
+        assert!(feed.active.listing.viewport.is_masonry());
     }
 
     #[test]
@@ -745,7 +780,7 @@ mod tests {
         snapshot.write(&store, &page(23, "next"));
         let (cached, refresh) = LoadMode::Open.plan(|| snapshot.read(&store));
         assert!(refresh);
-        let mut entry = FeedEntry::new(Source::All);
+        let mut entry = FeedEntry::new(Source::All, false);
         entry.replace(cached.unwrap(), Instant::now(), false);
         entry.load_failed(RequestError::Retryable("offline".into()));
         assert_eq!(entry.listing.posts.next.as_deref(), Some("next"));
@@ -768,7 +803,7 @@ mod tests {
 
     #[test]
     fn session_finds_the_same_dynamic_after_new_posts_shift_its_row() {
-        let mut entry = FeedEntry::new(Source::All);
+        let mut entry = FeedEntry::new(Source::All, false);
         let id = DynamicId(NonZeroU64::new(22).unwrap());
         entry.listing.viewport.resume = Some((id, 17.5));
         entry.listing.sync(|_| true);
@@ -808,7 +843,7 @@ mod tests {
 
     #[test]
     fn reopening_checks_only_after_the_freshness_window() {
-        let mut entry = FeedEntry::new(Source::All);
+        let mut entry = FeedEntry::new(Source::All, false);
         let now = Instant::now();
         assert_eq!(entry.on_entry(now), OnEntry::Load);
         entry.replace(page(10, "next"), now, false);
@@ -823,42 +858,42 @@ mod tests {
 
     #[test]
     fn new_page_replaces_the_visible_list_only_after_accepting_it() {
-        let mut entry = FeedEntry::new(Source::All);
+        let mut entry = FeedEntry::new(Source::All, false);
         let now = Instant::now();
         entry.replace(page(10, "old"), now, false);
         let offset = ListOffset { item_ix: 1, offset_in_item: px(480.) };
-        entry.listing.viewport.state.scroll_to(offset);
+        entry.listing.viewport.active_state().scroll_to(offset);
         entry.stage(Some(page(9, "older")), now);
         assert!(!entry.has_new_page());
 
         entry.stage(Some(page(20, "new")), now);
         assert!(entry.has_new_page());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("old"));
-        assert_eq!(entry.listing.viewport.state.logical_scroll_top(), offset);
+        assert_eq!(entry.listing.viewport.active_state().logical_scroll_top(), offset);
 
         assert!(entry.apply_pending());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("new"));
         assert_eq!(entry.baseline.as_deref(), Some("20"));
-        assert_eq!(entry.listing.viewport.state.logical_scroll_top(), Default::default());
+        assert_eq!(entry.listing.viewport.active_state().logical_scroll_top(), Default::default());
         assert!(!entry.has_new_page());
     }
 
     #[test]
     fn a_failed_refresh_keeps_the_cached_list_and_scroll_position() {
-        let mut entry = FeedEntry::new(Source::Video);
+        let mut entry = FeedEntry::new(Source::Video, false);
         let now = Instant::now();
         entry.replace(page(10, "old"), now, false);
         let offset = ListOffset { item_ix: 1, offset_in_item: px(240.) };
-        entry.listing.viewport.state.scroll_to(offset);
+        entry.listing.viewport.active_state().scroll_to(offset);
         entry.load_failed(RequestError::Retryable("offline".into()));
 
         assert!(entry.refresh_error.as_ref().unwrap().can_retry());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("old"));
-        assert_eq!(entry.listing.viewport.state.logical_scroll_top(), offset);
+        assert_eq!(entry.listing.viewport.active_state().logical_scroll_top(), offset);
         entry.replace(page(20, "new"), now, true);
         assert!(entry.refresh_error.is_none());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("new"));
-        assert_eq!(entry.listing.viewport.state.logical_scroll_top(), Default::default());
+        assert_eq!(entry.listing.viewport.active_state().logical_scroll_top(), Default::default());
     }
 
     #[test]
@@ -867,7 +902,7 @@ mod tests {
         let now = Instant::now();
         feed.active.replace(page(10, "all"), now, false);
         let offset = ListOffset { item_ix: 1, offset_in_item: px(260.) };
-        feed.active.listing.viewport.state.scroll_to(offset);
+        feed.active.listing.viewport.active_state().scroll_to(offset);
         for id in 2..=10 {
             feed.select(Source::Followed(NonZeroU64::new(id).unwrap()));
             feed.active.replace(page(id, "followed"), now, false);
@@ -875,7 +910,7 @@ mod tests {
         assert!(feed.entry_mut(Source::Followed(NonZeroU64::new(2).unwrap())).is_none());
         assert!(feed.select(Source::All));
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("all"));
-        assert_eq!(feed.active.listing.viewport.state.logical_scroll_top(), offset);
+        assert_eq!(feed.active.listing.viewport.active_state().logical_scroll_top(), offset);
         assert!(feed.select(Source::Followed(NonZeroU64::new(10).unwrap())));
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("followed"));
     }
@@ -929,7 +964,7 @@ mod tests {
 
     #[test]
     fn appending_history_does_not_turn_an_unchanged_head_into_new_items() {
-        let mut entry = FeedEntry::new(Source::All);
+        let mut entry = FeedEntry::new(Source::All, false);
         let now = Instant::now();
         entry.replace(page(30, "head"), now, false);
         entry.listing.receive(Ok(page(10, "older")), Some("head"));
@@ -1025,14 +1060,14 @@ mod tests {
         listing.receive(Ok(head), None);
         listing.sync(|_| true);
         let near_tail = ListOffset { item_ix: 580, offset_in_item: px(14.) };
-        listing.viewport.state.scroll_to(near_tail);
+        listing.viewport.active_state().scroll_to(near_tail);
 
         let mut older = page(601, "third");
         older.items.extend((602..=660).map(|id| item(post(id))));
         listing.receive(Ok(older), Some("second"));
         listing.sync(|_| true);
-        let offset_after_append = listing.viewport.state.logical_scroll_top();
-        listing.viewport.state.scroll_to(ListOffset {
+        let offset_after_append = listing.viewport.active_state().logical_scroll_top();
+        listing.viewport.active_state().scroll_to(ListOffset {
             item_ix: listing.viewport.len(),
             offset_in_item: px(8.),
         });
@@ -1046,9 +1081,9 @@ mod tests {
 
         listing
             .viewport
-            .state
+            .active_state()
             .scroll_to(ListOffset { item_ix: 1, offset_in_item: px(0.) });
-        let first = listing.viewport.state.logical_scroll_top().item_ix;
+        let first = listing.viewport.active_state().logical_scroll_top().item_ix;
         let post_id_at = |index| match listing
             .viewport
             .position(index)
@@ -1158,7 +1193,7 @@ mod tests {
             page.items.push(item(post(11)));
             feed.active.replace(page, now, false);
             feed.active.listing.sync(|_| true);
-            feed.active.listing.viewport.state.scroll_to(offset);
+            feed.active.listing.viewport.active_state().scroll_to(offset);
         }
 
         let mut body = Body::Feed(Box::new(feed));
@@ -1171,7 +1206,7 @@ mod tests {
         });
         body.for_each_listing(|listing| {
             listing.sync(|_| panic!("stats do not change visibility"));
-            assert_eq!(listing.viewport.state.logical_scroll_top(), offset);
+            assert_eq!(listing.viewport.active_state().logical_scroll_top(), offset);
             let rows = &mut listing.posts.rows;
             let updated = rows.post_mut(id).unwrap();
             assert_eq!(

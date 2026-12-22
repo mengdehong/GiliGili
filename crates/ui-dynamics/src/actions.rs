@@ -147,13 +147,8 @@ impl DynamicsView {
         let detail_owner = matches!(self.body, Body::Post(..)).then(|| cx.entity().downgrade());
         let view = cx.new(|cx| {
             let mut comments = if let Some(listing) = self.body.listing() {
-                CommentsView::inline_in_list(
-                    content,
-                    id.url(),
-                    listing.viewport.state.clone(),
-                    window,
-                    cx,
-                )
+                let state = listing.viewport.active_state().clone();
+                CommentsView::inline_in_list(content, id.url(), state, window, cx)
             } else {
                 CommentsView::inline(content, id.url(), None, self.scroll_handle().clone(), window, cx)
             };

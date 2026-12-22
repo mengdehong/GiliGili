@@ -688,6 +688,7 @@ impl Default for MessagePrefs {
 #[serde(default)]
 pub struct DynamicsPrefs {
     pub keywords: Vec<String>,
+    pub masonry_feed: bool,
     #[serde(flatten)]
     pub filters: app_core::dynamics::Filters,
     pub feed_width: Option<BrowseWidth>,
@@ -1142,14 +1143,18 @@ mod tests {
         let filters = &mut settings.dynamics.filters;
         assert!(filters.hide_commercial);
         assert!(filters.hidden_cards.is_empty());
+        assert!(!settings.dynamics.masonry_feed);
         filters
             .hidden_cards
             .extend([AttachmentKind::Game, AttachmentKind::Product]);
+        settings.dynamics.masonry_feed = true;
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["dynamics"]["hide_commercial"], true);
+        assert_eq!(saved["dynamics"]["masonry_feed"], true);
         let restored: Settings = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.dynamics, settings.dynamics);
         assert_eq!(restored.dynamics.keywords, ["旧关键词"]);
+        assert!(restored.dynamics.masonry_feed);
     }
 
     #[test]

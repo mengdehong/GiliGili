@@ -55,10 +55,11 @@ fn reading_pane(page: ReadingPage, pane: f32, scale: f32) -> BrowsePane {
 fn saved_width(pane: BrowsePane, settings: &Settings) -> f32 {
     let width = match pane.target {
         ResizeTarget::Grid => return pane.fit(settings.feed_max_width),
-        ResizeTarget::Reading(page) => page.preference(settings).map_or_else(
-            || page.default_width(settings.scale()),
-            |width| pane.viewport * width.fraction(),
-        ),
+        ResizeTarget::Reading(page) => match page.preference(settings) {
+            Some(width) => pane.viewport * width.fraction(),
+            None if page.prefers_fill(settings.dynamics.masonry_feed) => pane.maximum,
+            None => page.default_width(settings.scale()),
+        },
     };
     width.clamp(pane.minimum, pane.maximum)
 }
@@ -282,6 +283,13 @@ mod tests {
         let narrow = reading_pane(page, 620., scale);
 
         assert_eq!(saved_width(wide, &settings), baseline * scale);
+        assert_eq!(
+            saved_width(narrow, &settings),
+            (baseline * scale).clamp(narrow.minimum, narrow.maximum)
+        );
+
+        settings.dynamics.masonry_feed = true;
+        assert_eq!(saved_width(wide, &settings), 1200. - 2. * INSET * scale);
         assert_eq!(saved_width(narrow, &settings), 620. - 2. * INSET * scale);
 
         page.save(&mut settings, Some(BrowseWidth::from_fraction(0.75)));

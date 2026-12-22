@@ -105,6 +105,7 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
             .into_iter()
             .any(matches),
         "界面字体" => matches("导入字体"),
+        crate::dynamics::MASONRY => crate::dynamics::matches(title, query),
         _ => false,
     }
 }
@@ -419,6 +420,18 @@ impl SettingsView {
         if self.settings_error.is_none() {
             self.sync_wallpaper(window, cx);
             self.preview_mode(mode, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masonry_setting_is_searchable_in_layout_card() {
+        for query in ["瀑布流", "多列", "单列", "动态"] {
+            assert!(matches_display(crate::dynamics::MASONRY, query), "query {query}");
         }
     }
 }
