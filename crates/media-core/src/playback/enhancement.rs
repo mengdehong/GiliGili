@@ -91,16 +91,14 @@ impl SuperResolution {
     }
 
     pub fn needs_upscale(self, source: [u32; 2], output: [u32; 2]) -> bool {
-        let threshold = match self {
-            Self::Off => return false,
-            Self::Automatic | Self::Apple | Self::Eco | Self::Fsr => 10,
-            Self::Anime4kS | Self::Anime4kM => 12,
-            Self::Fsrcnnx | Self::ArtCnnC4F16 => 13,
-        };
-        source
-            .into_iter()
-            .zip(output)
-            .all(|(input, target)| input > 0 && u64::from(target) * 10 > u64::from(input) * threshold)
+        let mut axes = source.into_iter().zip(output);
+        match self {
+            Self::Off => false,
+            Self::Automatic | Self::Apple | Self::Eco | Self::Fsr => {
+                axes.all(|(input, target)| input > 0 && target > input)
+            }
+            _ => source != output && axes.all(|(input, target)| input > 0 && target >= input),
+        }
     }
 }
 

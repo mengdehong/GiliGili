@@ -129,16 +129,16 @@ fn draw(renderer: &mut Renderer<'_>, size: [u32; 2]) -> (image::RgbaImage, Durat
 }
 
 #[test]
-fn shader_thresholds_and_intermediate_textures() {
+fn shader_scaling_and_intermediate_textures() {
     use EnhancementState::*;
     use SuperResolution::*;
     let input = Some([100, 50]);
     let decide = |mode, source, size, limit| Capabilities::default().select(mode, source, size, limit).0;
     assert_eq!(decide(Fsr, input, [100, 50], 200), Bypassed);
     assert_eq!(decide(Fsr, input, [101, 51], 150), Submitted);
-    assert_eq!(decide(Anime4kS, input, [120, 60], 200), Bypassed);
+    assert_eq!(decide(Anime4kS, input, [120, 60], 200), Submitted);
     assert_eq!(decide(Anime4kM, input, [200, 100], 200), Submitted);
-    assert_eq!(decide(Fsrcnnx, input, [130, 65], 200), Bypassed);
+    assert_eq!(decide(Fsrcnnx, input, [130, 65], 200), Submitted);
     assert_eq!(decide(Fsrcnnx, input, [140, 70], 199), Unavailable);
     assert_eq!(decide(Anime4kM, input, [300, 150], 320), Submitted);
     assert_eq!(decide(Anime4kM, input, [300, 150], 299), Unavailable);

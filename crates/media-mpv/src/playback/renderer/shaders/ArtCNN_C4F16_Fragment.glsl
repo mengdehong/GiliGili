@@ -27,7 +27,6 @@
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
 //!COMPONENTS 4
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 vec4 hook() {
     vec2 coord = LUMA_pos * 2.0;
     ivec2 cell = ivec2(floor(coord));
@@ -104,7 +103,6 @@ vec4 hook() {
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
 //!COMPONENTS 4
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 vec4 hook() {
     vec2 coord = LUMA_pos * 2.0;
     ivec2 cell = ivec2(floor(coord));
@@ -316,7 +314,6 @@ vec4 hook() {
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
 //!COMPONENTS 4
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 vec4 hook() {
     vec2 coord = LUMA_pos * 2.0;
     ivec2 cell = ivec2(floor(coord));
@@ -528,7 +525,6 @@ vec4 hook() {
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
 //!COMPONENTS 4
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 vec4 hook() {
     vec2 coord = LUMA_pos * 2.0;
     ivec2 cell = ivec2(floor(coord));
@@ -740,7 +736,6 @@ vec4 hook() {
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
 //!COMPONENTS 4
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 vec4 hook() {
     vec2 coord = LUMA_pos * 2.0;
     ivec2 cell = ivec2(floor(coord));
@@ -952,7 +947,6 @@ vec4 hook() {
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
 //!COMPONENTS 4
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 vec4 hook() {
     vec2 coord = LUMA_pos * 2.0;
     ivec2 cell = ivec2(floor(coord));
@@ -1165,7 +1159,6 @@ vec4 hook() {
 //!WIDTH LUMA.w 1.0 *
 //!HEIGHT LUMA.h 1.0 *
 //!COMPONENTS 4
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 vec4 hook() {
     ivec2 pos = ivec2(LUMA_pos * LUMA_size);
     vec4 inp_0_0_0 = vec4(conv2d_5_mul * texelFetch(conv2d_5_raw, clamp(pos + ivec2(-1,-1), ivec2(0), ivec2(LUMA_size) - 1) + ivec2(0, 0) * ivec2(LUMA_size), 0) + conv2d_mul * texelFetch(conv2d_raw, clamp(pos + ivec2(-1,-1), ivec2(0), ivec2(LUMA_size) - 1) + ivec2(0, 0) * ivec2(LUMA_size), 0));
@@ -1250,7 +1243,6 @@ vec4 hook() {
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
 //!COMPONENTS 1
-//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
 
 vec4 hook() {
