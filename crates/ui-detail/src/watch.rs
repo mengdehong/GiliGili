@@ -1,9 +1,6 @@
 use ui_core::network::{Priority, ReadExecutor};
 use std::{
-    future::{Future, poll_fn},
     num::{NonZeroU32, NonZeroU64},
-    pin::pin,
-    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -167,16 +164,13 @@ impl Plan {
         let api = api.clone();
         let bvid = self.bvid.clone();
         let cid = self.cid;
-        let mut request = pin!(executor.spawn_read(Priority::Playback, async move {
-            api.read_watch_point(uid, &bvid, cid).ok().flatten()
-        }));
-        let mut deadline = pin!(executor.timer(RESUME_TIMEOUT));
-        poll_fn(|cx| match request.as_mut().poll(cx) {
-            Poll::Ready(point) => Poll::Ready(point),
-            Poll::Pending if deadline.as_mut().poll(cx).is_ready() => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
-        })
-        .await
+        executor
+            .spawn_read(Priority::Playback, async move {
+                api.read_watch_point(uid, &bvid, cid).ok().flatten()
+            })
+            .within(executor, RESUME_TIMEOUT)
+            .await
+            .flatten()
     }
 }
 

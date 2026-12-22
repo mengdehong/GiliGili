@@ -4,7 +4,10 @@ mod translation;
 
 use quality_select::QualityAction;
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     Application, RequestError,
@@ -25,6 +28,7 @@ use gpui_kit::{
     prelude::*,
     px, rems, rgb,
 };
+use media_core::playback::stream::{RecoveryStep, RouteRecovery, RouteTrack};
 use media_core::source::LocalMedia;
 use ui_core::playback::CdnSample;
 
@@ -55,6 +59,7 @@ pub(super) enum ResolvedPlayback {
 pub(super) struct MediaState {
     pub(super) audio_only: bool,
     streams: Option<SelectedStreams>,
+    pub(super) recovery: RouteRecovery,
     pub(super) super_resolution: Option<EnhancementPreset>,
     cdn: CdnChoice,
     cdn_probe: CdnProbe,
@@ -71,13 +76,18 @@ struct SelectedStreams {
 }
 
 impl SelectedStreams {
-    fn fallback(&self, status: &media_core::playback::Status) -> Option<Selection> {
-        if !self.automatic || !status.video_routes_exhausted || !matches!(status.phase, Phase::Failed(_))
-        {
-            return None;
+    fn fallback(&self, track: RouteTrack) -> Option<Selection> {
+        let mut selection = self.selection;
+        match track {
+            RouteTrack::Video if self.automatic => {
+                selection.video = self.catalog.lower_video(selection, &self.profile.codecs)?;
+            }
+            RouteTrack::Audio if self.audio_preference == AudioQualityPreference::Automatic => {
+                selection.audio = Some(self.catalog.lower_audio(selection)?);
+            }
+            _ => return None,
         }
-        let video = self.catalog.lower_video(self.selection, &self.profile.codecs)?;
-        Some(Selection { video, ..self.selection })
+        Some(selection)
     }
 
     fn fixed_quality(&self) -> Option<u32> {
@@ -207,6 +217,7 @@ impl MediaState {
     }
 
     pub(super) fn clear_streams(&mut self) {
+        self.recovery = RouteRecovery::default();
         self.streams = None;
         self.cdn_probe = CdnProbe::default();
         self.translation = translation::TranslationState::default();
@@ -399,6 +410,17 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.media.recovery = RouteRecovery::default();
+        self.start_selection(start, quality_switch, window, cx);
+    }
+
+    fn start_selection(
+        &mut self,
+        start: media_core::playback::Start,
+        quality_switch: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(path) = self.mode.file_path() {
             self.start_player(
                 Source::File(path.to_owned()),
@@ -440,6 +462,19 @@ impl DetailView {
     }
 
     fn set_streams(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(start) = self.selection_start() {
+            self.media.recovery = RouteRecovery::default();
+            self.switch_streams(selection, start, window, cx);
+        }
+    }
+
+    fn switch_streams(
+        &mut self,
+        selection: Selection,
+        start: media_core::playback::Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(streams) = &mut self.media.streams else {
             return;
         };
@@ -455,22 +490,50 @@ impl DetailView {
         if self.control_menu.active() == Some(ControlPanel::Cdn) {
             self.start_cdn_probe(cx);
         }
-        self.restart_selection(quality_switch, window, cx);
+        self.start_selection(start, quality_switch, window, cx);
     }
 
-    pub(super) fn fallback_quality(
+    pub(super) fn recover_routes(
         &mut self,
-        status: &media_core::playback::Status,
+        track: RouteTrack,
+        start: media_core::playback::Start,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.media.audio_only {
-            return false;
-        }
-        let Some(selection) = self.active_streams().and_then(|streams| streams.fallback(status)) else {
+        let Load::Ready(video) = &self.detail else {
             return false;
         };
-        self.set_streams(selection, window, cx);
+        if !self.playback_kind().is_online() || self.active_streams().is_none() {
+            return false;
+        }
+        let Some(cid) = self
+            .interaction
+            .active_cid()
+            .or_else(|| video.start.as_ref().ok().map(|s| s.cid))
+        else {
+            return false;
+        };
+        match self.media.recovery.advance(Instant::now()) {
+            Some(RecoveryStep::Refresh) => {
+                eprintln!("CDN 线路耗尽，刷新播放地址 track={track:?}");
+                self.load_media(
+                    video.detail.bvid.clone(),
+                    cid,
+                    super::PlaybackLoad::Refresh(start),
+                    window,
+                    cx,
+                );
+            }
+            Some(RecoveryStep::LowerQuality) => {
+                let Some(selection) = self.active_streams().and_then(|streams| streams.fallback(track))
+                else {
+                    return false;
+                };
+                eprintln!("CDN 刷新后线路耗尽，降低一档 track={track:?}");
+                self.switch_streams(selection, start, window, cx);
+            }
+            None => return false,
+        }
         true
     }
 
@@ -1126,7 +1189,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_automatic_video_steps_down_after_route_exhaustion() {
+    fn only_the_exhausted_automatic_track_steps_down() {
         let mut catalog = StreamCatalog {
             volume: None,
             video: Vec::new(),
@@ -1158,19 +1221,27 @@ mod tests {
             automatic: true,
             audio_preference: AudioQualityPreference::Automatic,
         };
-        let mut status = media_core::playback::Status {
-            phase: Phase::Failed(String::new()),
-            ..Default::default()
-        };
-        assert_eq!(streams.fallback(&status), None);
-        status.video_routes_exhausted = true;
+        for quality in [30280, 30216, 30232] {
+            streams.catalog.audio.push(app_core::streams::AudioTrack {
+                key: None,
+                quality,
+                label: String::new(),
+                bitrate_bps: None,
+                urls: vec![format!("https://cdn.example/{quality}")],
+            });
+        }
+        streams.selection.audio = Some(0);
         streams.automatic = false;
-        assert_eq!(streams.fallback(&status), None);
+        assert_eq!(streams.fallback(RouteTrack::Video), None);
+        let audio = streams.fallback(RouteTrack::Audio).unwrap();
+        assert_eq!(audio, Selection { video: 0, audio: Some(2) });
+        streams.audio_preference = AudioQualityPreference::Fixed(30280);
+        assert_eq!(streams.fallback(RouteTrack::Audio), None);
         streams.automatic = true;
-        let next = streams.fallback(&status).unwrap();
-        assert_eq!(next.video, 1);
+        let next = streams.fallback(RouteTrack::Video).unwrap();
+        assert_eq!(next, Selection { video: 1, audio: Some(0) });
         streams.selection = next;
-        assert_eq!(streams.fallback(&status), None);
+        assert_eq!(streams.fallback(RouteTrack::Video), None);
     }
 
     #[test]

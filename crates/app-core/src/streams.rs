@@ -387,6 +387,17 @@ impl StreamCatalog {
         self.video_for_quality(quality, None, codecs)
     }
 
+    pub fn lower_audio(&self, selection: Selection) -> Option<usize> {
+        let current = audio_rank(self.audio.get(selection.audio?)?.quality);
+        self.audio
+            .iter()
+            .enumerate()
+            .map(|(index, track)| (index, audio_rank(track.quality)))
+            .filter(|&(_, rank)| rank > 0 && rank < current)
+            .max_by_key(|&(_, rank)| rank)
+            .map(|(index, _)| index)
+    }
+
     pub fn lower_video(&self, selection: Selection, codecs: &[Codec]) -> Option<usize> {
         let current = self.video.get(selection.video)?;
         let quality = self

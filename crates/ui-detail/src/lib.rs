@@ -67,6 +67,7 @@ use app_core::{
     comments::{Content, Subject, SubjectKind},
     history::{PlaybackSettings, ResumePoint, WatchProgress, WatchedMedia},
     links::{Bvid, CommentAnchor, VideoId, VideoLink},
+    network::NetworkFailure,
     pgc::SeasonLink,
     streams::CatalogRequest,
 };
@@ -373,6 +374,7 @@ enum PlaybackLoad {
     New { start: Start, merge_resume: bool },
     Restore { start: Start, merge_resume: bool },
     AccountSwitch(Start),
+    Refresh(Start),
 }
 
 enum Playback {
@@ -1161,11 +1163,15 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prefetched = self.prefetched_catalog.take();
+        let refreshing = matches!(load, PlaybackLoad::Refresh(_));
+        if !refreshing {
+            self.media.recovery = Default::default();
+        }
+        let prefetched = self.prefetched_catalog.take().filter(|_| !refreshing);
         let next = self
             .next_episode
             .take()
-            .filter(|next| self.mode.video_link().is_some_and(|link| next.matches(link)));
+            .filter(|next| !refreshing && self.mode.video_link().is_some_and(|link| next.matches(link)));
         let Load::Ready(video) = &self.detail else {
             return;
         };
@@ -1186,7 +1192,9 @@ impl DetailView {
         let switching = matches!(load, PlaybackLoad::AccountSwitch(_));
         let restoring = matches!(load, PlaybackLoad::Restore { .. });
         let (start, retry, merge_resume) = match load {
-            PlaybackLoad::AccountSwitch(start) => (start, Some(start), false),
+            PlaybackLoad::AccountSwitch(start) | PlaybackLoad::Refresh(start) => {
+                (start, Some(start), false)
+            }
             PlaybackLoad::New { start, merge_resume }
             | PlaybackLoad::Restore { start, merge_resume } => {
                 let retry = match self.playback {
@@ -1266,7 +1274,7 @@ impl DetailView {
             }
             self.private_playback = cx.global::<Incognito>().is_enabled();
         }
-        if switching {
+        if switching || refreshing {
             self.media.cancel_translation();
         }
         let translation = self.media.selected_translation();
@@ -1371,15 +1379,22 @@ impl DetailView {
                 }
             }
         });
-        if !resume_online && !resolve_context {
+        if !refreshing && !resume_online && !resolve_context {
             self.prefetch_danmaku_target(start.position.unwrap_or_default(), cx);
         }
-        if !resolve_context && self.playback_kind() != PlaybackKind::OfflineAudio {
+        if !refreshing && !resolve_context && self.playback_kind() != PlaybackKind::OfflineAudio {
             self.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
         }
         let mut owner = PlaybackWindow::new(window, cx);
         self.playback_request = Some(cx.spawn_in(window, async move |view, cx| {
-            let media = media.await;
+            let media = if refreshing {
+                media
+                    .within(cx.background_executor(), media_core::playback::stream::VOD_TIMEOUT)
+                    .await
+                    .unwrap_or(Err(RequestError::Network(NetworkFailure::Timeout)))
+            } else {
+                media.await
+            };
             if let Some(trace) = trace {
                 trace.mark(StartupStage::MediaReceived);
             }
@@ -1451,11 +1466,17 @@ impl DetailView {
                             .select(PlaybackItem::Versioned(WatchedMedia::Part { bvid, cid }));
                         view.start_player(source, title, start, None, window, cx);
                     }
-                    Err(error) => {
+                    Err(mut error) => {
                         view.end_startup(StartupStage::PlaybackFailed);
                         view.clear_timeline(cx);
                         if switching {
                             view.media.clear_streams();
+                        }
+                        if refreshing
+                            && let RequestError::Retryable(message)
+                            | RequestError::InvalidResponse(message) = &mut error
+                        {
+                            *message = "无法获取播放地址，请稍后刷新。".into();
                         }
                         view.playback = Playback::Failed { error, retry };
                     }
@@ -1590,6 +1611,9 @@ impl DetailView {
             application(cx).catalog().user_agent(),
         ) {
             Ok((player, mut updates)) => {
+                if online && let Some(deadline) = self.media.recovery.deadline() {
+                    updates.limit_recovery(deadline);
+                }
                 if !self.media.audio_only {
                     if !self.player_window.in_pip() {
                         VideoFrame::bind_display(&self.frame, player.as_ref(), window, cx);
@@ -2032,16 +2056,14 @@ impl DetailView {
         }
         let previewing = self.previewing_segment();
         let trial = self.media.is_preview();
-        if let Some(status) = update.status.as_ref().filter(|s| matches!(s.phase, Phase::Failed(_)))
-            && self.fallback_quality(status, window, cx)
-        {
-            return;
+        let failed = update.status.as_ref().filter(|s| matches!(s.phase, Phase::Failed(_)));
+        let mut retry = failed.and_then(|_| self.selection_start());
+        if let (Some(routes), Some(start)) = (failed.and_then(|s| s.exhausted_routes), &mut retry) {
+            start.paused = routes.paused || self.paused_while_hidden;
+            if self.recover_routes(routes.track, *start, window, cx) {
+                return;
+            }
         }
-        let retry = update
-            .status
-            .as_ref()
-            .filter(|status| matches!(status.phase, Phase::Failed(_)))
-            .and_then(|_| self.selection_start());
         if !matches!(self.playback, Playback::Active { .. }) {
             return;
         }
@@ -2096,8 +2118,9 @@ impl DetailView {
         let awaiting_seek = matches!(*progress, Progress::Seeking { revision, .. }
                 if current.seek_revision < revision);
         let confirmed = current.confirmed_position.is_some() && !awaiting_seek;
+        self.media.recovery.observe(&current, Instant::now());
         if confirmed
-            && matches!(current.phase, Phase::Playing | Phase::Paused)
+            && current.phase == Phase::Playing
             && let Some(info) = &current.info
         {
             self.api.remember_vod_routes(info);
@@ -2815,6 +2838,14 @@ impl DetailView {
         )
     }
 
+    fn loading_label(&self, default: &'static str) -> &'static str {
+        if self.media.recovery.deadline().is_some() {
+            "正在重新连接…"
+        } else {
+            default
+        }
+    }
+
     fn player(&self, layout: PlayerLayout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let size = layout.stage();
         let fullscreen_layout = layout.fullscreen();
@@ -2941,7 +2972,7 @@ impl DetailView {
                     (!holding && (cover.is_some() || self.history_poster.is_some()))
                         .then(|| self.player_poster(cover, fullscreen)),
                 )
-                .child(player::Waiting::loading())
+                .child(player::Waiting::from_label(Some(self.loading_label("加载中"))))
                 .into_any_element(),
             Playback::Active { player, status, progress, .. }
                 if status.phase == Phase::Ended
@@ -3038,16 +3069,31 @@ impl DetailView {
                     | RequestError::Retryable(_)
                     | RequestError::InvalidResponse(_)),
                 ..
-            } => stage
-                .child(
-                    ui::status(Palette::DARK, ui::Notice::Error, "播放失败", Some(&error.to_string()))
-                        .child(
-                            ui::button("retry-play", "重试", true)
-                                .on_click(cx.listener(|this, _, window, cx| this.play(window, cx))),
-                        )
-                        .size_full(),
-                )
-                .into_any_element(),
+            } => {
+                let message = match error {
+                    RequestError::Network(NetworkFailure::Timeout) => {
+                        media_core::playback::stream::CONNECTION_TIMEOUT_MESSAGE.to_owned()
+                    }
+                    _ => error.to_string(),
+                };
+                let notice = if self.playback_kind().is_online() {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_4()
+                        .text_center()
+                        .text_sm()
+                        .text_color(rgb(player_color::INK))
+                        .child(message)
+                } else {
+                    ui::status(Palette::DARK, ui::Notice::Error, "播放失败", Some(&message)).child(
+                        ui::button("retry-play", "重试", true)
+                            .on_click(cx.listener(|this, _, window, cx| this.play(window, cx))),
+                    )
+                };
+                stage.child(notice.size_full()).into_any_element()
+            }
             Playback::Failed {
                 error:
                     error @ (RequestError::Unavailable(_)

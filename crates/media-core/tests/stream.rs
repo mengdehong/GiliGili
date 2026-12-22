@@ -2,7 +2,9 @@ use std::time::{Duration, Instant};
 
 use media_core::playback::{
     Command, Phase, Status,
-    stream::{PositionSample, Retry, StreamError, StreamEvent, StreamState},
+    stream::{
+        PositionSample, RecoveryStep, Retry, RouteRecovery, StreamError, StreamEvent, StreamState,
+    },
 };
 
 #[test]
@@ -283,4 +285,48 @@ fn reopening_a_seek_keeps_the_last_target_and_original_deadline() {
     assert_eq!(stream.stalled_position(&status, at(8000), None), Ok(None));
     assert_eq!(stream.seek_deadline(), Some(at(16000)));
     assert_eq!(stream.stalled_position(&status, at(16000), None), Err(StreamError::Timeout));
+}
+
+#[test]
+fn route_refresh_and_quality_fallback_share_one_deadline() {
+    let now = Instant::now();
+    let mut recovery = RouteRecovery::default();
+    assert_eq!(recovery.advance(now), Some(RecoveryStep::Refresh));
+    let deadline = recovery.deadline().unwrap();
+    assert_eq!(deadline.duration_since(now), Duration::from_secs(8));
+    assert_eq!(
+        recovery.advance(now + Duration::from_secs(3)),
+        Some(RecoveryStep::LowerQuality)
+    );
+    assert_eq!(recovery.deadline(), Some(deadline));
+    assert_eq!(recovery.advance(now + Duration::from_secs(4)), None);
+    assert_eq!(recovery.advance(deadline), None);
+
+    let mut late = RouteRecovery::default();
+    assert_eq!(late.advance(now), Some(RecoveryStep::Refresh));
+    assert_eq!(late.advance(deadline), None);
+}
+
+#[test]
+fn only_stable_playback_rearms_route_refresh() {
+    let now = Instant::now();
+    let at = |seconds| now + Duration::from_secs(seconds);
+    let mut recovery = RouteRecovery::default();
+    let sample = |phase, seconds| Status {
+        phase,
+        confirmed_position: Some(Duration::from_secs(seconds)),
+        ..Status::default()
+    };
+    assert_eq!(recovery.advance(now), Some(RecoveryStep::Refresh));
+    recovery.observe(&sample(Phase::Playing, 120), at(1));
+    recovery.observe(&sample(Phase::Paused, 121), at(2));
+    recovery.observe(&sample(Phase::Playing, 121), at(300));
+    recovery.observe(&sample(Phase::Playing, 121), at(316));
+    assert_eq!(recovery.advance(at(316)), None);
+    recovery.observe(&sample(Phase::Buffering, 121), at(317));
+    recovery.observe(&sample(Phase::Playing, 121), at(318));
+    recovery.observe(&sample(Phase::Playing, 135), at(332));
+    assert_eq!(recovery.advance(at(332)), None);
+    recovery.observe(&sample(Phase::Playing, 136), at(333));
+    assert_eq!(recovery.advance(at(333)), Some(RecoveryStep::Refresh));
 }

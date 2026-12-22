@@ -2,6 +2,7 @@ use std::{
     future::{Future, poll_fn},
     pin::{Pin, pin},
     task::{Context, Poll},
+    time::Duration,
 };
 
 pub use app_core::network::Priority;
@@ -31,6 +32,20 @@ pub struct ReadTask<T> {
 }
 
 impl<T: 'static> ReadTask<T> {
+    pub async fn within(self, executor: &BackgroundExecutor, limit: Duration) -> Option<T>
+    where
+        T: Unpin,
+    {
+        let mut request = pin!(self);
+        let mut deadline = pin!(executor.timer(limit));
+        poll_fn(|cx| match request.as_mut().poll(cx) {
+            Poll::Ready(result) => Poll::Ready(Some(result)),
+            Poll::Pending if deadline.as_mut().poll(cx).is_ready() => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        })
+        .await
+    }
+
     pub fn ready(value: T) -> Self {
         Self {
             task: Task::ready(value),

@@ -184,6 +184,7 @@ struct PendingUpdate {
 enum Startup {
     Waiting,
     Watching(Timer),
+    Recovering(Timer),
     Finished,
 }
 
@@ -216,6 +217,10 @@ impl Updates {
         )
     }
 
+    pub fn limit_recovery(&mut self, deadline: Instant) {
+        self.startup = Startup::Recovering(Timer::at(deadline));
+    }
+
     pub fn wake_worker_on_close(&mut self, worker: Thread) {
         self.wake_on_close = Some(worker);
     }
@@ -235,24 +240,36 @@ impl Updates {
                     Either::Left((result, _)) => Some(result),
                     Either::Right(_) => None,
                 },
+                Startup::Recovering(deadline) => match select(deadline, pin!(changed)).await {
+                    Either::Left(_) => None,
+                    Either::Right((result, _)) => Some(result),
+                },
                 Startup::Waiting | Startup::Finished => Some(changed.await),
             };
             let Some(received) = received else {
+                let message = if matches!(self.startup, Startup::Recovering(_)) {
+                    stream::CONNECTION_TIMEOUT_MESSAGE.to_owned()
+                } else {
+                    stream::StreamError::Timeout.to_string()
+                };
                 self.close();
                 self.startup = Startup::Finished;
                 return Some(Update {
-                    status: Some(Status {
-                        phase: Phase::Failed(stream::StreamError::Timeout.to_string()),
-                        ..Status::default()
-                    }),
+                    status: Some(Status { phase: Phase::Failed(message), ..Status::default() }),
                     frame: None,
                 });
             };
             received.ok()?;
             let PendingUpdate { update, attempt } =
                 std::mem::take(&mut *self.latest.lock().unwrap_or_else(PoisonError::into_inner));
-            if let Some(status) = &update.status
-                && status.phase != Phase::Loading
+            if update
+                .status
+                .as_ref()
+                .is_some_and(|status| match (&self.startup, &status.phase) {
+                    (_, Phase::Loading) | (Startup::Recovering(_), Phase::Buffering) => false,
+                    (Startup::Recovering(_), Phase::Playing) => status.confirmed_position.is_some(),
+                    _ => true,
+                })
             {
                 self.startup = Startup::Finished;
             } else if let Some(attempt) = attempt {
@@ -260,7 +277,7 @@ impl Updates {
                 match &mut self.startup {
                     Startup::Waiting => self.startup = Startup::Watching(Timer::at(expires)),
                     Startup::Watching(deadline) => deadline.set_at(expires),
-                    Startup::Finished => {}
+                    Startup::Recovering(_) | Startup::Finished => {}
                 }
             }
             if update.status.is_some() || update.frame.is_some() {
@@ -381,6 +398,26 @@ mod tests {
     }
 
     #[test]
+    fn recovery_deadline_survives_buffering_and_new_attempts() {
+        let (mut updates, reporter) = Updates::channel();
+        updates.limit_recovery(Instant::now() + Duration::from_secs(1));
+        reporter.begin_attempt();
+        reporter.publish(Some(Status { phase: Phase::Buffering, ..Status::default() }), None);
+        let buffering = updates.next().now_or_never().unwrap().unwrap();
+        assert!(matches!(buffering.status.unwrap().phase, Phase::Buffering));
+        assert!(matches!(updates.startup, Startup::Recovering(_)));
+        updates.limit_recovery(Instant::now());
+        reporter.begin_attempt();
+        reporter.publish(Some(Status { phase: Phase::Buffering, ..Status::default() }), None);
+        let failure = updates.next().now_or_never().unwrap().unwrap();
+        assert!(matches!(
+            failure.status.unwrap().phase,
+            Phase::Failed(message) if message == stream::CONNECTION_TIMEOUT_MESSAGE
+        ));
+        assert!(reporter.is_closed());
+    }
+
+    #[test]
     fn new_candidate_renews_startup_and_a_ready_status_disarms_it() {
         let (mut updates, reporter) = Updates::channel();
         updates.startup = Startup::Watching(Timer::at(Instant::now()));
@@ -493,7 +530,7 @@ pub enum Phase {
 #[derive(Clone, Default, PartialEq)]
 pub struct Status {
     pub phase: Phase,
-    pub video_routes_exhausted: bool,
+    pub exhausted_routes: Option<stream::ExhaustedRoutes>,
     pub position: f64,
     pub duration: f64,
     pub seekable: bool,

@@ -18,7 +18,7 @@ use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Empty, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use media_core::{
-    playback::stream::VOD_TIMEOUT,
+    playback::stream::{RouteTrack, VOD_TIMEOUT},
     source::{AudioCandidates, AudioResourceKey, Media, MediaCandidate, PlaybackRelay},
 };
 use reqwest::Client;
@@ -196,19 +196,31 @@ impl PlaybackRelay for Relay {
     fn cancel_pending(&self) {
         self.seek.send_replace(());
         self.main.exhausted.store(false, Ordering::Release);
+        if let Some(audio) = &self.audio {
+            audio.exhausted.store(false, Ordering::Release);
+        }
     }
 
     fn retry_video_range(&self) -> bool {
         self.main.retry.send(()).is_ok()
     }
 
-    fn exhausted(&self) -> bool {
-        self.main.exhausted.load(Ordering::Acquire)
-            && self
-                .main
-                .urls
-                .iter()
-                .any(|url| !url.host_str().is_some_and(is_pcdn_host))
+    fn exhausted(&self, audio_only: bool) -> Option<RouteTrack> {
+        if self.main.exhausted.load(Ordering::Acquire) {
+            Some(if audio_only {
+                RouteTrack::Audio
+            } else {
+                RouteTrack::Video
+            })
+        } else if self
+            .audio
+            .as_ref()
+            .is_some_and(|track| track.exhausted.load(Ordering::Acquire))
+        {
+            Some(RouteTrack::Audio)
+        } else {
+            None
+        }
     }
 }
 
@@ -386,7 +398,12 @@ impl Track {
         self.urls[self.current.load(Ordering::Acquire)].as_str()
     }
 
-    async fn request(&self, index: usize, start: u64, end: u64) -> Option<(reqwest::Response, u64)> {
+    async fn request(
+        &self,
+        index: usize,
+        start: u64,
+        end: u64,
+    ) -> Result<(reqwest::Response, u64), RouteError> {
         let range = if end == u64::MAX {
             format!("bytes={start}-")
         } else {
@@ -402,75 +419,92 @@ impl Track {
                 .header(header::RANGE, &range)
                 .send()
                 .await
-                .ok()?;
+                .map_err(|_| RouteError::Network)?;
             let headers = response.headers();
             if is_redirect(response.status()) {
-                url = redirect_url(&url, headers)?;
+                url = redirect_url(&url, headers).ok_or(RouteError::Invalid)?;
                 continue;
             }
-            if !is_identity(headers) {
-                return None;
+            if !response.status().is_success() {
+                return Err(RouteError::Http(response.status()));
             }
-            let MediaContent::Partial { start: first, end: last, total } =
-                parse_range(headers.get(header::CONTENT_RANGE)?)?
-            else {
-                return None;
-            };
-            if first != start || last != end.min(total - 1) {
-                return None;
-            }
-            let length = response.content_length();
-            match response.status() {
-                StatusCode::PARTIAL_CONTENT if length.is_none_or(|len| len == last - first + 1) => {}
-                StatusCode::OK if first == 0 && last == total - 1 && length == Some(total) => {}
-                _ => return None,
-            }
-            let identity = Identity {
-                total,
-                filename: self.urls[index].path_segments()?.next_back()?.to_owned(),
-                etag: headers
-                    .get(header::ETAG)
-                    .filter(|e| e.as_bytes().starts_with(b"\""))
-                    .cloned(),
-            };
-            let mut known = self.identity.lock().ok()?;
-            if known.as_ref().is_some_and(|previous| !previous.matches(&identity)) {
-                if let Some(mut slot) = self.cache.as_ref().and_then(AudioCache::lock)
-                    && slot.identity.as_ref().is_some_and(|old| !old.matches(&identity))
-                {
-                    slot.blocks.clear();
-                    slot.identity = None;
-                }
-                return None;
-            }
-            let cacheable = identity.filename.len() <= MAX_KEY_LEN
-                && identity.etag.as_ref().is_none_or(|e| e.len() <= MAX_KEY_LEN);
-            if let Some(mut slot) = self.cache.as_ref().and_then(AudioCache::lock) {
-                if slot.identity.as_ref().is_some_and(|old| !old.matches(&identity)) {
-                    slot.blocks.clear();
-                    slot.identity = None;
-                }
-                if cacheable {
-                    match &mut slot.identity {
-                        None => slot.identity = Some(identity.clone()),
-                        Some(old) if old.etag.is_none() && identity.etag.is_some() => {
-                            old.etag = identity.etag.clone();
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            match &mut *known {
-                None => *known = Some(identity),
-                Some(previous) if previous.etag.is_none() && identity.etag.is_some() => {
-                    previous.etag = identity.etag;
-                }
-                _ => {}
-            }
-            return Some((response, total));
+            let total = self.validate(index, start, end, &response).ok_or(RouteError::Invalid)?;
+            return Ok((response, total));
         }
-        None
+        Err(RouteError::Invalid)
     }
+
+    fn validate(&self, index: usize, start: u64, end: u64, response: &reqwest::Response) -> Option<u64> {
+        let headers = response.headers();
+        if !is_identity(headers) {
+            return None;
+        }
+        let MediaContent::Partial { start: first, end: last, total } =
+            parse_range(headers.get(header::CONTENT_RANGE)?)?
+        else {
+            return None;
+        };
+        if first != start || last != end.min(total - 1) {
+            return None;
+        }
+        let length = response.content_length();
+        match response.status() {
+            StatusCode::PARTIAL_CONTENT if length.is_none_or(|len| len == last - first + 1) => {}
+            StatusCode::OK if first == 0 && last == total - 1 && length == Some(total) => {}
+            _ => return None,
+        }
+        let identity = Identity {
+            total,
+            filename: self.urls[index].path_segments()?.next_back()?.to_owned(),
+            etag: headers
+                .get(header::ETAG)
+                .filter(|e| e.as_bytes().starts_with(b"\""))
+                .cloned(),
+        };
+        let mut known = self.identity.lock().ok()?;
+        if known.as_ref().is_some_and(|previous| !previous.matches(&identity)) {
+            if let Some(mut slot) = self.cache.as_ref().and_then(AudioCache::lock)
+                && slot.identity.as_ref().is_some_and(|old| !old.matches(&identity))
+            {
+                slot.blocks.clear();
+                slot.identity = None;
+            }
+            return None;
+        }
+        let cacheable = identity.filename.len() <= MAX_KEY_LEN
+            && identity.etag.as_ref().is_none_or(|e| e.len() <= MAX_KEY_LEN);
+        if let Some(mut slot) = self.cache.as_ref().and_then(AudioCache::lock) {
+            if slot.identity.as_ref().is_some_and(|old| !old.matches(&identity)) {
+                slot.blocks.clear();
+                slot.identity = None;
+            }
+            if cacheable {
+                match &mut slot.identity {
+                    None => slot.identity = Some(identity.clone()),
+                    Some(old) if old.etag.is_none() && identity.etag.is_some() => {
+                        old.etag = identity.etag.clone();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        match &mut *known {
+            None => *known = Some(identity),
+            Some(previous) if previous.etag.is_none() && identity.etag.is_some() => {
+                previous.etag = identity.etag;
+            }
+            _ => {}
+        }
+        Some(total)
+    }
+}
+
+#[derive(Debug)]
+enum RouteError {
+    Http(StatusCode),
+    Network,
+    Timeout,
+    Invalid,
 }
 
 fn route_attempts(urls: &[Url], current: usize) -> Vec<usize> {
@@ -494,7 +528,8 @@ fn route_budget(remaining: Duration, backups: usize, preferred: bool) -> Duratio
 struct Transfer {
     track: Arc<Track>,
     generation: watch::Receiver<()>,
-    routes: std::vec::IntoIter<usize>,
+    routes: VecDeque<usize>,
+    attempts: usize,
     offset: u64,
     end: u64,
     total: u64,
@@ -513,7 +548,8 @@ impl Transfer {
         Self {
             track,
             generation,
-            routes: routes.into_iter(),
+            routes: routes.into(),
+            attempts: 0,
             offset,
             end,
             total: 0,
@@ -547,13 +583,18 @@ impl Transfer {
     async fn open(&mut self) -> bool {
         let mut preferred = self.remote.take().is_none();
         self.retry = None;
-        while let Some(i) = self.routes.next() {
+        while let Some(i) = self.routes.pop_front() {
             if self.stale() {
                 return false;
             }
             let remaining = self
                 .deadline
                 .map_or(RESPONSE_BUDGET, |deadline| deadline.saturating_duration_since(Instant::now()));
+            if remaining.is_zero() {
+                break;
+            }
+            self.attempts += 1;
+            let attempt = self.attempts;
             let budget = route_budget(remaining, self.routes.len(), preferred);
             preferred = false;
             let mut cancelled = self.generation.clone();
@@ -562,15 +603,38 @@ impl Transfer {
                 _ = cancelled.changed() => return false,
                 result = timeout(budget,self.track.request(i,self.offset,self.end)) => result,
             };
-            if let Ok(Some((response, total))) = result {
-                self.total = total;
-                self.end = self.end.min(total - 1);
-                self.track.current.store(i, Ordering::Release);
-                self.track.exhausted.store(false, Ordering::Release);
-                self.retry = (self.routes.len() > 0).then(|| self.track.retry.subscribe());
-                self.remote = Some(response);
-                return true;
+            let host = self.track.urls[i].host_str().unwrap_or_default();
+            let (response, total) = match result.unwrap_or(Err(RouteError::Timeout)) {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("CDN 请求失败 host={host} attempt={attempt} error={error:?}");
+                    if matches!(
+                        error,
+                        RouteError::Http(
+                            StatusCode::UNAUTHORIZED
+                                | StatusCode::FORBIDDEN
+                                | StatusCode::NOT_FOUND
+                                | StatusCode::GONE
+                        )
+                    ) {
+                        self.routes.retain(|&route| route != i);
+                    }
+                    continue;
+                }
+            };
+            if self.stale() {
+                return false;
             }
+            if attempt > 1 || i != self.track.current.load(Ordering::Acquire) {
+                eprintln!("CDN 请求恢复 host={host} attempt={attempt}");
+            }
+            self.total = total;
+            self.end = self.end.min(total - 1);
+            self.track.current.store(i, Ordering::Release);
+            self.track.exhausted.store(false, Ordering::Release);
+            self.retry = (!self.routes.is_empty()).then(|| self.track.retry.subscribe());
+            self.remote = Some(response);
+            return true;
         }
         if !self.stale() {
             self.track.exhausted.store(true, Ordering::Release);
@@ -601,7 +665,7 @@ impl Transfer {
             let now = Instant::now();
             let deadline = *self.deadline.get_or_insert(now + RESPONSE_BUDGET);
             let remaining = deadline.saturating_duration_since(now);
-            let wait = if self.routes.len() == 0 {
+            let wait = if self.routes.is_empty() {
                 remaining
             } else {
                 remaining / 2
@@ -617,13 +681,17 @@ impl Transfer {
                     }
                 } => {
                     self.deadline = Some(Instant::now() + RESPONSE_BUDGET);
-                    None
+                    Err("seek")
                 }
-                result = timeout(wait, remote.chunk()) => result.ok().and_then(Result::ok).flatten(),
+                result = timeout(wait, remote.chunk()) => match result {
+                    Ok(Ok(Some(bytes))) if bytes.len() as u64 <= self.end - self.offset + 1 => Ok(bytes),
+                    Ok(Ok(Some(_))) => Err("invalid length"),
+                    Ok(Ok(None)) => Err("unexpected EOF"),
+                    Ok(Err(_)) => Err("network"),
+                    Err(_) => Err("timeout"),
+                },
             };
-            if let Some(bytes) = read
-                && bytes.len() as u64 <= self.end - self.offset + 1
-            {
+            if let Ok(bytes) = read {
                 if let Some(cache) = &self.track.cache
                     && let Ok(known) = self.track.identity.lock()
                     && let Some(mut slot) = cache.lock()
@@ -635,6 +703,10 @@ impl Transfer {
                 self.deadline = None;
                 self.offset += bytes.len() as u64;
                 return Ok(Some(bytes));
+            }
+            if let Err(reason) = read {
+                let host = remote.url().host_str().unwrap_or_default();
+                eprintln!("CDN 读取中断 host={host} attempt={} reason={reason}", self.attempts);
             }
             if !self.open().await {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -874,7 +946,7 @@ mod tests {
         second.read_to_end(&mut rest).unwrap();
         assert_eq!(rest, b"56789");
         assert_eq!(get(url, "bytes=0-").text().unwrap(), "0123456789");
-        assert!(!relay.exhausted());
+        assert_eq!(relay.exhausted(false), None);
     }
 
     #[test]
@@ -895,7 +967,7 @@ mod tests {
         let relay = audio_relay(&slot, &base, None);
         assert!(get(&relay.main.local, "bytes=0-").bytes().is_err());
         server.join().unwrap();
-        assert!(relay.exhausted());
+        assert_eq!(relay.exhausted(true), Some(RouteTrack::Audio));
         assert!(slot.lock().unwrap().blocks.is_empty());
     }
 
@@ -930,7 +1002,7 @@ mod tests {
         let third = audio_relay(&slot, &base, None);
         assert!(get(&third.main.local, "bytes=0-").bytes().is_err());
         server.join().unwrap();
-        assert!(third.exhausted());
+        assert_eq!(third.exhausted(true), Some(RouteTrack::Audio));
         assert!(slot.lock().unwrap().blocks.is_empty());
     }
 
@@ -1022,9 +1094,9 @@ mod tests {
         assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 2-9/10");
         assert_eq!(response.text().unwrap(), "23456789");
         assert!(relay.upstream().0.ends_with("/two"));
-        assert!(!relay.exhausted());
+        assert_eq!(relay.exhausted(false), None);
         assert_eq!(get(&relay.candidate().url, "bytes=10-").status(), 416);
-        assert!(!relay.exhausted());
+        assert_eq!(relay.exhausted(false), None);
         server.join().unwrap();
     }
 
@@ -1058,7 +1130,7 @@ mod tests {
         let _held = request(&listener, "one", "bytes=3-");
         relay.cancel_pending();
         assert_eq!(old.join().unwrap(), StatusCode::CONFLICT);
-        assert!(!relay.exhausted());
+        assert_eq!(relay.exhausted(false), None);
         let server =
             thread::spawn(move || partial(request(&listener, "one", "bytes=7-"), 7, "same", "789"));
         assert_eq!(get(&relay.candidate().url, "bytes=7-").text().unwrap(), "789");
@@ -1092,7 +1164,7 @@ mod tests {
         let response = get(&relay.candidate().url, "bytes=0-");
         assert_eq!(response.text().unwrap(), "0123456789");
         server.join().unwrap();
-        assert!(!relay.exhausted());
+        assert_eq!(relay.exhausted(false), None);
     }
 
     #[test]
@@ -1110,7 +1182,86 @@ mod tests {
             partial(request(&listener, "one", "bytes=0-"), 0, "same", "0123456789");
         });
         assert_eq!(get(&relay.candidate().url, "bytes=0-").text().unwrap(), "0123456789");
-        assert!(!relay.exhausted());
+        assert_eq!(relay.exhausted(false), None);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn audio_resumes_with_a_fresh_url_after_the_cached_prefix_and_expired_range() {
+        let slot = Default::default();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let video = audio_relay(&slot, &base, Some("video"));
+        let server = thread::spawn(move || {
+            let mut socket = request(&listener, "audio?video", "bytes=0-2");
+            write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/10\r\nContent-Length: 3\r\nETag: \"same\"\r\nConnection: close\r\n\r\n012").unwrap();
+            let mut socket = request(&listener, "audio?new", "bytes=3-");
+            write!(
+                socket,
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            partial(request(&listener, "audio?fresh", "bytes=3-"), 3, "same", "3456789");
+        });
+        let audio = video.candidate().audio.unwrap();
+        assert_eq!(get(&audio.primary, "bytes=0-2").text().unwrap(), "012");
+        drop(video);
+        let expired = audio_relay(&slot, &base, None);
+        assert!(get(&expired.main.local, "bytes=0-").bytes().is_err());
+        assert_eq!(expired.exhausted(true), Some(RouteTrack::Audio));
+        drop(expired);
+        let media = Media {
+            audio_key: Some(audio_key(1)),
+            volume: None,
+            candidates: vec![MediaCandidate { url: format!("{base}/audio?fresh"), audio: None }],
+            referer: "https://www.bilibili.com/".into(),
+        };
+        let fresh = start(&media, Client::builder().no_proxy().build().unwrap(), &slot).unwrap();
+        assert_eq!(get(&fresh.main.local, "bytes=0-").text().unwrap(), "0123456789");
+        assert_eq!(fresh.exhausted(true), None);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn split_audio_exhaustion_is_reported_and_seek_clears_it() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let relay = audio_relay(&Default::default(), &base, Some("video"));
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let mut socket = request(&listener, "audio?video", "bytes=0-");
+                write!(
+                    socket,
+                    "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let audio = relay.candidate().audio.unwrap();
+        assert_eq!(get(&audio.primary, "bytes=0-").status(), StatusCode::BAD_GATEWAY);
+        server.join().unwrap();
+        assert_eq!(relay.exhausted(false), Some(RouteTrack::Audio));
+        relay.cancel_pending();
+        assert_eq!(relay.exhausted(false), None);
+    }
+
+    #[test]
+    fn forbidden_routes_are_skipped_for_the_rest_of_the_range() {
+        let (relay, listener) = fixture(&["old", "other"]);
+        let server = thread::spawn(move || {
+            for path in ["old", "other"] {
+                let mut socket = request(&listener, path, "bytes=0-");
+                write!(
+                    socket,
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+            partial(request(&listener, "old", "bytes=0-"), 0, "same", "0123456789");
+        });
+        assert_eq!(get(&relay.candidate().url, "bytes=0-").status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(relay.exhausted(false), Some(RouteTrack::Video));
+        assert_eq!(get(&relay.candidate().url, "bytes=0-").text().unwrap(), "0123456789");
         server.join().unwrap();
     }
 
@@ -1128,7 +1279,8 @@ mod tests {
             }
         });
         assert_eq!(get(&relay.candidate().url, "bytes=0-").status(), StatusCode::BAD_GATEWAY);
-        assert!(relay.exhausted());
+        assert_eq!(relay.exhausted(false), Some(RouteTrack::Video));
+        assert_eq!(relay.exhausted(true), Some(RouteTrack::Audio));
         server.join().unwrap();
     }
 }

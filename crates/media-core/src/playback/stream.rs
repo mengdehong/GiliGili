@@ -9,7 +9,79 @@ use super::{Command, Phase, Status};
 
 pub const START_TIMEOUT: Duration = Duration::from_secs(12);
 pub const VOD_TIMEOUT: Duration = Duration::from_secs(4);
+pub const CONNECTION_TIMEOUT_MESSAGE: &str = "连接超时，请稍后刷新。";
 const SEEK_TOLERANCE: f64 = 0.15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteTrack {
+    Video,
+    Audio,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExhaustedRoutes {
+    pub track: RouteTrack,
+    pub paused: bool,
+}
+
+impl RouteTrack {
+    pub fn failure(self, paused: bool) -> Status {
+        let message = match self {
+            Self::Video => "无法加载视频，请检查网络后刷新。",
+            Self::Audio => "无法加载音频，请检查网络后刷新。",
+        };
+        Status {
+            phase: Phase::Failed(message.into()),
+            exhausted_routes: Some(ExhaustedRoutes { track: self, paused }),
+            ..Status::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryStep {
+    Refresh,
+    LowerQuality,
+}
+
+#[derive(Default)]
+pub struct RouteRecovery {
+    attempt: Option<(RecoveryStep, Instant)>,
+    playing: Option<(Instant, Duration)>,
+}
+
+impl RouteRecovery {
+    pub fn advance(&mut self, now: Instant) -> Option<RecoveryStep> {
+        let attempt = match self.attempt {
+            None => (RecoveryStep::Refresh, now + VOD_TIMEOUT * 2),
+            Some((RecoveryStep::Refresh, deadline)) if now < deadline => {
+                (RecoveryStep::LowerQuality, deadline)
+            }
+            _ => return None,
+        };
+        self.attempt = Some(attempt);
+        self.playing = None;
+        Some(attempt.0)
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.attempt.map(|(_, deadline)| deadline)
+    }
+
+    pub fn observe(&mut self, status: &Status, now: Instant) {
+        if self.attempt.is_none() {
+            return;
+        }
+        let Some(position) = status.confirmed_position.filter(|_| status.phase == Phase::Playing) else {
+            self.playing = None;
+            return;
+        };
+        let (since, start) = *self.playing.get_or_insert((now, position));
+        if now.saturating_duration_since(since) >= Duration::from_secs(15) && position > start {
+            *self = Self::default();
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Load {

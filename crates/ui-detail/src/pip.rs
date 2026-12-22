@@ -77,7 +77,7 @@ impl DetailView {
     pub fn mini_player(&self, available: [f32; 2], window: &Window, cx: &App) -> MiniPlayerContent {
         let notice = match &self.playback {
             Playback::Idle if self.play_on_load => Some("正在加载视频…"),
-            Playback::Resolving(_) => Some("正在加载视频…"),
+            Playback::Resolving(_) => Some(self.loading_label("正在加载视频…")),
             Playback::Active { .. } if self.interaction_waiting() => Some("返回播放页继续互动"),
             Playback::Active { status, .. } => match status.phase {
                 Phase::Loading => Some("正在加载视频…"),
@@ -129,7 +129,7 @@ impl DetailView {
                 Phase::Failed(_) => "播放失败",
             },
             Playback::Idle if self.play_on_load => "加载中",
-            Playback::Resolving(_) => "加载中",
+            Playback::Resolving(_) => self.loading_label("加载中"),
             _ => return None,
         })
     }

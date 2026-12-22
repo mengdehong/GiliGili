@@ -9,7 +9,7 @@ pub trait PlaybackRelay {
     fn upstream(&self) -> (&str, Option<&str>);
     fn cancel_pending(&self);
     fn retry_video_range(&self) -> bool;
-    fn exhausted(&self) -> bool;
+    fn exhausted(&self, audio_only: bool) -> Option<crate::playback::stream::RouteTrack>;
 }
 
 pub enum Source {

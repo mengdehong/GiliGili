@@ -754,15 +754,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         };
         let result = play(&mpv, renderer, &wake, job, relay.as_deref(), gain, &mut meter);
         if let Err(message) = result {
-            let video_routes_exhausted = !audio_only && relay.as_ref().is_some_and(|r| r.exhausted());
-            reporter.publish(
-                Some(Status {
-                    phase: Phase::Failed(message),
-                    video_routes_exhausted,
-                    ..Status::default()
-                }),
-                None,
-            );
+            reporter.publish(Some(Status { phase: Phase::Failed(message), ..Status::default() }), None);
         }
         reporter.close();
         if !reusable {
@@ -912,10 +904,13 @@ fn play<'a>(
                 }
                 return Ok(());
             }
-            if result.is_err()
-                && let Some(trace) = playback.startup_trace
-            {
-                trace.mark(StartupStage::CandidateFailed);
+            if result.is_err() {
+                if let Some(trace) = playback.startup_trace {
+                    trace.mark(StartupStage::CandidateFailed);
+                }
+                if playback.report_exhausted_routes() {
+                    return Ok(());
+                }
             }
             match result {
                 Ok(PlayOutcome::Finished) => return Ok(()),
@@ -1186,6 +1181,14 @@ impl Playback<'_> {
             command = self.seeks.update(command, Instant::now());
         }
         Ok(command)
+    }
+
+    fn report_exhausted_routes(&self) -> bool {
+        let Some(track) = self.relay.and_then(|relay| relay.exhausted(self.meter.is_some())) else {
+            return false;
+        };
+        self.reporter.publish(Some(track.failure(self.pause.paused)), None);
+        true
     }
 
     fn desired_mute(&self) -> bool {
@@ -1520,8 +1523,8 @@ fn play_url(
             break;
         }
         playback.update_mute().map_err(stream_error)?;
-        if playback.relay.is_some_and(|relay| relay.exhausted()) {
-            return Err("当前画质的播放线路均不可用。".to_owned().into());
+        if playback.report_exhausted_routes() {
+            return Ok(PlayOutcome::Finished);
         }
 
         stream.begin_poll();
