@@ -1341,6 +1341,7 @@ impl MainView {
                 if matches!(
                     change,
                     MediaChange::PreferredCdn(..)
+                        | MediaChange::AnimeRepair(..)
                         | MediaChange::PlayerSidebarWidth(_)
                         | MediaChange::PlaylistCovers(_)
                 ) {

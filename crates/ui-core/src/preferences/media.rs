@@ -1,3 +1,5 @@
+use std::{collections::BTreeSet, num::NonZeroU64};
+
 use app_core::{pgc::SeasonKind, system_media::MediaTrackButtons};
 
 use serde::{Deserialize, Serialize};
@@ -159,6 +161,13 @@ pub struct EnhancementPrefs {
     pub general: Option<EnhancementTier>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimeScope {
+    Season(NonZeroU64),
+    Collection(NonZeroU64),
+}
+
 impl EnhancementPrefs {
     pub fn preset(self, kind: Option<SeasonKind>) -> EnhancementPreset {
         match kind {
@@ -254,6 +263,8 @@ pub struct MediaPrefs {
     pub hardware: HardwareDecode,
     #[serde(alias = "bangumi_super_resolution", deserialize_with = "enhancement_prefs")]
     pub enhancement: EnhancementPrefs,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub anime_repair: BTreeSet<AnimeScope>,
     pub hdr: HdrOutput,
     pub interpolation: Interpolation,
     pub cdn_host: Option<String>,
@@ -380,6 +391,7 @@ impl CdnChoice {
 
 pub enum MediaChange {
     Volume(u16),
+    AnimeRepair(AnimeScope, bool),
     PreferredCdn(CdnKind, Option<String>),
     LiveDisplay(LiveDisplay),
 
@@ -391,6 +403,12 @@ impl MediaChange {
     pub fn apply(&self, prefs: &mut MediaPrefs) {
         match self {
             Self::Volume(level) => prefs.volume.level = (*level).min(prefs.volume.limit),
+            Self::AnimeRepair(scope, true) => {
+                prefs.anime_repair.insert(*scope);
+            }
+            Self::AnimeRepair(scope, false) => {
+                prefs.anime_repair.remove(scope);
+            }
             Self::PreferredCdn(kind, host) => kind.set_preferred(prefs, host.clone()),
             Self::LiveDisplay(display) => prefs.live_display = *display,
 
@@ -407,6 +425,7 @@ impl Default for MediaPrefs {
             stream: StreamPrefs::default(),
             hardware: HardwareDecode::Auto,
             enhancement: EnhancementPrefs::default(),
+            anime_repair: BTreeSet::new(),
             hdr: HdrOutput::default(),
             interpolation: Interpolation::default(),
             cdn_host: None,
@@ -447,6 +466,24 @@ impl Default for SystemMedia {
 }
 
 impl MediaPrefs {
+    pub fn video_enhancement(
+        &self,
+        kind: Option<SeasonKind>,
+        scope: Option<AnimeScope>,
+        temporary: Option<EnhancementPreset>,
+    ) -> (EnhancementPreset, SuperResolution) {
+        if scope.is_some_and(|key| self.anime_repair.contains(&key)) {
+            let tier = match temporary {
+                None => self.enhancement.anime.unwrap_or(EnhancementTier::Quality),
+                Some(EnhancementPreset::Anime(tier)) => tier,
+                Some(other) => return (other, other.mode()),
+            };
+            return (EnhancementPreset::Anime(tier), SuperResolution::ClassicAnime(tier));
+        }
+        let preset = temporary.unwrap_or_else(|| self.enhancement.preset(kind));
+        (preset, preset.mode())
+    }
+
     pub fn has_custom_buffers(&self) -> bool {
         self.vod_buffer != Buffer::VOD || self.live_buffer != Buffer::LIVE
     }
@@ -586,6 +623,47 @@ mod tests {
         assert!(!prefs.has_custom_buffers());
         assert_eq!(prefs.output(false, Default::default()).buffer, Buffer::VOD);
         assert_eq!(prefs.output(true, Default::default()).buffer, Buffer::LIVE);
+    }
+
+    #[test]
+    fn anime_repair_follows_its_group_and_respects_playback_overrides() {
+        use super::{
+            AnimeScope, EnhancementPreset::*, EnhancementTier::*, NonZeroU64, SeasonKind,
+            SuperResolution as Mode,
+        };
+        let season = AnimeScope::Season(NonZeroU64::MIN);
+        let collection = AnimeScope::Collection(NonZeroU64::MIN);
+        let anime = Some(SeasonKind::Anime);
+        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        let default = serde_json::to_value(&prefs).unwrap();
+        MediaChange::AnimeRepair(season, true).apply(&mut prefs);
+        let mut prefs: MediaPrefs =
+            serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        let resolve = |scope, temporary| prefs.video_enhancement(anime, scope, temporary);
+        assert_eq!(resolve(Some(season), None), (Anime(Quality), Mode::ClassicAnime(Quality)));
+        assert_eq!(resolve(Some(collection), None), (Original, Mode::Off));
+        assert_eq!(
+            resolve(Some(AnimeScope::Season(NonZeroU64::MAX)), None),
+            (Original, Mode::Off)
+        );
+        assert_eq!(
+            resolve(Some(season), Some(Anime(Performance))).1,
+            Mode::ClassicAnime(Performance)
+        );
+        assert_eq!(resolve(Some(season), Some(Original)).1, Mode::Off);
+        assert_eq!(resolve(Some(season), Some(General(Quality))).1, Mode::ArtCnnC4F16);
+        MediaChange::AnimeRepair(season, false).apply(&mut prefs);
+        assert_eq!(serde_json::to_value(&prefs).unwrap(), default);
+        prefs.enhancement.anime = Some(Performance);
+        prefs.enhancement.general = Some(Quality);
+        MediaChange::AnimeRepair(collection, true).apply(&mut prefs);
+        assert_eq!(
+            prefs.video_enhancement(None, Some(collection), None).1,
+            Mode::ClassicAnime(Performance)
+        );
+        assert_eq!(prefs.video_enhancement(None, None, None).1, Mode::ArtCnnC4F16);
+        MediaChange::AnimeRepair(collection, false).apply(&mut prefs);
+        assert_eq!(prefs.video_enhancement(None, Some(collection), None).1, Mode::ArtCnnC4F16);
     }
 
     #[test]

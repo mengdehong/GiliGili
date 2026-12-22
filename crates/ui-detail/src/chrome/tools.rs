@@ -2,6 +2,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Window,
     component::{
         Disableable, Icon, Selectable,
+        button::Button,
         menu::{ContextMenuExt, PopupMenuItem},
     },
     div,
@@ -15,6 +16,7 @@ use media_core::{
 
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
+use ui_core::preferences::media::{AnimeScope, MediaChange};
 use ui_core::services::CurrentSettings;
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{self, player::statistics};
@@ -511,6 +513,42 @@ impl DetailView {
             })
     }
 
+    fn anime_repair_button(&self, status: Option<&Status>, cx: &Context<Self>) -> Option<Button> {
+        use media_core::playback::{DynamicRange, SuperResolution};
+        let scope = self.anime_scope(cx)?;
+        let enabled = self.media_prefs.anime_repair.contains(&scope);
+        let target = match scope {
+            AnimeScope::Season(_) => "本季",
+            AnimeScope::Collection(_) => "本合集",
+        };
+        let hdr = status
+            .and_then(|s| s.info.as_ref()?.video.as_ref()?.color.dynamic_range)
+            .is_some_and(|range| range != DynamicRange::Sdr);
+        let note = if hdr {
+            "HDR 跳过"
+        } else if enabled && !matches!(self.super_resolution(cx), SuperResolution::ClassicAnime(_)) {
+            "本次停用"
+        } else {
+            target
+        };
+        let button = ui::button("classic-anime", "老番修复", false)
+            .selected(enabled)
+            .toggled(enabled)
+            .tooltip("高于 720p 时先降采样至 720p，再修复线条并按需超分。")
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.anime_scope(cx) == Some(scope) {
+                    cx.emit(MediaChange::AnimeRepair(scope, !enabled));
+                }
+            }));
+        Some(
+            self.menu_row(button, "clapperboard", None, cx)
+                .child(div().text_xs().text_color(rgb(self.palette.player().muted)).child(note))
+                .when(enabled, |button| {
+                    button.child(Icon::empty().path("iconoir/check.svg").size(px(14.)))
+                }),
+        )
+    }
+
     fn other_tools(
         &self,
         status: Option<&Status>,
@@ -580,6 +618,7 @@ impl DetailView {
                     .pt_1()
                     .border_t_1()
                     .border_color(rgb(self.palette.player().border))
+                    .when(has_video, |group| group.children(self.anime_repair_button(status, cx)))
                     .when(fullscreen, |group| {
                         group.child(row(
                             button("lock-controls", "锁定控件").on_click(

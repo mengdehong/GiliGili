@@ -34,7 +34,7 @@ use ui_core::playback::CdnSample;
 
 use ui_core::services::CurrentSettings;
 use ui_core::preferences::media::{
-    CdnChoice, CdnKind, EnhancementPreset, MediaChange, MediaPrefs, StreamPrefs,
+    AnimeScope, CdnChoice, CdnKind, EnhancementPreset, MediaChange, MediaPrefs, StreamPrefs,
 };
 use ui_kit::ui::{
     self,
@@ -250,6 +250,7 @@ impl DetailView {
         if prefs.hdr == self.media_prefs.hdr
             && prefs.interpolation == self.media_prefs.interpolation
             && prefs.enhancement == self.media_prefs.enhancement
+            && prefs.anime_repair == self.media_prefs.anime_repair
         {
             return;
         }
@@ -257,6 +258,14 @@ impl DetailView {
         let previous_interpolation = self.media_prefs.interpolation;
         self.media_prefs.interpolation = prefs.interpolation;
         let previous_hdr = self.media_prefs.hdr;
+        if let Some(scope) = self.anime_scope(cx)
+            && prefs.anime_repair.contains(&scope)
+            && !self.media_prefs.anime_repair.contains(&scope)
+            && !matches!(self.media.super_resolution, Some(EnhancementPreset::Anime(_)))
+        {
+            self.media.reset_picture();
+        }
+        self.media_prefs.anime_repair.clone_from(&prefs.anime_repair);
         self.media_prefs.enhancement = prefs.enhancement;
         self.media_prefs.hdr = prefs.hdr;
         if let Playback::Active { player, .. } = &self.playback {
@@ -281,25 +290,49 @@ impl DetailView {
         }
     }
 
-    fn enhancement_kind(&self, cx: &Context<Self>) -> Option<SeasonKind> {
+    fn enhancement_context(&self, cx: &Context<Self>) -> (Option<SeasonKind>, Option<AnimeScope>) {
+        use super::PlaybackKind;
+        use app_core::download::GroupKind;
         match self.playback_kind() {
-            super::PlaybackKind::Season(kind) => Some(kind),
-            super::PlaybackKind::OfflineVideo => self.cached_entry(cx).and_then(|entry| {
+            PlaybackKind::Season(kind) => {
+                let season = self.mode.season().filter(|_| kind == SeasonKind::Anime);
+                (Some(kind), season.map(|s| AnimeScope::Season(s.work.id)))
+            }
+            PlaybackKind::Vod => (None, self.collection_id().map(AnimeScope::Collection)),
+            PlaybackKind::OfflineVideo => {
+                let Some(entry) = self.cached_entry(cx) else {
+                    return (None, None);
+                };
                 let episode = &entry.episode;
-                episode
-                    .group
-                    .as_ref()
-                    .and_then(|group| group.season_kind)
-                    .or_else(|| episode.episode_id.map(|_| SeasonKind::Anime))
-            }),
-            _ => None,
+                let group = episode.group.as_ref();
+                let kind = group
+                    .and_then(|g| g.season_kind)
+                    .or_else(|| episode.episode_id.map(|_| SeasonKind::Anime));
+                let scope = group.and_then(|g| match g.kind {
+                    GroupKind::Collection => Some(AnimeScope::Collection(g.id)),
+                    GroupKind::Bangumi if kind == Some(SeasonKind::Anime) => {
+                        Some(AnimeScope::Season(g.id))
+                    }
+                    GroupKind::Bangumi => None,
+                });
+                (kind, scope)
+            }
+            PlaybackKind::LocalFile | PlaybackKind::OfflineAudio => (None, None),
         }
     }
 
-    pub(super) fn super_resolution(&self, cx: &Context<Self>) -> SuperResolution {
+    pub(super) fn anime_scope(&self, cx: &Context<Self>) -> Option<AnimeScope> {
+        self.enhancement_context(cx).1
+    }
+
+    fn video_enhancement(&self, cx: &Context<Self>) -> (EnhancementPreset, SuperResolution) {
+        let (kind, scope) = self.enhancement_context(cx);
         self.media_prefs
-            .enhancement
-            .resolve(self.enhancement_kind(cx), self.media.super_resolution)
+            .video_enhancement(kind, scope, self.media.super_resolution)
+    }
+
+    pub(super) fn super_resolution(&self, cx: &Context<Self>) -> SuperResolution {
+        self.video_enhancement(cx).1
     }
 
     pub(super) fn player_volume(&self) -> media_core::playback::Volume {
@@ -1110,8 +1143,7 @@ impl DetailView {
         };
         let palette = self.palette.player();
         let temporary = self.media.super_resolution;
-        let effective =
-            temporary.unwrap_or_else(|| self.media_prefs.enhancement.preset(self.enhancement_kind(cx)));
+        let effective = self.video_enhancement(cx).0;
         let option = |preset: Option<EnhancementPreset>, label: &'static str| {
             let name = preset.map_or(label, |p| p.mode().label());
             let selected = preset == Some(effective);
