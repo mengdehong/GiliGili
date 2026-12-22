@@ -122,6 +122,7 @@ pub fn run(options: Options) -> Result<()> {
             None => Benchmark::published()?,
         };
         result.reuse_comparisons(baseline, options.runs as usize)?;
+        crate::platform::macos::verify_baseline_display()?;
     }
     fs::create_dir_all(&options.out)?;
     apps.run(None, |session| {
@@ -132,7 +133,7 @@ pub fn run(options: Options) -> Result<()> {
         Ok(format!("冷启动 {cold:.3} s"))
     })?;
     apps.run(None, |session| {
-        let (stats, summary) = home(session, home_seconds)?;
+        let (stats, summary) = home(session, home_seconds, !options.all)?;
         client(&mut result.clients, session.target.name)?.home.push(stats);
         Ok(summary)
     })?;

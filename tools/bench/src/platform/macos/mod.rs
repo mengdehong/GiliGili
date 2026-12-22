@@ -9,7 +9,7 @@ mod processes;
 mod windows;
 
 pub use environment::{active_displays, doctor};
-pub use windows::prepare_home;
+pub use windows::{prepare_home, verify_baseline_display};
 
 pub struct Macos;
 

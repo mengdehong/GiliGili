@@ -272,21 +272,50 @@ pub fn labeled_size(rows: &[(CGRect, String)], label: &str) -> Option<(u32, u32)
     None
 }
 
-fn video_stream(rows: &Rows, require_avc: bool) -> Option<(u32, u32)> {
-    let dimensions = labeled_size(rows, "视频流")?;
+#[derive(Debug, PartialEq, Eq)]
+enum StreamProbe {
+    Matched(u32, u32),
+    NonAvc { width: u32, height: u32, text: String },
+}
+
+fn video_stream_row<'a>(rows: &'a Rows) -> Option<(&'a CGRect, Vec<&'a str>)> {
+    for (rect, text) in rows.iter().filter(|(_, text)| text.contains("视频流")) {
+        if size(text).is_some() {
+            return Some((rect, vec![text.as_str()]));
+        }
+        let mut values = Vec::new();
+        for (next, value) in rows {
+            let dx = next.origin.x - rect.max().x;
+            if (next.mid().y - rect.mid().y).abs() <= next.size.height.max(rect.size.height) * 0.55
+                && dx >= -rect.size.height * 0.3
+                && dx < rect.size.height * 12.
+            {
+                values.push(value.as_str());
+            }
+        }
+        if values.iter().any(|value| size(value).is_some()) {
+            return Some((rect, values));
+        }
+    }
+    None
+}
+
+fn video_stream(rows: &Rows, require_avc: bool) -> Option<StreamProbe> {
+    let (label, values) = video_stream_row(rows)?;
+    let (width, height) = values.iter().find_map(|value| size(value))?;
     if !require_avc {
-        return Some(dimensions);
+        return Some(StreamProbe::Matched(width, height));
     }
     let avc = rows.iter().any(|(rect, text)| {
-        let text = text.to_ascii_uppercase();
-        (text.contains("H.264") || text.contains("H264") || text.contains("AVC"))
-            && rows.iter().any(|(label, key)| {
-                key.contains("视频流")
-                    && (label.mid().y - rect.mid().y).abs()
-                        <= label.size.height.max(rect.size.height) * 0.55
-            })
+        let upper = text.to_ascii_uppercase();
+        (upper.contains("H.264") || upper.contains("H264") || upper.contains("AVC"))
+            && (label.mid().y - rect.mid().y).abs() <= label.size.height.max(rect.size.height) * 0.55
     });
-    avc.then_some(dimensions)
+    if avc {
+        Some(StreamProbe::Matched(width, height))
+    } else {
+        Some(StreamProbe::NonAvc { width, height, text: values.join(" ") })
+    }
 }
 
 pub fn dimensions(app: &App, id: u32, require_avc: bool) -> Result<(u32, u32)> {
@@ -295,28 +324,47 @@ pub fn dimensions(app: &App, id: u32, require_avc: bool) -> Result<(u32, u32)> {
     app.hover(point(rect, 0.36, 0.39), false);
     sleep(180);
     app.toggle_info();
-    let mut result = None;
+    let mut matched = None;
+    let mut non_avc = None;
     let start = std::time::Instant::now();
     for attempt in 0..6 {
         sleep(150);
-        if let Some(w) = app.window() {
-            result = video_stream(&rows(w.walk(), 60.), require_avc)
+        let mut probe = app
+            .window()
+            .and_then(|w| video_stream(&rows(w.walk(), 60.), require_avc));
+        if !matches!(probe, Some(StreamProbe::Matched(..))) && attempt >= 2 {
+            let visual = video_stream(&vision::rows(app.pid, id, false), require_avc);
+            if visual.is_some() {
+                probe = visual;
+            }
         }
-        if result.is_none() && attempt >= 2 {
-            result = video_stream(&vision::rows(app.pid, id, false), require_avc)
+        match probe {
+            Some(StreamProbe::Matched(w, h)) => {
+                matched = Some((w, h));
+                break;
+            }
+            Some(StreamProbe::NonAvc { width, height, text }) => {
+                non_avc = Some((width, height, text));
+            }
+            None => {}
         }
-        if result.is_some() || start.elapsed().as_secs() >= 4 {
+        if start.elapsed().as_secs() >= 4 {
             break;
         }
     }
     app.toggle_info();
-    if require_avc {
-        ensure!(
-            result.is_some(),
-            "请确认 GiliGili 视频流为 H.264（AVC），并启用播放统计读取权限"
+    if let Some(dims) = matched {
+        return Ok(dims);
+    }
+    if let Some((width, height, text)) = non_avc {
+        anyhow::bail!(
+            "检测到 GiliGili 视频流为「{text}」（{width}×{height}），不是 H.264（AVC）；请在设置中将 AVC 设为优先并避免自动切到 HDR/HEVC"
         );
     }
-    result.ok_or_else(vision::missing_dimensions)
+    if require_avc {
+        anyhow::bail!("请确认 GiliGili 视频流为 H.264（AVC），并启用播放统计读取权限");
+    }
+    Err(vision::missing_dimensions())
 }
 
 #[cfg(test)]
@@ -355,10 +403,17 @@ mod tests {
             label(54., 0., "1920×1080 HEVC"),
             label(54., 25., "AVC"),
         ];
-        assert_eq!(video_stream(&rows, true), None);
-        assert_eq!(video_stream(&rows, false), Some((1920, 1080)));
+        assert_eq!(
+            video_stream(&rows, true),
+            Some(StreamProbe::NonAvc {
+                width: 1920,
+                height: 1080,
+                text: "1920×1080 HEVC".into(),
+            })
+        );
+        assert_eq!(video_stream(&rows, false), Some(StreamProbe::Matched(1920, 1080)));
         rows[1] = label(54., 0., "1920×1080 H.264 (AVC)");
-        assert_eq!(video_stream(&rows, true), Some((1920, 1080)));
+        assert_eq!(video_stream(&rows, true), Some(StreamProbe::Matched(1920, 1080)));
     }
 
     #[test]
@@ -373,9 +428,16 @@ mod tests {
                 "3840x2160•H.264 （AVC）•15.9".into(),
             ),
         ];
-        assert_eq!(video_stream(&rows, true), Some((3840, 2160)));
+        assert_eq!(video_stream(&rows, true), Some(StreamProbe::Matched(3840, 2160)));
         rows[1].1 = "3840x2160•H.265 （HEVC）•36.3".into();
-        assert_eq!(video_stream(&rows, true), None);
+        assert_eq!(
+            video_stream(&rows, true),
+            Some(StreamProbe::NonAvc {
+                width: 3840,
+                height: 2160,
+                text: "3840x2160•H.265 （HEVC）•36.3".into(),
+            })
+        );
         rows[0].1 = "音频流".into();
         assert_eq!(video_stream(&rows, false), None);
     }
