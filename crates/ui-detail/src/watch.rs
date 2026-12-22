@@ -9,7 +9,7 @@ use app_core::{
     accounts::{Identity, Purpose},
     history::{LocalWatch, ResumePoint, WatchPoint, WatchProgress},
     links::Bvid,
-    watch_sync::{ResumeMerge, WatchReport, WatchSession, merge_resume},
+    watch_sync::{SeasonWatch, ResumeMerge, WatchReport, WatchSession, merge_resume},
 };
 use gpui_kit::{App, BackgroundExecutor};
 use media_core::playback::Status;
@@ -37,6 +37,7 @@ struct Part {
 }
 
 pub(super) struct Plan {
+    season: Option<SeasonWatch>,
     bvid: Bvid,
     aid: Option<NonZeroU64>,
     parts: Vec<Part>,
@@ -57,11 +58,18 @@ impl Plan {
     pub(super) fn new(
         video: &VideoDetail,
         cid: NonZeroU64,
+        season: Option<&super::pgc::SeasonPlayback>,
         fixed_part: bool,
         resume: bool,
         cx: &App,
     ) -> Self {
         Self {
+            season: season.map(|playback| SeasonWatch {
+                season: playback.work.id,
+                episode: playback.episode().id,
+                category: playback.work.category,
+                duration: Duration::from_millis(playback.episode().duration_ms),
+            }),
             bvid: video.bvid.clone(),
             aid: video.aid(),
             parts: video
@@ -92,7 +100,7 @@ impl Plan {
         let mut resume = None;
         let mut conflict = false;
         let saved = api
-            .history()
+            .playback_reader()
             .ok()
             .and_then(|store| store.account_resume(uid, &self.bvid).ok())
             .unwrap_or_default();
@@ -116,6 +124,7 @@ impl Plan {
         let active = resume.map_or(self.cid, |selection| selection.cid);
         let part = self.parts.iter().find(|part| part.cid == active)?.number;
         let tracking = Tracking {
+            season: self.season,
             uid,
             bvid: self.bvid,
             aid: self.aid,
@@ -164,9 +173,10 @@ impl Plan {
         let api = api.clone();
         let bvid = self.bvid.clone();
         let cid = self.cid;
+        let season = self.season;
         executor
             .spawn_read(Priority::Playback, async move {
-                api.read_watch_point(uid, &bvid, cid).ok().flatten()
+                api.read_watch_point(uid, &bvid, cid, season).ok().flatten()
             })
             .within(executor, RESUME_TIMEOUT)
             .await
@@ -175,6 +185,7 @@ impl Plan {
 }
 
 pub(super) struct Tracking {
+    season: Option<SeasonWatch>,
     uid: NonZeroU64,
     bvid: Bvid,
     aid: Option<NonZeroU64>,
@@ -209,9 +220,20 @@ impl Tracking {
     }
 
     pub(super) fn observe(&mut self, status: &Status, valid: bool, cx: &mut App) {
+        if self.scope.is_none() {
+            return;
+        }
         if !valid {
             self.session.suspend();
-        } else if let Some(progress) = self.session.observe(Instant::now(), status) {
+            return;
+        }
+        if let Some(target) = &mut self.season
+            && target.duration.is_zero()
+            && let Ok(duration) = Duration::try_from_secs_f64(status.duration)
+        {
+            target.duration = duration;
+        }
+        if let Some(progress) = self.session.observe(Instant::now(), status) {
             self.enqueue(progress, cx);
         }
     }
@@ -229,10 +251,20 @@ impl Tracking {
 
     fn enqueue(&self, progress: WatchProgress, cx: &mut App) {
         if let (Some(scope), Some(aid)) = (self.scope, self.aid) {
+            let season = match self.season {
+                Some(target) => {
+                    let Some(heartbeat) = self.session.heartbeat(target) else {
+                        return;
+                    };
+                    Some(heartbeat)
+                }
+                None => None,
+            };
             watch_sync::enqueue(
                 scope,
                 self.uid,
                 WatchReport {
+                    season,
                     bvid: self.bvid.clone(),
                     aid,
                     point: self.point(progress),

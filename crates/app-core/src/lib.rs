@@ -91,6 +91,9 @@ pub trait Remote:
 pub trait Repositories: Send + Sync {
     fn accounts(&self) -> Result<Box<dyn accounts::Accounts>, String>;
     fn history(&self) -> Result<Box<dyn history::History>, String>;
+    fn playback_reader(&self) -> Result<Box<dyn history::PlaybackHistory>, String> {
+        Ok(self.history()?)
+    }
 }
 
 #[derive(Clone)]
@@ -145,6 +148,10 @@ impl Application {
 
     pub fn history(&self) -> Result<Box<dyn history::History>, String> {
         self.repositories.history()
+    }
+
+    pub fn playback_reader(&self) -> Result<Box<dyn history::PlaybackHistory>, String> {
+        self.repositories.playback_reader()
     }
 
     pub fn catalog(&self) -> &dyn catalog::Catalog {

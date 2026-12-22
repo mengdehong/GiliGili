@@ -1,8 +1,9 @@
 use ui_core::network::{Priority, ReadExecutor};
-use app_core::list::{EpisodeHistory, EpisodeWatchStatus, ListAction, PlaylistStart};
+use app_core::list::{EpisodeHistory, EpisodeKey, Progress, ListAction, PlaylistStart};
 use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::{
     cell::Cell,
+    sync::Arc,
     collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
     time::{Duration, Instant},
@@ -295,26 +296,6 @@ struct CollectionQueue {
     list: Playlist<Episode>,
     id: Option<NonZeroU64>,
     owner: Option<NonZeroU64>,
-    history: EpisodeHistory,
-    reveal: Cell<Option<CollectionReveal>>,
-    follow_cloud: Cell<bool>,
-    cloud_scope: Option<watch_sync::Scope>,
-    cloud_loaded_at: Option<Instant>,
-}
-
-#[derive(Clone, Copy)]
-enum CollectionReveal {
-    History,
-    Current,
-}
-
-impl CollectionQueue {
-    fn reveal_index(&self, reveal: CollectionReveal) -> usize {
-        match reveal {
-            CollectionReveal::History => self.history.latest().unwrap_or(self.list.current_index()),
-            CollectionReveal::Current => self.list.current_index(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -364,7 +345,7 @@ impl QueueRows {
                         number: format!("{:02}", position + 1),
                         title: entry.title.clone(),
                         duration: entry.duration,
-                        watch_label: None,
+                        watch: RowWatch::default(),
                     },
                 ))
             }
@@ -390,7 +371,51 @@ struct EpisodeRow {
     number: String,
     title: String,
     duration: Option<Duration>,
-    watch_label: Option<&'static str>,
+    watch: RowWatch,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct RowWatch {
+    progress: Option<Progress>,
+    latest: bool,
+}
+
+impl RowWatch {
+    pub(super) fn new(history: &EpisodeHistory, index: usize) -> Self {
+        Self {
+            progress: history.status(index),
+            latest: history.latest() == Some(index),
+        }
+    }
+
+    pub(super) fn with_playback(mut self, current: Option<Progress>) -> Self {
+        if !self.latest
+            && let Some(progress) = current
+        {
+            self.progress = Some(progress);
+        }
+        self
+    }
+
+    pub(super) fn label(self, thumbnail: bool) -> Option<String> {
+        match self.progress? {
+            Progress::Elapsed(time) if !time.is_zero() && (self.latest || !thumbnail) => {
+                let prefix = if self.latest { "上次看到 " } else { "看到 " };
+                Some(format!("{prefix}{}", super::timestamp(time.as_secs_f64())))
+            }
+            Progress::Completed if self.latest => Some("上次看完".into()),
+            _ if self.latest => Some("上次观看".into()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn completed(self) -> bool {
+        self.progress == Some(Progress::Completed)
+    }
+
+    pub(super) fn bar(self, duration: Option<Duration>, palette: Palette) -> Option<Div> {
+        ui::page::cover_progress(duration, self.progress.filter(|_| !self.completed()), palette)
+    }
 }
 
 fn has_independent_covers(list: &Playlist<Episode>) -> bool {
@@ -402,8 +427,22 @@ fn has_independent_covers(list: &Playlist<Episode>) -> bool {
     covers.next().is_some_and(|first| covers.any(|url| url != first))
 }
 
+#[derive(Default)]
+struct QueueHistory {
+    parts: EpisodeHistory,
+    collection: EpisodeHistory,
+    playlist: EpisodeHistory,
+    season: Arc<EpisodeHistory>,
+    remote: Option<Arc<app_core::watch_sync::RecentWatches>>,
+    cloud_scope: Option<watch_sync::Scope>,
+    cloud_loaded_at: Option<Instant>,
+    identity: Option<Identity>,
+    request: Option<Task<()>>,
+}
+
 pub(super) struct EpisodeQueue {
-    reveal_current: Cell<bool>,
+    history: QueueHistory,
+    pub(super) reveal_current: Cell<bool>,
     playlist_has_covers: bool,
     parts: Option<Playlist<Episode>>,
     collection: Option<CollectionQueue>,
@@ -497,6 +536,7 @@ impl EpisodeQueue {
     pub(super) fn new(playlist: Option<Playlist<Episode>>, play_now: bool) -> Self {
         let source = (play_now && playlist.is_some()).then_some(EpisodeList::Playlist);
         Self {
+            history: QueueHistory::default(),
             parts: None,
             collection: None,
             reveal_current: Cell::new(true),
@@ -532,6 +572,28 @@ impl EpisodeQueue {
         }
     }
 
+    fn history(&self, source: EpisodeList) -> &EpisodeHistory {
+        match source {
+            EpisodeList::Parts => &self.history.parts,
+            EpisodeList::Collection => &self.history.collection,
+            EpisodeList::Playlist => &self.history.playlist,
+        }
+    }
+
+    pub(super) fn season_history(&self) -> &Arc<EpisodeHistory> {
+        &self.history.season
+    }
+
+    pub(super) fn remote_history(&self) -> Option<Arc<app_core::watch_sync::RecentWatches>> {
+        self.history.remote.clone()
+    }
+
+    pub(super) fn has_history_rows(&self) -> bool {
+        self.collection.is_some()
+            || self.playlist.is_some()
+            || self.parts.as_ref().is_some_and(|list| list.entries().len() > 1)
+    }
+
     fn next_row(&self, source: EpisodeList) -> Option<EpisodeRow> {
         let list = self.list(source)?;
         let position = playback_position(list.next_index()?, list.entries().len(), list.order());
@@ -553,21 +615,7 @@ impl EpisodeQueue {
             }
             _ => format!("{:02}", position + 1),
         };
-        let watch_label = self
-            .collection
-            .as_ref()
-            .filter(|_| source == EpisodeList::Collection)
-            .and_then(|collection| {
-                let history = &collection.history;
-                if history.latest() == Some(index) {
-                    Some("上次观看")
-                } else {
-                    history.status(index).map(|status| match status {
-                        EpisodeWatchStatus::Watched => "已看",
-                        EpisodeWatchStatus::Completed => "已看完",
-                    })
-                }
-            });
+        let watch = RowWatch::new(self.history(source), index);
         Some((
             index,
             EpisodeRow {
@@ -575,7 +623,7 @@ impl EpisodeQueue {
                 number,
                 title: episode.title.clone(),
                 duration: episode.duration,
-                watch_label,
+                watch,
             },
         ))
     }
@@ -612,6 +660,7 @@ impl DetailView {
         {
             sync_playlist(list, detail, number);
         } else {
+            queue.history.parts = EpisodeHistory::default();
             let parts = detail.parts();
             let index = parts.iter().position(|part| part.number == number).unwrap_or(0);
             let entries = parts
@@ -641,8 +690,10 @@ impl DetailView {
         if let Some(collection) = &mut queue.collection
             && sync_playlist(&mut collection.list, detail, number)
         {
+            self.refresh_episode_history(cx);
             return;
         }
+        queue.history.collection = EpisodeHistory::default();
         queue.collection = detail.collection.as_ref().and_then(|collection| {
             let index = episode_index(&collection.episodes, detail, number)?;
             let order = order.map_or(Order::Forward, |order| order.collection);
@@ -652,19 +703,24 @@ impl DetailView {
                 list,
                 id: collection.id,
                 owner: collection.owner.or(detail.owner_id),
-                history: EpisodeHistory::default(),
-                reveal: Cell::new((!self.history_pending).then_some(CollectionReveal::History)),
-                follow_cloud: Cell::new(!self.history_pending),
-                cloud_scope: None,
-                cloud_loaded_at: None,
             })
         });
-        self.refresh_collection_history(cx);
-        self.request_collection_history(cx);
+        self.refresh_episode_history(cx);
+        self.request_episode_history(cx);
     }
 
-    pub(super) fn request_collection_history(&self, cx: &mut Context<Self>) {
-        if self.episode_queue.collection.is_some()
+    pub(super) fn episode_progress(&self, cx: &gpui_kit::App) -> Option<Progress> {
+        if self.private_playback || cx.global::<Incognito>().is_enabled() || self.media.is_preview() {
+            return None;
+        }
+        let Playback::Active { checkpoint, .. } = &self.playback else {
+            return None;
+        };
+        checkpoint.latest.map(Progress::from)
+    }
+
+    pub(super) fn request_episode_history(&self, cx: &mut Context<Self>) {
+        if (self.mode.season().is_some() || self.episode_queue.has_history_rows())
             && watch_sync::scope(cx).is_some()
             && let Identity::Saved(uid) = LocalHistory::playback_identity(&self.api)
         {
@@ -672,65 +728,98 @@ impl DetailView {
         }
     }
 
-    pub(super) fn collection_sync_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(collection) = &self.episode_queue.collection else {
-            return;
-        };
-        let scope_changed = collection.cloud_scope != watch_sync::scope(cx);
+    pub(super) fn episode_sync_changed(&mut self, cx: &mut Context<Self>) {
+        let history = &self.episode_queue.history;
+        let scope_changed = history.cloud_scope != watch_sync::scope(cx);
         let loaded_at = watch_sync::recent_watch_history(cx).map(|history| history.loaded_at);
-        let cache_invalidated = collection.cloud_loaded_at.is_some() && loaded_at.is_none();
-        if scope_changed || collection.cloud_loaded_at != loaded_at {
-            self.refresh_collection_history(cx);
+        let cache_invalidated = history.cloud_loaded_at.is_some() && loaded_at.is_none();
+        if scope_changed || history.cloud_loaded_at != loaded_at {
+            self.refresh_episode_history(cx);
         }
         if scope_changed || cache_invalidated {
-            self.request_collection_history(cx);
+            self.request_episode_history(cx);
         }
     }
 
-    pub(super) fn refresh_collection_history(&mut self, cx: &mut Context<Self>) {
-        let Some(collection) = &mut self.episode_queue.collection else {
+    pub(super) fn refresh_episode_history(&mut self, cx: &mut Context<Self>) {
+        let season = self.mode.season().map(|season| season.work.clone());
+        let queue = &mut self.episode_queue;
+        queue.history.request.take();
+        if season.is_none() && !queue.has_history_rows() {
             return;
-        };
-        collection.cloud_scope = watch_sync::scope(cx);
-        let cloud = watch_sync::recent_watch_history(cx);
-        let loaded_at = cloud.map(|history| history.loaded_at);
-        let cloud_changed = collection.cloud_loaded_at != loaded_at && loaded_at.is_some();
-        collection.cloud_loaded_at = loaded_at;
-        let history = if cx.global::<Incognito>().is_enabled() {
-            Ok(EpisodeHistory::default())
-        } else {
-            (|| {
-                let identity = LocalHistory::playback_identity(&self.api);
-                let store = cx.global::<LocalHistory>().store()?;
-                let remote = cloud
-                    .filter(|snapshot| identity == Identity::Saved(snapshot.uid))
-                    .map_or(&[][..], |snapshot| snapshot.entries.as_slice());
-                EpisodeHistory::load(collection.list.entries(), identity, store, remote)
-                    .map_err(|error| error.to_string())
-            })()
-        };
-        let history = history.unwrap_or_else(|error| {
-            ui_core::services::local_data(cx).record_error("无法读取合集观看记录", &error);
-            EpisodeHistory::default()
-        });
-        if collection.history != history {
-            if cloud_changed
-                && history.latest().is_some()
-                && history.latest() != collection.history.latest()
-                && collection.reveal.get().is_none()
-                && collection.follow_cloud.replace(false)
-            {
-                collection.reveal.set(Some(CollectionReveal::History));
-            }
-            collection.history = history;
+        }
+        let identity =
+            (!cx.global::<Incognito>().is_enabled()).then(|| LocalHistory::playback_identity(&self.api));
+        let scope = watch_sync::scope(cx);
+        let cloud = watch_sync::recent_watch_history(cx)
+            .filter(|snapshot| identity == Some(Identity::Saved(snapshot.uid)));
+        let loaded_at = cloud.map(|snapshot| snapshot.loaded_at);
+        let cloud = cloud.map(|snapshot| snapshot.entries.clone());
+        if queue.history.identity != identity
+            || queue.history.cloud_scope != scope
+            || (queue.history.cloud_loaded_at.is_some() && loaded_at.is_none())
+        {
+            queue.history = QueueHistory::default();
             cx.notify();
         }
-    }
-
-    fn stop_following_collection_history(&self) {
-        if let Some(collection) = &self.episode_queue.collection {
-            collection.follow_cloud.set(false);
-        }
+        queue.history.identity = identity;
+        queue.history.cloud_scope = scope;
+        queue.history.cloud_loaded_at = loaded_at;
+        queue.history.remote = cloud.clone();
+        let Some(identity) = identity else { return };
+        let keys = |source| {
+            queue
+                .list(source)
+                .map(|list| list.entries().iter().map(EpisodeKey::from).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let parts = keys(EpisodeList::Parts);
+        let playlist = keys(EpisodeList::Playlist);
+        let collection = keys(EpisodeList::Collection);
+        let api = self.api.clone();
+        let read = cx.background_executor().spawn_read(Priority::Background, async move {
+            let store = api.playback_reader()?;
+            let remote = cloud.as_ref().map_or(&[][..], |snapshot| snapshot.videos.as_slice());
+            let load = |keys: &[EpisodeKey]| {
+                if keys.is_empty() {
+                    return Ok(EpisodeHistory::default());
+                }
+                EpisodeHistory::load_keys(keys, identity, store.as_ref(), remote)
+                    .map_err(|error| error.to_string())
+            };
+            let season = season
+                .map(|work| {
+                    EpisodeHistory::for_season(
+                        &work,
+                        identity,
+                        store.as_ref(),
+                        cloud.as_deref(),
+                        scope.is_some(),
+                    )
+                })
+                .transpose()
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default();
+            Ok::<_, String>((load(&parts)?, load(&playlist)?, load(&collection)?, season))
+        });
+        queue.history.request = Some(cx.spawn(async move |view, cx| {
+            let result = read.await;
+            let _ = view.update(cx, |view, cx| {
+                let (parts, playlist, history, season) = match result {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        ui_core::services::local_data(cx).record_error("无法读取分集观看记录", &error);
+                        return;
+                    }
+                };
+                let queue = &mut view.episode_queue;
+                queue.history.parts = parts;
+                queue.history.playlist = playlist;
+                queue.history.season = Arc::new(season);
+                queue.history.collection = history;
+                cx.notify();
+            });
+        }));
     }
 
     pub(super) fn collection_id(&self) -> Option<NonZeroU64> {
@@ -753,10 +842,6 @@ impl DetailView {
         self.episode_queue.reveal_current.set(true);
         self.history_pending = false;
         self.return_playback = None;
-        self.stop_following_collection_history();
-        if let Some(collection) = &self.episode_queue.collection {
-            collection.reveal.set(Some(CollectionReveal::Current));
-        }
         let same_video = self.same_video(&link);
         let changing_episode = !self.is_current_episode(&link);
         let start = match &self.detail {
@@ -812,7 +897,6 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stop_following_collection_history();
         let Some(episode) = self.episode_queue.list_mut(source).and_then(|list| list.select(index))
         else {
             return;
@@ -1385,13 +1469,7 @@ impl DetailView {
                         playback_positions(list.entries().len(), list.order())
                             .map(|index| SidebarRow::Episode(source, index)),
                     );
-                    let collection = self.episode_queue.collection.as_ref();
-                    if source == EpisodeList::Collection
-                        && let Some(collection) = collection
-                        && let Some(reveal) = collection.reveal.get()
-                    {
-                        preferred = Some(SidebarRow::Episode(source, collection.reveal_index(reveal)));
-                    } else if self.is_current_episode(&list.current().link) {
+                    if self.is_current_episode(&list.current().link) {
                         preferred = Some(SidebarRow::Episode(source, list.current_index()));
                     }
                 }
@@ -1571,9 +1649,6 @@ impl DetailView {
                 return;
             }
             Some(SidebarRow::Episode(source, index)) => {
-                if *source == EpisodeList::Collection {
-                    self.stop_following_collection_history();
-                }
                 if let Some(list) = self.episode_queue.list(*source) {
                     self.episode_scroll.scroll_to_item(
                         playback_position(*index, list.entries().len(), list.order()),
@@ -1687,6 +1762,7 @@ impl DetailView {
                     && let Some(card) = self.related_cards().iter().find(|card| card.bvid == id)
                 {
                     self.enqueue_related(card.clone());
+                    self.refresh_episode_history(cx);
                 }
             }
             _ => {}
@@ -1748,6 +1824,7 @@ impl DetailView {
         };
         if source != EpisodeList::Playlist {
             queue.playlist = Some(list.clone());
+            queue.history.playlist = EpisodeHistory::default();
         }
         if let Some(playlist) = &mut queue.playlist {
             playlist.append(episode);
@@ -1778,12 +1855,8 @@ impl DetailView {
         } else {
             self.episode_scroll = Default::default();
             self.episode_queue.reveal_current.set(true);
-            if tab == Some(SidebarTab::Episodes(EpisodeList::Collection)) {
-                self.refresh_collection_history(cx);
-                self.request_collection_history(cx);
-                if let Some(collection) = &self.episode_queue.collection {
-                    collection.reveal.set(Some(CollectionReveal::History));
-                }
+            if matches!(tab, Some(SidebarTab::Episodes(_) | SidebarTab::Season)) {
+                self.request_episode_history(cx);
             }
         }
         cx.notify();
@@ -1822,6 +1895,7 @@ impl DetailView {
             return None;
         }
         let selected = tabs.selected;
+        let scale = ui::scale(window);
         let maximum = (self.content_height * 0.72).max(MIN_SIDEBAR_LIST_HEIGHT);
         let season_with_recommendations = self.mode.season().filter(|season| !season.is_course());
         let style = match selected {
@@ -1829,20 +1903,22 @@ impl DetailView {
             _ => RowStyle::Text,
         };
         let default_height = match selected {
-            Some(SidebarTab::Season) => season_with_recommendations
-                .map_or(maximum, |season| season.episode_list_height(Some(SEASON_VISIBLE_ROWS))),
-            Some(SidebarTab::Danmaku) => 5. * SIDEBAR_ROW_HEIGHT,
-            Some(SidebarTab::Subtitles) => 280.,
-            _ => style.list_height(4),
+            Some(SidebarTab::Season) => season_with_recommendations.map_or(maximum, |season| {
+                season.episode_list_height(Some(SEASON_VISIBLE_ROWS)) * scale
+            }),
+            Some(SidebarTab::Danmaku) => 5. * SIDEBAR_ROW_HEIGHT * scale,
+            Some(SidebarTab::Subtitles) => 280. * scale,
+            _ => style.list_height(4) * scale,
         }
         .clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum);
         let list_maximum = match selected {
-            Some(SidebarTab::Episodes(source)) => self
-                .episode_queue
-                .list(source)
-                .map_or(default_height, |list| style.list_height(list.entries().len()).min(maximum)),
+            Some(SidebarTab::Episodes(source)) => {
+                self.episode_queue.list(source).map_or(default_height, |list| {
+                    (style.list_height(list.entries().len()) * scale).min(maximum)
+                })
+            }
             Some(SidebarTab::Season) => season_with_recommendations.map_or(maximum, |season| {
-                season.episode_list_height(None).clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum)
+                (season.episode_list_height(None) * scale).clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum)
             }),
             _ => maximum,
         };
@@ -2102,16 +2178,7 @@ impl DetailView {
         let heading = title.filter(|_| layout.in_player_sidebar());
         let title = title.filter(|_| !layout.in_player_sidebar());
         let len = list.entries().len();
-        if let Some(collection) = collection
-            && let Some(reveal) = collection.reveal.take()
-        {
-            self.episode_scroll.scroll_to_item(
-                playback_position(collection.reveal_index(reveal), len, list.order()),
-                ScrollStrategy::Nearest,
-            );
-        }
         if matches!(layout, EpisodeListLayout::Bounded { .. })
-            && collection.is_none()
             && current
             && self.episode_queue.reveal_current.replace(false)
         {
@@ -2120,7 +2187,13 @@ impl DetailView {
                 ScrollStrategy::Nearest,
             );
         }
-        let last_watched = collection.and_then(|collection| collection.history.latest());
+        let last_watched = self.episode_queue.history(source).latest().map(|index| {
+            let handle = match layout {
+                EpisodeListLayout::Popover(handle) => handle,
+                _ => &self.episode_scroll,
+            };
+            (handle.clone(), playback_position(index, len, list.order()))
+        });
         let count = if current {
             format!("{}/{len}", playback_position(list.current_index(), len, list.order()) + 1)
         } else if source == EpisodeList::Parts {
@@ -2225,14 +2298,11 @@ impl DetailView {
                             },
                         ),
                     )
-                    .children(last_watched.map(|_| {
+                    .children(last_watched.map(|(scroll, position)| {
                         sidebar_tool_button("last-watched", "clock", "定位到上次观看").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.stop_following_collection_history();
-                                if let Some(collection) = &view.episode_queue.collection {
-                                    collection.reveal.set(Some(CollectionReveal::History));
-                                    cx.notify();
-                                }
+                            cx.listener(move |_, _, _, cx| {
+                                scroll.scroll_to_item(position, ScrollStrategy::Nearest);
+                                cx.notify();
                             }),
                         )
                     }))
@@ -2309,7 +2379,10 @@ impl DetailView {
             let view = view.read(cx);
             range
                 .filter_map(|position| {
-                    let (index, row) = queue.row(view, position)?;
+                    let (index, mut row) = queue.row(view, position)?;
+                    if selected == Some(index) && matches!(queue.source, QueueSource::Online(_)) {
+                        row.watch = row.watch.with_playback(view.episode_progress(cx));
+                    }
                     let weak = weak.clone();
                     let button = Self::episode_button_styled(
                         palette,
@@ -2334,7 +2407,7 @@ impl DetailView {
                         div()
                             .relative()
                             .w_full()
-                            .pb(px(EPISODE_ROW_GAP))
+                            .pb(ui::rem(EPISODE_ROW_GAP))
                             .child(button)
                             .when(focused == Some(index), |row| {
                                 row.children(crate::guide::sidebar_open_cap(&view.list_hints, cx))
@@ -2344,7 +2417,7 @@ impl DetailView {
                                     .absolute()
                                     .left_0()
                                     .top_1()
-                                    .bottom(px(4. + EPISODE_ROW_GAP))
+                                    .bottom(ui::rem(4. + EPISODE_ROW_GAP))
                                     .w(px(3.))
                                     .rounded_full()
                                     .bg(rgb(palette.primary_fill()))
@@ -2353,13 +2426,9 @@ impl DetailView {
                 })
                 .collect()
         })
-        .pb(px(EPISODE_LIST_END_INSET - EPISODE_ROW_GAP))
-        .when(queue.source == QueueSource::Online(EpisodeList::Collection), |rows| {
-            rows.on_scroll(cx.listener(|view, _, _, _| {
-                view.stop_following_collection_history();
-            }))
-        });
-        layout.rows(rows, &self.episode_scroll, style.list_height(len))
+        .pb(ui::rem(EPISODE_LIST_END_INSET - EPISODE_ROW_GAP));
+        let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
+        layout.rows(rows, &self.episode_scroll, style.list_height(len) * scale)
     }
 
     fn episode_button_styled(
@@ -2370,10 +2439,23 @@ impl DetailView {
         style: RowStyle,
         window: &Window,
     ) -> Button {
-        let EpisodeRow { cover, number, title, duration, watch_label } = row;
-        let label = watch_label.map_or_else(|| title.clone(), |watch| format!("{title} · {watch}"));
+        let EpisodeRow { cover, number, title, duration, watch } = row;
+        let thumbnail = style == RowStyle::Thumbnail && cover.is_some();
+        let watch_label = watch.label(thumbnail && duration.is_some_and(|time| !time.is_zero()));
+        let title_color = if selected {
+            palette.accent
+        } else if watch.completed() {
+            palette.muted
+        } else {
+            palette.ink
+        };
+        let duration = duration.filter(|_| thumbnail || watch_label.is_none() || watch.completed());
+        let label = ui::page::progress_label(watch.progress)
+            .or_else(|| watch_label.clone())
+            .as_ref()
+            .map_or_else(|| title.clone(), |watch| format!("{title} · {watch}"));
         ui::chip(id, "", selected, palette)
-            .h(px(style.height()))
+            .h(ui::rem(style.height()))
             .flex_none()
             .w_full()
             .justify_start()
@@ -2389,14 +2471,23 @@ impl DetailView {
                     .items_center()
                     .gap(SIDEBAR_COLUMN_GAP)
                     .when_else(
-                        style == RowStyle::Thumbnail && cover.is_some(),
+                        thumbnail,
                         |content| {
-                            content.child(ui::sidebar_cover(cover.as_ref(), px(60.), px(34.), window))
+                            content.child(
+                                ui::sidebar_cover(
+                                    cover.as_ref(),
+                                    ui::rem(60.).to_pixels(window.rem_size()),
+                                    ui::rem(34.).to_pixels(window.rem_size()),
+                                    window,
+                                )
+                                .relative()
+                                .children(watch.bar(duration, palette)),
+                            )
                         },
                         |content| {
                             content.child(
                                 div()
-                                    .min_w(px(if style == RowStyle::Thumbnail { 60. } else { 22. }))
+                                    .min_w(ui::rem(if style == RowStyle::Thumbnail { 60. } else { 22. }))
                                     .flex_none()
                                     .text_xs()
                                     .font_features(ui::tabular_numbers())
@@ -2428,10 +2519,12 @@ impl DetailView {
                                     .min_w_0()
                                     .when_else(
                                         style == RowStyle::PlayerText,
-                                        |title| title.line_height(px(17.)).line_clamp(2).text_ellipsis(),
+                                        |title| {
+                                            title.line_height(ui::rem(17.)).line_clamp(2).text_ellipsis()
+                                        },
                                         |title| title.truncate(),
                                     )
-                                    .text_color(rgb(if selected { palette.accent } else { palette.ink }))
+                                    .text_color(rgb(title_color))
                                     .child(title),
                             )
                             .children(watch_label.map(|label| {
@@ -2506,6 +2599,25 @@ fn episode_index(episodes: &[Episode], detail: &VideoDetail, number: NonZeroU32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn episode_rows_distinguish_resume_time_from_duration_and_completion() {
+        let mut watch = RowWatch {
+            progress: Some(Progress::Elapsed(Duration::from_secs(756))),
+            latest: false,
+        };
+        assert_eq!(watch.label(false).as_deref(), Some("看到 12:36"));
+        assert_eq!(watch.label(true), None);
+        let playing = Some(Progress::Elapsed(Duration::from_secs(5)));
+        assert_eq!(watch.with_playback(playing).progress, playing);
+        watch.latest = true;
+        assert_eq!(watch.with_playback(playing).label(true).as_deref(), Some("上次看到 12:36"));
+        watch.progress = Some(Progress::Completed);
+        assert!(watch.completed());
+        watch.latest = false;
+        assert_eq!(watch.label(false), None);
+        assert_eq!(RowWatch::default().label(true), None);
+    }
 
     #[test]
     fn only_independent_covers_enable_thumbnails_and_follow_reverse_order() {

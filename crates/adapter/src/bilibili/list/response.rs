@@ -188,19 +188,23 @@ impl History {
             .collect()
     }
 
-    pub(super) fn into_watch_activity(self) -> Vec<RemotePlaybackActivity> {
-        self.list
-            .into_iter()
-            .flatten()
-            .filter_map(HistoryEntry::into_watch_activity)
-            .collect()
+    pub(super) fn into_watch_activity(self) -> app_core::watch_sync::RecentWatches {
+        let mut watches = app_core::watch_sync::RecentWatches::default();
+        for entry in self.list.into_iter().flatten() {
+            if let Some(watch) = entry.pgc_watch() {
+                watches.seasons.push(watch);
+            } else if let Some(video) = entry.into_watch_activity() {
+                watches.videos.push(video);
+            }
+        }
+        watches
     }
 
     pub(super) fn into_pgc_watches(self) -> Vec<PgcWatch> {
         self.list
             .into_iter()
             .flatten()
-            .filter_map(HistoryEntry::into_pgc_watch)
+            .filter_map(|entry| entry.pgc_watch())
             .collect()
     }
 }
@@ -232,8 +236,8 @@ struct HistoryContent {
 }
 
 impl HistoryEntry {
-    fn into_pgc_watch(self) -> Option<PgcWatch> {
-        let history = self.history?;
+    fn pgc_watch(&self) -> Option<PgcWatch> {
+        let history = self.history.as_ref()?;
         if history.business.as_deref() != Some("pgc") {
             return None;
         }
@@ -355,7 +359,7 @@ fn page_link(path: &str, id: Option<u64>) -> Option<LinkTarget> {
     Url::parse(&format!("{SITE}{path}{id}")).ok().map(LinkTarget::Page)
 }
 
-fn progress(raw: Option<i64>) -> Option<Progress> {
+pub(in crate::bilibili) fn progress(raw: Option<i64>) -> Option<Progress> {
     match raw? {
         -1 => Some(Progress::Completed),
         seconds => u64::try_from(seconds)
@@ -452,7 +456,7 @@ mod tests {
                 {"view_at": 130, "progress": 0, "history": {
                     "business": "archive", "bvid": "BV1xx411c7mD", "page": 1, "cid": 11
                 }},
-                {"view_at": 120, "progress": -1, "history": {
+                {"view_at": 120, "progress": -1, "kid": 23, "history": {
                     "business": "pgc", "bvid": "BV1xx411c7mD", "epid": 42
                 }},
                 {"view_at": 0, "progress": -1, "history": {
@@ -461,7 +465,11 @@ mod tests {
             ]
         }))
         .unwrap();
-        let entries = history.into_watch_activity();
+        let watches = history.into_watch_activity();
+        let entries = watches.videos;
+        let seasons = watches.seasons;
+        assert_eq!(seasons.len(), 1);
+        assert_eq!(seasons[0].progress, Some(Progress::Completed));
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].bvid, Bvid::parse("BV1xx411c7mD").unwrap());
         assert_eq!(entries[0].cid, NonZeroU64::new(22));

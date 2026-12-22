@@ -72,7 +72,7 @@ impl PlaybackKind {
     }
 
     pub(super) fn supports_online_history_sync(self) -> bool {
-        self == Self::Vod
+        matches!(self, Self::Vod | Self::Season(SeasonKind::Anime | SeasonKind::Film))
     }
 
     pub(super) fn supports_danmaku_controls(self) -> bool {
@@ -336,7 +336,7 @@ mod tests {
             ("online", (K::is_online, online)),
             (
                 "merge and sync online watch history",
-                (K::supports_online_history_sync, &[Vod]),
+                (K::supports_online_history_sync, standard_video),
             ),
             ("fetch danmaku", (K::supports_online_danmaku, online)),
             ("send danmaku", (K::supports_danmaku_send, online)),

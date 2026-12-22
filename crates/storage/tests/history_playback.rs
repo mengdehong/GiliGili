@@ -9,7 +9,7 @@ use app_core::{
         RemotePlaybackActivity, ResumePoint, WatchPoint, WatchProgress,
     },
     links::{Bvid, LinkTarget, VideoId, VideoLink},
-    list::{EpisodeHistory, EpisodeWatchStatus},
+    list::{EpisodeHistory, Progress},
 };
 use chrono::{DateTime, TimeDelta};
 use rusqlite::{Connection, Error};
@@ -230,9 +230,9 @@ fn playback_activity_migrates_existing_part_history() -> HistoryResult<()> {
     ];
     let history = EpisodeHistory::load(&episodes, identity, &store, &[])?;
     assert_eq!(history.latest(), Some(0));
-    assert_eq!(history.status(1), Some(EpisodeWatchStatus::Completed));
+    assert_eq!(history.status(1), Some(Progress::Completed));
     assert_eq!(history.status(2), None);
-    assert_eq!(history.status(3), Some(EpisodeWatchStatus::Completed));
+    assert_eq!(history.status(3), Some(Progress::Completed));
     Ok(())
 }
 
@@ -371,8 +371,8 @@ fn long_collection_locates_latest_watch_independently_of_the_opened_episode() ->
 
     let history = EpisodeHistory::load(&episodes, Identity::Guest, &store, &[])?;
     assert_eq!(history.latest(), Some(735));
-    assert_eq!(history.status(735), Some(EpisodeWatchStatus::Watched));
-    assert_eq!(history.status(27), Some(EpisodeWatchStatus::Completed));
+    assert_eq!(history.status(735), Some(Progress::Elapsed(resume.position)));
+    assert_eq!(history.status(27), Some(Progress::Completed));
     assert_eq!(history.status(current), None);
     Ok(())
 }
@@ -441,14 +441,14 @@ fn collection_matches_cloud_activity_without_changing_the_opened_episode() -> Hi
             .map(|index| history.status(index))
             .collect::<Vec<_>>(),
         [
-            Some(EpisodeWatchStatus::Completed),
+            Some(Progress::Completed),
             None,
-            Some(EpisodeWatchStatus::Watched),
-            Some(EpisodeWatchStatus::Completed),
+            Some(Progress::Elapsed(Duration::from_secs(30))),
+            Some(Progress::Completed),
             None,
             None,
             None,
-            Some(EpisodeWatchStatus::Watched),
+            Some(Progress::Elapsed(Duration::from_secs(30))),
         ]
     );
     let guest = EpisodeHistory::load(&episodes, Identity::Guest, &store, &remote)?;
@@ -493,7 +493,7 @@ fn collection_orders_local_and_cloud_replays_and_preserves_completion() -> Histo
 
     let history = EpisodeHistory::load(&episodes, identity, &store, &remote)?;
     assert_eq!(history.latest(), Some(0));
-    assert_eq!(history.status(1), Some(EpisodeWatchStatus::Watched));
+    assert_eq!(history.status(1), Some(Progress::Elapsed(Duration::from_secs(30))));
 
     remote[0].watched_at = local_time + TimeDelta::seconds(1);
     let history = EpisodeHistory::load(&episodes, identity, &store, &remote)?;
@@ -508,7 +508,7 @@ fn collection_orders_local_and_cloud_replays_and_preserves_completion() -> Histo
     });
     let history = EpisodeHistory::load(&episodes, identity, &store, &remote)?;
     assert_eq!(history.latest(), Some(0));
-    assert_eq!(history.status(0), Some(EpisodeWatchStatus::Completed));
+    assert_eq!(history.status(0), Some(Progress::Completed));
     assert_eq!(store.playback_activity(identity, &targets)?, activity);
     assert_eq!(store.account_resume(uid, &other_video)?, AccountResume::default());
     Ok(())
@@ -678,5 +678,119 @@ fn metadata_restore_enriches_only_existing_guest_activity() -> HistoryResult<()>
     assert_eq!(store.guest_history("示例", None)?.items.len(), 1);
     store.delete_guest_history(None)?;
     assert!(store.backup_metadata()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn season_progress_matches_episode_ids_and_keeps_skipped_episodes_empty() -> HistoryResult<()> {
+    use app_core::{
+        pgc::{EpisodeSection, Season, SeasonEpisode, SeasonKind, SeasonResume},
+        pgc_browse::PgcWatch,
+        watch_sync::RecentWatches,
+    };
+
+    let directory = tempdir()?;
+    let path = directory.path().join("history.sqlite");
+    let store = HistoryStore::open(&path)?;
+    let reader = HistoryStore::open_read_only(&path)?;
+    let uid = NonZeroU64::MIN;
+    let identity = Identity::Saved(uid);
+    let episode = |id| {
+        let id = NonZeroU64::new(id).unwrap();
+        SeasonEpisode {
+            id,
+            title: id.to_string(),
+            cover: None,
+            badge: None,
+            restriction: None,
+            preview: None,
+            aid: Some(id),
+            bvid: Bvid::from_aid(id),
+            cid: Some(id),
+            duration_ms: 100_000,
+        }
+    };
+    let work = Season {
+        id: uid,
+        kind: SeasonKind::Anime,
+        category: Some(std::num::NonZeroU8::MIN),
+        media_id: None,
+        title: String::new(),
+        subtitle: None,
+        description: String::new(),
+        cover: None,
+        areas: vec![],
+        styles: vec![],
+        rating: None,
+        stats: Default::default(),
+        update: None,
+        published: None,
+        seasons: vec![],
+        sections: vec![
+            EpisodeSection {
+                title: "正片".into(),
+                episodes: vec![episode(19), episode(20), episode(21)],
+            },
+            EpisodeSection {
+                title: "花絮".into(), episodes: vec![episode(22)]
+            },
+        ],
+        selected: Some((0, 0)),
+        resume: Some(SeasonResume {
+            account: Some(uid),
+            episode: NonZeroU64::new(21).unwrap(),
+            progress: Some(Progress::Elapsed(Duration::from_secs(12))),
+        }),
+        owner: None,
+    };
+    let history = EpisodeHistory::for_season(&work, identity, &reader, None, true)?;
+    assert_eq!(history.latest(), Some(2));
+    assert_eq!(history.status(2), Some(Progress::Elapsed(Duration::from_secs(12))));
+    assert_eq!(history.status(1), None);
+    assert_eq!(
+        EpisodeHistory::for_season(&work, identity, &reader, None, false)?.latest(),
+        None
+    );
+    let extra = &work.sections[1].episodes[0];
+    store.save_account_resume(
+        uid,
+        extra.bvid.as_ref().unwrap(),
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: extra.cid.unwrap(),
+                progress: WatchProgress::Completed,
+            },
+        },
+    )?;
+    let watch = PgcWatch {
+        season: work.id,
+        episode: work.resume.unwrap().episode,
+        number: NonZeroU32::new(21),
+        viewed_at: DateTime::from_timestamp(100, 0).unwrap(),
+        progress: Some(Progress::Elapsed(Duration::from_secs(42))),
+        duration: None,
+    };
+    let remote = RecentWatches {
+        videos: vec![],
+        seasons: vec![
+            watch,
+            PgcWatch {
+                season: extra.id,
+                episode: work.sections[0].episodes[1].id,
+                ..watch
+            },
+        ],
+    };
+    let history = EpisodeHistory::for_season(&work, identity, &reader, Some(&remote), true)?;
+    assert_eq!(history.latest(), Some(3));
+    assert_eq!(history.status(3), Some(Progress::Completed));
+    assert_eq!(history.status(2), watch.progress);
+    assert_eq!(history.status(1), None);
+    assert_eq!(history.status(0), None);
+    assert_eq!(
+        EpisodeHistory::for_season(&work, Identity::Guest, &reader, Some(&remote), true)?.latest(),
+        None
+    );
     Ok(())
 }

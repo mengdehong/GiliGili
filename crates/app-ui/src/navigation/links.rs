@@ -296,7 +296,7 @@ impl MainView {
                 .background_executor()
                 .spawn_read(Priority::Playback, async move {
                     let account = api.playback_account()?;
-                    let mut season = api.seasons().season(source, account.cookie.as_ref())?;
+                    let mut season = api.seasons().playback_season(source, &account)?;
                     let start = match open {
                         SeasonOpen::Resume(resume) => resume.select(&mut season, account.uid),
                         _ => start,

@@ -144,8 +144,9 @@ impl FollowResume {
     pub fn select(self, season: &mut Season, playback_account: Option<NonZeroU64>) -> Option<Duration> {
         let remote = season.resume.filter(|_| playback_account == Some(self.account));
         let history = self.watch.map(|watch| SeasonResume {
+            account: Some(self.account),
             episode: watch.episode,
-            elapsed: watch.progress.map(Progress::start),
+            progress: watch.progress,
         });
         for resume in remote.into_iter().chain(history) {
             if let Some(selection) = season.sections.iter().enumerate().find_map(|(section, group)| {
@@ -157,8 +158,9 @@ impl FollowResume {
             }) {
                 season.selected = Some(selection);
                 return resume
-                    .elapsed
-                    .or_else(|| history.filter(|watch| watch.episode == resume.episode)?.elapsed);
+                    .progress
+                    .or_else(|| history.filter(|watch| watch.episode == resume.episode)?.progress)
+                    .map(Progress::start);
             }
         }
         let position = self.position?;
@@ -317,7 +319,7 @@ impl FollowChange {
                 let index = episodes?.iter().position(|episode| episode.id == resume.episode)?;
                 Some(FollowPosition {
                     episode: NonZeroU32::new(u32::try_from(index).ok()?.checked_add(1)?)?,
-                    elapsed: resume.elapsed,
+                    elapsed: resume.progress.map(Progress::start),
                 })
             });
             entry.latest =

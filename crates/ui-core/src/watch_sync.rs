@@ -12,7 +12,7 @@ use std::{
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
-    history::{RemotePlaybackActivity, WatchPoint},
+    history::WatchPoint,
     watch_sync::{WatchReport, same_checkpoint},
 };
 use gpui_kit::{App, Context, Entity, Global, Subscription, Task, prelude::*};
@@ -60,7 +60,7 @@ pub struct Scope {
 pub struct RecentWatchSnapshot {
     pub uid: NonZeroU64,
     pub loaded_at: Instant,
-    pub entries: Vec<RemotePlaybackActivity>,
+    pub entries: Arc<app_core::watch_sync::RecentWatches>,
 }
 
 struct RecentWatchHistory {
@@ -177,8 +177,11 @@ pub fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
                 recent.request.take();
                 match result {
                     Ok(entries) => {
-                        recent.snapshot =
-                            Some(RecentWatchSnapshot { uid, loaded_at: Instant::now(), entries });
+                        recent.snapshot = Some(RecentWatchSnapshot {
+                            uid,
+                            loaded_at: Instant::now(),
+                            entries: Arc::new(entries),
+                        });
                         cx.notify();
                     }
                     Err(error) => {
@@ -333,11 +336,14 @@ struct Pending(VecDeque<Queued>);
 
 impl Pending {
     fn push(&mut self, next: Queued) {
-        if let Some(index) = self
-            .0
-            .iter()
-            .position(|entry| entry.uid == next.uid && entry.report.aid == next.report.aid)
-        {
+        if let Some(index) = self.0.iter().position(|entry| {
+            entry.uid == next.uid
+                && match (entry.report.season, next.report.season) {
+                    (Some(left), Some(right)) => left.target.episode == right.target.episode,
+                    (None, None) => entry.report.aid == next.report.aid,
+                    _ => false,
+                }
+        }) {
             self.0.remove(index);
         } else if self.0.len() == MAX_PENDING {
             self.0.pop_front();
@@ -420,12 +426,17 @@ impl Queued {
         }
         let point = self.report.point;
         ReportResult::Posted(Some(
-            api.read_watch_point(self.uid, &self.report.bvid, point.cid)
-                .and_then(|remote| {
-                    remote
-                        .filter(|remote| same_checkpoint(point, *remote))
-                        .ok_or_else(|| RequestError::Unavailable("云端暂未返回本次进度。".into()))
-                }),
+            api.read_watch_point(
+                self.uid,
+                &self.report.bvid,
+                point.cid,
+                self.report.season.map(|beat| beat.target),
+            )
+            .and_then(|remote| {
+                remote
+                    .filter(|remote| same_checkpoint(point, *remote))
+                    .ok_or_else(|| RequestError::Unavailable("云端暂未返回本次进度。".into()))
+            }),
         ))
     }
 }
@@ -702,6 +713,7 @@ mod tests {
             sequence: 0,
             retried: false,
             report: WatchReport {
+                season: None,
                 bvid: Bvid::from_aid(aid).unwrap(),
                 aid,
                 point: WatchPoint {
@@ -727,6 +739,40 @@ mod tests {
             .collect();
 
         assert_eq!(keys, [(10, 2, 102), (20, 1, 201), (10, 1, 103)]);
+    }
+
+    #[test]
+    fn pending_episodes_are_replaced_by_episode_without_losing_other_entries() {
+        use app_core::watch_sync::{SeasonWatch, WatchSession};
+        use media_core::playback::{Phase, Status};
+
+        let episode = |ep, cid| {
+            let mut entry = queued(10, 1, cid);
+            let mut session = WatchSession::default();
+            session.observe(
+                Instant::now(),
+                &Status {
+                    phase: Phase::Playing,
+                    confirmed_position: Some(Duration::ZERO),
+                    speed: 1.,
+                    ..Status::default()
+                },
+            );
+            entry.report.season = session.heartbeat(SeasonWatch {
+                season: id(2),
+                episode: id(ep),
+                category: Some(std::num::NonZeroU8::MIN),
+                duration: Duration::from_secs(1200),
+            });
+            entry
+        };
+        let mut pending = Pending::default();
+        pending.push(queued(10, 1, 10));
+        pending.push(episode(21, 11));
+        pending.push(episode(22, 12));
+        pending.push(episode(21, 13));
+        let ids: Vec<_> = pending.0.iter().map(|item| item.report.point.cid.get()).collect();
+        assert_eq!(ids, [10, 12, 13]);
     }
 
     #[test]

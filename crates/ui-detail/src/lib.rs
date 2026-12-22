@@ -760,7 +760,7 @@ impl DetailView {
             cx.observe_global::<Incognito>(Self::browse_context_changed),
             cx.observe_global::<AccountChanges>(Self::browse_context_changed),
             cx.observe_global::<WatchedCleared>(Self::watched_context_changed),
-            cx.observe(&cloud_history, |view, _, cx| view.collection_sync_changed(cx)),
+            cx.observe(&cloud_history, |view, _, cx| view.episode_sync_changed(cx)),
         ];
         let scroll = ScrollHandle::new();
         let sidebar_scroll = ScrollHandle::new();
@@ -945,7 +945,7 @@ impl DetailView {
             if let Some(season) = season_visit {
                 return api
                     .seasons()
-                    .season(season.episode, account.cookie.as_ref())
+                    .playback_season(season.episode, &account)
                     .map(DetailMetadata::Season);
             }
             if let Some(next) = next
@@ -998,7 +998,7 @@ impl DetailView {
                 .redirected_episode
                 .map(|episode| {
                     api.seasons()
-                        .season(SeasonLink::Episode(episode), account.cookie.as_ref())
+                        .playback_season(SeasonLink::Episode(episode), &account)
                 })
                 .transpose()?;
             Ok(match season {
@@ -1212,6 +1212,7 @@ impl DetailView {
                 watch::Plan::new(
                     &video.detail,
                     cid,
+                    self.mode.season(),
                     self.mode.video_link().is_some_and(|link| link.part.is_some()),
                     merge_resume,
                     cx,
@@ -1445,7 +1446,9 @@ impl DetailView {
                                     .position
                                     .map_or(StartPosition::Beginning, StartPosition::Resume),
                             });
-                            view.update_lists(cx);
+                            if episode.is_none() {
+                                view.update_lists(cx);
+                            }
                         }
                         if resolve_context {
                             view.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
@@ -1812,7 +1815,8 @@ impl DetailView {
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
         self.refresh_season_follow(false, cx);
-        self.request_collection_history(cx);
+        self.refresh_episode_history(cx);
+        self.request_episode_history(cx);
         if let Some(comments) = &self.comments {
             comments.update(cx, |comments, cx| comments.activate(cx));
         }
@@ -2036,8 +2040,12 @@ impl DetailView {
         } else {
             video.save_position(progress, cx.global::<LocalHistory>())
         };
-        if error.is_none() {
-            self.refresh_collection_history(cx);
+        if error.is_none() && (self.mode.season().is_some() || self.episode_queue.has_history_rows()) {
+            if progress == WatchProgress::Completed || !matches!(self.playback, Playback::Active { .. }) {
+                self.refresh_episode_history(cx);
+            } else {
+                cx.notify();
+            }
         }
         error
     }
@@ -3230,14 +3238,6 @@ mod tests {
     use super::{ContentAccess, NarrowContentTab};
 
     #[test]
-    fn playlist_hint_requires_the_requested_video_and_part_even_with_a_card() {
-        use super::*;
-        let link = VideoLink {
-            id: VideoId::Av(NonZeroU64::MIN),
-            part: None,
-            start: None,
-        };
-    #[test]
     fn sidebar_timestamps_fit_the_column_at_each_zoom_and_duration() {
         use gpui_kit::{TestAppContext, TestDispatcher, TextRun, px, rems};
         use std::time::Duration;
@@ -3263,6 +3263,14 @@ mod tests {
         });
     }
 
+    #[test]
+    fn playlist_hint_requires_the_requested_video_and_part_even_with_a_card() {
+        use super::*;
+        let link = VideoLink {
+            id: VideoId::Av(NonZeroU64::MIN),
+            part: None,
+            start: None,
+        };
         let mut episode = Episode {
             link: link.clone(),
             title: "列表标题".into(),

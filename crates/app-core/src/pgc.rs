@@ -97,6 +97,7 @@ pub enum SeasonKind {
 pub struct Season {
     pub id: NonZeroU64,
     pub kind: SeasonKind,
+    pub category: Option<std::num::NonZeroU8>,
     pub media_id: Option<NonZeroU64>,
     pub title: String,
     pub subtitle: Option<String>,
@@ -117,8 +118,9 @@ pub struct Season {
 
 #[derive(Clone, Copy)]
 pub struct SeasonResume {
+    pub account: Option<NonZeroU64>,
     pub episode: NonZeroU64,
-    pub elapsed: Option<std::time::Duration>,
+    pub progress: Option<crate::list::Progress>,
 }
 
 pub struct SeasonOwner {
@@ -252,6 +254,18 @@ impl FollowStatus {
 }
 
 pub trait SeasonCatalog {
+    fn playback_season(
+        &self,
+        link: SeasonLink,
+        account: &crate::accounts::PlaybackAccount,
+    ) -> Result<Season, RequestError> {
+        let mut work = self.season(link, account.cookie.as_ref())?;
+        if let Some(resume) = &mut work.resume {
+            resume.account = account.uid;
+        }
+        Ok(work)
+    }
+
     fn season(&self, link: SeasonLink, cookie: Option<&HeaderValue>) -> Result<Season, RequestError>;
 
     fn related_seasons(

@@ -432,28 +432,120 @@ pub struct PlaylistStart {
     pub from_beginning: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EpisodeWatchStatus {
-    Watched,
-    Completed,
-}
-
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct EpisodeHistory {
-    watched: Vec<Option<EpisodeWatchStatus>>,
+    watched: Vec<Option<Progress>>,
     latest: Option<usize>,
 }
 
+pub struct EpisodeKey {
+    bvid: Option<Bvid>,
+    part: Option<NonZeroU32>,
+    cid: Option<NonZeroU64>,
+    episode: Option<NonZeroU64>,
+}
+
+impl From<&Episode> for EpisodeKey {
+    fn from(item: &Episode) -> Self {
+        Self {
+            bvid: item.link.id.bvid().map(|id| id.into_owned()),
+            part: item.link.part,
+            cid: item.cid,
+            episode: None,
+        }
+    }
+}
+
 impl EpisodeHistory {
+    pub fn for_season(
+        work: &crate::pgc::Season,
+        identity: Identity,
+        history: &dyn PlaybackHistory,
+        remote: Option<&crate::watch_sync::RecentWatches>,
+        allow_resume: bool,
+    ) -> HistoryResult<Self> {
+        let keys: Vec<_> = work
+            .sections
+            .iter()
+            .flat_map(|group| &group.episodes)
+            .map(|item| EpisodeKey {
+                bvid: item.bvid.clone(),
+                part: Some(NonZeroU32::MIN),
+                cid: item.cid,
+                episode: Some(item.id),
+            })
+            .collect();
+        let mut watches = HashMap::new();
+        if let Some(remote) = remote.filter(|_| {
+            matches!(identity, Identity::Saved(_)) && work.kind != crate::pgc::SeasonKind::Course
+        }) {
+            for watch in remote.seasons.iter().filter(|watch| watch.season == work.id) {
+                let status = match watch.progress {
+                    Some(Progress::Completed) => Progress::Completed,
+                    Some(Progress::Elapsed(time)) if !time.is_zero() => Progress::Elapsed(time),
+                    _ => continue,
+                };
+                let activity = Activity {
+                    rank: (Some(watch.viewed_at), None, EpisodeMatch::Cid),
+                    status,
+                };
+                watches
+                    .entry(watch.episode)
+                    .and_modify(|prev: &mut Activity| {
+                        if activity.rank > prev.rank {
+                            *prev = activity;
+                        }
+                    })
+                    .or_insert(activity);
+            }
+        }
+        let mut result = Self::resolve(
+            &keys,
+            identity,
+            history,
+            remote.map_or(&[], |data| data.videos.as_slice()),
+            &watches,
+        )?;
+        if allow_resume
+            && let Some(resume) = work.resume
+            && resume.account.map(Identity::Saved) == Some(identity)
+            && let Some(index) = keys.iter().position(|key| key.episode == Some(resume.episode))
+            && result.status(index).is_none()
+        {
+            result.watched[index] = Some(resume.progress.unwrap_or(Progress::Elapsed(Duration::ZERO)));
+            result.latest.get_or_insert(index);
+        }
+        Ok(result)
+    }
+
     pub fn load(
         episodes: &[Episode],
         identity: Identity,
         history: &dyn PlaybackHistory,
         remote: &[RemotePlaybackActivity],
     ) -> HistoryResult<Self> {
-        let videos: Vec<_> = episodes.iter().map(|episode| episode.link.id.bvid()).collect();
+        let keys: Vec<_> = episodes.iter().map(EpisodeKey::from).collect();
+        Self::load_keys(&keys, identity, history, remote)
+    }
+
+    pub fn load_keys(
+        episodes: &[EpisodeKey],
+        identity: Identity,
+        history: &dyn PlaybackHistory,
+        remote: &[RemotePlaybackActivity],
+    ) -> HistoryResult<Self> {
+        Self::resolve(episodes, identity, history, remote, &HashMap::new())
+    }
+
+    fn resolve(
+        episodes: &[EpisodeKey],
+        identity: Identity,
+        history: &dyn PlaybackHistory,
+        remote: &[RemotePlaybackActivity],
+        watches: &HashMap<NonZeroU64, Activity>,
+    ) -> HistoryResult<Self> {
         let mut occurrences = HashMap::<_, usize>::new();
-        for bvid in videos.iter().flatten().map(|id| id.as_ref()) {
+        for bvid in episodes.iter().filter_map(|item| item.bvid.as_ref()) {
             *occurrences.entry(bvid).or_default() += 1;
         }
         let bvids: Vec<_> = occurrences.keys().map(|&bvid| bvid.clone()).collect();
@@ -467,39 +559,58 @@ impl EpisodeHistory {
         let mut latest = None;
         let watched = episodes
             .iter()
-            .zip(&videos)
             .enumerate()
-            .map(|(index, (episode, bvid))| {
-                let bvid = bvid.as_deref()?;
-                let local = activity.get(bvid).into_iter().flatten().filter_map(|entry| {
-                    let matched = match_episode(episode, Some(entry.part), entry.cid).or_else(|| {
-                        (entry.cid.is_none()
-                            && episode.link.part.is_none()
-                            && occurrences.get(bvid) == Some(&1))
-                        .then_some(EpisodeMatch::Video)
-                    })?;
-                    Some(Activity {
-                        rank: (entry.watched_at, Some(entry.recency), matched),
-                        completed: entry.progress == WatchProgress::Completed,
-                    })
-                });
-                let remote = cloud.get(bvid).into_iter().flatten().filter_map(|entry| {
-                    let matched = match_episode(episode, entry.part, entry.cid)?;
-                    Some(Activity {
-                        rank: (Some(entry.watched_at), None, matched),
-                        completed: entry.progress == WatchProgress::Completed,
-                    })
-                });
-                let mut observed = local.max().into_iter().chain(remote.max());
-                let rank = observed.clone().map(|entry| entry.rank).max()?;
-                if latest.is_none_or(|(previous, _)| rank > previous) {
-                    latest = Some((rank, index));
+            .map(|(index, episode)| {
+                let bvid = episode.bvid.as_ref();
+                let local =
+                    bvid.and_then(|id| activity.get(id))
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|entry| {
+                            let matched =
+                                match_episode(episode, Some(entry.part), entry.cid).or_else(|| {
+                                    (entry.cid.is_none()
+                                        && episode.part.is_none()
+                                        && occurrences.get(bvid?) == Some(&1))
+                                    .then_some(EpisodeMatch::Video)
+                                })?;
+                            Some(Activity {
+                                rank: (entry.watched_at, Some(entry.recency), matched),
+                                status: entry.progress.into(),
+                            })
+                        });
+                let remote =
+                    bvid.and_then(|id| cloud.get(id))
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|entry| {
+                            let matched = match_episode(episode, entry.part, entry.cid)?;
+                            Some(Activity {
+                                rank: (Some(entry.watched_at), None, matched),
+                                status: entry.progress.into(),
+                            })
+                        });
+                let season = episode.episode.and_then(|id| watches.get(&id).copied());
+                let observed = [
+                    local.max_by_key(|entry| entry.rank),
+                    remote.max_by_key(|entry| entry.rank),
+                    season,
+                ];
+                let newest = observed.iter().flatten().max_by_key(|entry| entry.rank)?;
+                if latest.is_none_or(|(previous, _)| newest.rank > previous) {
+                    latest = Some((newest.rank, index));
                 }
-                Some(if observed.any(|entry| entry.completed) {
-                    EpisodeWatchStatus::Completed
-                } else {
-                    EpisodeWatchStatus::Watched
-                })
+                Some(
+                    if observed
+                        .iter()
+                        .flatten()
+                        .any(|entry| entry.status == Progress::Completed)
+                    {
+                        Progress::Completed
+                    } else {
+                        newest.status
+                    },
+                )
             })
             .collect();
         Ok(Self { watched, latest: latest.map(|(_, index)| index) })
@@ -509,7 +620,7 @@ impl EpisodeHistory {
         self.latest
     }
 
-    pub fn status(&self, index: usize) -> Option<EpisodeWatchStatus> {
+    pub fn status(&self, index: usize) -> Option<Progress> {
         self.watched.get(index).copied().flatten()
     }
 }
@@ -521,21 +632,30 @@ enum EpisodeMatch {
     Cid,
 }
 
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy)]
 struct Activity {
     rank: (Option<DateTime<Utc>>, Option<i64>, EpisodeMatch),
-    completed: bool,
+    status: Progress,
+}
+
+impl From<WatchProgress> for Progress {
+    fn from(progress: WatchProgress) -> Self {
+        match progress {
+            WatchProgress::At(time) => Self::Elapsed(time),
+            WatchProgress::Completed => Self::Completed,
+        }
+    }
 }
 
 fn match_episode(
-    episode: &Episode,
+    episode: &EpisodeKey,
     part: Option<NonZeroU32>,
     cid: Option<NonZeroU64>,
 ) -> Option<EpisodeMatch> {
     if let (Some(expected), Some(actual)) = (episode.cid, cid) {
         return (expected == actual).then_some(EpisodeMatch::Cid);
     }
-    match (episode.link.part, part) {
+    match (episode.part, part) {
         (Some(expected), Some(actual)) if expected == actual => Some(EpisodeMatch::Part),
         (None, _) if episode.cid.is_none() => Some(EpisodeMatch::Video),
         _ => None,

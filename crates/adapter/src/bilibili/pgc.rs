@@ -214,11 +214,20 @@ struct WireAreaAccess {
 
 #[derive(Deserialize)]
 struct WireSeasonResume {
-    last_ep_id: Option<NonZeroU64>,
+    last_ep_id: Option<u64>,
     last_time: Option<i64>,
 }
 
 impl WireAreaAccess {
+    fn resume(self) -> Option<SeasonResume> {
+        let progress = self.progress?;
+        Some(SeasonResume {
+            account: None,
+            episode: NonZeroU64::new(progress.last_ep_id?)?,
+            progress: super::list::progress(progress.last_time),
+        })
+    }
+
     fn is_limited(&self) -> bool {
         self.area_limit
             .as_ref()
@@ -299,6 +308,7 @@ impl WireSeason {
         Ok(Season {
             id: self.season_id,
             kind,
+            category: self.category.and_then(std::num::NonZeroU8::new),
             media_id: self.media_id.and_then(NonZeroU64::new),
             title: nonempty(self.season_title).unwrap_or(self.title),
             subtitle: nonempty(self.subtitle),
@@ -335,16 +345,7 @@ impl WireSeason {
                 .collect(),
             sections,
             selected,
-            resume: self.user_status.and_then(|status| {
-                let progress = status.progress?;
-                Some(SeasonResume {
-                    episode: progress.last_ep_id?,
-                    elapsed: progress
-                        .last_time
-                        .filter(|seconds| *seconds >= -1)
-                        .map(|seconds| std::time::Duration::from_secs(seconds.max(0) as u64)),
-                })
-            }),
+            resume: self.user_status.and_then(WireAreaAccess::resume),
             owner: self
                 .up_info
                 .map(|owner| SeasonOwner { id: owner.mid, name: owner.uname }),
@@ -399,6 +400,38 @@ fn nonempty(text: Option<String>) -> Option<String> {
 
 fn normalized_cover(text: Option<String>) -> Option<String> {
     text.as_deref().and_then(image_url).map(Into::into)
+}
+
+#[derive(Deserialize)]
+pub(super) struct SeasonStatus {
+    season_id: NonZeroU64,
+    user_status: Option<WireAreaAccess>,
+}
+
+impl SeasonStatus {
+    pub(super) fn progress(
+        self,
+        target: app_core::watch_sync::SeasonWatch,
+    ) -> Result<Option<app_core::list::Progress>, RequestError> {
+        use app_core::list::Progress;
+
+        if self.season_id != target.season {
+            return Err(RequestError::InvalidResponse("哔哩哔哩返回了其他季度的观看进度。".into()));
+        }
+        let progress = self
+            .user_status
+            .and_then(WireAreaAccess::resume)
+            .filter(|resume| resume.episode == target.episode)
+            .and_then(|resume| resume.progress);
+        Ok(match progress {
+            Some(Progress::Elapsed(time))
+                if !time.is_zero() && time.as_secs() == target.duration.as_secs() =>
+            {
+                Some(Progress::Completed)
+            }
+            _ => progress,
+        })
+    }
 }
 
 impl SeasonCatalog for Api {
@@ -572,6 +605,23 @@ struct WireSeasonChoice {
 #[cfg(test)]
 mod entitlement_tests {
     use super::*;
+
+    #[test]
+    fn completed_season_resume_is_distinct_from_starting_at_zero() {
+        use app_core::list::Progress;
+        for (time, expected) in [
+            (-1, Progress::Completed),
+            (0, Progress::Elapsed(std::time::Duration::ZERO)),
+        ] {
+            let wire: WireSeason = serde_json::from_value(serde_json::json!({
+                "season_id": 1, "title": "作品", "episodes": [],
+                "user_status": {"progress": {"last_ep_id": 21, "last_time": time}}
+            }))
+            .unwrap();
+            let work = wire.into_season(SeasonLink::Season(NonZeroU64::MIN), None).unwrap();
+            assert_eq!(work.resume.unwrap().progress, Some(expected));
+        }
+    }
 
     #[test]
     fn area_limit_accepts_boolean_flags_not_rights_masks() {

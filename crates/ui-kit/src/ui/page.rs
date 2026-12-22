@@ -1071,13 +1071,6 @@ fn thumbnail_surface(
     progress: Option<Progress>,
     palette: Palette,
 ) -> Div {
-    let played = match progress {
-        Some(Progress::Completed) => Some(1.),
-        Some(Progress::Elapsed(elapsed)) => duration
-            .filter(|time| !time.is_zero())
-            .map(|time| (elapsed.as_secs_f32() / time.as_secs_f32()).min(1.)),
-        None => None,
-    };
     div()
         .relative()
         .size_full()
@@ -1085,23 +1078,38 @@ fn thumbnail_surface(
         .overflow_hidden()
         .child(image)
         .child(super::CoverOutline(super::COVER_RADIUS))
-        .children(played.filter(|&played| played > 0.).map(|played| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(2.))
-                .bg(black().opacity(0.45))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(played))
-                        .min_w(px(3.))
-                        .max_w_full()
-                        .bg(rgb(palette.primary_fill())),
-                )
-        }))
+        .children(cover_progress(duration, progress, palette))
+}
+
+pub fn cover_progress(
+    duration: Option<Duration>,
+    progress: Option<Progress>,
+    palette: Palette,
+) -> Option<Div> {
+    let played = match progress {
+        Some(Progress::Completed) => Some(1.),
+        Some(Progress::Elapsed(elapsed)) => duration
+            .filter(|time| !time.is_zero())
+            .map(|time| (elapsed.as_secs_f32() / time.as_secs_f32()).min(1.)),
+        None => None,
+    };
+    played.filter(|&played| played > 0.).map(|played| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(2.))
+            .bg(black().opacity(0.45))
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(played))
+                    .min_w(px(3.))
+                    .max_w_full()
+                    .bg(rgb(palette.primary_fill())),
+            )
+    })
 }
 
 #[derive(IntoElement)]

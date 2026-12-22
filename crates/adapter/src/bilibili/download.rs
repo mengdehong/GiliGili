@@ -418,7 +418,7 @@ impl Api {
 }
 
 #[derive(Deserialize)]
-struct AuthenticatedEnvelope<T> {
+pub(super) struct AuthenticatedEnvelope<T> {
     code: i32,
     message: Option<String>,
     data: Option<T>,
@@ -426,7 +426,7 @@ struct AuthenticatedEnvelope<T> {
 }
 
 impl<T> AuthenticatedEnvelope<T> {
-    fn into_data(
+    pub(super) fn into_data(
         self,
         error: impl FnOnce(i32, Option<String>) -> RequestError,
     ) -> Result<T, RequestError> {

@@ -30,6 +30,11 @@ pub struct HistoryStore {
 impl HistoryStore {
     pub const FILENAME: &str = "history.sqlite3";
 
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { connection })
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut connection = Connection::open(path)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -31,7 +31,7 @@ use ui_kit::ui;
 
 use super::{
     DetailView, PlaybackMode, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,
-    episodes::{EpisodeListLayout, SidebarRow, playback_position},
+    episodes::{EpisodeListLayout, RowWatch, SidebarRow, playback_position},
     join_metadata,
 };
 
@@ -165,6 +165,32 @@ fn anime_detail_metadata(work: &Season) -> Option<String> {
     ])
 }
 
+fn season_position(work: &Season, mut index: usize) -> Option<(usize, usize)> {
+    for (group, section) in work.sections.iter().enumerate() {
+        if index < section.episodes.len() {
+            return Some((group, index));
+        }
+        index -= section.episodes.len();
+    }
+    None
+}
+
+fn season_watch_label(work: &Season, latest: (usize, usize)) -> String {
+    let (group, index) = latest;
+    let section = &work.sections[group];
+    let title = &section.episodes[index].title;
+    if group != 0 {
+        return format!("看到{}第 {} 集", section.title, index + 1);
+    }
+    if let Ok(number) = title.trim().parse::<std::num::NonZeroU32>() {
+        format!("看到第 {number} 集")
+    } else if title.starts_with('第') {
+        format!("看到{}", title.split_whitespace().next().unwrap_or(title))
+    } else {
+        format!("看到第 {} 集", index + 1)
+    }
+}
+
 fn season_metadata_text(
     work: &Season,
     episode_title: &str,
@@ -267,6 +293,8 @@ impl DetailView {
         self.card = None;
         self.opening_cover = detail.cover.as_deref().and_then(|url| ui::decoded_poster(url, cx));
         self.detail = Load::Ready(ReadyVideo::new(detail, link, self.restart_is_private(), cx));
+        self.refresh_episode_history(cx);
+        self.request_episode_history(cx);
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
     }
@@ -309,6 +337,7 @@ impl DetailView {
         let Some(mut link) = self.mode.season().and_then(|season| season.episode().video_link()) else {
             return;
         };
+        self.episode_queue.reveal_current.set(true);
         self.history_pending = false;
         self.return_playback = None;
         link.start = start;
@@ -684,19 +713,34 @@ impl DetailView {
         let direction = season.queue.order();
         let len = section.episodes.len();
         let popup = matches!(layout, EpisodeListLayout::Popover(_));
+        if matches!(layout, EpisodeListLayout::Bounded { .. })
+            && selected.is_some()
+            && self.episode_queue.reveal_current.replace(false)
+        {
+            self.reveal_playing_episode(None);
+        }
         let hints = self.list_hints.clone();
+        let current_progress = self.episode_progress(cx);
+        let history = self.episode_queue.season_history().clone();
+        let latest = history.latest().and_then(|index| season_position(work, index));
+        let offset: usize = work.sections[..group]
+            .iter()
+            .map(|section| section.episodes.len())
+            .sum();
         let rows = uniform_list("season-episode-list", len, move |range, _, cx| {
             range
                 .map(|position| {
                     let index = playback_position(position, len, direction);
                     let item = &episodes.sections[group].episodes[index];
                     let selected = selected == Some(index);
+                    let watch = RowWatch::new(&history, offset + index)
+                        .with_playback(current_progress.filter(|_| selected));
                     let focused = focused == Some(index);
                     let owner = owner.clone();
                     let row = div()
                         .id(("season-episode", index))
                         .relative()
-                        .h(px(SEASON_ROW_HEIGHT))
+                        .h(ui::rem(SEASON_ROW_HEIGHT))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -746,12 +790,15 @@ impl DetailView {
                         .child(
                             div()
                                 .relative()
-                                .w(px(72.))
-                                .h(px(42.))
+                                .w(ui::rem(72.))
+                                .h(ui::rem(42.))
                                 .flex_none()
                                 .rounded_sm()
                                 .overflow_hidden()
                                 .child(ui::video_cover(item.cover.as_ref()))
+                                .children(
+                                    watch.bar(Some(Duration::from_millis(item.duration_ms)), palette),
+                                )
                                 .children(item.badge.as_ref().map(|badge| {
                                     div()
                                         .absolute()
@@ -761,7 +808,7 @@ impl DetailView {
                                         .bg(rgb(palette.ink).opacity(0.85))
                                         .text_color(rgb(palette.background))
                                         .px_1()
-                                        .text_size(px(10.))
+                                        .text_size(ui::rem(10.))
                                         .child(badge.clone())
                                 })),
                         )
@@ -771,43 +818,61 @@ impl DetailView {
                                 .flex_1()
                                 .text_sm()
                                 .line_clamp(2)
+                                .when(!selected && watch.completed(), |title| {
+                                    title.text_color(rgb(palette.muted))
+                                })
                                 .child(item.title.clone()),
-                        );
+                        )
+                        .children(watch.label(item.duration_ms > 0).map(|label| {
+                            div().flex_none().text_xs().text_color(rgb(palette.muted)).child(label)
+                        }));
                     let row = row
                         .when(focused, |row| row.children(crate::guide::sidebar_open_cap(&hints, cx)));
-                    div().w_full().pb(px(SEASON_ROW_GAP)).child(row)
+                    div().w_full().pb(ui::rem(SEASON_ROW_GAP)).child(row)
                 })
                 .collect()
         });
         let picker = (work.seasons.len() > 1).then(|| {
             let current = work.id;
-            let choices: Vec<_> = work
-                .seasons
-                .iter()
-                .map(|choice| (choice.id, choice.title.clone()))
-                .collect();
+            let remote = self.episode_queue.remote_history();
+            let choices = work.clone();
             let view = cx.weak_entity();
-            let label = format!("{}（共 {} 季）", work.title, choices.len());
+            let label = format!("{}（共 {} 季）", work.title, choices.seasons.len());
             ui::chip("season-picker", "", false, palette)
                 .w_full()
                 .accessibility_label(label.clone())
                 .child(div().min_w_0().flex_1().truncate().child(label))
                 .child(Icon::new(IconName::ChevronDown).size(px(14.)))
                 .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
-                    for (id, title) in &choices {
-                        let id = *id;
+                    for choice in &choices.seasons {
+                        let id = choice.id;
+                        let summary = if id == current {
+                            latest.map(|position| season_watch_label(&choices, position))
+                        } else {
+                            remote.as_ref().and_then(|history| {
+                                history
+                                    .seasons
+                                    .iter()
+                                    .filter(|watch| watch.season == id)
+                                    .max_by_key(|watch| watch.viewed_at)
+                                    .and_then(|watch| watch.number)
+                                    .map(|number| format!("看到第 {number} 集"))
+                            })
+                        };
+                        let title = match summary {
+                            Some(summary) => format!("{} · {summary}", choice.title),
+                            None => choice.title.clone(),
+                        };
                         let view = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(title.clone()).checked(current == id).on_click(
-                                move |_, _, cx| {
-                                    if current != id {
-                                        let _ = view.update(cx, |_, cx| {
-                                            cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
-                                        });
-                                    }
-                                },
-                            ),
-                        );
+                        menu = menu.item(PopupMenuItem::new(title).checked(current == id).on_click(
+                            move |_, _, cx| {
+                                if current != id {
+                                    let _ = view.update(cx, |_, cx| {
+                                        cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
+                                    });
+                                }
+                            },
+                        ));
                     }
                     menu.max_h(px(360.)).scrollable(true)
                 })
@@ -849,6 +914,30 @@ impl DetailView {
                                 ))
                             }),
                         ))
+                        .children(latest.map(|(section, index)| {
+                            let scroll = match layout {
+                                EpisodeListLayout::Popover(handle) => handle,
+                                _ => &season.scroll,
+                            }
+                            .clone();
+                            let position = playback_position(
+                                index,
+                                work.sections[section].episodes.len(),
+                                direction,
+                            );
+                            ui::player::sidebar_tool_button(
+                                "season-last-watched",
+                                "clock",
+                                "定位到上次观看",
+                            )
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(season) = view.mode.season_mut() {
+                                    season.shown_section = section;
+                                    scroll.scroll_to_item(position, gpui_kit::ScrollStrategy::Nearest);
+                                    cx.notify();
+                                }
+                            }))
+                        }))
                         .child(
                             ui::chip("season-order", order_label, false, palette)
                                 .flex_none()
@@ -866,7 +955,12 @@ impl DetailView {
                                 })),
                         ),
                 )
-                .child(layout.rows(rows, &season.scroll, season.episode_list_height(None)))
+                .child(layout.rows(
+                    rows,
+                    &season.scroll,
+                    season.episode_list_height(None)
+                        * cx.global::<ui_core::services::CurrentSettings>().0.scale(),
+                ))
                 .into_any_element(),
         )
     }
@@ -881,6 +975,7 @@ mod tests {
         Season {
             id: NonZeroU64::MIN,
             kind: SeasonKind::Anime,
+            category: Some(std::num::NonZeroU8::MIN),
             media_id: None,
             title: "Season".into(),
             subtitle: None,
@@ -912,6 +1007,17 @@ mod tests {
             resume: None,
             owner: None,
         }
+    }
+
+    #[test]
+    fn season_history_position_tracks_sections_independently_of_display_order() {
+        let mut work = season(Some((0, 0)));
+        work.sections[0].episodes[0].title = "21".into();
+        work.sections.push(season(None).sections.remove(0));
+        assert_eq!(season_watch_label(&work, (0, 0)), "看到第 21 集");
+        assert_eq!(season_position(&work, 1), Some((1, 0)));
+        assert_eq!(season_position(&work, 2), None);
+        assert_eq!(playback_position(20, 24, Order::Reverse), 3);
     }
 
     #[test]

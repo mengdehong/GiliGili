@@ -17,6 +17,13 @@ impl app_core::Repositories for Repositories {
         accounts::account_repository()
     }
 
+    fn playback_reader(&self) -> Result<Box<dyn app_core::history::PlaybackHistory>, String> {
+        let path = paths::data_dir()?.join(history::HistoryStore::FILENAME);
+        history::HistoryStore::open_read_only(path)
+            .map(|store| Box::new(store) as _)
+            .map_err(|error| error.to_string())
+    }
+
     fn history(&self) -> Result<Box<dyn app_core::history::History>, String> {
         let path = paths::data_dir()?.join(history::HistoryStore::FILENAME);
         history::HistoryStore::open(path)

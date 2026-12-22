@@ -11,7 +11,7 @@ use crate::{
     accounts::{AccountScope, Buvid, Identity, Purpose, Session},
     history::{RemotePlaybackActivity, WatchPoint, WatchProgress},
     links::Bvid,
-    list::HistoryPosition,
+    list::{HistoryPosition, Progress},
 };
 
 const MINIMUM_PLAYBACK: Duration = Duration::from_secs(4);
@@ -19,15 +19,39 @@ const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 const SAMPLE_JITTER: Duration = Duration::from_millis(150);
 const RECENT_WATCH_PAGES: usize = 8;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeasonWatch {
+    pub season: NonZeroU64,
+    pub episode: NonZeroU64,
+    pub category: Option<std::num::NonZeroU8>,
+    pub duration: Duration,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeasonHeartbeat {
+    pub target: SeasonWatch,
+    pub session: uuid::Uuid,
+    pub started_at: i64,
+    pub played: Duration,
+    pub furthest: Duration,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchReport {
+    pub season: Option<SeasonHeartbeat>,
     pub bvid: Bvid,
     pub aid: NonZeroU64,
     pub point: WatchPoint,
 }
 
+#[derive(Default)]
+pub struct RecentWatches {
+    pub videos: Vec<RemotePlaybackActivity>,
+    pub seasons: Vec<crate::pgc_browse::PgcWatch>,
+}
+
 pub struct RecentWatchPage {
-    pub entries: Vec<RemotePlaybackActivity>,
+    pub entries: RecentWatches,
     pub next: Option<HistoryPosition>,
 }
 
@@ -46,6 +70,12 @@ pub trait WatchRemote {
         cookie: &HeaderValue,
     ) -> Result<Option<WatchPoint>, RequestError>;
 
+    fn read_season_progress(
+        &self,
+        target: SeasonWatch,
+        cookie: &HeaderValue,
+    ) -> Result<Option<Progress>, RequestError>;
+
     fn report_watch(
         &self,
         report: &WatchReport,
@@ -63,17 +93,18 @@ impl Application {
         &self,
         uid: NonZeroU64,
         should_continue: impl Fn() -> bool,
-    ) -> Result<Vec<RemotePlaybackActivity>, RequestError> {
+    ) -> Result<RecentWatches, RequestError> {
         let (session, buvid) = self.watch_account(uid)?;
         let cookie = session.cookie_header(buvid.as_ref());
-        let mut history = Vec::new();
+        let mut history = RecentWatches::default();
         let mut positions = Vec::with_capacity(RECENT_WATCH_PAGES);
         for _ in 0..RECENT_WATCH_PAGES {
             if !should_continue() {
                 return Ok(history);
             }
             let page = self.remote.recent_watch_page(positions.last().copied(), &cookie)?;
-            history.extend(page.entries);
+            history.videos.extend(page.entries.videos);
+            history.seasons.extend(page.entries.seasons);
             let Some(next) = page.next.filter(|next| !positions.contains(next)) else {
                 break;
             };
@@ -93,10 +124,23 @@ impl Application {
         uid: NonZeroU64,
         bvid: &Bvid,
         cid: NonZeroU64,
+        season: Option<SeasonWatch>,
     ) -> Result<Option<WatchPoint>, RequestError> {
         let (session, buvid) = self.watch_account(uid)?;
-        self.remote
-            .read_watch_point(uid, bvid, cid, &session.cookie_header(buvid.as_ref()))
+        let cookie = session.cookie_header(buvid.as_ref());
+        if let Some(target) = season {
+            return Ok(self
+                .remote
+                .read_season_progress(target, &cookie)?
+                .map(|progress| WatchPoint {
+                    cid,
+                    progress: match progress {
+                        Progress::Completed => WatchProgress::Completed,
+                        Progress::Elapsed(time) => WatchProgress::At(time),
+                    },
+                }));
+        }
+        self.remote.read_watch_point(uid, bvid, cid, &cookie)
     }
 
     pub fn report_watch(&self, uid: NonZeroU64, report: &WatchReport) -> Result<(), RequestError> {
@@ -173,6 +217,8 @@ pub fn same_checkpoint(left: WatchPoint, right: WatchPoint) -> bool {
 
 #[derive(Default)]
 pub struct WatchSession {
+    started: Option<(i64, uuid::Uuid)>,
+    furthest: Duration,
     playing: Option<PlaybackSample>,
     played: Duration,
     staged: Option<Duration>,
@@ -205,6 +251,17 @@ struct Checkpoint {
 }
 
 impl WatchSession {
+    pub fn heartbeat(&self, target: SeasonWatch) -> Option<SeasonHeartbeat> {
+        let (started_at, session) = self.started?;
+        Some(SeasonHeartbeat {
+            target,
+            session,
+            started_at,
+            played: self.played,
+            furthest: self.furthest,
+        })
+    }
+
     pub fn observe(&mut self, now: Instant, status: &Status) -> Option<WatchProgress> {
         let previous = self.playing.take();
         let position = status.confirmed_position?;
@@ -221,6 +278,11 @@ impl WatchSession {
             && status.speed > 0.
             && matches!(status.phase, Phase::Playing | Phase::Paused | Phase::Buffering | Phase::Ended)
         {
+            if status.phase == Phase::Playing {
+                self.started
+                    .get_or_insert_with(|| (chrono::Utc::now().timestamp(), uuid::Uuid::new_v4()));
+            }
+            self.furthest = self.furthest.max(position);
             let sample = PlaybackSample {
                 at: now,
                 position,
@@ -315,6 +377,41 @@ mod tests {
         assert_eq!(observe(4_000, 128_000), Some(WatchProgress::At(millis(128_000))));
         assert_eq!(observe(33_999, 187_998), None);
         assert_eq!(observe(34_000, 188_000), Some(WatchProgress::At(millis(188_000))));
+    }
+
+    #[test]
+    fn season_heartbeat_tracks_real_playback_across_seeks_and_restarts_after_replay() {
+        let target = SeasonWatch {
+            season: NonZeroU64::MIN,
+            episode: NonZeroU64::new(21).unwrap(),
+            category: Some(std::num::NonZeroU8::MIN),
+            duration: millis(150_000),
+        };
+        let start = Instant::now();
+        let mut session = WatchSession::default();
+        assert_eq!(session.heartbeat(target), None);
+        for (elapsed, position, revision) in [
+            (0, 120_000, 0),
+            (4_000, 128_000, 0),
+            (5_000, 10_000, 1),
+            (7_000, 14_000, 1),
+        ] {
+            session.observe(start + millis(elapsed), &status(Phase::Playing, position, revision, 2.));
+        }
+        assert_eq!(session.flush(), Some(WatchProgress::At(millis(14_000))));
+        let beat = session.heartbeat(target).unwrap();
+        assert_eq!(beat.played, millis(6_000));
+        assert_eq!(beat.furthest, millis(128_000));
+        assert_eq!(
+            session.observe(start + millis(8_000), &status(Phase::Ended, 150_000, 1, 2.)),
+            Some(WatchProgress::Completed)
+        );
+        assert_eq!(session.heartbeat(target).unwrap().session, beat.session);
+        session.observe(start + millis(9_000), &status(Phase::Playing, 0, 2, 1.));
+        let replay = session.heartbeat(target).unwrap();
+        assert_ne!(beat.session, replay.session);
+        assert_eq!(replay.played, Duration::ZERO);
+        assert_eq!(replay.furthest, Duration::ZERO);
     }
 
     #[test]

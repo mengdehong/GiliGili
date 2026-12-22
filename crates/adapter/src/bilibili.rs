@@ -163,7 +163,7 @@ impl Api {
         cookie: &HeaderValue,
         csrf: &str,
         fields: impl IntoIterator<Item = (&'static str, String)>,
-        params: impl IntoIterator<Item = (&'static str, &'static str)>,
+        params: impl IntoIterator<Item = (&'static str, impl AsRef<str>)>,
         timeout: Option<Duration>,
     ) -> Result<Envelope<T>, RequestError> {
         if csrf.is_empty() {
