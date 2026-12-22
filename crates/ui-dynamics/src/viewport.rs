@@ -336,6 +336,26 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_folded_labels_keep_their_positions_across_append_and_reflow() {
+        let mut viewport = Viewport::default();
+        viewport.set_columns(2);
+        let mut rows = FeedRows::default();
+        rows.extend(vec![FeedItem::Folded("展开更多".into()), FeedItem::Folded("展开更多".into())]);
+        viewport.sync(&rows, |_| true);
+        rows.extend(vec![FeedItem::Folded("展开更多".into())]);
+        viewport.sync(&rows, |_| true);
+        assert_eq!(viewport.len(), 3);
+        assert_eq!(viewport.positions(1).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(viewport.position(2), Some(2));
+
+        let offset = ListOffset { item_ix: 2, offset_in_item: px(12.) };
+        viewport.state.scroll_to(offset);
+        viewport.set_columns(1);
+        assert_eq!(viewport.state.logical_scroll_top(), ListOffset { item_ix: 3, ..offset });
+        assert_eq!(viewport.position(3), Some(2));
+    }
+
+    #[test]
     fn partial_rows_fill_before_the_footer_moves() {
         let mut viewport = Viewport::default();
         viewport.set_columns(2);
