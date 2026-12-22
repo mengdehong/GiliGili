@@ -105,14 +105,21 @@ impl Connection {
         self.server.is_some()
     }
 
+    pub fn can_lookup(&self, now: Instant) -> bool {
+        self.is_configured()
+            && match &self.state {
+                State::Ready { .. } => true,
+                State::Blocked { until, lease_until, .. } => {
+                    now >= *until && lease_until.is_none_or(|expiry| now >= expiry)
+                }
+            }
+    }
+
     pub fn begin(&mut self, server: &Url, now: Instant) -> Option<Attempt> {
-        if self.server.as_ref() != Some(server) {
+        if self.server.as_ref() != Some(server) || !self.can_lookup(now) {
             return None;
         }
-        if let State::Blocked { until, lease_until, .. } = &mut self.state {
-            if now < *until || lease_until.is_some_and(|expiry| now < expiry) {
-                return None;
-            }
+        if let State::Blocked { lease_until, .. } = &mut self.state {
             *lease_until = Some(now + LOOKUP_TIMEOUT);
             self.lookup_generation += 1;
         }
@@ -213,7 +220,10 @@ mod tests {
         let (mut connection, server, now) = configured();
         block(&mut connection, &server, now);
         let expiry = now + Duration::from_secs(600);
+        assert!(!connection.can_lookup(now));
+        assert!(connection.can_lookup(expiry));
         let cancelled = connection.begin(&server, expiry).unwrap();
+        assert!(!connection.can_lookup(expiry));
         assert!(connection.begin(&server, expiry).is_none());
         assert!(connection.begin(&server, expiry + Duration::from_secs(2)).is_none());
         let retry_time = expiry + Duration::from_secs(3);
