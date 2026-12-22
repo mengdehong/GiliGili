@@ -401,7 +401,7 @@ fn split_switches_preserve_worker_and_request_only_the_active_tracks() {
                     .start(Source::Online(media), String::new(), options, AGENT)
                     .unwrap();
                 drop(previous.take());
-                let id = backend.session.worker_id().unwrap();
+                let id = backend.sessions.get(0).worker_id().unwrap();
                 assert_eq!(id, *worker.get_or_insert(id));
                 assert!(!player.switch_audio_only(mode == Mode::Video));
                 let levels = player.output_gate().subscribe_levels();

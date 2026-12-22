@@ -39,7 +39,7 @@ use audio_add::AudioAdd;
 use diagnostics::{Measurements, playback_info};
 use library::load_library;
 use renderer::Renderer;
-use session::SessionSlot;
+use session::{SessionSlot, Sessions};
 use wake::{ClientWake, Wake};
 
 const RENDER_RETRY: Duration = Duration::from_millis(2);
@@ -72,8 +72,8 @@ type ComponentDownload = dyn Fn(&str) -> Result<Box<dyn io::Read>, String> + Sen
 pub struct MpvBackend {
     relay: Option<RelayFactory>,
     component_download: Option<Box<ComponentDownload>>,
-    session: Arc<SessionSlot>,
-    preview: Arc<SessionSlot>,
+    sessions: Sessions,
+    previews: Sessions,
 }
 
 struct Job {
@@ -396,7 +396,6 @@ impl MpvBackend {
 
     fn start_in(
         &self,
-        slot: &Arc<SessionSlot>,
         preview: bool,
         media: Source,
         title: String,
@@ -434,6 +433,8 @@ impl MpvBackend {
                 Source::Local(local) => matches!(local.tracks, LocalTracks::Video { audio: None, .. }),
                 Source::Online(media) => media.candidates.iter().all(|c| c.audio.is_none()),
             };
+        let sessions = if preview { &self.previews } else { &self.sessions };
+        let slot = sessions.get(options.window_id);
         let worker = slot.dispatch(
             config,
             Some(Job {
@@ -460,7 +461,7 @@ impl MpvBackend {
                 gate,
                 viewport: Cell::default(),
                 worker,
-                session: slot.clone(),
+                session: slot,
             }),
             updates,
         ))
@@ -482,7 +483,7 @@ impl Backend for MpvBackend {
     fn prepare_video(&self, options: Options, user_agent: &'static str) -> io::Result<()> {
         let config = WorkerConfig::online(&options, user_agent);
         if config.reusable() {
-            self.session.dispatch(config, None)?;
+            self.sessions.get(options.window_id).dispatch(config, None)?;
         }
         Ok(())
     }
@@ -494,7 +495,7 @@ impl Backend for MpvBackend {
         options: Options,
         user_agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
-        self.start_in(&self.session, false, media, title, options, user_agent)
+        self.start_in(false, media, title, options, user_agent)
     }
 
     fn start_preview(
@@ -504,7 +505,7 @@ impl Backend for MpvBackend {
         options: Options,
         user_agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
-        self.start_in(&self.preview, true, media, title, options, user_agent)
+        self.start_in(true, media, title, options, user_agent)
     }
 
     fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile> {
@@ -514,8 +515,8 @@ impl Backend for MpvBackend {
     }
 
     fn wait_for_stopped_players(&self) {
-        self.session.wait_for_stopped();
-        self.preview.wait_for_stopped();
+        self.sessions.wait_for_stopped();
+        self.previews.wait_for_stopped();
     }
 }
 

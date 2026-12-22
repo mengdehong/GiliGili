@@ -44,7 +44,7 @@ async fn measure(
             }
             check_audio_shortcuts(&main, &detail, cx).await?;
             check_episode_shortcuts(&main, cx).await?;
-            return check_paused_detach(&main, path, cx).await;
+            return check_playback_windows(&main, path, cx).await;
         }
         Input::File(path) => {
             main.update_in(cx, |main, window, cx| main.open_local_video(path, window, cx))?
@@ -788,7 +788,7 @@ async fn check_episode_shortcuts(
     Ok(())
 }
 
-async fn check_paused_detach(
+async fn check_playback_windows(
     main: &WeakEntity<MainView>,
     path: PathBuf,
     cx: &mut AsyncWindowContext,
@@ -798,6 +798,38 @@ async fn check_paused_detach(
         status.phase == Phase::Playing && status.position > 0.5
     })
     .await?;
+    main.update_in(cx, |view, window, cx| view.duplicate_page(window, cx))?;
+    let start = Instant::now();
+    loop {
+        draw_frame(cx).await?;
+        if let Some(handle) = other_player(cx, |copy, _| {
+            copy.sample_status()
+                .is_some_and(|status| status.phase == Phase::Playing)
+        })? {
+            cx.update(|_, cx| {
+                handle.update(cx, |_, window, cx| crate::desktop::Desktop::close_window(window, cx))
+            })??;
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err(io::Error::other("复制的播放页未开始播放").into());
+        }
+    }
+    draw_frame(cx).await?;
+    key(PLAYBACK_SPACE, cx)?;
+    wait_for_audio(&detail, cx, "关闭副本后原窗口暂停", |status| {
+        status.phase == Phase::Paused
+    })
+    .await?;
+    let paused = detail
+        .read_with(cx, |view, _| view.sample_status().map(|status| status.position))?
+        .ok_or_else(|| io::Error::other("关闭副本后原窗口丢失播放进度"))?;
+    key(PLAYBACK_SPACE, cx)?;
+    wait_for_audio(&detail, cx, "关闭副本后原窗口续播", |status| {
+        status.phase == Phase::Playing && status.position > paused + 0.2
+    })
+    .await?;
+    println!("已验证关闭播放页副本后原窗口可暂停和续播");
     key(PLAYBACK_SPACE, cx)?;
     wait_for_audio(&detail, cx, "分离前暂停", |status| status.phase == Phase::Paused).await?;
     if detail.read_with(cx, |view, _| view.sampled_volume().0 > 0)? {
@@ -823,6 +855,7 @@ async fn check_detach(
             })
         })?
         .ok_or_else(|| io::Error::other("分离前未收到播放进度"))?;
+    let theater = detail.update_in(cx, |view, window, _| view.is_theater(window))?;
     let center = detail.update_in(cx, |view, window, cx| {
         let mut point = view.sample_controls(window, cx).timeline.center();
         point.y -= gpui::px(90.);
@@ -840,7 +873,7 @@ async fn check_detach(
             let Some(status) = detail.sample_status() else {
                 return false;
             };
-            detail.is_theater(window)
+            detail.is_theater(window) == theater
                 && detail.sampled_volume().0 == volume
                 && detail.playback_title() == title
                 && status.phase == phase
@@ -857,7 +890,7 @@ async fn check_detach(
             })?
         {
             println!(
-                "独立窗口已恢复影院模式、音量和播放状态，分离位置 {position:.2}s，原窗口已返回浏览页"
+                "独立窗口已保留页面布局、音量和播放状态，分离位置 {position:.2}s，原窗口已返回浏览页"
             );
             return Ok(());
         }

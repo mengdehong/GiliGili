@@ -1550,6 +1550,7 @@ impl DetailView {
             video: self.video_options(),
             output,
             target: window.video_target(),
+            window_id: window.window_handle().window_id().as_u64(),
             mode_switch,
             startup_trace: self.startup_trace,
         }

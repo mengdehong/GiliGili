@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle, Thread, ThreadId},
@@ -10,6 +11,30 @@ use media_core::playback::{Phase, Reporter, StartupStage, Status};
 use super::{Job, WorkerConfig};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Default)]
+pub(super) struct Sessions(Mutex<HashMap<u64, Arc<SessionSlot>>>);
+
+impl Sessions {
+    pub(super) fn get(&self, window_id: u64) -> Arc<SessionSlot> {
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.retain(|_, slot| Arc::strong_count(slot) > 1);
+        slots.entry(window_id).or_default().clone()
+    }
+
+    pub(super) fn wait_for_stopped(&self) {
+        let slots: Vec<_> = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for slot in slots {
+            slot.wait_for_stopped();
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct SessionSlot {
@@ -228,7 +253,7 @@ mod tests {
     fn a_replaced_waiter_exits_without_acquiring_the_native_slot() {
         let backend = MpvBackend::default();
         let video = video();
-        let slot = &backend.session;
+        let slot = backend.sessions.get(0);
         slot.lock().native = true;
         let start = |seconds| {
             let mut options = video_options(true);

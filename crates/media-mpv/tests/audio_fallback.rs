@@ -66,6 +66,7 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
                     volume: Default::default(),
                 },
                 target: None,
+                window_id: 0,
                 mode_switch: false,
                 startup_trace: None,
             },

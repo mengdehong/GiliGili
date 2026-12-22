@@ -507,6 +507,7 @@ pub struct Start {
 }
 
 pub struct Options {
+    pub window_id: u64,
     pub start: Start,
     pub mode: Mode,
     pub video: VideoOptions,

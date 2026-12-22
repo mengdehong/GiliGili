@@ -899,6 +899,7 @@ impl LiveView {
             video: VideoOptions::default(),
             output,
             target: window.video_target(),
+            window_id: window.window_handle().window_id().as_u64(),
             mode_switch: false,
             startup_trace: None,
         };
