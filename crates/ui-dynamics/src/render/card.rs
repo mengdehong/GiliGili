@@ -6,7 +6,7 @@ use app_core::{
     links::{LinkTarget, SpaceLink},
 };
 use gpui_kit::{
-    App, ClickEvent, Context, Window, Div, FontWeight, ObjectFit, Stateful,
+    App, ClickEvent, Context, Window, Div, FontWeight, Stateful,
     accesskit::Role,
     assets::IconName,
     base::TextSelection,
@@ -22,19 +22,83 @@ use gpui_kit::{
 
 use ui_core::actions::OpenSpace;
 use ui_kit::{
-    gallery::{pictures, CardMenu, CardOverlay, VideoCardMenu, VideoCreator},
+    gallery::{CardMenu, CardOverlay, VideoCardMenu, VideoCreator},
     ui,
 };
 
-use super::{AUTHOR_GAP, AVATAR_SIZE, INLINE_COMMENTS_PADDING, flow, heading};
+use super::{AUTHOR_GAP, AVATAR_SIZE, INLINE_COMMENTS_PADDING, flow, heading, photos::Photos};
 use crate::{DynamicsEvent, DynamicsView, PostSnapshot, Screen, compose::ComposeMode, snapshot::CardContent};
 
 const QUOTED_CARD_PADDING: f32 = 12.;
 const QUOTED_CARD_BORDER: f32 = 1.;
 const QUOTED_CARD_GROUP: &str = "dynamic-quoted-card";
+const PREVIEW_GAP: f32 = 14.;
 const POST_DRAG_THRESHOLD: f64 = 2.;
-const PHOTO_GAP: f32 = 4.;
-const LANDSCAPE_PHOTO_MAX_HEIGHT: f32 = 480.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layout {
+    Detail,
+    Standard,
+    Feed,
+    Grid,
+    Quote,
+}
+
+impl Layout {
+    pub(super) fn pairs_media(self, has_text: bool, available: f32, content_scale: f32) -> bool {
+        self == Self::Grid && has_text && available >= 480. * content_scale
+    }
+}
+
+pub(super) fn preview_text_width(available: f32, width: f32, scale: f32) -> f32 {
+    (available - width - PREVIEW_GAP * scale).max(1.)
+}
+
+pub(super) fn preview_row(text: Div, media: impl IntoElement, media_first: bool, scale: f32) -> Div {
+    let row = div()
+        .flex()
+        .flex_auto()
+        .items_stretch()
+        .min_w_0()
+        .gap(px(PREVIEW_GAP * scale));
+    let text = text.flex_1();
+    let row = if media_first {
+        row.child(media).child(text)
+    } else {
+        row.child(text).child(media)
+    };
+    div().flex().flex_col().min_w_0().gap_2().child(row)
+}
+
+pub(super) fn preview_slot(minimum: f32, build: impl FnOnce(f32, f32) -> Div + 'static) -> Div {
+    div().relative().flex_auto().min_w_0().min_h(px(minimum)).child(
+        ui::deferred_content(move |bounds, _, _| {
+            build(bounds.size.width.into(), bounds.size.height.into()).w_full()
+        })
+        .absolute()
+        .inset_0(),
+    )
+}
+
+fn video_slot(
+    base: f32,
+    scale: f32,
+    attachment: impl FnOnce(f32) -> gpui_kit::AnyElement + 'static,
+) -> Div {
+    let minimum = base / ui::page::ATTACHMENT_ASPECT + video_inset(scale);
+    preview_slot(minimum, move |width, height| {
+        div().child(attachment(fitted_cover_width(base, height, width, scale)))
+    })
+}
+
+fn video_inset(scale: f32) -> f32 {
+    14. * scale + 2.
+}
+
+fn fitted_cover_width(base: f32, height: f32, width: f32, scale: f32) -> f32 {
+    let available = (height - video_inset(scale) - 1.).max(0.);
+    (available * ui::page::ATTACHMENT_ASPECT).min(width * 0.54).max(base)
+}
 
 impl DynamicsView {
     pub(super) fn post_card(
@@ -51,12 +115,14 @@ impl DynamicsView {
             let Some(view) = view.upgrade() else { return menu };
             view.update(cx, |view, cx| view.post_menu(menu, &snapshot, cx))
         });
+        let grid = self.feed_grid().is_some();
         let mut body = div()
             .flex()
             .flex_col()
             .min_w_0()
             .gap_2()
-            .when(!detail, |body| body.pl(ui::rem(AVATAR_SIZE + AUTHOR_GAP)))
+            .when(grid, |body| body.flex_auto())
+            .when(!detail && !grid, |body| body.pl(ui::rem(AVATAR_SIZE + AUTHOR_GAP)))
             .child(menu.clone().bind(self.post_content(post.content(), detail, width, cx)));
         if let Some(original) = post.quoted_content() {
             body = body.child(self.quoted_card(original, detail, width, cx));
@@ -81,6 +147,7 @@ impl DynamicsView {
         }
         body = body.child(
             self.post_actions(post, detail, cx)
+                .when(grid, |row| row.mt_auto())
                 .when(detail, |row| row.child(div().flex_1()))
                 .child(menu.more()),
         );
@@ -116,8 +183,14 @@ impl DynamicsView {
         let border = palette.panel_border();
         let hover_border = border.blend(rgb(palette.ink).opacity(0.18));
         let inset = QUOTED_CARD_PADDING * self.scale + QUOTED_CARD_BORDER;
+        let layout = if self.feed_grid().is_some() {
+            Layout::Quote
+        } else {
+            self.content_layout(detail)
+        };
         div()
             .id("dynamic-original")
+            .when(layout == Layout::Quote, |card| card.flex_auto())
             .group(QUOTED_CARD_GROUP)
             .role(Role::Group)
             .aria_label("原动态")
@@ -137,7 +210,10 @@ impl DynamicsView {
             .focus_visible(move |card| card.border_color(rgb(palette.accent)))
             .on_click(open_post(target, cx))
             .child(self.quoted_header(original.post))
-            .child(self.card_content(original, detail, (width - 2. * inset).max(1.), cx))
+            .child(
+                self.card_content(original, layout, (width - 2. * inset).max(1.), cx)
+                    .when(layout == Layout::Quote, |content| content.flex_auto()),
+            )
     }
 
     fn quoted_header(&self, post: &Post) -> Div {
@@ -261,6 +337,18 @@ impl DynamicsView {
             ))
     }
 
+    fn content_layout(&self, detail: bool) -> Layout {
+        if detail {
+            Layout::Detail
+        } else if self.feed_grid().is_some() {
+            Layout::Grid
+        } else if self.panel.is_none() && matches!(self.body, crate::Body::Feed(_)) {
+            Layout::Feed
+        } else {
+            Layout::Standard
+        }
+    }
+
     pub(super) fn post_content(
         &self,
         card: CardContent<'_>,
@@ -269,7 +357,9 @@ impl DynamicsView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = card.post.id;
-        self.card_content(card, detail, content_width, cx)
+        let grow = self.feed_grid().is_some() && card.post.original.is_none();
+        self.card_content(card, self.content_layout(detail), content_width, cx)
+            .when(grow, |body| body.flex_auto())
             .id(("dynamic-content", id.0.get()))
             .when(!detail, |body| body.cursor_pointer().on_click(open_post(id, cx)))
     }
@@ -277,18 +367,78 @@ impl DynamicsView {
     fn card_content(
         &self,
         card: CardContent<'_>,
-        detail: bool,
+        layout: Layout,
         content_width: f32,
         cx: &Context<Self>,
     ) -> Div {
         let post = card.post;
+        let detail = layout == Layout::Detail;
+        let quote = layout == Layout::Quote;
+        let feed = matches!(layout, Layout::Feed | Layout::Grid);
+        let scale = self.scale;
+        let content_scale = if feed {
+            scale * (content_width / (560. * scale)).sqrt().clamp(1., 1.25)
+        } else if detail {
+            scale * (content_width / (688. * scale)).sqrt().clamp(1., 1.4)
+        } else {
+            scale
+        };
         let topic = post.topic.clone();
         let body_plan = (!post.body.is_empty()).then(|| card.body());
         let long = body_plan.is_some_and(|plan| plan.long);
         let id = post.id;
-        let expanded = detail || self.expanded.contains(&id);
+        let expanded = detail || (!quote && self.expanded.contains(&id));
         let open_full = post.full_text_in_opus;
         let palette = self.palette;
+        let has_text = body_plan.is_some() || !post.title.is_empty();
+        let preview = if expanded && layout == Layout::Grid {
+            Layout::Feed
+        } else {
+            layout
+        };
+        let photos =
+            Photos::layout(&post.pictures, preview, has_text, content_width, scale, content_scale);
+        let media = self.prefs.filters.visible_media(post);
+        let video_cover = photos.is_none()
+            && media.is_some_and(|m| m.cover.is_some() && matches!(m.kind, MediaKind::Video { .. }));
+        let side_video = video_cover && preview.pairs_media(has_text, content_width, content_scale);
+        let fit_video = matches!(preview, Layout::Grid | Layout::Quote) && !has_text && video_cover;
+        let base_width = ui::page::ATTACHMENT_WIDTH * scale;
+        let video_width = if quote {
+            base_width
+        } else {
+            (content_width * 0.38).clamp(base_width, 256. * content_scale)
+        };
+        let text_width = if side_video {
+            preview_text_width(content_width, video_width, scale)
+        } else {
+            photos.map_or(content_width, |photos| photos.text_width(content_width, scale))
+        };
+        let fit_text = layout == Layout::Grid && !expanded && !open_full;
+        let expand_button = || {
+            Button::new(format!("dynamic-full-text-{}", id.0))
+                .self_start()
+                .ghost()
+                .small()
+                .px_0()
+                .text_color(rgb(self.palette.accent))
+                .label(if expanded && !open_full {
+                    "收起全文"
+                } else {
+                    "展开全文"
+                })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    if open_full {
+                        cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))));
+                    } else {
+                        if !view.expanded.remove(&id) {
+                            view.expanded.insert(id);
+                        }
+                        cx.notify();
+                    }
+                }))
+        };
         let mut content = div()
             .text_color(rgb(palette.ink))
             .flex()
@@ -299,6 +449,8 @@ impl DynamicsView {
                 body.child(
                     div()
                         .text_lg()
+                        .when(quote, |title| title.text_sm().truncate())
+                        .when(detail, |title| title.text_size(px(16. * content_scale)))
                         .when(self.space.is_some(), |text| {
                             text.hover(move |text| text.text_color(rgb(palette.accent)))
                         })
@@ -306,7 +458,7 @@ impl DynamicsView {
                         .child(post.title.clone()),
                 )
             })
-            .children(topic.map(|topic| {
+            .children(topic.filter(|_| !quote || body_plan.is_none()).map(|topic| {
                 Button::new(format!("dynamic-post-topic-{}-{}", id.0, topic.id))
                     .self_start()
                     .ghost()
@@ -323,119 +475,38 @@ impl DynamicsView {
             }))
             .children(body_plan.map(|plan| {
                 div()
+                    .when(fit_text, |text| text.flex().flex_col().flex_auto().min_w_0())
                     .text_base()
+                    .when(feed || detail, |text| {
+                        text.text_size(px(super::body::FONT_SIZE * content_scale))
+                    })
                     .when(self.space.is_some(), |text| {
                         text.hover(move |text| text.text_color(rgb(palette.accent)))
                     })
-                    .line_height(ui::rem(22.))
-                    .when(long && !expanded, |text| text.line_clamp(5).text_ellipsis().overflow_hidden())
-                    .child(self.rich_text(id, plan.clone(), cx))
-            }));
-        if open_full || (long && !detail) {
-            content = content.child(
-                Button::new(format!("dynamic-full-text-{}", id.0))
-                    .self_start()
-                    .ghost()
-                    .small()
-                    .px_0()
-                    .text_color(rgb(self.palette.accent))
-                    .label(if expanded && !open_full {
-                        "收起全文"
-                    } else {
-                        "展开全文"
+                    .line_height(px(super::body::LINE_HEIGHT * content_scale))
+                    .when(quote, |text| text.line_clamp(3).text_ellipsis().overflow_hidden())
+                    .when(!quote && !fit_text && (long || open_full) && !expanded, |text| {
+                        text.line_clamp(5).text_ellipsis().overflow_hidden()
                     })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        cx.stop_propagation();
-                        if open_full {
-                            cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))));
+                    .child({
+                        let body = self.rich_text(id, plan.clone(), cx);
+                        if fit_text {
+                            body.preview(px(text_width), content_scale, expand_button())
                         } else {
-                            if !view.expanded.remove(&id) {
-                                view.expanded.insert(id);
-                            }
-                            cx.notify();
+                            body
                         }
-                    })),
-            );
+                    })
+            }));
+        if !quote && (open_full || (!detail && !fit_text && (long || expanded))) {
+            content = content.child(expand_button());
         }
-        if !post.pictures.is_empty() {
-            let count = post.pictures.len();
-            let columns = match count {
-                1 => 1,
-                2 | 4 => 2,
-                _ => 3,
-            };
-            let gap = PHOTO_GAP * self.scale;
-            let cell = ((content_width - gap * (columns - 1) as f32) / columns as f32).max(1.);
-            let landscape_max_height = LANDSCAPE_PHOTO_MAX_HEIGHT * self.scale;
-            let border = self.palette.panel_border();
-            let photos = card.pictures();
-            let pictures = div().flex().flex_col().gap(px(gap)).w_full().children(
-                photos.chunks(columns).enumerate().map(|(row, pictures)| {
-                    div()
-                        .flex()
-                        .gap(px(gap))
-                        .children(pictures.iter().enumerate().map(|(column, picture)| {
-                            let index = row * columns + column;
-                            let photos = photos.clone();
-                            let single = count == 1;
-                            let aspect = if picture.width > 0 && picture.height > 0 {
-                                picture.width as f32 / picture.height as f32
-                            } else {
-                                4. / 3.
-                            };
-                            let landscape = detail && single && aspect > 1.;
-                            let natural_height = content_width / aspect;
-                            let (width, height) = if !single {
-                                (cell, cell)
-                            } else if landscape {
-                                (content_width, natural_height.min(landscape_max_height))
-                            } else {
-                                let width =
-                                    content_width.min(360. * self.scale).min(280. * self.scale * aspect);
-                                (width, width / aspect)
-                            };
-                            let actions =
-                                pictures::actions(photos.clone(), index, width, height, palette);
-                            Button::new(format!("dynamic-image-{}-{index}", id.0))
-                                .ghost()
-                                .p_0()
-                                .min_w_0()
-                                .rounded_md()
-                                .overflow_hidden()
-                                .border_1()
-                                .border_color(border)
-                                .h(px(height))
-                                .when_else(
-                                    single,
-                                    |image| image.max_w_full().w(px(width)),
-                                    |image| image.flex_1(),
-                                )
-                                .accessibility_label(format!("查看图片 {}", index + 1))
-                                .child(
-                                    ui::cover(
-                                        Some(&picture.url),
-                                        if !single
-                                            || (landscape && natural_height > landscape_max_height)
-                                        {
-                                            ObjectFit::Cover
-                                        } else {
-                                            ObjectFit::Contain
-                                        },
-                                    )
-                                    .relative()
-                                    .children(actions),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    pictures::open(photos.clone(), index, window, cx);
-                                })
-                        }))
-                        .children((pictures.len()..columns).map(|_| div().flex_1().min_w_0()))
-                }),
-            );
-            content = content.child(pictures);
+        let pair_attachments = photos.is_some_and(Photos::beside)
+            && !quote
+            && !media.is_some_and(|media| matches!(media.kind, MediaKind::Video { .. }));
+        if let Some(photos) = photos.filter(|_| !pair_attachments) {
+            content = photos.compose(content, card.pictures(), id, scale, palette);
         }
-        if let Some(media) = self.prefs.filters.visible_media(post) {
+        if let Some(media) = media {
             let target = media.target.clone();
             let creator = media
                 .owner
@@ -471,19 +542,26 @@ impl DynamicsView {
                 MediaKind::Attachment(_) | MediaKind::Other => (None, None),
             };
             let linked = target.is_some();
+            let feed_video = (feed || detail) && matches!(media.kind, MediaKind::Video { .. });
             let palette = self.palette;
             let menu = CardMenu::managed(video, link.as_ref(), None);
             let opener = menu.as_ref().and_then(CardMenu::window_opener);
-            let card = div()
+            let media_card = div()
                 .id(format!("dynamic-media-{}", id.0))
                 .when(later.is_some(), |card| card.group(CardOverlay::GROUP))
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .min_h(ui::rem(70.))
-                .px_2()
-                .py_2()
+                .when_else(
+                    side_video,
+                    |card| {
+                        card.flex_col()
+                            .self_start()
+                            .flex_none()
+                            .w(px(video_width))
+                            .gap_1()
+                            .p_1()
+                    },
+                    |card| card.flex_wrap().items_center().gap_3().min_h(ui::rem(70.)).p_2(),
+                )
                 .rounded_md()
                 .border_1()
                 .border_color(palette.panel_border())
@@ -501,58 +579,85 @@ impl DynamicsView {
                             }
                             cx.emit(DynamicsEvent::Link(target.clone()));
                         }))
-                })
-                .map(|card| match &media.cover {
-                    Some(cover) => card.child(
-                        ui::page::attachment_cover(
-                            cover,
-                            duration.map(ui::page::AttachmentBadge::Duration),
-                        )
-                        .children(later),
-                    ),
-                    None => card
-                        .when_some(later, |card, button| card.relative().pr(ui::rem(48.)).child(button)),
-                })
+                });
+            let cover = media.cover.as_ref().map(|url| {
+                ui::page::attachment_cover(url, duration.map(ui::page::AttachmentBadge::Duration))
+            });
+            let has_cover = cover.is_some();
+            let info = div()
+                .flex()
+                .when_else(
+                    side_video,
+                    |row| row.px_1().pr(ui::rem(26.)),
+                    |row| row.flex_1().flex_basis(ui::rem(120.)),
+                )
+                .min_w_0()
+                .items_center()
+                .gap_3()
                 .child(
                     div()
-                        .flex()
                         .flex_1()
-                        .flex_basis(ui::rem(120.))
                         .min_w_0()
-                        .items_center()
-                        .gap_3()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .line_clamp(2)
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(media.label.clone()),
-                                )
-                                .children(details.map(|details| {
-                                    div().text_xs().text_color(rgb(palette.muted)).child(details)
-                                })),
+                                .line_clamp(2)
+                                .text_sm()
+                                .when(feed_video, |text| {
+                                    text.text_size(px(14. * content_scale))
+                                        .line_height(px(20. * content_scale))
+                                })
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(media.label.clone()),
                         )
-                        .when(linked && !matches!(media.kind, MediaKind::Video { .. }), |row| {
-                            row.child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(ui::rem(14.))
-                                    .text_color(rgb(palette.muted)),
-                            )
-                        }),
-                );
-            content = content.child(match menu {
-                Some(menu) => {
-                    menu.attach(card.pr(ui::rem(if media.cover.is_some() { 26. } else { 48. })))
+                        .children(details.map(|details| {
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .when(side_video, |text| text.truncate())
+                                .child(details)
+                        })),
+                )
+                .when(linked && !matches!(media.kind, MediaKind::Video { .. }), |row| {
+                    row.child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(ui::rem(14.))
+                            .text_color(rgb(palette.muted)),
+                    )
+                });
+            let attachment = move |width: f32| {
+                let media_card = match cover {
+                    Some(cover) => media_card.child(
+                        cover
+                            .when(side_video, |cover| cover.w_full())
+                            .when((feed_video || fit_video) && !side_video, |cover| cover.w(px(width)))
+                            .children(later),
+                    ),
+                    None => media_card
+                        .when_some(later, |card, button| card.relative().pr(ui::rem(48.)).child(button)),
                 }
-                None => card.into_any_element(),
-            });
+                .child(info);
+                match menu {
+                    Some(menu) => {
+                        menu.attach(media_card.when(!side_video, |card| {
+                            card.pr(ui::rem(if has_cover { 26. } else { 48. }))
+                        }))
+                    }
+                    None => media_card.into_any_element(),
+                }
+            };
+            content = if side_video {
+                preview_row(content, attachment(video_width), false, scale)
+            } else if fit_video {
+                content.child(video_slot(video_width, scale, attachment))
+            } else {
+                content.child(attachment(video_width))
+            };
+        }
+        if let Some(photos) = photos.filter(|_| pair_attachments) {
+            content = photos.compose(content, card.pictures(), id, scale, palette);
         }
         if let Some(vote) = post.vote {
             content = content.child(
@@ -850,4 +955,90 @@ fn open_post(
 
 fn media_count(count: &str) -> String {
     count.parse().map_or_else(|_| count.to_owned(), ui::abbreviated_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_cover_uses_only_the_extra_space_and_leaves_room_for_the_title() {
+        let base = 228.;
+        assert_eq!(fitted_cover_width(base, 130., 600., 1.), base);
+        let grown = fitted_cover_width(base, 190., 600., 1.);
+        assert!(grown > base && grown / ui::page::ATTACHMENT_ASPECT + 16. <= 190.);
+        assert_eq!(fitted_cover_width(base, 560., 600., 1.), 324.);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn resizing_stretched_previews_uses_the_current_row_on_every_frame() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+        struct Row {
+            width: f32,
+            height: f32,
+        }
+        impl Render for Row {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                let base = self.width * 0.38;
+                let cover = |width: f32| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .p_2()
+                        .border_1()
+                        .debug_selector(|| "attachment".into())
+                        .child(
+                            div()
+                                .w(px(width))
+                                .aspect_ratio(ui::page::ATTACHMENT_ASPECT)
+                                .debug_selector(|| "cover".into()),
+                        )
+                        .into_any_element()
+                };
+                let video = video_slot(base, 1., cover);
+                div().child(
+                    div()
+                        .grid()
+                        .debug_selector(|| "row".into())
+                        .grid_cols(2)
+                        .items_stretch()
+                        .w(px(2. * self.width))
+                        .child(div().flex().flex_col().min_w_0().child(video))
+                        .child(div().h(px(self.height))),
+                )
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (row, cx) = app.add_window_view(|_, _| Row { width: 620., height: 200. });
+        cx.run_until_parked();
+        for (width, height) in [
+            (621., 200.),
+            (620., 200.),
+            (620., 164.),
+            (622., 200.),
+            (622., 80.),
+            (621., 300.),
+        ] {
+            cx.update(|_, cx| {
+                row.update(cx, |row, cx| {
+                    row.width = width;
+                    row.height = height;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let row = cx.debug_bounds("row").unwrap();
+            let attachment = cx.debug_bounds("attachment").unwrap();
+            assert!(attachment.bottom() <= row.bottom() + px(1.));
+            let actual = cx.debug_bounds("cover").unwrap().size.width;
+            let expected = px(fitted_cover_width(width * 0.38, height, width, 1.));
+            assert!(
+                (actual - expected).abs() <= px(1.),
+                "{width} x {height}: {actual:?} vs {expected:?}"
+            );
+        }
+    }
 }

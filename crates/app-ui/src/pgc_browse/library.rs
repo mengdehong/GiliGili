@@ -58,11 +58,13 @@ const CONTINUE_FOLLOWING_LIMIT: u16 = 8;
 struct RailPoster {
     id: NonZeroU64,
     url: Option<String>,
+    title: String,
 }
 
 #[derive(Default)]
 pub(super) struct RailReveal {
     posters: Rc<[RailPoster]>,
+    titles: Option<super::TitleLayout>,
     covers: CoverReveal,
 }
 
@@ -75,6 +77,7 @@ impl RailReveal {
                     .map(|poster| self.posters.iter().position(|previous| previous == poster)),
             );
             self.posters = posters.clone();
+            self.titles = None;
         }
     }
 }
@@ -808,14 +811,12 @@ impl MainView {
     pub(super) fn follow_contents(
         &self,
         kind: BrowseKind,
-        count: usize,
-        grid: CardGrid,
+        has_items: bool,
+        cards: Div,
         palette: Palette,
-        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let list = self.pgc_library.list(kind);
-        let has_items = count != 0;
         let message = if let Some(error) = &list.error {
             Some(
                 ui::notice(
@@ -863,9 +864,7 @@ impl MainView {
                             .child(format!("观看历史暂不可用。{error}"))
                     }),
             )
-            .when(has_items, |body| {
-                body.child(self.pgc_grid(kind, count, grid, palette, window, cx))
-            })
+            .when(has_items, |body| body.child(cards))
             .children(message)
     }
 
@@ -982,18 +981,10 @@ impl MainView {
             ContinueWatching::Loading(count) => *count,
             ContinueWatching::Hidden => return None,
         };
-        let scale = self.settings.scale();
-        let gap = grid.gap;
-        let pane_width = grid.width * f32::from(grid.columns) + gap * f32::from(grid.columns - 1);
-        let limit = f32::from(CONTINUE_FOLLOWING_LIMIT);
-        let width = (pane_width - gap * (limit - 1.)) / limit;
-        let width = if count < usize::from(CONTINUE_FOLLOWING_LIMIT) {
-            width.min(grid.width)
-        } else {
-            width
-        }
-        .max(120. * scale);
-        let style = PgcCardStyle::new(BrowseKind::Anime, CardGrid { width, ..grid }, scale, window);
+        let style = PgcCardStyle::new(BrowseKind::Anime, grid, self.settings.scale(), window);
+        let scale = style.scale;
+        let CardGrid { width, gap, columns } = grid;
+        let pane_width = width * f32::from(columns) + gap * f32::from(columns - 1);
         let section = div()
             .flex()
             .flex_col()
@@ -1063,8 +1054,30 @@ impl MainView {
         let overflow = px(content_width - pane_width).max(px(0.));
         let posters: Rc<[RailPoster]> = recent
             .iter()
-            .map(|item| RailPoster { id: item.id, url: item.card.cover.clone() })
+            .map(|item| RailPoster {
+                id: item.id,
+                url: item.card.cover.clone(),
+                title: item.card.title.clone(),
+            })
             .collect();
+        let style = {
+            let state = page.pgc().borrow();
+            let mut rail = state.rail_reveal.borrow_mut();
+            rail.prepare(&posters);
+            let titles = super::TitleLayout::prepare(
+                &mut rail.titles,
+                count,
+                width,
+                style.title_size(),
+                self.card_title_style(gpui_kit::FontWeight::MEDIUM, window, cx),
+            );
+            style.with_wrap(
+                posters
+                    .iter()
+                    .enumerate()
+                    .any(|(index, item)| titles.wraps(index, &item.title, window)),
+            )
+        };
         let prepared = Rc::new(OnceCell::new());
         let coordinate_row = canvas(
             {
@@ -1086,7 +1099,6 @@ impl MainView {
                     }
                     let state = page.pgc().borrow();
                     let mut rail = state.rail_reveal.borrow_mut();
-                    rail.prepare(&posters);
                     let batch = rail.covers.prepare(
                         ui::reveal::CoverViewport {
                             positions: indices,
@@ -1158,7 +1170,7 @@ impl MainView {
                         palette,
                         cx,
                     ));
-                self.follow_tile(tile, page, item, BrowseKind::Anime, false, cx)
+                self.follow_tile(tile, page, item, style, false, cx)
             }));
         Some(section.child(continue_following_rail(rail, row).children(arrows)))
     }

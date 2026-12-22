@@ -691,6 +691,8 @@ pub struct DynamicsPrefs {
     #[serde(flatten)]
     pub filters: app_core::dynamics::Filters,
     pub feed_width: Option<BrowseWidth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_feed_width: Option<BrowseWidth>,
     pub detail_width: Option<BrowseWidth>,
 }
 
@@ -790,17 +792,94 @@ impl Default for FeedWidth {
     }
 }
 
-fn deserialize_feed_width<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FeedWidth, D::Error> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridKind {
+    Home,
+    Live,
+    Posters,
+    Shared,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct GridWidth {
+    #[serde(flatten)]
+    shared: FeedWidth,
+    adaptive_home: bool,
+    posters: FeedWidth,
+    adaptive_posters: bool,
+}
+
+impl Default for GridWidth {
+    fn default() -> Self {
+        Self {
+            shared: FeedWidth::default(),
+            adaptive_home: true,
+            posters: FeedWidth::default(),
+            adaptive_posters: true,
+        }
+    }
+}
+
+impl GridWidth {
+    pub fn adaptive(self, kind: GridKind) -> bool {
+        match kind {
+            GridKind::Home | GridKind::Live => self.adaptive_home,
+            GridKind::Posters => self.adaptive_posters,
+            GridKind::Shared => false,
+        }
+    }
+
+    pub fn manual(self, kind: GridKind) -> FeedWidth {
+        match kind {
+            GridKind::Posters => self.posters,
+            GridKind::Home | GridKind::Live | GridKind::Shared => self.shared,
+        }
+    }
+
+    pub fn resized(mut self, kind: GridKind, value: Option<(f32, bool)>) -> Self {
+        let (width, adaptive) = match kind {
+            GridKind::Posters => (&mut self.posters, &mut self.adaptive_posters),
+            GridKind::Home | GridKind::Live | GridKind::Shared => {
+                (&mut self.shared, &mut self.adaptive_home)
+            }
+        };
+        if kind != GridKind::Shared && value.is_none() {
+            *adaptive = !*adaptive;
+        } else {
+            *width = width.resized(value);
+            *adaptive = false;
+        }
+        self
+    }
+}
+
+fn deserialize_feed_width<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GridWidth, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum SavedWidth {
-        Grid(FeedWidth),
+        Grid {
+            #[serde(flatten)]
+            shared: FeedWidth,
+            adaptive_home: Option<bool>,
+            posters: Option<FeedWidth>,
+            adaptive_posters: Option<bool>,
+        },
         Browse(BrowseWidth),
     }
 
-    Ok(match SavedWidth::deserialize(deserializer)? {
-        SavedWidth::Grid(width) => width,
-        SavedWidth::Browse(width) => FeedWidth::default().with_auto(width == BrowseWidth::FILL),
+    let (shared, adaptive, posters, adaptive_posters) = match SavedWidth::deserialize(deserializer)? {
+        SavedWidth::Grid { shared, adaptive_home, posters, adaptive_posters } => {
+            (shared, adaptive_home, posters, adaptive_posters)
+        }
+        SavedWidth::Browse(width) => {
+            (FeedWidth::default().with_auto(width == BrowseWidth::FILL), None, None, None)
+        }
+    };
+    Ok(GridWidth {
+        shared,
+        adaptive_home: adaptive.unwrap_or_else(|| shared == FeedWidth::default()),
+        posters: posters.unwrap_or(shared),
+        adaptive_posters: adaptive_posters.unwrap_or_else(|| shared == FeedWidth::default()),
     })
 }
 
@@ -934,8 +1013,9 @@ pub struct Settings {
     pub font_family: Option<String>,
     pub scale: u16,
     #[serde(alias = "browse_width", deserialize_with = "deserialize_feed_width")]
-    pub feed_max_width: FeedWidth,
+    pub feed_max_width: GridWidth,
     pub player_comment_width: FeedWidth,
+    pub dynamic_comment_width: FeedWidth,
     pub home_card_width: u16,
     pub list_card_width: u16,
     pub pgc_follow_filter: FollowFilter,
@@ -973,8 +1053,9 @@ impl Default for Settings {
             wallpaper: Wallpaper::default(),
             font_family: None,
             scale: Self::DEFAULT_SCALE,
-            feed_max_width: FeedWidth::default(),
+            feed_max_width: GridWidth::default(),
             player_comment_width: FeedWidth::fixed(DEFAULT_COMMENT_WIDTH),
+            dynamic_comment_width: FeedWidth::fixed(DEFAULT_COMMENT_WIDTH),
             home_card_width,
             list_card_width,
             pgc_follow_filter: FollowFilter::default(),
@@ -1015,11 +1096,17 @@ impl Settings {
         self.navigation.normalize();
         self.shortcuts.normalize();
         self.scale = self.scale.clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
-        self.feed_max_width.normalize(FeedWidth::DEFAULT_WIDTH);
+        self.feed_max_width.shared.normalize(FeedWidth::DEFAULT_WIDTH);
+        self.feed_max_width.posters.normalize(FeedWidth::DEFAULT_WIDTH);
         self.player_comment_width.normalize(DEFAULT_COMMENT_WIDTH);
-        for width in [&mut self.dynamics.feed_width, &mut self.dynamics.detail_width]
-            .into_iter()
-            .flatten()
+        self.dynamic_comment_width.normalize(DEFAULT_COMMENT_WIDTH);
+        for width in [
+            &mut self.dynamics.feed_width,
+            &mut self.dynamics.previous_feed_width,
+            &mut self.dynamics.detail_width,
+        ]
+        .into_iter()
+        .flatten()
         {
             width.normalize();
         }
@@ -1532,7 +1619,9 @@ mod tests {
     #[test]
     fn settings_remember_the_custom_feed_width_in_auto_mode() {
         let settings = Settings {
-            feed_max_width: FeedWidth::fixed(1360.).with_auto(true),
+            feed_max_width: super::GridWidth::default()
+                .resized(super::GridKind::Home, Some((1360., false)))
+                .resized(super::GridKind::Home, Some((1920., true))),
             ..Settings::default()
         };
         let saved = serde_json::to_value(settings).unwrap();
@@ -1540,36 +1629,91 @@ mod tests {
         assert!(saved.get("browse_width").is_none());
 
         let restored: Settings = serde_json::from_value(saved).unwrap();
-        assert!(restored.feed_max_width.is_auto());
-        assert_eq!(restored.feed_max_width.custom_width(), 1360.);
-        assert_eq!(restored.feed_max_width.with_auto(false), FeedWidth::fixed(1360.));
+        assert!(restored.feed_max_width.shared.is_auto());
+        assert_eq!(restored.feed_max_width.shared.custom_width(), 1360.);
+        assert_eq!(restored.feed_max_width.shared.with_auto(false), FeedWidth::fixed(1360.));
     }
 
     #[test]
-    fn player_comment_width_keeps_its_own_manual_width_when_filled() {
+    fn comment_widths_keep_independent_manual_widths_when_filled() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.player_comment_width, FeedWidth::fixed(900.));
+        assert_eq!(settings.dynamic_comment_width, FeedWidth::fixed(900.));
+        settings.dynamic_comment_width = settings
+            .dynamic_comment_width
+            .resized(Some((624., false)))
+            .resized(None);
         settings.player_comment_width = settings
             .player_comment_width
             .resized(Some((780., false)))
             .resized(Some((1080., true)));
         let restored: Settings =
             serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(restored.dynamic_comment_width.is_auto());
+        assert_eq!(restored.dynamic_comment_width.resized(None), FeedWidth::fixed(624.));
         assert!(restored.player_comment_width.is_auto());
         assert_eq!(restored.player_comment_width.resized(None), FeedWidth::fixed(780.));
-        assert_eq!(restored.feed_max_width, FeedWidth::default());
+        assert_eq!(restored.feed_max_width, super::GridWidth::default());
+    }
+
+    #[test]
+    fn home_defaults_to_adaptive_without_overriding_manual_widths() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert!(defaults.feed_max_width.adaptive_home);
+        let manual = defaults
+            .feed_max_width
+            .resized(super::GridKind::Home, Some((1100., false)));
+        let adaptive = manual.resized(super::GridKind::Home, None);
+        assert!(!manual.adaptive_home);
+        assert!(adaptive.adaptive_home);
+        assert_eq!(adaptive.resized(super::GridKind::Home, None), manual);
+        let saved = serde_json::json!({"feed_max_width": manual});
+        assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().feed_max_width, manual);
+        for (width, auto, adaptive) in
+            [(1100., false, true), (1313., false, false), (1100., true, false)]
+        {
+            let settings: Settings = serde_json::from_value(serde_json::json!({
+                "feed_max_width": { "auto": auto, "custom_width": width }
+            }))
+            .unwrap();
+            assert_eq!(settings.feed_max_width.adaptive_home, adaptive);
+        }
+    }
+
+    #[test]
+    fn poster_width_inherits_legacy_overrides_then_changes_independently() {
+        use super::GridKind::{Home, Posters, Shared};
+
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "feed_max_width": {"auto": false, "custom_width": 1762., "adaptive_home": true}
+        }))
+        .unwrap();
+        let initial = settings.feed_max_width;
+        assert!(initial.adaptive(Home));
+        assert!(!initial.adaptive(Posters));
+        assert_eq!(initial.manual(Posters), FeedWidth::fixed(1762.));
+        settings.feed_max_width = initial.resized(Posters, Some((1360., false))).resized(Posters, None);
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        let saved = restored.feed_max_width;
+        assert!(saved.adaptive(Home) && saved.adaptive(Posters));
+        assert_eq!(saved.manual(Shared), initial.manual(Shared));
+        let resized = saved.resized(Home, Some((1240., false))).resized(Posters, None);
+        assert!(!resized.adaptive(Posters));
+        assert_eq!(resized.manual(Posters), FeedWidth::fixed(1360.));
+        assert_eq!(resized.manual(Home), FeedWidth::fixed(1240.));
     }
 
     #[test]
     fn settings_migrate_legacy_browse_width() {
         let defaults: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.feed_max_width, FeedWidth::fixed(1100.));
+        assert_eq!(defaults.feed_max_width.shared, FeedWidth::fixed(1100.));
 
         for (browse_width, auto) in [(7000, false), (10_000, true)] {
             let settings: Settings =
                 serde_json::from_value(serde_json::json!({ "browse_width": browse_width })).unwrap();
-            assert_eq!(settings.feed_max_width.is_auto(), auto);
-            assert_eq!(settings.feed_max_width.custom_width(), 1100.);
+            assert_eq!(settings.feed_max_width.shared.is_auto(), auto);
+            assert_eq!(settings.feed_max_width.shared.custom_width(), 1100.);
         }
     }
 
@@ -1581,8 +1725,8 @@ mod tests {
         .unwrap();
         settings.normalize();
 
-        assert!(settings.feed_max_width.is_auto());
-        assert_eq!(settings.feed_max_width.custom_width(), 1100.);
+        assert!(settings.feed_max_width.shared.is_auto());
+        assert_eq!(settings.feed_max_width.shared.custom_width(), 1100.);
     }
 
     #[test]

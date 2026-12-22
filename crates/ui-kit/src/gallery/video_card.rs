@@ -830,7 +830,7 @@ impl RenderOnce for CardOverlay {
 }
 
 #[test]
-fn watch_later_is_visible_without_preview_and_does_not_open_cover() {
+fn cover_gap_and_title_open_video_but_watch_later_and_metadata_do_not() {
     check_watch_later_overlay(false);
 }
 
@@ -853,7 +853,7 @@ fn check_watch_later_overlay(nested: bool) {
     }
 
     impl Render for CardView {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let link = VideoLink {
                 id: VideoId::Av(NonZeroU64::MIN),
                 part: None,
@@ -877,8 +877,13 @@ fn check_watch_later_overlay(nested: bool) {
                 card.on_click(open)
                     .child(div().relative().size_full().child(later.overlay(1.)))
             } else {
-                card.child(Button::new("play-card").size_full().on_click(open))
-                    .child(later.overlay(1.).with_focus(&self.focus, &cx.focus_handle()))
+                let tile = super::VideoTile::new(100., 1., window);
+                let cover = div().w_full().h(tile.cover_height);
+                card.child(
+                    tile.play_button(cover, "video", tile.title_line, ui::Palette::LIGHT, 1.)
+                        .on_click(open),
+                )
+                .child(later.overlay(1.).with_focus(&self.focus, &cx.focus_handle()))
             };
             div()
                 .id("post")
@@ -951,6 +956,12 @@ fn check_watch_later_overlay(nested: bool) {
     });
     cx.simulate_click(point(px(30.), px(20.)), Default::default());
     view.update(cx, |view, _| assert_eq!(view.opened, 1));
+    if !nested {
+        for (y, opened) in [(59., 2), (72., 3), (92., 3)] {
+            cx.simulate_click(point(px(30.), px(y)), Default::default());
+            view.update(cx, |view, _| assert_eq!(view.opened, opened));
+        }
+    }
 }
 
 #[test]

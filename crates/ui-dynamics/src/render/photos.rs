@@ -1,0 +1,285 @@
+use std::sync::Arc;
+
+use app_core::{comments::Picture, dynamics::DynamicId};
+use gpui_kit::{
+    Div, ObjectFit,
+    component::button::{Button, ButtonVariants},
+    div,
+    prelude::*,
+    px,
+};
+use ui_kit::{
+    gallery::pictures,
+    ui::{self, Palette},
+};
+
+use super::card::{Layout, preview_row, preview_text_width};
+
+#[derive(Clone, Copy)]
+pub(super) struct Photos {
+    width: f32,
+    height: f32,
+    columns: usize,
+    visible: usize,
+    gap: f32,
+    crop: bool,
+    tall: bool,
+    beside: bool,
+    mode: Layout,
+}
+
+impl Photos {
+    pub(super) fn layout(
+        photos: &[Picture],
+        mode: Layout,
+        has_text: bool,
+        available: f32,
+        scale: f32,
+        content_scale: f32,
+    ) -> Option<Self> {
+        let first = photos.first()?;
+        let count = photos.len();
+        let aspect = if first.width > 0 && first.height > 0 {
+            first.width as f32 / first.height as f32
+        } else {
+            4. / 3.
+        };
+        let gap = 4. * scale;
+        let columns = match count {
+            1 => 1,
+            2 | 4 => 2,
+            _ => 3,
+        };
+        let side = mode.pairs_media(has_text, available, content_scale);
+        let mut preview = Self {
+            width: available,
+            height: available / aspect,
+            columns,
+            visible: count,
+            gap,
+            crop: false,
+            tall: false,
+            beside: side,
+            mode,
+        };
+        let compact = mode == Layout::Grid;
+        if mode == Layout::Quote {
+            preview.visible = 1;
+            preview.columns = 1;
+            preview.width = available.min(96. * content_scale);
+            preview.height = preview.width;
+            preview.crop = true;
+            preview.beside = has_text;
+            preview.tall = count == 1 && aspect < 0.5;
+        } else if count > 1 {
+            if compact {
+                preview.visible = count.min(9);
+                let rows = preview.visible.div_ceil(columns) as f32;
+                let max_height = if preview.beside { 224. } else { 300. } * content_scale;
+                let cell = (max_height + gap) / rows - gap;
+                let limit = if preview.beside {
+                    (available * 0.44).min(280. * content_scale)
+                } else {
+                    available.min(480. * content_scale)
+                };
+                preview.width = limit.min((cell + gap) * columns as f32 - gap);
+            }
+            preview.height = preview.cell_width();
+            preview.crop = true;
+        } else if matches!(mode, Layout::Feed | Layout::Grid) {
+            preview.tall = aspect < 0.5;
+            let ratio = if preview.tall { 0.75 } else { aspect };
+            let limit = if preview.beside {
+                preview.width = (available * 0.44).min(320. * content_scale);
+                180.
+            } else if compact {
+                252.
+            } else {
+                360.
+            };
+            preview.width = preview.width.min(limit * content_scale * ratio);
+            preview.height = preview.width / ratio;
+            preview.crop = preview.tall;
+        } else if mode == Layout::Detail {
+            let height = if aspect <= 1. {
+                (available * 0.46).clamp(300. * scale, 660. * scale)
+            } else {
+                (available * 0.75).min(880. * scale)
+            };
+            preview.width = available.min(height * aspect);
+            preview.height = preview.width / aspect;
+        } else {
+            preview.width = available.min(360. * scale).min(280. * scale * aspect);
+            preview.height = preview.width / aspect;
+        }
+        Some(preview)
+    }
+
+    pub(super) fn beside(self) -> bool {
+        self.beside
+    }
+
+    fn cell_width(self) -> f32 {
+        ((self.width + self.gap) / self.columns as f32 - self.gap).max(1.)
+    }
+
+    pub(super) fn text_width(self, available: f32, scale: f32) -> f32 {
+        if self.beside {
+            preview_text_width(available, self.width, scale)
+        } else {
+            available
+        }
+    }
+
+    pub(super) fn compose(
+        self,
+        text: Div,
+        photos: &Arc<[Picture]>,
+        id: DynamicId,
+        scale: f32,
+        palette: Palette,
+    ) -> Div {
+        let rows = (0..self.visible).step_by(self.columns).map(|start| {
+            let end = (start + self.columns).min(self.visible);
+            div()
+                .flex()
+                .gap(px(self.gap))
+                .children((start..end).map(|index| self.thumbnail(photos.clone(), index, id, palette)))
+        });
+        let images = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(self.gap))
+            .w(px(self.width))
+            .max_w_full()
+            .when(self.mode == Layout::Detail, |images| images.mx_auto())
+            .children(rows);
+        if !self.beside {
+            return text.child(images);
+        }
+        preview_row(text, images, self.mode == Layout::Quote, scale)
+    }
+
+    fn thumbnail(
+        self,
+        gallery: Arc<[Picture]>,
+        index: usize,
+        id: DynamicId,
+        palette: Palette,
+    ) -> Button {
+        let actions = pictures::actions(gallery.clone(), index, self.cell_width(), self.height, palette);
+        let badge = if index + 1 == self.visible && gallery.len() > self.visible {
+            Some(format!("+{}", gallery.len() - self.visible))
+        } else {
+            self.tall.then(|| "长图".to_owned())
+        };
+        Button::new(format!("dynamic-image-{}-{index}", id.0))
+            .ghost()
+            .p_0()
+            .min_w_0()
+            .rounded_md()
+            .overflow_hidden()
+            .border_1()
+            .border_color(palette.panel_border())
+            .w(px(self.cell_width()))
+            .h(px(self.height))
+            .accessibility_label(format!("查看图片 {}", index + 1))
+            .child(
+                ui::cover(
+                    Some(&gallery[index].url),
+                    if self.crop {
+                        ObjectFit::Cover
+                    } else {
+                        ObjectFit::Contain
+                    },
+                )
+                .relative()
+                .children(badge.map(ui::page::cover_badge))
+                .children(actions),
+            )
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                pictures::open(gallery.clone(), index, window, cx);
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photo(width: u32, height: u32) -> Picture {
+        Picture { url: String::new(), width, height, motion: None }
+    }
+
+    #[test]
+    fn portrait_text_and_preview_share_a_wide_card_only() {
+        let photos = [photo(100, 1200)];
+        for (width, text, beside) in [(560., true, true), (360., true, false), (560., false, false)] {
+            let grid = Photos::layout(&photos, Layout::Grid, text, width, 1., 1.).unwrap();
+            assert_eq!(grid.beside, beside);
+            assert!(grid.tall && grid.crop && grid.height <= 260.);
+        }
+        let portrait = Photos::layout(&[photo(800, 1200)], Layout::Grid, true, 580., 1., 1.).unwrap();
+        assert!(portrait.beside && !portrait.tall && !portrait.crop);
+        assert!((portrait.width / portrait.height - 2. / 3.).abs() < 0.001);
+        let feed = Photos::layout(&photos, Layout::Feed, true, 560., 1., 1.).unwrap();
+        assert!(!feed.beside && feed.tall && feed.width > 240.);
+        let detail = Photos::layout(&photos, Layout::Detail, true, 560., 1., 1.).unwrap();
+        assert!(!detail.beside && !detail.crop);
+    }
+
+    #[test]
+    fn album_preview_bounds_height_and_keeps_the_original_gallery() {
+        for count in [2, 3, 4, 6, 9, 18] {
+            let album = vec![photo(1200, 800); count];
+            let preview = Photos::layout(&album, Layout::Grid, true, 630., 1., 1.).unwrap();
+            assert!(preview.beside);
+            let rows = preview.visible.div_ceil(preview.columns) as f32;
+            assert!(rows * preview.height + (rows - 1.) * preview.gap <= 225.);
+            let quote = Photos::layout(&album, Layout::Quote, true, 580., 1., 1.).unwrap();
+            assert!(quote.beside && quote.height <= 100.);
+            assert_eq!(quote.visible, 1);
+            let full = Photos::layout(&album, Layout::Feed, true, 630., 1., 1.).unwrap();
+            assert_eq!(full.visible, count);
+        }
+    }
+
+    #[test]
+    fn detail_uses_the_dragged_width_for_poster_and_text() {
+        let poster = [photo(400, 1000)];
+        let narrow = Photos::layout(&poster, Layout::Detail, true, 620., 1., 1.).unwrap();
+        let wide = Photos::layout(&poster, Layout::Detail, true, 1260., 1., 1.25).unwrap();
+        assert!(!narrow.beside && !wide.beside);
+        assert!(wide.width > narrow.width * 1.5 && wide.height < 600.);
+        assert!(!wide.crop && wide.text_width(1260., 1.) == 1260.);
+        let landscape =
+            Photos::layout(&[photo(1920, 1080)], Layout::Detail, true, 1200., 1., 1.25).unwrap();
+        assert_eq!(landscape.width, 1200.);
+        assert!(!landscape.crop);
+    }
+
+    #[test]
+    fn single_column_albums_fill_the_body_and_keep_partial_rows_aligned() {
+        for count in [2, 4, 7, 9, 12] {
+            let album = vec![photo(800, 1200); count];
+            let layout = Photos::layout(&album, Layout::Feed, true, 978., 0.9, 1.125).unwrap();
+            let columns = if matches!(count, 2 | 4) { 2. } else { 3. };
+            assert_eq!(layout.visible, count);
+            assert!(!layout.beside);
+            assert!((columns * layout.height + (columns - 1.) * layout.gap - 978.).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn landscape_preserves_aspect_without_dominating_the_row() {
+        let photos = [photo(1600, 900)];
+        let grid = Photos::layout(&photos, Layout::Grid, true, 880., 1., 1.).unwrap();
+        assert!(grid.beside && !grid.crop && grid.height <= 190.);
+        assert!(grid.text_width(880., 1.) > 440.);
+        let narrow = Photos::layout(&photos, Layout::Grid, true, 320., 1., 1.).unwrap();
+        assert!(!narrow.beside && !narrow.crop && narrow.width <= 320.);
+        assert!((grid.width / grid.height - 16. / 9.).abs() < 0.001);
+    }
+}

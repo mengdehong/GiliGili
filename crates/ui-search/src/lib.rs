@@ -420,7 +420,7 @@ impl SearchLayout {
             inset: px(if grid_width.is_some() { 0. } else { inset }),
             width: px(width),
             grid: CardGrid::list(width, settings),
-            posters: CardGrid::pgc(width, settings),
+            posters: CardGrid::search_posters(width, settings),
         }
     }
 }

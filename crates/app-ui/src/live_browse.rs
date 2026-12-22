@@ -14,7 +14,7 @@ use app_core::{
     snapshots::LIVE_AREAS,
 };
 use gpui_kit::{
-    App, ClickEvent, Context, Div, FontWeight, Task, Window,
+    App, ClickEvent, Context, Div, Task, Window,
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
@@ -35,10 +35,8 @@ use ui_core::accounts::AccountChanges;
 use crate::{
     MainView, PageContent, PageState,
     browse_nav::{BrowseSubpage, LiveTab},
-    content::{
-        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
-        selection_outline,
-    },
+    content::{CardGrid, GridSelection, PaginationTrigger, adjacent_category, selection_outline},
+    gallery::VideoTile,
     navigation::chrome::ToolbarTab,
     shortcuts::GridCommand,
     ui::{
@@ -98,6 +96,7 @@ impl Scope {
 
 #[derive(Default)]
 pub(crate) struct LiveBrowse {
+    pub(crate) columns: ui::grid::BrowseColumns,
     tab: LiveTab,
     area: Option<AreaSelection>,
     areas: SnapshotRead<Vec<LiveArea>>,
@@ -109,8 +108,7 @@ pub(crate) struct LiveBrowse {
 #[derive(Clone, Copy)]
 struct LiveCardStyle {
     show_status: bool,
-    layout: BrowseCardLayout,
-    scale: f32,
+    layout: VideoTile,
     palette: Palette,
 }
 
@@ -723,10 +721,10 @@ impl MainView {
             .flex_col()
             .gap_3()
             .when(!empty, |body| {
-                let layout = BrowseCardLayout::new(grid.width * 9. / 16., scale, window);
-                let size = [grid.width, f32::from(layout.cover)];
+                let layout = VideoTile::feed(grid.width, scale, window);
+                let size = [grid.width, f32::from(layout.cover_height)];
                 let style = CoverStyle::Sized {
-                    size: ui::cover_size(px(grid.width), layout.cover, window.scale_factor()),
+                    size: ui::cover_size(px(grid.width), layout.cover_height, window.scale_factor()),
                     radius: ui::COVER_RADIUS,
                 };
                 let preview = self.live_preview.as_ref().and_then(|preview| {
@@ -736,7 +734,6 @@ impl MainView {
                 let card_style = LiveCardStyle {
                     show_status: list.rooms.iter().any(|card| !card.live),
                     layout,
-                    scale,
                     palette,
                 };
                 let visit = Rc::downgrade(page);
@@ -744,12 +741,12 @@ impl MainView {
                 body.child(
                     grid.visible_rows(
                         list.rooms.len(),
-                        layout.height(),
-                        scale,
+                        layout.height_without_title() + layout.title_line * 2.,
+                        layout.scale,
                         window,
                         move |rows, window, cx| {
                             if let Some((row, id)) = preview
-                                && !rows.cover_visible(row, layout.height())
+                                && !rows.cover_visible(row, layout.cover_height)
                             {
                                 let view = view.clone();
                                 window.defer(cx, move |window, cx| {
@@ -768,9 +765,9 @@ impl MainView {
                                 let mut keyboard = state.list.keyboard.borrow_mut();
                                 keyboard.retain_visible_focus(rows.card_range(), window);
                                 let cover = |index: usize| room_cover(&state.list.rooms[index]);
-                                rows.preload_covers(layout.cover, style, cover, window, cx);
+                                rows.preload_covers(layout.cover_height, style, cover, window, cx);
                                 let batch = state.list.covers.borrow_mut().prepare(
-                                    rows.cover_viewport(layout.cover, &page.scroll),
+                                    rows.cover_viewport(layout.cover_height, &page.scroll),
                                     style,
                                     |index| (index, cover(index)),
                                     window,
@@ -803,7 +800,10 @@ impl MainView {
                                         .when(keyboard.active() == Some(&room.room), |card| {
                                             card.child(selection_outline(palette))
                                         });
-                                    menu.attach(keyboard.track_hover(tile, room.room))
+                                    ui::page::scaled_content(
+                                        layout.scale,
+                                        menu.attach(keyboard.track_hover(tile, room.room)),
+                                    )
                                 })
                             })
                             .unwrap_or_default()
@@ -837,7 +837,7 @@ impl MainView {
         card: &LiveRoomCard,
         cover: ui::reveal::CoverTile,
         hover: impl FnOnce(gpui_kit::Stateful<Div>) -> gpui_kit::Stateful<Div>,
-        LiveCardStyle { show_status, layout, scale, palette }: LiveCardStyle,
+        LiveCardStyle { show_status, layout, palette }: LiveCardStyle,
         cx: &Context<Self>,
     ) -> Button {
         let visual = cover.visual;
@@ -876,7 +876,6 @@ impl MainView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(layout.gap)
                     .child(
                         cover
                             .image
@@ -885,7 +884,7 @@ impl MainView {
                             .when(show_status, |cover| {
                                 cover.child(
                                     div().absolute().opacity(visual.opacity).top_2().left_2().child(
-                                        ui::badge(
+                                        ui::content_badge(
                                             palette,
                                             if card.live { "直播中" } else { "未开播" },
                                             card.live.then_some(palette.danger),
@@ -896,34 +895,23 @@ impl MainView {
                             })
                             .children(card.online.map(|online| {
                                 div().absolute().opacity(visual.opacity).right_2().bottom_2().child(
-                                    ui::badge(Palette::DARK, format!("{online} 人在线"), None, false),
+                                    ui::content_badge(
+                                        Palette::DARK,
+                                        format!("{online} 人在线"),
+                                        None,
+                                        false,
+                                    ),
                                 )
                             })),
                     )
                     .child(
-                        div()
-                            .w_full()
+                        layout
+                            .title_container(layout.title_line * 2., palette)
                             .opacity(visual.text)
-                            .h(layout.title)
-                            .overflow_hidden()
-                            .text_size(px(14. * scale))
-                            .line_height(layout.title * 0.5)
-                            .font_weight(FontWeight::MEDIUM)
                             .whitespace_normal()
-                            .line_clamp(2)
                             .child(card.title.clone()),
                     )
-                    .child(
-                        div()
-                            .opacity(visual.text)
-                            .h(layout.metadata)
-                            .pr(ui::rem(22.))
-                            .truncate()
-                            .text_size(px(12. * scale))
-                            .line_height(layout.metadata)
-                            .text_color(rgb(palette.muted))
-                            .child(details),
-                    ),
+                    .child(layout.metadata(palette, details).opacity(visual.text).pr(ui::rem(24.))),
             )
     }
 }

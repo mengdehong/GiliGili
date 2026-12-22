@@ -111,9 +111,17 @@ pub fn exceeds_lines(
     limit: usize,
     window: &Window,
 ) -> bool {
-    if limit == 0 {
-        return false;
-    }
+    limit > 0 && line_count(text, rem_size, images, width, limit + 1, window) > limit
+}
+
+fn line_count(
+    text: &SharedString,
+    rem_size: Pixels,
+    images: &[InlineImage],
+    width: Pixels,
+    limit: usize,
+    window: &Window,
+) -> usize {
     let widths: Vec<_> = images.iter().map(InlineImage::width).collect();
     window
         .text_system()
@@ -122,12 +130,10 @@ pub fn exceeds_lines(
             rem_size,
             &[window.text_style().to_run(text.len())],
             Some(width),
-            Some(limit + 1),
+            Some(limit),
             &widths,
         )
-        .is_ok_and(|lines| {
-            lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>() > limit
-        })
+        .map_or(0, |lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum())
 }
 
 pub struct InlineText {
@@ -195,6 +201,10 @@ impl InlineText {
         self.targets = ranges.into();
         self.activate = Some(Rc::new(handler));
         self
+    }
+
+    pub fn line_count(&self, size: Pixels, width: Pixels, limit: usize, window: &Window) -> usize {
+        line_count(&self.text, size, &self.images, width, limit, window)
     }
 
     pub fn build(self) -> AnyElement {

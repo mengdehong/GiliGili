@@ -1,7 +1,10 @@
 use std::{ops::Range, rc::Rc};
 
 use app_core::dynamics::DynamicId;
-use gpui_kit::{App, Context, HighlightStyle, SharedString, WeakEntity, Window, prelude::*, rgb};
+use gpui_kit::{
+    AnyElement, App, Context, HighlightStyle, Pixels, SharedString, WeakEntity, Window, div, prelude::*,
+    rgb,
+};
 
 use crate::{
     DynamicsEvent, DynamicsView, Screen,
@@ -21,6 +24,33 @@ pub(super) struct BodyText {
     plan: Rc<BodyPlan>,
     palette: Palette,
     view: WeakEntity<DynamicsView>,
+    preview: Option<Preview>,
+}
+
+struct Preview {
+    width: Pixels,
+    scale: f32,
+    expand: AnyElement,
+}
+
+const MIN_LINES: usize = 5;
+const MAX_LINES: usize = 12;
+pub(super) const FONT_SIZE: f32 = 14.;
+pub(super) const LINE_HEIGHT: f32 = 22.;
+const EXPAND_HEIGHT: f32 = 32.;
+
+fn preview_lines(height: f32, scale: f32) -> (usize, usize) {
+    let lines = |height: f32| {
+        (((height + 0.5) / (LINE_HEIGHT * scale)).floor() as usize).clamp(MIN_LINES, MAX_LINES)
+    };
+    (lines(height), lines(height - EXPAND_HEIGHT * scale))
+}
+
+impl BodyText {
+    pub(super) fn preview(mut self, width: Pixels, scale: f32, expand: impl IntoElement) -> Self {
+        self.preview = Some(Preview { width, scale, expand: expand.into_any_element() });
+        self
+    }
 }
 
 impl DynamicsView {
@@ -30,6 +60,7 @@ impl DynamicsView {
             plan,
             palette: self.palette,
             view: cx.weak_entity(),
+            preview: None,
         }
     }
 }
@@ -154,30 +185,66 @@ impl RenderOnce for BodyText {
         let plan = self.plan;
         let (text, ranges, actions) =
             inline_body(("dynamic-body", self.id.0.get()), &plan, self.palette, EMOJI_SIZE, window, cx);
-        text.link_previews(actions.iter().map(|index| match &plan.spans[*index].kind {
-            SpanKind::Accent(Some(TextAction::Link(url))) => Some(url),
-            _ => None,
-        }))
-        .on_activate(ranges, move |index, _, cx| {
-            let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
-                SpanKind::Accent(Some(TextAction::User(id))) => cx.emit(DynamicsEvent::User(*id)),
-                SpanKind::Accent(Some(TextAction::Topic(topic))) => {
-                    cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())))
-                }
-                SpanKind::Accent(Some(TextAction::Search(query))) => {
-                    cx.emit(DynamicsEvent::Search(query.clone()))
-                }
-                SpanKind::Accent(Some(TextAction::Link(url))) => {
-                    cx.emit(DynamicsEvent::Link(url.clone()))
-                }
-                SpanKind::Emoji { token, .. } => {
-                    view.notice = Some(token.clone());
-                    cx.notify();
-                }
-                SpanKind::Accent(None) => {}
+        let body = text
+            .link_previews(actions.iter().map(|index| match &plan.spans[*index].kind {
+                SpanKind::Accent(Some(TextAction::Link(url))) => Some(url),
+                _ => None,
+            }))
+            .on_activate(ranges, move |index, _, cx| {
+                let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
+                    SpanKind::Accent(Some(TextAction::User(id))) => cx.emit(DynamicsEvent::User(*id)),
+                    SpanKind::Accent(Some(TextAction::Topic(topic))) => {
+                        cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())))
+                    }
+                    SpanKind::Accent(Some(TextAction::Search(query))) => {
+                        cx.emit(DynamicsEvent::Search(query.clone()))
+                    }
+                    SpanKind::Accent(Some(TextAction::Link(url))) => {
+                        cx.emit(DynamicsEvent::Link(url.clone()))
+                    }
+                    SpanKind::Emoji { token, .. } => {
+                        view.notice = Some(token.clone());
+                        cx.notify();
+                    }
+                    SpanKind::Accent(None) => {}
+                });
             });
+        match self.preview {
+            Some(preview) => preview.render(body, window),
+            None => body.build(),
+        }
+    }
+}
+
+impl Preview {
+    fn render(self, text: InlineText, window: &Window) -> AnyElement {
+        let minimum = (MIN_LINES as f32 * LINE_HEIGHT + EXPAND_HEIGHT) * self.scale;
+        let total =
+            text.line_count(gpui_kit::px(FONT_SIZE * self.scale), self.width, MAX_LINES + 1, window);
+        let body = text.build();
+        if total <= preview_lines(minimum, self.scale).0 {
+            return body;
+        }
+        super::card::preview_slot(minimum, move |_, height| {
+            let (full, collapsed) = preview_lines(height, self.scale);
+            if total <= full {
+                return div().child(body);
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .line_clamp(collapsed)
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .child(body),
+                )
+                .child(self.expand)
         })
-        .build()
+        .into_any_element()
     }
 }
 
@@ -187,6 +254,76 @@ mod tests {
     use url::Url;
 
     use super::*;
+
+    #[test]
+    fn extra_height_reveals_text_and_reclaims_the_expand_button_when_everything_fits() {
+        assert_eq!(preview_lines(0., 1.), (5, 5));
+        assert_eq!(preview_lines(180., 1.), (8, 6));
+        assert_eq!(preview_lines(225., 1.25), (8, 6));
+        assert_eq!(preview_lines(2000., 1.), (12, 12));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn expand_action_tracks_the_available_height_and_remains_clickable() {
+        use gpui_kit::{TestAppContext, TestDispatcher, px};
+        struct Panel {
+            height: f32,
+            opened: bool,
+        }
+        impl Render for Panel {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                let preview = Preview {
+                    width: px(300.),
+                    scale: 1.,
+                    expand: div()
+                        .id("more")
+                        .debug_selector(|| "more".into())
+                        .h(px(24.))
+                        .w(px(80.))
+                        .on_click(cx.listener(|view, _, _, _| view.opened = true))
+                        .into_any_element(),
+                };
+                let text = InlineText::new(
+                    "body",
+                    "1\n2\n3\n4\n5\n6\n7\n8".into(),
+                    Palette::for_dark(Default::default()),
+                );
+                div().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(preview.width)
+                        .h(px(self.height))
+                        .line_height(px(LINE_HEIGHT))
+                        .child(preview.render(text, window)),
+                )
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (panel, cx) = app.add_window_view(|_, _| Panel { height: 164., opened: false });
+        cx.run_until_parked();
+        for height in [164., 176., 200., 164.] {
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.height = height;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let more = cx.debug_bounds("more");
+            assert_eq!(more.is_some(), height < 176.);
+            if let Some(bounds) = more {
+                assert!((bounds.top() - px(6. * LINE_HEIGHT + 7.)).abs() <= px(1.), "{bounds:?}");
+                assert!(bounds.bottom() <= px(height));
+            }
+        }
+        let button = cx.debug_bounds("more").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        assert!(cx.update(|_, cx| panel.read(cx).opened));
+    }
 
     #[test]
     fn upload_emotes_preserve_whole_topics_and_unknown_tokens() {

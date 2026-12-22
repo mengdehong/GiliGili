@@ -42,9 +42,9 @@ use ui_core::{
 use ui_account::login_and_resume;
 use ui_comments::CommentsView;
 use ui_core::preferences::{
-    BrowseWidth, CommentPrefs, DynamicsPrefs, InteractionPrefs, Settings, contains_keyword,
+    BrowseWidth, CommentPrefs, DynamicsPrefs, FeedWidth, InteractionPrefs, Settings, contains_keyword,
 };
-use ui_kit::ui::Palette;
+use ui_kit::ui::{Palette, grid::CardGrid};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReadingPage {
@@ -53,13 +53,28 @@ pub enum ReadingPage {
 }
 
 impl ReadingPage {
-    pub fn default_width(self, scale: f32) -> f32 {
-        let width = match self {
-            Self::DynamicsFeed => 644.,
-            Self::DynamicDetail => 720.,
-        };
-        width * scale
+    const FEED_PADDING: f32 = 17.;
+    const GAP: f32 = 16.;
+
+    pub fn default_width(self, viewport: f32, scale: f32) -> f32 {
+        match self {
+            Self::DynamicsFeed if viewport >= 1280. * scale => {
+                let card = (viewport * 0.28).clamp(644. * scale, 940. * scale);
+                2. * card + (2. * Self::FEED_PADDING + Self::GAP) * scale
+            }
+            Self::DynamicsFeed => 644. * scale,
+            Self::DynamicDetail => 720. * scale,
+        }
     }
+
+    pub fn grid(viewport: f32, width: f32, scale: f32) -> CardGrid {
+        let inner = (width - 2. * Self::FEED_PADDING * scale).max(1.);
+        let gap = Self::GAP * scale;
+        let minimum = (viewport * 0.22).clamp(552. * scale, 720. * scale);
+        let columns = ((inner + gap) / (minimum + gap)).floor() as u16;
+        CardGrid::fit(inner, gap, columns)
+    }
+
     pub fn preference(self, settings: &Settings) -> Option<BrowseWidth> {
         match self {
             Self::DynamicsFeed => settings.dynamics.feed_width,
@@ -67,9 +82,25 @@ impl ReadingPage {
         }
     }
 
+    pub fn resized(self, settings: &Settings, width: Option<BrowseWidth>) -> Option<BrowseWidth> {
+        if self == Self::DynamicsFeed && width.is_none() && self.preference(settings).is_none() {
+            settings.dynamics.previous_feed_width
+        } else {
+            width
+        }
+    }
+
     pub fn save(self, settings: &mut Settings, preference: Option<BrowseWidth>) {
         match self {
-            Self::DynamicsFeed => settings.dynamics.feed_width = preference,
+            Self::DynamicsFeed => {
+                let prefs = &mut settings.dynamics;
+                prefs.previous_feed_width = if preference.is_none() {
+                    prefs.feed_width
+                } else {
+                    None
+                };
+                prefs.feed_width = preference;
+            }
             Self::DynamicDetail => settings.dynamics.detail_width = preference,
         }
     }
@@ -97,6 +128,7 @@ pub enum Screen {
 pub enum DynamicsEvent {
     Open(Screen),
     SelectFeed(FeedTab),
+    CommentWidth(FeedWidth),
     SignIn,
     User(NonZeroU64),
     Search(String),
@@ -380,6 +412,13 @@ impl Listing {
         }
     }
 
+    fn prefetch_cursor(&self) -> Option<&str> {
+        if self.pagination_paused() || self.posts.request.is_some() || self.posts.error.is_some() {
+            return None;
+        }
+        self.posts.next.as_deref()
+    }
+
     fn pagination_paused(&self) -> bool {
         self.empty_pages >= Self::EMPTY_PAGE_LIMIT && self.posts.next.is_some()
     }
@@ -540,6 +579,8 @@ pub struct DynamicsView {
     palette: Palette,
     width: f32,
     column_width: Option<f32>,
+    comment_width: FeedWidth,
+    comment_resize: ui_kit::ui::width::WidthResize<()>,
     scale: f32,
     prefs: DynamicsPrefs,
     blocked_authors: BlockedAuthors,
@@ -661,6 +702,8 @@ impl DynamicsView {
             palette: Palette::LIGHT,
             width: 800.,
             column_width: None,
+            comment_width: FeedWidth::fixed(ui_core::preferences::DEFAULT_COMMENT_WIDTH),
+            comment_resize: Default::default(),
             scale: 1.,
             prefs: DynamicsPrefs::default(),
             blocked_authors: BlockedAuthors {
@@ -723,6 +766,7 @@ impl DynamicsView {
         let scale = settings.scale();
         if self.width == width
             && self.column_width == column_width
+            && self.comment_width == settings.dynamic_comment_width
             && self.scale == scale
             && self.palette == palette
             && self.prefs == settings.dynamics
@@ -740,6 +784,7 @@ impl DynamicsView {
         }
         self.width = width;
         self.column_width = column_width;
+        self.comment_width = settings.dynamic_comment_width;
         self.scale = scale;
         self.palette = palette;
         if self.prefs.filters.hide_commercial != settings.dynamics.filters.hide_commercial
@@ -753,7 +798,9 @@ impl DynamicsView {
         if let Some((editor, _)) = &self.composer {
             editor.update(cx, |editor, cx| editor.set_palette(palette, cx));
         }
-        if let Some(comments) = &self.comments {
+        if !matches!(self.body, Body::Post(..))
+            && let Some(comments) = &self.comments
+        {
             comments.view.update(cx, |comments, cx| {
                 comments.set_layout(
                     self.comments_width(),
@@ -932,6 +979,11 @@ impl DynamicsView {
     }
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.comment_resize.pressed() {
+            self.comment_resize.cancel();
+            cx.notify();
+            return true;
+        }
         if let Some((editor, _)) = &self.composer {
             if !editor.read(cx).is_submitting() {
                 self.composer.take();

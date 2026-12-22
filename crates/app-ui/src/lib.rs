@@ -1042,6 +1042,9 @@ impl MainView {
         match event {
             DynamicsEvent::Open(screen) => self.open_dynamics(screen.clone(), window, cx),
             DynamicsEvent::SelectFeed(_) => {}
+            DynamicsEvent::CommentWidth(width) => {
+                self.edit_settings(window, cx, |settings| settings.dynamic_comment_width = *width);
+            }
             DynamicsEvent::SignIn => {
                 self.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
             }
@@ -2264,7 +2267,9 @@ impl Render for MainView {
                     unreachable!()
                 };
                 let scroll = search.read(cx).results_scroll().cloned();
-                let pane = scroll.as_ref().map(|scroll| self.grid_pane(width, scroll, window, cx));
+                let pane = scroll.as_ref().map(|scroll| {
+                    self.grid_pane(width, preferences::GridKind::Shared, scroll, window, cx)
+                });
                 let grid = search.update(cx, |search, cx| {
                     search.set_embedded_player_visible(mini_player.is_some(), cx);
                     search.set_layout(width, pane.map(|pane| pane.width()), palette, &self.settings, cx)
@@ -2287,7 +2292,7 @@ impl Render for MainView {
                 messages.clone().into_any_element()
             }
             Route::List(page, state) => self
-                .page_view(page, &state, width, palette, window, cx)
+                .page_view(page, &state, [width, height], palette, window, cx)
                 .into_any_element(),
             Route::Detail { view: detail, .. } => {
                 detail.update(cx, |detail, cx| {

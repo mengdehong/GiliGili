@@ -1,4 +1,7 @@
-use std::rc::{Rc, Weak};
+use std::{
+    cell::RefMut,
+    rc::{Rc, Weak},
+};
 
 mod cover;
 mod feed;
@@ -7,22 +10,49 @@ mod video_card;
 
 pub(crate) use feed::{HomeFeed, HomeFeeds};
 pub(crate) use ui_kit::ui::grid::{
-    BrowseCardLayout, CardGrid, GridSelection, adjacent_category, selection_outline,
+    BrowseCardLayout, CardGrid, GridSelection, TitleLayout, adjacent_category, selection_outline,
 };
 pub(crate) use ui_kit::ui::page::PaginationTrigger;
 pub(crate) use resize::BrowseResize;
 
 use gpui_kit::{
-    App, Context, Div, ScrollEvent, Window, assets::IconName, component::menu::PopupMenu, div,
-    prelude::*, px,
+    App, Context, Div, FontWeight, ScrollEvent, TextStyle, Window, assets::IconName,
+    component::menu::PopupMenu, div, prelude::*, px,
 };
 
 use crate::{
-    MainView, PageContent, PageState,
+    InterfaceFonts, MainView, PageContent, PageState,
+    preferences::GridKind,
     navigation::{Destination, HomeTab, Page, Route, chrome::INSET},
     shortcuts::{GridCommand, PLAYBACK_SPACE, Shortcut},
     ui::{self, Palette},
 };
+
+impl PageContent {
+    fn browse_columns(&self) -> Option<(GridKind, RefMut<'_, ui::grid::BrowseColumns>)> {
+        match self {
+            Self::Pgc(page) => {
+                Some((GridKind::Posters, RefMut::map(page.borrow_mut(), |page| &mut page.columns)))
+            }
+            Self::HomeFeed(page) => {
+                Some((GridKind::Home, RefMut::map(page.borrow_mut(), |page| &mut page.columns)))
+            }
+            Self::Live(page) => {
+                Some((GridKind::Live, RefMut::map(page.borrow_mut(), |page| &mut page.columns)))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl MainView {
+    pub(crate) fn card_title_style(&self, weight: FontWeight, window: &Window, cx: &App) -> TextStyle {
+        let mut style = window.text_style();
+        style.font_family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned().into();
+        style.font_weight = weight;
+        style
+    }
+}
 
 pub(crate) fn plain_browse_grid(scale: f32) -> Div {
     div().flex().flex_col().pt(px(INSET * scale))
@@ -126,7 +156,7 @@ impl MainView {
         &mut self,
         page: Page,
         state: &PageState,
-        width: f32,
+        [width, height]: [f32; 2],
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -140,20 +170,24 @@ impl MainView {
             return view.into_any_element();
         }
         let pgc = page.pgc_kind();
-        if pgc.is_none() && !matches!(page, Page::Home(_) | Page::Section(Destination::Live)) {
-            return div().into_any_element();
-        }
 
         let inset = px(INSET * self.settings.scale());
-        let pane = self.grid_pane(width, &state.scroll, window, cx);
-        let inner = pane.width();
-        let grid = match (pgc, &state.content) {
-            (Some(_), _) => CardGrid::pgc(inner, &self.settings),
-            (_, PageContent::HomeFeed(feed)) => feed.borrow_mut().grid(inner, &self.settings),
-            _ => CardGrid::browse(inner, &self.settings),
+        let home = matches!(page, Page::Home(_));
+        let (pane, grid) = {
+            let Some((kind, mut columns)) = state.content.browse_columns() else {
+                return div().into_any_element();
+            };
+            let mut pane = self.grid_pane(width, kind, &state.scroll, window, cx);
+            let available = (height - f32::from(inset)).max(1.);
+            let grid = pane.browse_grid(&mut columns, available, &self.settings);
+            (pane, grid)
         };
+        let inner = pane.width();
         let body = match (pgc, page) {
-            (Some(kind), _) => self.pgc_contents(kind, grid, palette, window, cx).into_any_element(),
+            (Some(kind), _) => ui::page::scaled_content(
+                BrowseCardLayout::poster_scale(grid.width, self.settings.scale()),
+                self.pgc_contents(kind, grid, palette, window, cx),
+            ),
             (_, Page::Home(tab)) => self
                 .feed_contents(tab, grid, inner, palette, window, cx)
                 .into_any_element(),
@@ -166,7 +200,7 @@ impl MainView {
         let scroll = div()
             .id(format!("{page:?}"))
             .pb(inset)
-            .when(matches!(page, Page::Home(_)), |scroll| {
+            .when(home, |scroll| {
                 scroll.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
                     let delta = event.delta.pixel_delta(px(24.)).y;
                     let Some(state) = view.current_page() else {

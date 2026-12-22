@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Utc};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Pixels, SharedString, TextOverflow, TextStyle, Window,
+    AnyElement, Div, FontWeight, Pixels, SharedString, TextOverflow, Window,
     assets::IconName,
     component::{
         Icon, Sizable, Size,
@@ -34,7 +34,7 @@ pub struct VideoTile {
     pub scale: f32,
     pub cover_height: Pixels,
     title_margin: Pixels,
-    title_size: Pixels,
+    pub title_size: Pixels,
     pub title_line: Pixels,
     metadata_height: Pixels,
     metric_size: Pixels,
@@ -46,6 +46,33 @@ impl VideoTile {
     pub const TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 
     pub fn new(width: f32, scale: f32, window: &Window) -> Self {
+        Self::measure(width, scale, scale, |value| window.pixel_snap(px(value)))
+    }
+
+    pub fn feed(width: f32, scale: f32, window: &Window) -> Self {
+        Self::feed_metrics(width, scale, |value| window.pixel_snap(px(value)))
+    }
+
+    pub(crate) fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
+        let growth = (width / (280. * scale)).sqrt().clamp(1., 1.65) - 1.;
+        (scale * (1. + 0.75 * growth), scale * (1. + growth))
+    }
+
+    fn feed_metrics(width: f32, scale: f32, snap: impl Fn(f32) -> Pixels) -> Self {
+        let (metrics, title) = Self::feed_scales(width, scale);
+        Self::measure(width, metrics, title, snap)
+    }
+
+    pub(crate) fn feed_stride(width: f32, scale: f32) -> f32 {
+        let tile = Self::feed_metrics(width, scale, px);
+        f32::from(tile.height_without_title() + tile.title_line * 1.5) + tile.row_gap()
+    }
+
+    pub fn row_gap(self) -> f32 {
+        24. * self.scale
+    }
+
+    fn measure(width: f32, scale: f32, title_scale: f32, snap: impl Fn(f32) -> Pixels) -> Self {
         let (metric_size, metadata_gap, menu_size) = match width / scale {
             ..180. => (10., 1., 20.),
             ..208. => (11., 2., 20.),
@@ -54,37 +81,19 @@ impl VideoTile {
         Self {
             width,
             scale,
-            cover_height: window.pixel_snap(px(width * 9. / 16.)),
-            title_margin: window.pixel_snap(px(6. * scale)),
-            title_size: px(15. * scale),
-            title_line: window.pixel_snap(px(22. * scale)),
-            metadata_height: window.pixel_snap(px(28. * scale)),
+            cover_height: snap(width * 9. / 16.),
+            title_margin: snap(6. * scale),
+            title_size: px(15. * title_scale),
+            title_line: snap(22. * title_scale),
+            metadata_height: snap(28. * scale),
             metric_size: px(metric_size * scale),
             metadata_gap: px(metadata_gap * scale),
-            menu_size: window.pixel_snap(px(menu_size * scale)),
+            menu_size: snap(menu_size * scale),
         }
     }
 
     pub fn height_without_title(self) -> Pixels {
         self.cover_height + self.title_margin + self.metadata_height
-    }
-
-    pub fn title_wraps(self, title: &str, style: &TextStyle, window: &Window) -> bool {
-        window
-            .text_system()
-            .shape_text(
-                title.into(),
-                self.title_size,
-                &[style.to_run(title.len())],
-                Some(px(self.width)),
-                Some(2),
-            )
-            .is_ok_and(|lines| {
-                lines.len() > 1
-                    || lines
-                        .first()
-                        .is_some_and(|line| line.size(self.title_line).height > self.title_line)
-            })
     }
 
     pub fn cover(
@@ -137,8 +146,33 @@ impl VideoTile {
             }))
     }
 
-    pub fn title(self, title: impl Into<SharedString>, height: Pixels, palette: Palette) -> Div {
-        self.title_container(height, palette).child(title.into())
+    pub fn play_button(
+        self,
+        cover: impl IntoElement,
+        title: impl Into<SharedString>,
+        height: Pixels,
+        palette: Palette,
+        opacity: f32,
+    ) -> Button {
+        let title = title.into();
+        Button::new("play-card")
+            .ghost()
+            .p_0()
+            .w_full()
+            .h_auto()
+            .cursor_pointer()
+            .accessibility_label(format!("播放 {title}"))
+            .child(
+                div().group("play-card").w_full().min_w_0().child(cover).child(
+                    self.title_container(height, palette)
+                        .whitespace_normal()
+                        .opacity(opacity)
+                        .group_hover("play-card", move |title| {
+                            title.text_color(rgb(palette.panel_accent()))
+                        })
+                        .child(title),
+                ),
+            )
     }
 
     pub fn title_container(self, height: Pixels, palette: Palette) -> Div {
@@ -230,6 +264,21 @@ mod tests {
     use chrono::{TimeDelta, TimeZone};
 
     use super::*;
+
+    #[test]
+    fn feed_titles_and_metadata_grow_more_slowly_than_covers() {
+        let small = VideoTile::feed_metrics(280., 1., px);
+        let large = VideoTile::feed_metrics(700., 1., px);
+        let title = f32::from(large.title_size) / f32::from(small.title_size);
+        let metadata = f32::from(large.metric_size) / f32::from(small.metric_size);
+        assert!(1. < metadata && metadata < title && title < large.width / small.width);
+        assert_eq!(large.cover_height, px(700. * 9. / 16.));
+        assert!(large.title_line > small.title_line);
+        assert!(large.row_gap() > small.row_gap());
+        let scaled = VideoTile::feed_metrics(560., 2., px);
+        assert_eq!(scaled.title_size, small.title_size * 2.);
+        assert_eq!(scaled.metric_size, small.metric_size * 2.);
+    }
 
     #[test]
     fn recent_publications_use_elapsed_time_even_across_new_year() {

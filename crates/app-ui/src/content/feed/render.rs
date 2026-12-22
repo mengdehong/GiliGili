@@ -21,8 +21,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    InterfaceFonts, MainView, PageState,
-    content::{CardGrid, PaginationTrigger, plain_browse_grid},
+    MainView, PageState,
+    content::{CardGrid, PaginationTrigger, TitleLayout, plain_browse_grid},
     gallery::{CardMenu, CardOverlay, LaterAction, VideoCardMenu, VideoCreator, VideoTile},
     navigation::HomeTab,
     shortcuts::GridCommand,
@@ -34,13 +34,6 @@ use crate::{
 };
 
 use super::{AppendTrigger, CardFocus, Feed, LoadKind, Status, actions::Feedback};
-
-pub(super) struct TitleLayout {
-    font: gpui_kit::Font,
-    width: f32,
-    scale: f32,
-    wraps: Vec<Option<bool>>,
-}
 
 struct FeedCard<'a> {
     card: &'a Card,
@@ -256,33 +249,21 @@ impl MainView {
         let any = visible_cards > 0;
         if any {
             let scale = self.settings.scale();
-            let card = VideoTile::new(grid.width, scale, window);
+            let card = VideoTile::feed(grid.width, scale, window);
             let columns = usize::from(grid.columns);
-            let mut title_style = window.text_style();
-            title_style.font_family =
-                cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned().into();
-            title_style.font_weight = VideoTile::TITLE_WEIGHT;
-            let font = title_style.font();
             let mut cache = state.titles.borrow_mut();
-            if cache.as_ref().is_some_and(|layout| {
-                layout.width != card.width || layout.scale != scale || layout.font != font
-            }) {
-                *cache = None;
-            }
-            let layout = cache.get_or_insert_with(|| TitleLayout {
-                font,
-                width: card.width,
-                scale,
-                wraps: Vec::new(),
-            });
-            layout.wraps.resize(state.cards.len(), None);
+            let layout = TitleLayout::prepare(
+                &mut cache,
+                state.cards.len(),
+                card.width,
+                card.title_size,
+                self.card_title_style(VideoTile::TITLE_WEIGHT, window, cx),
+            );
             let mut cards = |first, indices: Vec<usize>| {
                 let heights = indices.chunks(columns).map(|row| {
-                    let wraps = row.iter().any(|&index| {
-                        *layout.wraps[index].get_or_insert_with(|| {
-                            card.title_wraps(&state.cards[index].title, &title_style, window)
-                        })
-                    });
+                    let wraps = row
+                        .iter()
+                        .any(|&index| layout.wraps(index, &state.cards[index].title, window));
                     let lines = if wraps { 2. } else { 1. };
                     card.height_without_title() + card.title_line * lines
                 });
@@ -294,11 +275,10 @@ impl MainView {
                 });
                 let view = cx.weak_entity();
                 let visit = Rc::downgrade(page);
-                grid.visible_rows_with_heights(
+                grid.visible_rows_with_row_gap(
                     indices.len(),
                     heights.collect::<Vec<_>>().into_iter(),
-                    scale,
-                    window,
+                    window.pixel_snap(px(card.row_gap())),
                     move |rows, window, cx| {
                         if let Some((row, frame)) = preview
                             && !rows.cover_visible(row, card.cover_height)
@@ -412,7 +392,9 @@ impl MainView {
             })
         };
         match &state.status {
-            Status::Loading { .. } if !any => body = body.child(self.feed_skeleton(grid, palette, cx)),
+            Status::Loading { .. } if !any => {
+                body = body.child(self.feed_skeleton(grid, palette, window, cx))
+            }
             Status::Loading { visible: true, .. } => {
                 body = body.child(ui::append_loading(cx));
             }
@@ -488,9 +470,16 @@ impl MainView {
         body
     }
 
-    fn feed_skeleton(&self, grid: CardGrid, palette: Palette, cx: &Context<Self>) -> Div {
+    fn feed_skeleton(
+        &self,
+        grid: CardGrid,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let card_width = grid.width;
-        let scale = self.settings.scale();
+        let card = VideoTile::feed(grid.width, self.settings.scale(), window);
+        let scale = card.scale;
         let placeholder = |width: f32, height: f32| {
             div()
                 .w(px(width))
@@ -502,7 +491,7 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(grid.container().gap_y(px(24. * scale)).children(
+            .child(grid.container().gap_y(px(card.row_gap())).children(
                 (0..usize::from(grid.columns) * 2).map(|_| {
                     div()
                         .min_w_0()
@@ -510,7 +499,7 @@ impl MainView {
                         .flex_col()
                         .gap_2()
                         .child(
-                            placeholder(card_width, card_width * 9. / 16.)
+                            placeholder(card_width, f32::from(card.cover_height))
                                 .relative()
                                 .rounded(ui::COVER_RADIUS)
                                 .child(ui::CoverOutline(ui::COVER_RADIUS)),
@@ -593,7 +582,7 @@ impl MainView {
             CardTarget::Dynamic(_) => Some("动态"),
             CardTarget::Video(_) => card.badge.as_deref().or(card.followed.then_some("已关注")),
         };
-        let open = Rc::new(cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
+        let open = cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
             if let Some(page) = view.active_page(&visit) {
                 if opener
                     .as_ref()
@@ -604,8 +593,7 @@ impl MainView {
                 *page.resume_focus.borrow_mut() = Some(play_focus.clone());
                 view.open_card(feed, &target, false, window, cx);
             }
-        }));
-        let open_cover = open.clone();
+        });
         let visual = cover.visual;
         let cover = layout
             .cover_content(
@@ -619,7 +607,13 @@ impl MainView {
                     .opacity(visual.opacity)
                     .top(px(6. * scale))
                     .left(px(6. * scale))
-                    .child(ui::badge(palette, label.to_owned(), None, false))
+                    .child(
+                        ui::badge(palette, label.to_owned(), None, false)
+                            .text_size(px(11. * scale))
+                            .line_height(px(16. * scale))
+                            .min_h(px(18. * scale))
+                            .px(px(4. * scale)),
+                    )
             }));
         let id = match &card.target {
             CardTarget::Video(VideoId::Av(id)) => gpui_kit::ElementId::from(("feed-card-av", id.get())),
@@ -648,6 +642,18 @@ impl MainView {
         let cover_container = div();
         #[cfg(feature = "playback-test")]
         let cover_container = crate::playback_test::track_cover(cover_container, &card.target);
+        let cover = cover_container
+            .id("card-cover")
+            .relative()
+            .on_mouse_move(cx.listener(move |view, _, window, cx| {
+                view.hover_feed_cover(&hover_card, true, width, window, cx);
+            }))
+            .on_hover(cx.listener(move |view, hovered, window, cx| {
+                if !hovered {
+                    view.hover_feed_cover(&hover_end, false, width, window, cx);
+                }
+            }))
+            .child(cover);
         let element = div()
             .id(id)
             .group(CardOverlay::GROUP)
@@ -656,39 +662,12 @@ impl MainView {
             .w_full()
             .min_w_0()
             .child(
-                cover_container
-                    .id("card-cover")
-                    .relative()
-                    .on_mouse_move(cx.listener(move |view, _, window, cx| {
-                        view.hover_feed_cover(&hover_card, true, width, window, cx);
-                    }))
-                    .on_hover(cx.listener(move |view, hovered, window, cx| {
-                        if !hovered {
-                            view.hover_feed_cover(&hover_end, false, width, window, cx);
-                        }
-                    }))
-                    .child(
-                        Button::new("play-card")
-                            .ghost()
-                            .p_0()
-                            .h(layout.cover_height)
-                            .w_full()
-                            .track_focus(&focus.play)
-                            .accessibility_label(format!("播放 {title}"))
-                            .on_click(move |event, window, cx| open_cover(event, window, cx))
-                            .child(cover),
-                    )
-                    .children(later),
-            )
-            .child(
                 layout
-                    .title(title, title_height, palette)
-                    .opacity(visual.text)
-                    .id("card-title")
-                    .cursor_pointer()
-                    .hover(move |title| title.text_color(rgb(palette.panel_accent())))
-                    .on_click(move |event, window, cx| open(event, window, cx)),
+                    .play_button(cover, title, title_height, palette, visual.text)
+                    .track_focus(&focus.play)
+                    .on_click(open),
             )
+            .children(later)
             .child(metadata.opacity(visual.text));
         let element =
             element.when(selected, |element| element.child(super::super::selection_outline(palette)));

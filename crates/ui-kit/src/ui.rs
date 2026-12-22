@@ -502,7 +502,7 @@ pub fn video_cover(url: Option<&String>) -> Div {
 
 pub fn collection_cover(url: Option<&String>, palette: Palette) -> Div {
     let url = url.cloned();
-    deferred_cover(move |bounds, window, cx| {
+    deferred_content(move |bounds, window, cx| {
         let image = url.as_deref().and_then(|url| {
             let size = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
             load_sized_cover(url, size, window, cx)
@@ -681,8 +681,8 @@ fn present_cover(
     }
 }
 
-pub fn deferred_cover(
-    cover: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> Div + 'static,
+pub fn deferred_content(
+    build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> Div + 'static,
 ) -> Div {
     div().size_full().child(
         canvas(
@@ -690,7 +690,7 @@ pub fn deferred_cover(
                 if bounds.is_empty() || !bounds.intersects(&window.content_mask().bounds) {
                     return None;
                 }
-                let mut element = cover(bounds, window, cx).into_any_element();
+                let mut element = build(bounds, window, cx).into_any_element();
                 let available = size(
                     AvailableSpace::Definite(bounds.size.width),
                     AvailableSpace::Definite(bounds.size.height),

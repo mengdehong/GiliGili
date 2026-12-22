@@ -3,6 +3,7 @@ pub use body::upload_title;
 mod card;
 mod followed;
 mod panel;
+mod photos;
 
 use app_core::{
     Episode,
@@ -27,6 +28,8 @@ use ui_core::snapshot::Load;
 use ui_core::playback::ListPlayback;
 use ui_kit::ui::{
     self,
+    grid::CardGrid,
+    width::{WidthHost, WidthPane, WidthResize},
     page::PAGE_INSET as INSET,
     toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, icon_button},
 };
@@ -51,6 +54,28 @@ fn dynamic_video(post: &Post) -> Option<Episode> {
         });
     }
     post.original.as_deref().and_then(dynamic_video)
+}
+
+impl WidthHost for DynamicsView {
+    type Target = ();
+
+    fn resize_state(&mut self) -> &mut WidthResize<()> {
+        &mut self.comment_resize
+    }
+
+    fn commit_width(
+        &mut self,
+        _: WidthPane<()>,
+        value: Option<(f32, bool)>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.comment_width.resized(value);
+        if next != self.comment_width {
+            cx.emit(DynamicsEvent::CommentWidth(next));
+        }
+        cx.notify();
+    }
 }
 
 impl Render for DynamicsView {
@@ -88,7 +113,16 @@ impl Render for DynamicsView {
 
         if self.panel.is_none() {
             self.ensure_detail_comments(window, cx);
+            let columns = self.feed_grid().map_or(1, |grid| usize::from(grid.columns));
             if let Some(listing) = self.body.listing_mut() {
+                if listing.viewport.reserve_prefetch(window.viewport_size().height)
+                    && let Some(comments) = &self.comments
+                {
+                    comments.view.update(cx, |view, _| {
+                        view.set_parent_list(listing.viewport.state.clone());
+                    });
+                }
+                listing.viewport.set_columns(columns);
                 let prefs = &self.prefs;
                 let blocked = &self.blocked_authors;
                 let restoring = listing.viewport.resume.is_some();
@@ -107,6 +141,7 @@ impl Render for DynamicsView {
             }
         }
 
+        let (comments, comment_hud) = self.detail_comments(window, cx);
         let panel = self.panel.as_ref();
         let header = panel.map_or_else(
             || self.header(cx),
@@ -124,7 +159,7 @@ impl Render for DynamicsView {
                 )
             },
         );
-        let content = panel.map_or_else(|| self.content(cx), |panel| self.panel(panel, cx));
+        let content = panel.map_or_else(|| self.content(comments, cx), |panel| self.panel(panel, cx));
         let feed = panel.is_none() && matches!(self.body, Body::Feed(_));
         let detail = panel.is_none() && matches!(self.body, Body::Post(..));
         let inset = !feed && !detail && (self.space.is_none() || panel.is_some());
@@ -148,6 +183,7 @@ impl Render for DynamicsView {
             .children(
                 palette
                     .reading_surface()
+                    .filter(|_| self.feed_grid().is_none())
                     .filter(|_| self.space.is_none() || panel.is_some() || self.body.listing().is_none())
                     .map(|fill| div().absolute().inset_0().w_full().max_w(max_width).mx_auto().bg(fill)),
             )
@@ -159,7 +195,7 @@ impl Render for DynamicsView {
                         feed || detail,
                         |header| {
                             header.max_w(max_width).mx_auto().px(ui::rem(if feed {
-                                FEED_PADDING
+                                ReadingPage::FEED_PADDING
                             } else {
                                 DETAIL_GUTTER
                             }))
@@ -227,6 +263,7 @@ impl Render for DynamicsView {
                 }
             })
             .children(feed.then(|| self.feed_status(max_width, cx)).flatten())
+            .children(comment_hud)
             .into_any_element()
     }
 }
@@ -234,8 +271,7 @@ impl Render for DynamicsView {
 const AVATAR_SIZE: f32 = 36.;
 const AUTHOR_GAP: f32 = 12.;
 const DETAIL_GUTTER: f32 = 16.;
-const SPACE_CARD_PADDING: f32 = 14.;
-const FEED_PADDING: f32 = 17.;
+const CARD_PADDING: f32 = 14.;
 const INLINE_COMMENTS_PADDING: f32 = 10.5;
 
 impl DynamicsView {
@@ -252,43 +288,54 @@ impl DynamicsView {
 
     pub fn reading_width(&self) -> f32 {
         let (reference, inset) = match (&self.panel, &self.body) {
-            (None, Body::Feed(_)) => (ReadingPage::DynamicsFeed.default_width(self.scale), 0.),
-            (None, Body::Post(..)) => (ReadingPage::DynamicDetail.default_width(self.scale), 0.),
+            (None, Body::Feed(_)) => {
+                (ReadingPage::DynamicsFeed.default_width(self.width, self.scale), 0.)
+            }
+            (None, Body::Post(..)) => {
+                (ReadingPage::DynamicDetail.default_width(self.width, self.scale), 0.)
+            }
             (None, Body::User(..)) if self.space.is_some() => (self.width, 0.),
             (None, Body::Topics { .. }) => (920. * self.scale, INSET),
-            _ => (ReadingPage::DynamicDetail.default_width(self.scale), INSET),
+            _ => (ReadingPage::DynamicDetail.default_width(self.width, self.scale), INSET),
         };
         let available = (self.width - 2. * inset * self.scale).max(1.);
         self.column_width.unwrap_or(reference).min(available)
     }
 
+    fn feed_grid(&self) -> Option<CardGrid> {
+        if self.panel.is_some() || !matches!(self.body, Body::Feed(_)) {
+            return None;
+        }
+        let grid = ReadingPage::grid(self.width, self.reading_width(), self.scale);
+        (grid.columns > 1).then_some(grid)
+    }
+
     fn post_body_width(&self, detail: bool) -> f32 {
-        let inset = if detail {
-            2. * DETAIL_GUTTER
+        let card_inset = 2. * (CARD_PADDING * self.scale + 1.);
+        let width = if detail {
+            self.reading_width() - 2. * DETAIL_GUTTER * self.scale
+        } else if let Some(grid) = self.feed_grid() {
+            grid.width - card_inset
         } else {
-            let padding = if matches!(self.body, Body::Feed(_)) {
-                2. * FEED_PADDING
+            let inset = if matches!(self.body, Body::Feed(_)) {
+                2. * ReadingPage::FEED_PADDING * self.scale
+            } else if self.space.is_some() {
+                card_inset
             } else {
                 0.
             };
-            padding + AVATAR_SIZE + AUTHOR_GAP
+            self.reading_width() - inset - (AVATAR_SIZE + AUTHOR_GAP) * self.scale
         };
-        let card_inset = if !detail && self.space.is_some() {
-            2. * (SPACE_CARD_PADDING * self.scale + 1.)
-        } else {
-            0.
-        };
-        (self.reading_width() - inset * self.scale - card_inset).max(1.)
+        width.max(1.)
     }
 
     pub(super) fn comments_width(&self) -> f32 {
         let detail = matches!(self.body, Body::Post(..));
-        let inset = if detail {
-            0.
+        if detail {
+            WidthPane::comments(self.post_body_width(true), self.scale).fit(self.comment_width)
         } else {
-            2. * (INLINE_COMMENTS_PADDING * self.scale + 1.)
-        };
-        (self.post_body_width(detail) - inset).max(1.)
+            (self.post_body_width(false) - 2. * (INLINE_COMMENTS_PADDING * self.scale + 1.)).max(1.)
+        }
     }
 
     fn toolbar_feed(&self) -> Option<&Feed> {
@@ -441,7 +488,7 @@ impl DynamicsView {
         })
     }
 
-    fn content(&self, cx: &Context<Self>) -> Div {
+    fn content(&self, comments: Option<Div>, cx: &Context<Self>) -> Div {
         match &self.body {
             Body::Feed(feed) => div()
                 .flex()
@@ -454,7 +501,7 @@ impl DynamicsView {
                         .w_full()
                         .max_w(px(self.reading_width()))
                         .mx_auto()
-                        .px(ui::rem(FEED_PADDING))
+                        .px(ui::rem(ReadingPage::FEED_PADDING))
                         .child(self.followed_rail(feed, cx))
                 }))
                 .child(self.listing(&feed.active.listing, cx)),
@@ -468,7 +515,7 @@ impl DynamicsView {
                 }
                 Load::Ready(post) => div()
                     .child(div().px(ui::rem(DETAIL_GUTTER)).child(self.post_card(post, true, cx)))
-                    .child(self.discussion(post, cx)),
+                    .child(self.discussion(post, comments, cx)),
                 Load::Failed(error) => {
                     ui::request_notice(self.palette, "无法打开动态", error, self.refresh_button(cx))
                         .mx(ui::rem(DETAIL_GUTTER))
@@ -656,7 +703,49 @@ impl DynamicsView {
         )
     }
 
-    fn discussion(&self, post: &Post, cx: &Context<Self>) -> Stateful<Div> {
+    fn detail_comments(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<Div>, Option<Div>) {
+        let Some(comments) = self
+            .visible_comments()
+            .filter(|_| self.panel.is_none() && matches!(self.body, Body::Post(..)))
+            .map(|comments| comments.view.clone())
+        else {
+            self.comment_resize.cancel();
+            return (None, None);
+        };
+        let pane = WidthPane::comments(self.post_body_width(true), self.scale);
+        let available = self.prepare_resize(pane, window, cx);
+        let preview = self.comment_resize.preview(pane);
+        let (width, fill) =
+            preview.unwrap_or_else(|| (pane.fit(self.comment_width), self.comment_width.is_auto()));
+        comments.update(cx, |comments, cx| {
+            comments.set_layout(width, self.palette, &self.comment_prefs, self.interactions, cx);
+        });
+        let mut section = div()
+            .relative()
+            .w_full()
+            .child(div().w(px(width)).max_w_full().mx_auto().child(comments));
+        let hud = if available {
+            let scroll = self.scroll.clone();
+            section = section.child(self.width_overlay(
+                pane,
+                pane.comment_rails(width, &scroll),
+                self.palette,
+                window,
+                cx,
+            ));
+            self.comment_resize
+                .hud(preview.is_some(), fill, || format!("{width:.0} px"), window, cx)
+        } else {
+            None
+        };
+        (Some(section), hud)
+    }
+
+    fn discussion(&self, post: &Post, comments: Option<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let section = div()
             .id("dynamic-discussion")
             .anchor_scroll(Some(self.discussion_anchor.clone()))
@@ -666,8 +755,8 @@ impl DynamicsView {
             .border_color(self.palette.panel_border())
             .px(ui::rem(DETAIL_GUTTER))
             .py_3();
-        if let Some(comments) = self.visible_comments() {
-            return section.child(comments.view.clone());
+        if let Some(comments) = comments {
+            return section.child(comments);
         }
         section
             .flex()
@@ -704,7 +793,10 @@ impl DynamicsView {
                 return None;
             };
             let people = discussion.reactions(kind);
-            let row = div().w_full().px(ui::rem(DETAIL_GUTTER));
+            let row = div().w_full().px(ui::rem(DETAIL_GUTTER)).when(index > 0, |row| {
+                row.max_w(px(view.comments_width() + 2. * DETAIL_GUTTER * view.scale))
+                    .mx_auto()
+            });
             let element = match index {
                 0 => row.child(view.post_card(post, true, cx)),
                 1 => row
@@ -721,74 +813,102 @@ impl DynamicsView {
         })
     }
 
+    fn listing_item(
+        &self,
+        row: &FeedRow,
+        position: usize,
+        divider: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match row {
+            FeedRow::Post(post) => self
+                .post_card(post, false, cx)
+                .when(self.space.is_some() || self.feed_grid().is_some(), |row| {
+                    row.rounded_lg()
+                        .border_1()
+                        .border_color(self.palette.panel_border())
+                        .bg(self.palette.surface_fill())
+                        .px(ui::rem(CARD_PADDING))
+                        .mb_3()
+                })
+                .when(divider && self.space.is_none(), |row| {
+                    row.border_b_1().border_color(self.palette.panel_border())
+                })
+                .into_any_element(),
+            FeedRow::Folded(label) => {
+                let target = match &self.body {
+                    Body::Topic { topic, listing, .. } => match listing.source {
+                        Source::Topic { sort, .. } => {
+                            Some(Screen::FoldedTopic { topic: topic.clone(), sort })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                self.section()
+                    .child(
+                        Button::new(("dynamic-folded-topic", position))
+                            .ghost()
+                            .label(label.clone())
+                            .disabled(target.is_none())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if let Some(target) = &target {
+                                    cx.emit(DynamicsEvent::Open(target.clone()));
+                                }
+                            })),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     fn listing(&self, listing: &Listing, cx: &Context<Self>) -> Div {
-        let count = listing.viewport.len();
+        let count = listing.viewport.row_count();
         let state = listing.viewport.state.clone();
         let owner = cx.weak_entity();
         let source = listing.source;
+        let grid = self.feed_grid();
         let rows = list(state.clone(), move |index, _, cx| {
             owner
                 .update(cx, |view, cx| {
-                    if let Some(listing) =
+                    let Some(listing) =
                         view.body.listing_mut().filter(|listing| listing.source == source)
-                        && let Some(position) = listing.viewport.position(index)
-                    {
+                    else {
+                        return div().into_any_element();
+                    };
+                    for position in listing.viewport.positions(index) {
                         listing.posts.rows.prepare(position);
                     }
-                    let element = (|| {
-                        let Some(listing) =
-                            view.body.listing().filter(|listing| listing.source == source)
-                        else {
-                            return div().into_any_element();
-                        };
-                        if index == 0 {
-                            return view.listing_header(cx).into_any_element();
-                        }
-                        let Some(position) = listing.viewport.position(index) else {
-                            return view.listing_status(listing, count == 0, cx).into_any_element();
-                        };
-                        let Some(row) = listing.posts.rows.get(position) else {
-                            return div().into_any_element();
-                        };
-                        match row {
-                            FeedRow::Post(post) => view
-                                .post_card(post, false, cx)
-                                .when(view.space.is_some(), |row| {
-                                    row.rounded_lg()
-                                        .border_1()
-                                        .border_color(view.palette.panel_border())
-                                        .bg(view.palette.surface_fill())
-                                        .px(ui::rem(SPACE_CARD_PADDING))
-                                        .mb_3()
-                                })
-                                .when(view.space.is_none() && index < count, |row| {
-                                    row.border_b_1().border_color(view.palette.panel_border())
-                                })
-                                .into_any_element(),
-                            FeedRow::Folded(label) => {
-                                let target = match (&view.body, listing.source) {
-                                    (Body::Topic { topic, .. }, Source::Topic { sort, .. }) => {
-                                        Some(Screen::FoldedTopic { topic: topic.clone(), sort })
-                                    }
-                                    _ => None,
+                    let Some(listing) = view.body.listing() else {
+                        return div().into_any_element();
+                    };
+                    let element = if index == 0 {
+                        view.listing_header(cx)
+                    } else if index > count {
+                        view.listing_status(listing, count == 0, cx)
+                    } else {
+                        let row = grid.map_or_else(div, |grid| {
+                            let reading = listing.viewport.positions(index).any(|position| {
+                                let Some(FeedRow::Post(post)) = listing.posts.rows.get(position) else {
+                                    return false;
                                 };
-                                view.section()
-                                    .child(
-                                        Button::new(("dynamic-folded-topic", position))
-                                            .ghost()
-                                            .label(label.clone())
-                                            .disabled(target.is_none())
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                if let Some(target) = &target {
-                                                    cx.emit(DynamicsEvent::Open(target.clone()));
-                                                }
-                                            })),
-                                    )
-                                    .into_any_element()
-                            }
-                        }
-                    })();
-                    let feed = matches!(view.body, Body::Feed(_));
+                                view.expanded.contains(&post.id)
+                                    || view
+                                        .comments
+                                        .as_ref()
+                                        .is_some_and(|comments| comments.post == post.id)
+                            });
+                            grid.container().when_else(
+                                reading,
+                                |row| row.items_start(),
+                                |row| row.items_stretch(),
+                            )
+                        });
+                        row.children(listing.viewport.positions(index).filter_map(|position| {
+                            let item = listing.posts.rows.get(position)?;
+                            Some(view.listing_item(item, position, grid.is_none() && index < count, cx))
+                        }))
+                    };
                     div()
                         .w_full()
                         .child(
@@ -796,7 +916,9 @@ impl DynamicsView {
                                 .w_full()
                                 .max_w(px(view.reading_width()))
                                 .mx_auto()
-                                .when(feed, |row| row.px(ui::rem(FEED_PADDING)))
+                                .when(matches!(view.body, Body::Feed(_)), |row| {
+                                    row.px(ui::rem(ReadingPage::FEED_PADDING))
+                                })
                                 .child(element),
                         )
                         .into_any_element()
@@ -804,52 +926,34 @@ impl DynamicsView {
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .size_full();
-        let owner = cx.weak_entity();
-        let cursor = listing.posts.next.clone();
-        let can_append = cursor.is_some()
-            && !listing.pagination_paused()
-            && listing.posts.request.is_none()
-            && listing.posts.error.is_none();
-        div().flex().flex_col().flex_1().min_h_0().w_full().child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(ui::scrolling_list("dynamic-timeline", &state, rows))
-                .child(ui::theme::EdgeScrollbarTheme::scope(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&listing.viewport.state),
-                    cx,
-                ))
-                .when(can_append, |body| {
-                    body.on_children_prepainted(move |_, window, cx| {
-                        let viewport = state.viewport_bounds();
-                        let near_bottom = state.bounds_for_item(count + 1).is_some_and(|last| {
-                            last.top() <= viewport.bottom() + viewport.size.height / 2.
-                        });
-                        if viewport.size.height <= px(0.) || !near_bottom {
-                            return;
-                        }
-                        let owner = owner.clone();
-                        let cursor = cursor.clone();
-                        window.defer(cx, move |_, cx| {
-                            let _ = owner.update(cx, |view, cx| {
-                                if view.panel.is_none()
-                                    && view.composer.is_none()
-                                    && view.body.listing().is_some_and(|listing| {
-                                        listing.source == source
-                                            && listing.posts.next == cursor
-                                            && listing.posts.error.is_none()
-                                            && listing.posts.request.is_none()
-                                    })
-                                {
-                                    view.load_feed(true, cx);
-                                }
-                            });
-                        });
-                    })
-                }),
-        )
+        let timeline = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(ui::scrolling_list("dynamic-timeline", &state, rows))
+            .child(ui::theme::EdgeScrollbarTheme::scope(
+                gpui_kit::component::scroll::Scrollbar::vertical(&state),
+                cx,
+            ));
+        let timeline = timeline.when_some(listing.prefetch_cursor(), |body, cursor| {
+            let owner = cx.weak_entity();
+            let cursor = cursor.to_owned();
+            ui::page::on_virtual_list_near_bottom(body, &state, crate::viewport::PREFETCH, move |cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    if view.panel.is_none()
+                        && view.composer.is_none()
+                        && view.body.listing().is_some_and(|listing| {
+                            listing.source == source
+                                && listing.prefetch_cursor() == Some(cursor.as_str())
+                        })
+                    {
+                        view.load_feed(true, cx);
+                    }
+                });
+            })
+        });
+        div().flex().flex_col().flex_1().min_h_0().w_full().child(timeline)
     }
 
     fn listing_status(&self, listing: &Listing, empty: bool, cx: &Context<Self>) -> Div {

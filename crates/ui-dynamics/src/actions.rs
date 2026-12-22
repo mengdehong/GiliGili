@@ -165,6 +165,7 @@ impl DynamicsView {
                 cx,
             );
             if let Some(owner) = detail_owner {
+                comments.set_resizable_width();
                 comments.set_section_heading(move |_, _, cx| {
                     let owner = owner.upgrade()?;
                     owner.read(cx).discussion_tabs(&owner)

@@ -31,14 +31,11 @@ use ui_core::{
 use crate::{
     MainView, PageContent, PageState, VideoOpen,
     navigation::{HomeTab, Page, Route},
-    preferences::{
-        Settings,
-        feed::{FeedPrefs, Scope},
-    },
+    preferences::feed::{FeedPrefs, Scope},
     ui::{feedback::Feedback, reveal::CoverReveal},
 };
 
-use ui_kit::ui::grid::{BrowseColumns, CardGrid};
+use ui_kit::ui::grid::BrowseColumns;
 use actions::CardActions;
 
 const RECOMMENDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
@@ -219,7 +216,7 @@ struct FeedState {
     retained: Option<Range<usize>>,
     refresh_buffer: Vec<Card>,
     cover_reveal: RefCell<CoverReveal>,
-    titles: RefCell<Option<render::TitleLayout>>,
+    titles: RefCell<Option<super::TitleLayout>>,
     status: Status,
     revalidation: Option<Task<()>>,
     request_started: Instant,
@@ -496,7 +493,7 @@ struct CardFocus {
 pub(crate) struct HomeFeed {
     focus: RefCell<HashMap<CardTarget, CardFocus>>,
     lists: HashMap<Feed, FeedState>,
-    columns: BrowseColumns,
+    pub(super) columns: BrowseColumns,
     next_request: u64,
     region: RankCategory,
     weekly: SnapshotRead<Weekly>,
@@ -554,10 +551,6 @@ impl HomeFeed {
     ) -> Option<CardPage> {
         let feed = Self::new(source).current(tab)?;
         feed.head()?.for_reader(uid).read(store).into_value()
-    }
-
-    pub(super) fn grid(&mut self, width: f32, settings: &Settings) -> CardGrid {
-        self.columns.layout(width, settings)
     }
 
     fn adjacent_rank_category(&self, next: bool) -> Option<RankCategory> {

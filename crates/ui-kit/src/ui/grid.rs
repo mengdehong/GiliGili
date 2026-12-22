@@ -7,8 +7,8 @@ use keyboard::KeyboardRows;
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollHandle, Style, Window, div, point,
-    prelude::*, px, relative, rgb, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollHandle, Style, TextStyle, Window,
+    div, point, prelude::*, px, relative, rgb, size,
 };
 
 use super::{
@@ -16,9 +16,56 @@ use super::{
     image_cache::ImageCache,
     image_policy::{Visibility, grid_motion},
 };
-use ui_core::preferences::Settings;
+use crate::gallery::VideoTile;
+use ui_core::preferences::{CardDensity, GridKind, Settings};
 
 const CARD_GAP: f32 = 16.;
+const POSTER_WIDTH: u16 = 170;
+const ROW_GAP: f32 = 24.;
+
+pub struct TitleLayout {
+    style: TextStyle,
+    width: f32,
+    size: Pixels,
+    wraps: Vec<Option<bool>>,
+}
+
+impl TitleLayout {
+    pub fn prepare(
+        cache: &mut Option<Self>,
+        count: usize,
+        width: f32,
+        size: Pixels,
+        style: TextStyle,
+    ) -> &mut Self {
+        if cache.as_ref().is_some_and(|layout| {
+            layout.width != width || layout.size != size || layout.style.font() != style.font()
+        }) {
+            *cache = None;
+        }
+        let layout = cache.get_or_insert_with(|| Self { style, width, size, wraps: Vec::new() });
+        layout.wraps.resize(count, None);
+        layout
+    }
+
+    pub fn wraps(&mut self, index: usize, title: &str, window: &Window) -> bool {
+        *self.wraps[index].get_or_insert_with(|| {
+            window
+                .text_system()
+                .shape_text(
+                    title.into(),
+                    self.size,
+                    &[self.style.to_run(title.len())],
+                    Some(px(self.width)),
+                    Some(2),
+                )
+                .is_ok_and(|lines| {
+                    lines.len() > 1
+                        || lines.first().is_some_and(|line| !line.wrap_boundaries().is_empty())
+                })
+        })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct CardGrid {
@@ -29,20 +76,29 @@ pub struct CardGrid {
 
 impl CardGrid {
     pub fn browse(width: f32, settings: &Settings) -> Self {
-        GridFit::new(settings.home_card_width, settings).layout(width, None)
+        GridFit::new(settings.home_card_width, settings).layout(width)
     }
 
-    pub fn pgc(width: f32, settings: &Settings) -> Self {
-        GridFit::new(170, settings).layout(width, None)
+    pub fn minimum_width(kind: GridKind, settings: &Settings) -> f32 {
+        let base = f32::from(settings.home_card_width);
+        match kind {
+            GridKind::Posters => (base * 0.75).max(f32::from(POSTER_WIDTH)) * settings.scale(),
+            GridKind::Live => base * 1.2 * settings.scale(),
+            GridKind::Home | GridKind::Shared => base * settings.scale(),
+        }
+    }
+
+    pub fn search_posters(width: f32, settings: &Settings) -> Self {
+        GridFit::new(POSTER_WIDTH, settings).layout(width)
     }
 
     pub fn list(width: f32, settings: &Settings) -> Self {
-        GridFit::new(settings.list_card_width, settings).layout(width, None)
+        GridFit::new(settings.list_card_width, settings).layout(width)
     }
 
     pub fn media_rail(width: f32, settings: &Settings) -> Self {
         let minimum = settings.home_card_width.saturating_mul(4) / 5;
-        let grid = GridFit::new(minimum, settings).layout(width, None);
+        let grid = GridFit::new(minimum, settings).layout(width);
         Self::fit(width, grid.gap, grid.columns.min(7))
     }
 
@@ -64,6 +120,10 @@ impl CardGrid {
         div().grid().grid_cols(self.columns).w_full().gap_x(px(self.gap))
     }
 
+    pub fn row_gap(scale: f32, window: &Window) -> Pixels {
+        window.pixel_snap(px(ROW_GAP * scale))
+    }
+
     pub fn visible_rows(
         self,
         count: usize,
@@ -72,7 +132,7 @@ impl CardGrid {
         window: &Window,
         build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
     ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
-        let gap = window.pixel_snap(px(24. * scale));
+        let gap = Self::row_gap(scale, window);
         self.uniform_rows(count, row_height, gap, build)
     }
 
@@ -180,24 +240,16 @@ impl CardGrid {
         div().w(px(width)).flex_none().child(row)
     }
 
-    pub fn visible_rows_with_heights(
-        self,
-        count: usize,
-        heights: impl Iterator<Item = Pixels>,
-        scale: f32,
-        window: &Window,
-        build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
-    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
-        self.visible_rows_with_row_gap(count, heights, window.pixel_snap(px(24. * scale)), build)
-    }
-
-    pub fn visible_rows_with_row_gap(
+    pub fn visible_rows_with_row_gap<F>(
         self,
         count: usize,
         heights: impl Iterator<Item = Pixels>,
         gap: Pixels,
-        build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
-    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
+        build: F,
+    ) -> VirtualGrid<F>
+    where
+        F: Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+    {
         let mut offset = px(0.);
         VirtualGrid {
             grid: self,
@@ -229,9 +281,13 @@ impl GridFit {
         Self { minimum, scale: settings.scale() }
     }
 
-    fn layout(self, width: f32, previous: Option<u16>) -> CardGrid {
+    fn layout(self, width: f32) -> CardGrid {
         let gap = CARD_GAP * self.scale;
-        let stride = f32::from(self.minimum) * self.scale + gap;
+        self.fit(width, f32::from(self.minimum) * self.scale, gap, None)
+    }
+
+    fn fit(self, width: f32, minimum: f32, gap: f32, previous: Option<u16>) -> CardGrid {
+        let stride = minimum + gap;
         let columns = ((width + gap) / stride).floor().clamp(1., f32::from(u16::MAX)) as u16;
         let columns = if previous.is_some_and(|count| count > columns)
             && width > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
@@ -252,12 +308,54 @@ impl BrowseColumns {
         self.0.map_or(1, |(_, columns)| usize::from(columns))
     }
 
-    pub fn layout(&mut self, width: f32, settings: &Settings) -> CardGrid {
+    pub fn layout(
+        &mut self,
+        kind: GridKind,
+        width: f32,
+        height: f32,
+        adaptive: bool,
+        settings: &Settings,
+    ) -> (f32, CardGrid) {
+        let posters = kind == GridKind::Posters;
         let fit = GridFit::new(settings.home_card_width, settings);
         let previous = self.0.filter(|(last, _)| *last == fit).map(|(_, columns)| columns);
-        let grid = fit.layout(width, previous);
+        let minimum = CardGrid::minimum_width(kind, settings);
+        let density = f32::from(CardDensity::Standard.widths().0) / f32::from(settings.home_card_width);
+        let (columns, rows, tolerance) = if posters { (7., 3.2, 0.92) } else { (4., 3.5, 0.88) };
+        let columns = (columns * density).round();
+        let stride = height / (rows * density.sqrt());
+        let mut low = minimum;
+        let mut high = (stride * 16. / 9.).max(low);
+        for _ in 0..12 {
+            let mid = (low + high) * 0.5;
+            let measured = if posters {
+                BrowseCardLayout::poster_stride(mid, fit.scale)
+            } else {
+                VideoTile::feed_stride(mid, fit.scale)
+            };
+            if measured < stride {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        let tile = low.round().max(minimum);
+        let gap = CARD_GAP
+            * if posters {
+                BrowseCardLayout::poster_scale(tile, fit.scale)
+            } else {
+                VideoTile::feed_scales(tile, fit.scale).0
+            };
+        let stage = if adaptive {
+            width.min(columns * (tile + gap) - gap)
+        } else {
+            width
+        };
+        let available = ((stage + gap) / columns - gap).max(0.);
+        let preferred = (tile * available).sqrt().min(tile) * tolerance;
+        let grid = fit.fit(stage, preferred.max(minimum), gap, previous);
         self.0 = Some((fit, grid.columns));
-        grid
+        (stage, grid)
     }
 }
 
@@ -437,6 +535,127 @@ mod tests {
         assert!(rows.visible_cover_range(px(80.)).is_empty());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn title_measurement_reflows_after_a_resize_or_font_change() {
+        use gpui_kit::{Context, TestAppContext, TestDispatcher};
+        struct TitleProbe;
+        impl Render for TitleProbe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let mut app = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            std::sync::Arc::new(gpui_platform_macos::AppleTextSystem::new()),
+        );
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|_, _| TitleProbe);
+        cx.update(|window, _| {
+            let mut cache = None;
+            let mut wraps = |width, size| {
+                let layout = TitleLayout::prepare(&mut cache, 2, width, px(size), window.text_style());
+                assert!(!layout.wraps(0, "短片", window));
+                layout.wraps(1, "紫罗兰永恒花园外传 永远与自动手记人偶", window)
+            };
+            assert!(wraps(170., 14.));
+            assert!(!wraps(440., 14.));
+            assert!(wraps(440., 28.));
+        });
+    }
+
+    #[test]
+    fn poster_density_balances_portrait_artwork_in_wide_windows() {
+        let mut settings = Settings::default();
+        for (density, expected) in [
+            (CardDensity::Standard, 7),
+            (CardDensity::Spacious, 6),
+            (CardDensity::Compact, 9),
+        ] {
+            settings.set_card_density(density);
+            let (_, grid) =
+                BrowseColumns::default().layout(GridKind::Posters, 1762., 1340., false, &settings);
+            assert_eq!(grid.columns, expected, "{density:?}");
+        }
+    }
+
+    #[test]
+    fn poster_grid_reflows_and_scales_without_discarding_manual_width() {
+        let settings = Settings::default();
+        let mut columns = BrowseColumns::default();
+        let (stage, wide) = columns.layout(GridKind::Posters, 2460., 1340., true, &settings);
+        let (short, small) = columns.layout(GridKind::Posters, 2460., 800., true, &settings);
+        assert!(stage < 2460. && short < stage);
+        assert!(wide.width > small.width);
+        assert!(BrowseCardLayout::poster_scale(wide.width, 1.) > 1.);
+        let (manual, full) = columns.layout(GridKind::Posters, 2460., 1340., false, &settings);
+        assert_eq!(manual, 2460.);
+        assert!(full.columns > wide.columns);
+        let (narrow, one) = columns.layout(GridKind::Posters, 270., 1340., true, &settings);
+        assert_eq!((narrow, one.columns), (270., 1));
+        let zoomed = Settings { scale: 200, ..settings };
+        let (double, large) = columns.layout(GridKind::Posters, 4920., 2680., true, &zoomed);
+        assert_eq!(large.columns, wide.columns);
+        assert!((double - stage * 2.).abs() < 10.);
+        assert!((large.width - wide.width * 2.).abs() < 2.);
+    }
+
+    #[test]
+    fn home_balances_visible_rows_and_columns_on_wide_displays() {
+        for (density, range) in [
+            (CardDensity::Compact, 18.0..=24.0),
+            (CardDensity::Standard, 12.0..=16.0),
+            (CardDensity::Spacious, 8.0..=12.0),
+        ] {
+            let mut settings = Settings::default();
+            settings.set_card_density(density);
+            let mut columns = BrowseColumns::default();
+            for (width, height) in [(1800., 1000.), (2460., 1360.), (3720., 2080.)] {
+                let (stage, grid) = columns.layout(GridKind::Home, width, height, true, &settings);
+                let capacity = f32::from(grid.columns) * height / VideoTile::feed_stride(grid.width, 1.);
+                assert!(range.contains(&capacity), "{density:?} {width}: {capacity}");
+                assert!(stage < width);
+                let (_, manual) = columns.layout(GridKind::Home, stage, height, false, &settings);
+                assert_eq!(manual.columns, grid.columns);
+                let (full, expanded) = columns.layout(GridKind::Home, width, height, false, &settings);
+                assert_eq!(full, width);
+                assert!(expanded.columns >= grid.columns);
+            }
+        }
+    }
+
+    #[test]
+    fn home_reflows_in_tall_windows_and_respects_manual_width_and_zoom() {
+        let mut columns = BrowseColumns::default();
+        let settings = Settings::default();
+        let (wide, landscape) = columns.layout(GridKind::Home, 3720., 2080., true, &settings);
+        let (short, ultrawide) = columns.layout(GridKind::Home, 3720., 1000., true, &settings);
+        let (narrow, portrait) = columns.layout(GridKind::Home, 1000., 1800., true, &settings);
+        assert!(short < wide && ultrawide.width < landscape.width);
+        assert_eq!(narrow, 1000.);
+        assert!(portrait.columns < landscape.columns);
+        assert_eq!(columns.layout(GridKind::Home, 350., 1000., true, &settings).1.columns, 1);
+        let (manual, grid) = columns.layout(GridKind::Home, 3720., 1000., false, &settings);
+        assert_eq!(manual, 3720.);
+        assert!(grid.columns > ultrawide.columns);
+        let scaled = Settings { scale: 200, ..settings };
+        let (zoomed, grid) = columns.layout(GridKind::Home, 7440., 2000., true, &scaled);
+        assert!((zoomed - 2. * short).abs() < 5.);
+        assert_eq!(grid.columns, ultrawide.columns);
+    }
+
+    #[test]
+    fn custom_minimum_does_not_disable_adaptive_sizing() {
+        let mut settings = Settings::default();
+        let mut columns = BrowseColumns::default();
+        let (_, baseline) = columns.layout(GridKind::Home, 3720., 2080., true, &settings);
+        settings.home_card_width += 1;
+        let (_, custom) = columns.layout(GridKind::Home, 3720., 2080., true, &settings);
+        assert_eq!(custom.columns, baseline.columns);
+        assert!((custom.width - baseline.width).abs() < 10.);
+    }
+
     #[test]
     fn browse_columns_have_separate_grow_and_shrink_breakpoints() {
         let settings = Settings::default();
@@ -453,17 +672,19 @@ mod tests {
             (700., 2),
             (1224., 5),
         ] {
-            assert_eq!(columns.layout(width, &settings).columns, expected, "width {width}");
+            assert_eq!(
+                columns.layout(GridKind::Home, width, 600., false, &settings).1.columns,
+                expected,
+                "width {width}"
+            );
         }
-        let grid = columns.layout(950., &settings);
+        let grid = columns.layout(GridKind::Home, 950., 600., false, &settings).1;
         assert_eq!((grid.columns, grid.width), (4, 225.5));
         assert_eq!(CardGrid::browse(950., &settings).columns, 3);
     }
 
     #[test]
     fn density_reflows_browsing_and_search_together() {
-        use ui_core::preferences::CardDensity;
-
         let mut settings = Settings::default();
         let mut columns = BrowseColumns::default();
         for (density, browse, search) in [
@@ -472,7 +693,10 @@ mod tests {
             (CardDensity::Spacious, 4, 3),
         ] {
             settings.set_card_density(density);
-            assert_eq!(columns.layout(1280., &settings).columns, browse);
+            assert_eq!(
+                columns.layout(GridKind::Home, 1280., 600., false, &settings).1.columns,
+                browse
+            );
             assert_eq!(CardGrid::list(1280., &settings).columns, search);
             assert_eq!(CardGrid::list(240., &settings).columns, 1);
         }
@@ -482,19 +706,19 @@ mod tests {
     fn browse_columns_reset_when_fit_settings_change() {
         let mut settings = Settings::default();
         let mut columns = BrowseColumns::default();
-        assert_eq!(columns.layout(976., &settings).columns, 4);
+        assert_eq!(columns.layout(GridKind::Home, 976., 600., false, &settings).1.columns, 4);
         settings.home_card_width += 1;
-        assert_eq!(columns.layout(976., &settings).columns, 3);
+        assert_eq!(columns.layout(GridKind::Home, 976., 600., false, &settings).1.columns, 3);
         settings.home_card_width -= 1;
-        assert_eq!(columns.layout(976., &settings).columns, 4);
+        assert_eq!(columns.layout(GridKind::Home, 976., 600., false, &settings).1.columns, 4);
         settings.scale = 150;
-        assert_eq!(columns.layout(1450., &settings).columns, 3);
-        assert_eq!(columns.layout(1464., &settings).columns, 4);
-        assert_eq!(columns.layout(1423., &settings).columns, 4);
-        assert_eq!(columns.layout(1422., &settings).columns, 3);
-        assert_eq!(columns.layout(1464., &settings).columns, 4);
-        assert_eq!(columns.layout(320., &settings).columns, 1);
-        assert_eq!(columns.layout(1464., &settings).columns, 4);
+        assert_eq!(columns.layout(GridKind::Home, 1450., 600., false, &settings).1.columns, 3);
+        assert_eq!(columns.layout(GridKind::Home, 1464., 600., false, &settings).1.columns, 4);
+        assert_eq!(columns.layout(GridKind::Home, 1423., 600., false, &settings).1.columns, 4);
+        assert_eq!(columns.layout(GridKind::Home, 1422., 600., false, &settings).1.columns, 3);
+        assert_eq!(columns.layout(GridKind::Home, 1464., 600., false, &settings).1.columns, 4);
+        assert_eq!(columns.layout(GridKind::Home, 320., 600., false, &settings).1.columns, 1);
+        assert_eq!(columns.layout(GridKind::Home, 1464., 600., false, &settings).1.columns, 4);
     }
 }
 
@@ -508,24 +732,26 @@ pub struct BrowseCardLayout {
 }
 
 impl BrowseCardLayout {
-    pub fn new(cover_height: f32, scale: f32, window: &Window) -> Self {
-        let gap = window.pixel_snap(px(6. * scale));
-        Self {
-            cover: window.pixel_snap(px(cover_height)),
-            gap,
-            metadata_gap: gap,
-            title: window.pixel_snap(px(44. * scale)),
-            metadata: window.pixel_snap(px(18. * scale)),
-        }
+    pub fn poster_scale(width: f32, scale: f32) -> f32 {
+        scale * (width / (f32::from(POSTER_WIDTH) * scale)).sqrt().clamp(1., 1.5)
     }
 
-    pub fn compact_poster(cover_height: f32, scale: f32, window: &Window) -> Self {
+    fn poster_stride(width: f32, scale: f32) -> f32 {
+        let scale = Self::poster_scale(width, scale);
+        f32::from(Self::poster_metrics(width, scale, px).height()) + ROW_GAP * scale
+    }
+
+    pub fn poster(width: f32, scale: f32, window: &Window) -> Self {
+        Self::poster_metrics(width, scale, |value| window.pixel_snap(px(value)))
+    }
+
+    fn poster_metrics(width: f32, scale: f32, snap: impl Fn(f32) -> Pixels) -> Self {
         Self {
-            cover: window.pixel_snap(px(cover_height)),
-            gap: window.pixel_snap(px(8. * scale)),
-            metadata_gap: window.pixel_snap(px(4. * scale)),
-            title: window.pixel_snap(px(20. * scale)),
-            metadata: window.pixel_snap(px(18. * scale)),
+            cover: snap(width * 4. / 3.),
+            gap: snap(6. * scale),
+            metadata_gap: snap(4. * scale),
+            title: snap(20. * scale) * 2.,
+            metadata: snap(20. * scale),
         }
     }
 

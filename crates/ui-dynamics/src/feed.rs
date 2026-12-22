@@ -770,6 +770,7 @@ mod tests {
     fn session_finds_the_same_dynamic_after_new_posts_shift_its_row() {
         let mut entry = FeedEntry::new(Source::All);
         let id = DynamicId(NonZeroU64::new(22).unwrap());
+        entry.listing.viewport.set_columns(2);
         entry.listing.viewport.resume = Some((id, 17.5));
         entry.listing.sync(|_| true);
         let mut posts = page(23, "next");
@@ -777,6 +778,24 @@ mod tests {
         entry.replace(posts, Instant::now(), false);
         entry.listing.sync(|_| true);
         assert_eq!(entry.listing.viewport.anchor(), Some((id, 17.5)));
+        entry.listing.viewport.set_columns(1);
+        assert_eq!(entry.listing.viewport.anchor(), Some((id, 17.5)));
+        assert_eq!(entry.listing.viewport.state.logical_scroll_top().item_ix, 2);
+    }
+
+    #[test]
+    fn prefetch_waits_for_a_cursor_and_stops_on_failure_until_manual_retry() {
+        let mut listing = Listing::new(Source::All);
+        assert_eq!(listing.prefetch_cursor(), None);
+        listing.receive(Ok(page(10, "older")), None);
+        assert_eq!(listing.prefetch_cursor(), Some("older"));
+        listing.posts.request = Some(Task::ready(()));
+        assert_eq!(listing.prefetch_cursor(), None);
+        listing.receive(Err(RequestError::Retryable("offline".into())), Some("older"));
+        assert_eq!(listing.prefetch_cursor(), None);
+        assert_eq!(listing.posts.offset(true), Some(Some("older".into())));
+        listing.receive(Ok(page(9, "older")), Some("older"));
+        assert_eq!(listing.prefetch_cursor(), None);
     }
 
     #[test]
@@ -791,6 +810,7 @@ mod tests {
             listing.receive(Ok(empty), (n > 0).then_some(previous.as_str()));
         }
         assert!(listing.pagination_paused());
+        assert_eq!(listing.prefetch_cursor(), None);
         let cursor = listing.posts.next.clone();
         assert!(feed.select_tab(FeedTab::TextAndImage));
         feed.active.replace(page(12, "image"), Instant::now(), false);
@@ -802,6 +822,7 @@ mod tests {
         listing.receive(Ok(page(7, "forward")), cursor.as_deref());
         assert!(!listing.pagination_paused());
         assert_eq!(listing.posts.rows.len(), 1);
+        assert_eq!(listing.prefetch_cursor(), Some("forward"));
         assert!(feed.select_tab(FeedTab::TextAndImage));
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("image"));
     }
