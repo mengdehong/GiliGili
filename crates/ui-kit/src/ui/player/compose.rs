@@ -16,10 +16,10 @@ use ui_core::{
     shortcuts::{DANMAKU_INPUT_CONTEXT, SEND_DANMAKU_SHORTCUT, SendDanmaku, display_key},
 };
 
-use crate::ui::{Palette, theme::player as color};
+use crate::ui::{Palette, rem, theme::player as color};
 
-const FLOATING_WIDTH: Pixels = px(360.);
-pub const FLOATING_HEIGHT: Pixels = px(34.);
+const FLOATING_WIDTH: gpui_kit::Rems = rem(360.);
+pub const FLOATING_HEIGHT: gpui_kit::Rems = rem(34.);
 pub const FLOATING_GAP: Pixels = px(8.);
 
 pub enum ToolbarEditor {
@@ -81,7 +81,7 @@ impl Editor<'_> {
         let input = if let Some(message) = self.unavailable {
             div()
                 .px_1()
-                .text_size(px(12.))
+                .text_size(rem(12.))
                 .truncate()
                 .text_color(white().opacity(0.55))
                 .child(message.to_owned())
@@ -118,7 +118,7 @@ impl Editor<'_> {
             )
             .disabled(!can_send)
             .small()
-            .h(px(22.))
+            .h(rem(22.))
             .flex_none()
             .on_click(cx.listener(move |view, _, window, cx| send(view, window, cx)));
         let state = self.input.clone();
@@ -186,7 +186,8 @@ pub fn popup(
     };
     popup.content(
         div()
-            .w(FLOATING_WIDTH.min(px(width)))
+            .w(FLOATING_WIDTH)
+            .max_w(px(width))
             .h(FLOATING_HEIGHT)
             .flex()
             .items_center()

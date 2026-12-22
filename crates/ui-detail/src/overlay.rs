@@ -23,8 +23,6 @@ const DOCK_RADIUS: Pixels = px(6.);
 pub(super) const FULLSCREEN_SURFACE: u32 = 0x16181deb;
 pub(super) const DOCK_SIDE_INSET: f32 = 24.;
 pub(super) const DOCK_BOTTOM: f32 = 8.;
-pub(super) const DOCK_HEIGHT: f32 = player::VOD_STRIP;
-pub(super) const DOCK_FOOTPRINT: f32 = DOCK_BOTTOM + DOCK_HEIGHT;
 
 #[derive(Clone, Copy)]
 pub(super) enum PlayerLayout {
@@ -71,6 +69,7 @@ pub(super) enum ExpandedPlayerMode {
 #[derive(Clone, Copy)]
 pub(super) struct ExpandedLayout {
     mode: ExpandedPlayerMode,
+    scale: f32,
     pub(super) stage: [f32; 2],
     pub(super) sidebar: Option<SidebarLayout>,
 }
@@ -101,16 +100,18 @@ impl ExpandedLayout {
         mode: ExpandedPlayerMode,
         viewport: Size<Pixels>,
         sidebar: Option<(PlayerSidebarWidth, f32)>,
+        scale: f32,
     ) -> Self {
         let width = f32::from(viewport.width).max(1.);
         let theater = mode == ExpandedPlayerMode::Theater;
         let sidebar = sidebar.map(|(preferred, reveal)| {
-            let geometry = ExpandedSidebar::new(width, preferred.fits(width), reveal, theater);
+            let geometry =
+                ExpandedSidebar::new(width, preferred.fits(width / scale), reveal, theater, scale);
             SidebarLayout {
                 width: geometry.width,
                 geometry,
                 bottom_inset: if theater && !geometry.pushes_stage() {
-                    player::VOD_STRIP
+                    player::vod_strip_height(scale)
                 } else {
                     0.
                 },
@@ -121,6 +122,7 @@ impl ExpandedLayout {
             .map_or(0., |sidebar| sidebar.geometry.visible_width);
         Self {
             mode,
+            scale,
             stage: [width - reserved, f32::from(viewport.height).max(1.)],
             sidebar,
         }
@@ -136,7 +138,7 @@ impl ExpandedLayout {
         let width = self.stage[0];
         (width * 0.72)
             .min(width - 2. * DOCK_SIDE_INSET)
-            .clamp(1., DOCK_MAX_WIDTH)
+            .clamp(1., DOCK_MAX_WIDTH * self.scale.max(1.))
     }
 }
 
@@ -230,6 +232,7 @@ impl DetailView {
             mode,
             viewport,
             (open || reveal > 0.).then(|| (self.player_sidebar_width(cx), reveal)),
+            ui_kit::ui::scale(window),
         )
     }
 
@@ -280,6 +283,9 @@ impl DetailView {
             return footer;
         }
         if presence.should_render() {
+            let width = self.controls.read(cx).width;
+            let scale = player::control_scale(ui_kit::ui::scale(window), width, 336.);
+            let height = player::vod_strip_height(scale);
             let controls = div()
                 .id(("vod-controls", usize::from(layout.fullscreen().is_some())))
                 .track_focus(&self.controls_focus)
@@ -289,13 +295,12 @@ impl DetailView {
                     view.overlay.strip_hovered = *hovered;
                     view.refresh_controls(window, cx);
                 }))
-                .child(self.control_strip());
+                .child(ui_kit::ui::page::scaled_content(scale, self.control_strip(height)));
             if let Some(layout) = layout.fullscreen() {
-                let width = self.controls.read(cx).width;
                 let dock = controls
                     .relative()
                     .w(px(width))
-                    .h(px(DOCK_HEIGHT))
+                    .h(px(height))
                     .rounded(DOCK_RADIUS)
                     .bg(rgba(FULLSCREEN_SURFACE))
                     .child(
@@ -321,7 +326,7 @@ impl DetailView {
                 } else {
                     dock.into_any_element()
                 };
-                let footer = footer.pb(px(DOCK_FOOTPRINT)).child(dock);
+                let footer = footer.pb(px(DOCK_BOTTOM + height)).child(dock);
                 return div().absolute().inset_0().child(footer).child(self.fullscreen_header(
                     layout,
                     presence.progress,
@@ -394,26 +399,52 @@ mod tests {
     use super::*;
 
     fn fullscreen(viewport: Size<Pixels>, sidebar: Option<(PlayerSidebarWidth, f32)>) -> ExpandedLayout {
-        ExpandedLayout::new(ExpandedPlayerMode::Fullscreen, viewport, sidebar)
+        ExpandedLayout::new(ExpandedPlayerMode::Fullscreen, viewport, sidebar, 1.)
     }
 
     #[test]
     fn theater_reserves_side_space_only_in_wide_viewports() {
         let wide = gpui_kit::size(px(1440.), px(800.));
         let narrow = gpui_kit::size(px(1000.), px(800.));
-        let closed = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, None);
+        let closed = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, None, 1.);
         assert_eq!(closed.stage, [1440., 800.]);
-        let opening = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 0.5)));
+        let opening =
+            ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 0.5)), 1.);
         assert_eq!(opening.stage, [1230., 800.]);
         assert_eq!(opening.sidebar.unwrap().right(), px(-210.));
-        let wide_open = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 1.)));
+        let wide_open =
+            ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 1.)), 1.);
         assert_eq!(wide_open.stage, [1020., 800.]);
         assert_eq!(wide_open.overlay_inset(), 0.);
         let narrow_open =
-            ExpandedLayout::new(ExpandedPlayerMode::Theater, narrow, Some((420.into(), 1.)));
+            ExpandedLayout::new(ExpandedPlayerMode::Theater, narrow, Some((420.into(), 1.)), 1.);
         assert_eq!(narrow_open.stage, [1000., 800.]);
         assert_eq!(narrow_open.overlay_inset(), 420.);
-        assert_eq!(narrow_open.sidebar.unwrap().bottom_inset(), player::VOD_STRIP);
+        assert_eq!(narrow_open.sidebar.unwrap().bottom_inset(), player::vod_strip_height(1.));
+    }
+
+    #[test]
+    fn theater_drawer_tracks_zoom_without_changing_the_saved_width() {
+        let saved = PlayerSidebarWidth::from(400);
+        for scale in [0.5, 1., 1.25, 1.5, 2.] {
+            let layout = ExpandedLayout::new(
+                ExpandedPlayerMode::Theater,
+                gpui_kit::size(px(1440.), px(800.)),
+                Some((saved, 1.)),
+                scale,
+            );
+            let drawer = layout.sidebar.unwrap();
+            assert_eq!(drawer.width, (400_f32 * scale).min(720.));
+            assert_eq!(drawer.pushes_stage(), 1440. / scale >= 1240.);
+            assert_eq!(
+                layout.stage[0],
+                if drawer.pushes_stage() {
+                    1440. - drawer.width
+                } else {
+                    1440.
+                }
+            );
+        }
     }
 
     #[test]
@@ -423,11 +454,13 @@ mod tests {
                 ExpandedPlayerMode::Theater,
                 gpui_kit::size(px(1240.), px(800.)),
                 Some((width.into(), 1.)),
+                1.,
             );
             let narrow = ExpandedLayout::new(
                 ExpandedPlayerMode::Theater,
                 gpui_kit::size(px(1239.), px(800.)),
                 Some((width.into(), 1.)),
+                1.,
             );
             assert_eq!(wide.stage[0], 1240. - f32::from(width));
             assert_eq!(narrow.stage[0], 1239.);

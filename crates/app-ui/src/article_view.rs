@@ -90,6 +90,7 @@ pub(crate) struct ArticleView {
     notice: Option<String>,
     palette: Palette,
     width: f32,
+    scale: f32,
 }
 
 impl EventEmitter<ArticleEvent> for ArticleView {}
@@ -114,6 +115,7 @@ impl ArticleView {
             notice: None,
             palette: Palette::LIGHT,
             width: 680.,
+            scale: 1.,
         };
         view.load(cx);
         view
@@ -198,15 +200,22 @@ impl ArticleView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let scale = ui::scale(window);
         if self.comments.is_none() && self.article().is_some_and(|a| a.subject.is_some()) {
             self.init_comments(window, cx);
         }
         if let Some((comments, _)) = &self.comments {
             comments.update(cx, |comments, cx| {
-                comments.set_layout(column_width(width), palette, prefs, interactions, cx)
+                comments.set_layout(column_width(width, scale), palette, prefs, interactions, cx)
             });
         }
-        if self.width != width || self.palette != palette {
+        if self.scale != scale
+            && let Read::Ready(reading) = &self.page
+        {
+            reading.rows.remeasure();
+        }
+        if self.width != width || self.palette != palette || self.scale != scale {
+            self.scale = scale;
             self.width = width;
             self.palette = palette;
             if let Some((editor, _)) = &self.editor {
@@ -718,18 +727,18 @@ impl ArticleView {
         Some(
             div()
                 .w_full()
-                .max_w(px(COLUMN + 2. * GUTTER))
+                .max_w(ui::rem(COLUMN + 2. * GUTTER))
                 .mx_auto()
-                .px(px(GUTTER))
-                .when(row == 0, |row| row.pt(px(28.)))
-                .pb(px(if row == reading.comments_row() { 28. } else { 18. }))
+                .px(ui::rem(GUTTER))
+                .when(row == 0, |row| row.pt(ui::rem(28.)))
+                .pb(ui::rem(if row == reading.comments_row() { 28. } else { 18. }))
                 .child(content)
                 .into_any_element(),
         )
     }
 
     fn image(&self, index: usize, image: &ArticleImage, photos: Arc<[Picture]>) -> AnyElement {
-        let available = column_width(self.width);
+        let available = column_width(self.width, self.scale);
         let (width, height) = match image.size {
             Some((width, height)) => {
                 let ratio = height as f32 / width as f32;
@@ -793,30 +802,31 @@ impl Render for ArticleView {
                 body
             } else {
                 body.when(matches!(self.page, Read::Failed(_)), |body| body.child(self.more(cx)))
-                    .max_w(px(COLUMN + 2. * GUTTER))
+                    .max_w(ui::rem(COLUMN + 2. * GUTTER))
                     .mx_auto()
-                    .px(px(GUTTER))
+                    .px(ui::rem(GUTTER))
                     .py_6()
             })
             .into_any_element()
     }
 }
 
-fn column_width(width: f32) -> f32 {
-    (width - 2. * GUTTER).clamp(1., COLUMN)
+fn column_width(width: f32, scale: f32) -> f32 {
+    (width - 2. * GUTTER * scale).clamp(1., COLUMN * scale)
 }
 
 fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Palette) -> AnyElement {
-    let block = div()
-        .text_size(px(16.))
-        .line_height(px(29.))
-        .text_color(rgb(palette.ink).opacity(
-            if palette.is_dark() && !matches!(kind, TextKind::Heading) {
-                0.88
-            } else {
-                1.
-            },
-        ));
+    let block =
+        div()
+            .text_size(ui::rem(16.))
+            .line_height(ui::rem(29.))
+            .text_color(rgb(palette.ink).opacity(
+                if palette.is_dark() && !matches!(kind, TextKind::Heading) {
+                    0.88
+                } else {
+                    1.
+                },
+            ));
     if !matches!(kind, TextKind::Code) && spans.iter().any(|span| span.link.is_some()) {
         let mut text = String::new();
         let mut highlights = Vec::new();

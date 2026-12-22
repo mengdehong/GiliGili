@@ -572,7 +572,7 @@ impl DownloadPanel {
                 flow()
                     .child(self.scope_selector(picker, palette, cx))
                     .when(picker.needs_search(), |row| {
-                        row.child(ui::page::search_input(&self.query, cx).w(px(144.)))
+                        row.child(ui::page::search_input(&self.query, cx).w(ui::rem(144.)))
                     })
                     .child(
                         div()
@@ -608,9 +608,9 @@ impl DownloadPanel {
             .relative()
             .rounded_md()
             .bg(palette.chrome_fill())
-            .pt(px(GRID_INSET))
-            .pb(px(GRID_INSET - CELL_GAP))
-            .pl(px(GRID_INSET))
+            .pt(ui::rem(GRID_INSET))
+            .pb(ui::rem(GRID_INSET - CELL_GAP))
+            .pl(ui::rem(GRID_INSET))
             .pr(px(ui::theme::SCROLLBAR_TRACK_WIDTH));
         if len == 0 {
             return panel.child(
@@ -631,7 +631,7 @@ impl DownloadPanel {
                 .unwrap_or_default()
         })
         .w_full()
-        .h(px(height))
+        .h(ui::rem(height))
         .track_scroll(&self.episode_scroll)
         .on_scroll(ui::stop_vertical_scroll_propagation);
         panel
@@ -662,9 +662,9 @@ impl DownloadPanel {
                     .grid()
                     .grid_cols(EPISODE_COLUMNS as u16)
                     .w_full()
-                    .h(px(CELL_HEIGHT + CELL_GAP))
-                    .pb(px(CELL_GAP))
-                    .gap(px(CELL_GAP))
+                    .h(ui::rem(CELL_HEIGHT + CELL_GAP))
+                    .pb(ui::rem(CELL_GAP))
+                    .gap(ui::rem(CELL_GAP))
                     .children(ids.iter().filter_map(|&id| {
                         self.episode_cell(picker, id, availability.available.contains(&id), palette, cx)
                     }))
@@ -719,12 +719,12 @@ impl DownloadPanel {
         let focus = self.group_focus.clone();
         row.child(
             soft_picker("cache-group", label, palette, cx)
-                .max_w(px(180.))
+                .max_w(ui::rem(180.))
                 .tooltip(label.clone())
                 .accessibility_label(format!("合集 · {label}"))
                 .track_focus(&self.group_focus)
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus, cx))
-                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, _, _| {
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |mut menu, window, _| {
                     for (group, label) in labels.iter().enumerate() {
                         let view = view.clone();
                         menu = menu.item(
@@ -741,7 +741,7 @@ impl DownloadPanel {
                             ),
                         );
                     }
-                    menu.scrollable(true).max_h(px(288.))
+                    menu.scrollable(true).max_h(ui::rem(288.).to_pixels(window.rem_size()))
                 }),
         )
     }
@@ -773,7 +773,7 @@ impl DownloadPanel {
         };
         Some(
             Checkbox::new(("cache-episode", id.get()))
-                .h(px(CELL_HEIGHT))
+                .h(ui::rem(CELL_HEIGHT))
                 .min_w_0()
                 .px_2()
                 .items_center()
@@ -898,7 +898,7 @@ fn soft_picker(id: impl Into<ElementId>, label: &str, palette: Palette, cx: &App
         palette,
         cx,
     )
-    .h(px(24.))
+    .h(ui::rem(24.))
     .min_w_0()
     .max_w_full()
 }

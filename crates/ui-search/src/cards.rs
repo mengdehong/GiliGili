@@ -22,6 +22,8 @@ use ui_kit::{
 use super::{Results, SearchView};
 use ui_core::card_follow::FollowTarget;
 
+const TILE_DENSITY: f32 = 0.875;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CardKind {
     User,
@@ -78,7 +80,7 @@ impl SearchView {
         cx: &Context<Self>,
     ) -> Div {
         let combined = results.key.category == Category::All;
-        let scale = f32::from(window.rem_size()) / 16.;
+        let scale = ui::scale(window);
         let width = f32::from(self.layout.width);
         let columns = |minimum: f32, maximum: u16| {
             let gap = self.layout.grid.gap;
@@ -99,8 +101,8 @@ impl SearchView {
             .map(|(kind, mut items)| {
                 let grid = match (kind, combined) {
                     (CardKind::User, true) => columns(width / scale, 1),
-                    (CardKind::User, false) => columns(312., 3),
-                    (CardKind::Season, true) => columns(304., 2),
+                    (CardKind::User, false) => columns(273., 3),
+                    (CardKind::Season, true) => columns(266., 2),
                     (CardKind::Season, false) => self.layout.posters,
                     _ => self.layout.grid,
                 };
@@ -165,7 +167,12 @@ impl SearchView {
                 let keyboard = keyboard.clone();
                 let scroll = self.scroll.clone();
                 let rail = (group.more == Some(Category::Live)).then(|| {
-                    MediaRail::from_grid(grid, scale, &results.ready.live_scroll, group.items.len())
+                    MediaRail::from_grid(
+                        grid,
+                        scale * TILE_DENSITY,
+                        &results.ready.live_scroll,
+                        group.items.len(),
+                    )
                 });
                 let columns = if rail.is_some() {
                     group.items.len()
@@ -207,10 +214,12 @@ impl SearchView {
                             selected: active == Some(index),
                         };
                         let card = match &item.kind {
-                            SearchKind::Article { subtitle } => self.result_row(result, subtitle, cx),
+                            SearchKind::Article { subtitle } => {
+                                self.result_row(result, subtitle, scale, cx)
+                            }
                             _ => self.distinct_card(
                                 result,
-                                VideoTile::new(width, scale, window),
+                                VideoTile::new(width, scale * TILE_DENSITY, window),
                                 combined,
                                 window,
                                 cx,
@@ -270,11 +279,10 @@ impl SearchView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let grid = self.layout.grid;
-        let scale = f32::from(window.rem_size()) / 16.;
-        let combined = results.key.category == Category::All;
+        let scale = ui::scale(window);
         let positions = videos.into_iter().map(|(index, _)| index).collect::<Vec<_>>();
-        let tile = VideoTile::new(grid.width, scale, window);
-        let gap = px(if combined { 24. * scale } else { grid.gap });
+        let tile = VideoTile::feed(grid.width, scale, window);
+        let gap = window.pixel_snap(px(tile.row_gap()));
         let height = tile.height_without_title() + tile.title_line * 2.;
         let owner = cx.weak_entity();
         let keys = results.ready.keyboard.clone();
@@ -301,6 +309,7 @@ impl SearchView {
                         window,
                         cx,
                     );
+                    let background = ui::wallpaper::card_backgrounds(view.palette);
                     rows.render(|position| {
                         let index = positions[position];
                         let item = &items[index];
@@ -314,7 +323,7 @@ impl SearchView {
                             focus: interactive.then(|| keys.borrow_mut().card_focus(&index, cx)),
                             selected: active == Some(index),
                         };
-                        view.video_result(result, video, tile, cx)
+                        view.video_result(result, video, tile, background(), cx)
                     })
                 })
                 .unwrap_or_default()
@@ -343,9 +352,7 @@ impl SearchView {
     ) -> Stateful<Div> {
         let palette = self.palette;
         let colors = match &item.kind {
-            SearchKind::Video(_) | SearchKind::Live(_) | SearchKind::Season(_) => {
-                Some(palette.card_colors())
-            }
+            SearchKind::Live(_) | SearchKind::Season(_) => Some(palette.card_colors()),
             _ => None,
         };
         let card =
@@ -357,13 +364,16 @@ impl SearchView {
             results.ready.keyboard.borrow().track_hover(card, index)
         });
         let target = item.target.clone();
-        let hover =
-            colors.map_or(palette.hover_fill().into(), |(_, hover)| palette.card_material(hover));
+
         card.role(Role::Link)
             .aria_label(format!("打开 {}", item.title))
             .track_focus(&focus)
             .cursor_pointer()
-            .hover(move |card| card.bg(hover))
+            .when(item.video().is_none(), |card| {
+                let hover = colors
+                    .map_or(palette.hover_fill().into(), |(_, hover)| palette.card_material(hover));
+                card.hover(move |card| card.bg(hover))
+            })
             .focus_visible(move |card| card.bg(palette.selection_fill()))
             .on_click(cx.listener(move |view, event, _, cx| {
                 let mode = (ui_kit::gallery::WindowOpener::modified(event, cx)

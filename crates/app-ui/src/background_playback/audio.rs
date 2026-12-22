@@ -51,14 +51,15 @@ struct BarLayout {
 
 impl BarLayout {
     fn new(width: f32, scale: f32, badge: bool, speed: bool, episodes: bool, long: bool) -> Self {
+        let width = width / scale;
         let controls = 142.
             + if episodes { 46. } else { 0. }
             + if speed { 52. } else { 0. }
-            + if badge { 94. * scale } else { 0. };
+            + if badge { 94. } else { 0. };
         let available = width - 2. * controls;
-        let full_time = if long { 150. } else { 116. } * scale;
+        let full_time = if long { 150. } else { 116. };
         let compact = available < 2. * full_time + 180.;
-        let time = if compact { 68. * scale } else { full_time };
+        let time = if compact { 68. } else { full_time };
         let show_time = available >= 2. * time + 112.;
         let center = available - if show_time { 2. * time } else { 0. };
         Self { compact, show_time, center }
@@ -74,9 +75,9 @@ fn icon(id: &'static str, name: &'static str, label: impl Into<String>) -> Butto
     Button::new(id)
         .ghost()
         .small()
-        .size(px(28.))
+        .size(ui::rem(28.))
         .flex_none()
-        .icon(Icon::empty().path(format!("iconoir/{name}.svg")).size(px(16.)))
+        .icon(Icon::empty().path(format!("iconoir/{name}.svg")).size(ui::rem(16.)))
         .accessibility_label(label.clone())
         .tooltip(label)
 }
@@ -195,8 +196,11 @@ impl MainView {
         };
         div()
             .id("audio-panel-content")
-            .w(px(width))
-            .max_h(px(380.))
+            .w(ui::rem(width))
+            .max_w((window.viewport_size().width - px(24.)).max(px(1.)))
+            .max_h(
+                (window.viewport_size().height * 0.75).min(ui::rem(380.).to_pixels(window.rem_size())),
+            )
             .overflow_y_scroll()
             .text_sm()
             .text_color(rgb(palette.ink))
@@ -211,7 +215,7 @@ impl MainView {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::Stateful<Div>> {
+    ) -> Option<gpui_kit::AnyElement> {
         use AudioPanel::*;
         let route = self.playback_route()?;
         let menu = VolumeMenu {
@@ -241,7 +245,7 @@ impl MainView {
             .active()
             .map(|panel| self.audio_panel_content(route, panel, volume, window, palette.player(), cx));
         let badge = self.timer.read(cx).remaining_label();
-        let scale = cx.global::<CurrentSettings>().0.scale();
+        let scale = player::control_scale(ui::scale(window), width, 480.);
         let layout = BarLayout::new(
             width,
             scale,
@@ -251,7 +255,7 @@ impl MainView {
             audio.timeline.is_some_and(|time| time.total >= 3600),
         );
         let cover = cover.filter(|_| layout.center >= 200.);
-        let title_width = layout.title_width(cover.is_some());
+        let title_width = layout.title_width(cover.is_some()) * scale;
         let spectrum = player::spectrum(meter, palette.accent, window, cx);
         let mut popup = |id, button, kind| {
             let body = if self.audio_menu.is_open_for(kind) {
@@ -368,12 +372,12 @@ impl MainView {
             .flex_none()
             .relative()
             .when_some(cover, |row, cover| {
-                row.px(px(40.)).child(
+                row.px(ui::rem(40.)).child(
                     div()
                         .absolute()
                         .left_0()
-                        .top(px(5.))
-                        .size(px(30.))
+                        .top(ui::rem(5.))
+                        .size(ui::rem(30.))
                         .rounded_md()
                         .overflow_hidden()
                         .child(cover),
@@ -383,7 +387,7 @@ impl MainView {
                 Button::new("audio-title")
                     .ghost()
                     .small()
-                    .h(px(40.))
+                    .h(ui::rem(40.))
                     .min_w_0()
                     .max_w(px(title_width))
                     .px_0()
@@ -403,7 +407,7 @@ impl MainView {
                                     .truncate()
                                     .text_center()
                                     .text_sm()
-                                    .line_height(px(19.))
+                                    .line_height(ui::rem(19.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(palette.ink))
                                     .child(title),
@@ -414,7 +418,7 @@ impl MainView {
                                     .truncate()
                                     .text_center()
                                     .text_xs()
-                                    .line_height(px(16.))
+                                    .line_height(ui::rem(16.))
                                     .text_color(rgb(palette.muted))
                                     .child(line)
                             })),
@@ -454,7 +458,7 @@ impl MainView {
                             .small()
                             .ghost()
                             .label(label)
-                            .icon(Icon::empty().path("iconoir/clock.svg").size(px(14.)))
+                            .icon(Icon::empty().path("iconoir/clock.svg").size(ui::rem(14.)))
                             .tooltip("定时关闭"),
                         Badge,
                     ))
@@ -465,7 +469,7 @@ impl MainView {
                         player::vod::text_button("episode-trigger", "选集", cx)
                             .ghost()
                             .text_color(rgb(palette.ink))
-                            .w(px(42.))
+                            .min_w(ui::rem(42.))
                             .px_0()
                             .accessibility_label("选集")
                             .tooltip(label),
@@ -487,11 +491,9 @@ impl MainView {
                     }
                     row.child(popup(
                         "audio-speed",
-                        player::vod::text_button("speed-trigger", label.clone(), cx)
+                        player::vod::speed_button("speed-trigger", label.clone(), cx)
                             .ghost()
                             .text_color(rgb(palette.ink))
-                            .w(px(48.))
-                            .px_0()
                             .accessibility_label(format!("倍速 · {label}"))
                             .tooltip(tip),
                         Speed,
@@ -520,7 +522,8 @@ impl MainView {
                     },
                 )));
         let rail = audio.timeline.map(|time| self.audio_rail(time, palette, window, cx));
-        Some(
+        Some(ui::page::scaled_content(
+            scale,
             div()
                 .id("global-audio-bar")
                 .track_focus(&self.audio_focus)
@@ -536,7 +539,7 @@ impl MainView {
                 .relative()
                 .w_full()
                 .flex_none()
-                .h(px(AUDIO_HEIGHT))
+                .h(px(AUDIO_HEIGHT * ui::scale(window)))
                 .flex()
                 .items_center()
                 .px(px(12.))
@@ -547,11 +550,12 @@ impl MainView {
                 .border_color(palette.navigation_divider())
                 .text_color(rgb(palette.ink))
                 .children(spectrum)
-                .child(left)
+                .when(layout.center < 32., |row| row.justify_between())
+                .child(left.when(layout.center < 32., |group| group.flex_none()))
                 .child(center)
-                .child(right)
+                .child(right.when(layout.center < 32., |group| group.flex_none()))
                 .children(rail),
-        )
+        ))
     }
 }
 
@@ -561,6 +565,11 @@ mod tests {
 
     #[test]
     fn title_has_equal_space_on_both_sides_with_or_without_artwork() {
+        for scale in [0.5, 1., 1.25, 1.5, 2.] {
+            let layout = BarLayout::new(860. * scale, scale, false, true, true, false);
+            assert!(layout.compact && layout.show_time);
+            assert_eq!(layout.title_width(false), 244.);
+        }
         let wide = BarLayout::new(1160., 1., false, true, true, false);
         assert!(wide.show_time && !wide.compact);
         assert!(wide.title_width(true) + 80. + 2. * (240. + 116.) <= 1160.);

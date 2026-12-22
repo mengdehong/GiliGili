@@ -155,7 +155,7 @@ impl ColorEditor {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(48.)).child(label))
+                    .child(div().w(ui_kit::ui::rem(48.)).child(label))
                     .child(
                         div()
                             .flex()
@@ -186,7 +186,7 @@ impl ColorEditor {
                                     .bg(cx.theme().transparent),
                             ),
                     )
-                    .child(div().w(px(48.)).text_right().child(display))
+                    .child(div().w(ui_kit::ui::rem(48.)).text_right().child(display))
             }),
         )
     }
@@ -236,8 +236,8 @@ impl DetailView {
         ui::chip("danmaku-color", "", false, palette)
             .track_focus(&composer.color_trigger)
             .accessibility_label(format!("自定义弹幕颜色 #{:06X}", composer.color))
-            .w(px(168.))
-            .h(px(28.))
+            .w(ui_kit::ui::rem(168.))
+            .h(ui_kit::ui::rem(28.))
             .px_2()
             .bg(palette.surface_fill())
             .child(
@@ -317,7 +317,7 @@ impl DetailView {
             .when(value.is_none(), |row| {
                 row.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(ui_kit::ui::rem(12.))
                         .text_color(rgb(palette.danger.ink))
                         .child("需六位色值"),
                 )
@@ -335,8 +335,8 @@ impl DetailView {
             .flex_col()
             .h(editor.height)
             .gap(px(5.))
-            .text_size(px(13.))
-            .line_height(px(16.))
+            .text_size(ui_kit::ui::rem(13.))
+            .line_height(ui_kit::ui::rem(16.))
             .on_action(cx.listener(|view, _: &Cancel, window, cx| view.finish_color(false, window, cx)))
             .capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
                 cx.stop_propagation();

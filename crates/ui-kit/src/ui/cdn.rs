@@ -172,12 +172,14 @@ impl LineLayout {
                 .rounded_sm()
                 .bg(rgb(palette.info.tint))
                 .px_1()
-                .text_size(px(10.))
+                .text_size(crate::ui::rem(10.))
                 .text_color(rgb(palette.info.ink))
                 .child("首选"),
-            Self::Compact => div()
-                .flex()
-                .child(Icon::new(IconName::Pin).size(px(10.)).text_color(rgb(palette.accent))),
+            Self::Compact => div().flex().child(
+                Icon::new(IconName::Pin)
+                    .size(crate::ui::rem(10.))
+                    .text_color(rgb(palette.accent)),
+            ),
         }
         .flex_none()
     }

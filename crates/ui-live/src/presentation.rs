@@ -326,8 +326,9 @@ impl LiveView {
                 .expanded_chat
                 .preferred_width
                 .unwrap_or(f32::from(u16::from(default)));
-            let (min, max) = ExpandedChat::width_range(width).into_inner();
-            ExpandedSidebar::new(width, preferred.clamp(min, max), reveal, theater)
+            let scale = ui_kit::ui::scale(window);
+            let (min, max) = ExpandedChat::width_range(width / scale).into_inner();
+            ExpandedSidebar::new(width, preferred.clamp(min, max), reveal, theater, scale)
         })
     }
 
@@ -340,7 +341,8 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let palette = self.palette;
-        let (min, max) = ExpandedChat::width_range(viewport).into_inner();
+        let scale = ui_kit::ui::scale(window);
+        let (min, max) = ExpandedChat::width_range(viewport / scale).into_inner();
         let resize = self.expanded_chat_open() && max > min && resize_rail_available(window, cx);
         PlayerTheme::sidebar_scope(
             div()
@@ -348,14 +350,14 @@ impl LiveView {
                 .absolute()
                 .right(layout.right())
                 .top(px(if fullscreen {
-                    player::FULLSCREEN_HEADER_HEIGHT
+                    player::FULLSCREEN_HEADER_HEIGHT * scale
                 } else {
                     0.
                 }))
                 .bottom(px(if layout.pushes_stage() {
                     0.
                 } else {
-                    CONTROLS_HEIGHT
+                    CONTROLS_HEIGHT * scale
                 }))
                 .w(px(layout.width))
                 .flex()
@@ -379,7 +381,7 @@ impl LiveView {
                         window,
                         cx,
                         move |view, width, _, cx| {
-                            let width = width.map(|width| f32::from(width).clamp(min, max));
+                            let width = width.map(|width| (f32::from(width) / scale).clamp(min, max));
                             if view.expanded_chat.preferred_width != width {
                                 view.expanded_chat.preferred_width = width;
                                 cx.notify();
@@ -442,6 +444,7 @@ impl LiveView {
         if !presence.should_render() {
             return scope;
         }
+        let scale = player::control_scale(ui_kit::ui::scale(window), available[0], 356.);
         let controls = div()
             .id("live-overlay-controls")
             .block_mouse_except_scroll()
@@ -450,7 +453,10 @@ impl LiveView {
                 view.overlay.strip_hovered = *hovered;
                 view.refresh_controls(window, cx);
             }))
-            .child(self.controls(available, window, self.palette.player(), cx));
+            .child(ui_kit::ui::page::scaled_content(
+                scale,
+                self.controls(available, window, self.palette.player(), cx),
+            ));
         scope
             .child(
                 footer
@@ -545,8 +551,8 @@ mod tests {
         let viewport = 560.;
         let (min, max) = ExpandedChat::width_range(viewport).into_inner();
         let default = f32::from(u16::from(PlayerSidebarWidth::default()));
-        let open = ExpandedSidebar::new(viewport, default.clamp(min, max), 1., true);
-        let dragged = ExpandedSidebar::new(viewport, 240_f32.clamp(min, max), 1., true);
+        let open = ExpandedSidebar::new(viewport, default.clamp(min, max), 1., true, 1.);
+        let dragged = ExpandedSidebar::new(viewport, 240_f32.clamp(min, max), 1., true, 1.);
         assert_eq!(open.width, 280.);
         assert_eq!(dragged.width, 240.);
         assert!(!open.pushes_stage());

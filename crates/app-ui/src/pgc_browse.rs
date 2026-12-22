@@ -551,9 +551,9 @@ impl PgcCardStyle {
         let vip = label.contains("会员");
         let label = if label == "会员" { "大会员" } else { label };
         if vip {
-            ui::content_badge(palette, label.to_owned(), Some(palette.warning), false)
+            ui::badge(palette, label.to_owned(), Some(palette.warning), false)
         } else {
-            ui::content_badge(palette, label.to_owned(), None, false)
+            ui::badge(palette, label.to_owned(), None, false)
                 .bg(black().opacity(0.65))
                 .text_color(white().opacity(0.92))
                 .border_1()
@@ -1851,7 +1851,7 @@ impl MainView {
             .map(|label| div().absolute().bottom_2().left_2().child(style.badge(label, palette)));
         let callout = callout.map(|label| {
             div().absolute().top_2().left_2().child(
-                ui::content_badge(palette, label, None, false)
+                ui::badge(palette, label, None, false)
                     .bg(rgb(palette.primary_fill()))
                     .text_color(rgb(palette.on_accent())),
             )

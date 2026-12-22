@@ -20,7 +20,7 @@ use app_core::{
 use ui_core::content_links::NativePageLink;
 
 use ui_kit::{
-    gallery::{CardMenu, CardOverlay, VideoCardMenu, VideoCreator, VideoTile},
+    gallery::{CardMenu, VideoCardMenu, VideoCreator, VideoTile},
     ui::{
         self,
         browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar, sub_tab_row},
@@ -37,7 +37,7 @@ const EMPTY_RESULTS_HEIGHT: f32 = 192.;
 
 impl Render for SearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scale = f32::from(window.rem_size()) / 16.;
+        let scale = ui::scale(window);
         let inset = self.layout.inset;
         let width = self.layout.width;
         let center_content = |content: Div| content.w(width).max_w_full().mx_auto();
@@ -160,7 +160,7 @@ impl SearchView {
                                 .id(("history-pill", index))
                                 .flex()
                                 .items_center()
-                                .h(px(26.))
+                                .h(ui::rem(26.))
                                 .rounded_full()
                                 .border_1()
                                 .border_color(transparent_black())
@@ -182,7 +182,7 @@ impl SearchView {
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .max_w(px(204.))
+                                                .max_w(ui::rem(204.))
                                                 .truncate()
                                                 .child(term.clone()),
                                         )
@@ -221,8 +221,8 @@ impl SearchView {
         let hints = BrowseHints::entity(cx).read(cx);
         let hot = hints.hot.as_ref();
         let discovery = hints.discovery.as_ref();
-        let side_by_side = width >= 880. && hot.is_some() && discovery.is_some();
-        let hot_columns = if width >= 560. { 2 } else { 1 };
+        let side_by_side = width >= 770. && hot.is_some() && discovery.is_some();
+        let hot_columns = if width >= 490. { 2 } else { 1 };
 
         div().flex().flex_col().gap_4().children(history).child(
             div()
@@ -305,7 +305,7 @@ impl SearchView {
             .children(words.iter().enumerate().map(|(index, word)| {
                 let word = word.clone();
                 ui::soft_pill((id, index), word.clone(), self.palette)
-                    .max_w(px(260.))
+                    .max_w(ui::rem(260.))
                     .overflow_hidden()
                     .on_click(
                         cx.listener(move |view, _, window, cx| view.search_text(&word, window, cx)),
@@ -402,7 +402,7 @@ impl SearchView {
                     .on_click(cx.listener(|view, _, _, cx| view.resume_page(cx))),
             ),
             ResultsState::Loading { delay, .. } if empty => footer
-                .min_h(px(EMPTY_RESULTS_HEIGHT))
+                .min_h(ui::rem(EMPTY_RESULTS_HEIGHT))
                 .when(delay.is_none(), |footer| footer.child(loading())),
             ResultsState::Loading { delay: None, .. } => footer.child(loading()),
             ResultsState::Failed { error, .. } => footer
@@ -478,35 +478,34 @@ impl SearchView {
         result: ResultCard<'_>,
         video: &SearchVideo,
         tile: VideoTile,
+        background: Div,
         cx: &Context<Self>,
     ) -> AnyElement {
         let ResultCard { index, item, keyword, ref focus, selected } = result;
         let palette = self.palette;
         let menu = focus.as_ref().and_then(|_| Self::video_menu(index, item, video, cx));
         let cover = tile.cover(item.cover.as_deref(), None, video.duration);
-        let title = tile
-            .title_container(tile.title_line * 2., palette)
-            .child(self.highlighted_title(&item.title, keyword));
         let later = menu
             .as_ref()
             .map(|video| video.later(cx).overlay(tile.scale).selected(selected));
         let menu = menu.map(VideoCardMenu::menu);
-        let card = div()
-            .id(("search-video", index))
-            .group(CardOverlay::GROUP)
-            .relative()
-            .w_full()
-            .min_w_0()
-            .child(cover)
-            .children(later)
-            .child(title)
-            .child(tile.video_metadata(
+        let metadata = tile.video_metadata(
+            palette,
+            video.author.clone().unwrap_or_default(),
+            video.views,
+            video.published,
+            menu.as_ref(),
+        );
+        let card = tile
+            .card(
+                div().id(("search-video", index)),
                 palette,
-                video.author.clone().unwrap_or_default(),
-                video.views,
-                video.published,
-                menu.as_ref(),
-            ))
+                background,
+                cover,
+                self.highlighted_title(&item.title, keyword),
+                metadata,
+            )
+            .children(later)
             .when(selected, |card| card.child(selection_outline(palette)));
         let card = self.open_card(card, result, cx);
         match menu {
@@ -519,13 +518,14 @@ impl SearchView {
         &self,
         result: ResultCard<'_>,
         subtitle: &str,
+        scale: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let ResultCard { index, item, keyword, ref focus, selected } = result;
         let external = matches!(&item.target, LinkTarget::Page(url)
             if NativePageLink::from_url(url).is_none());
         let width = self.layout.grid.width;
-        let stacked = width < 320.;
+        let stacked = width < 320. * scale;
         let accent = self.palette.accent;
         let element = div()
             .w_full()
@@ -546,8 +546,8 @@ impl SearchView {
             .children(item.cover.as_ref().map(|cover| {
                 div()
                     .flex_none()
-                    .when(stacked, |cover| cover.w_full().h(px((width * 9. / 16.).min(160.))))
-                    .when(!stacked, |cover| cover.w(px(108.)).h(px(64.)))
+                    .when(stacked, |cover| cover.w_full().h(px((width * 9. / 16.).min(160. * scale))))
+                    .when(!stacked, |cover| cover.w(ui::rem(108.)).h(ui::rem(64.)))
                     .rounded_md()
                     .overflow_hidden()
                     .child(ui::video_cover(Some(cover)))

@@ -365,6 +365,7 @@ impl MainView {
         &self,
         active: Option<Destination>,
         layout: SidebarLayout,
+        height: f32,
         audio: bool,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -373,8 +374,9 @@ impl MainView {
         let SidebarLayout { width, label_reveal, resizable, .. } = layout;
         let rail = Sidebar::rail_width(scale);
         let horizontal_inset = (rail - RAIL_BUTTON_SIZE * scale) / 2.;
-        let gap = (12. - 4. * label_reveal) * scale;
-        let vertical_inset = (16. - 4. * label_reveal) * scale;
+        let count = self.settings.navigation.primary_destinations().count()
+            + self.settings.navigation.sidebar_tools().count();
+        let [gap, vertical_inset, separator] = sidebar_spacing(height, scale, label_reveal, count);
         let expanded = self.settings.window.sidebar.expanded;
         let main = self.settings.navigation.primary_destinations();
         let tools = self.settings.navigation.sidebar_tools();
@@ -406,8 +408,8 @@ impl MainView {
                             .flex()
                             .flex_none()
                             .flex_col()
-                            .mt(px(10. * scale))
-                            .pt(px(10. * scale))
+                            .mt(px(separator))
+                            .pt(px(separator))
                             .gap(px(gap))
                             .border_t_1()
                             .border_color(palette.panel_border())
@@ -436,7 +438,7 @@ impl MainView {
         let divider = palette.navigation_divider();
         let sidebar = sidebar.when(divider.a > 0., |sidebar| {
             let bottom = if audio {
-                crate::background_playback::AUDIO_HEIGHT
+                crate::background_playback::AUDIO_HEIGHT * scale
             } else {
                 0.
             };
@@ -796,6 +798,31 @@ impl RenderOnce for TopIcon {
     }
 }
 
+fn sidebar_button_height(reveal: f32) -> f32 {
+    RAIL_BUTTON_SIZE + (SIDEBAR_BUTTON_SIZE - RAIL_BUTTON_SIZE) * reveal
+}
+
+fn sidebar_spacing(height: f32, scale: f32, reveal: f32, count: usize) -> [f32; 3] {
+    let gap = 12. - 4. * reveal;
+    let inset = 16. - 4. * reveal;
+    let separator = 10.;
+    let spacing = gap * count.saturating_sub(2) as f32 + 2. * (inset + separator);
+    let remaining = height - 1. - sidebar_button_height(reveal) * count as f32 * scale;
+    let factor = (remaining / spacing).clamp(0.25 * scale, scale);
+    [gap * factor, inset * factor, separator * factor]
+}
+
+#[test]
+fn sidebar_spacing_contracts_before_scrolling() {
+    assert_eq!(sidebar_spacing(760., 1., 0., 8), [12., 16., 10.]);
+    for scale in [1.5, 1.75, 2.] {
+        let [gap, inset, separator] = sidebar_spacing(720., scale, 0., 8);
+        let total = 8. * RAIL_BUTTON_SIZE * scale + 6. * gap + 2. * (inset + separator) + 1.;
+        assert!(total <= 720.01);
+        assert!(gap > 0. && inset > 0. && separator > 0.);
+    }
+}
+
 fn nav_button(
     id: impl Into<ElementId>,
     icon: impl IntoElement,
@@ -808,10 +835,7 @@ fn nav_button(
     let bottom = sidebar_label_reveal.is_none();
     let (height, radius) = match sidebar_label_reveal {
         None => (BOTTOM_HEIGHT, 0.),
-        Some(reveal) => (
-            RAIL_BUTTON_SIZE + (SIDEBAR_BUTTON_SIZE - RAIL_BUTTON_SIZE) * reveal,
-            6. - 2. * reveal,
-        ),
+        Some(reveal) => (sidebar_button_height(reveal), 6. - 2. * reveal),
     };
     let content = div()
         .flex()
@@ -896,7 +920,7 @@ fn theater_controls_fit_inside_the_window_frame() {
                         .debug_selector(|| "available".into())
                         .child(
                             ui::player::stage(height, false).w(px(width)).child(
-                                ui::player::strip(ui::player::VOD_STRIP, false)
+                                ui::player::strip(ui::player::vod_strip_height(1.), false)
                                     .absolute()
                                     .bottom_0()
                                     .debug_selector(|| "controls".into()),

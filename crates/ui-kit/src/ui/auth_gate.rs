@@ -92,7 +92,7 @@ impl AuthGateEmptyState {
                     .text_center()
                     .child(
                         div()
-                            .size(px(44.))
+                            .size(ui::rem(44.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -100,23 +100,23 @@ impl AuthGateEmptyState {
                             .bg(palette.surface_fill())
                             .border_1()
                             .border_color(palette.panel_border())
-                            .child(Icon::new(icon).size(px(20.)).text_color(rgb(palette.muted))),
+                            .child(Icon::new(icon).size(ui::rem(20.)).text_color(rgb(palette.muted))),
                     )
                     .child(
                         div()
-                            .mt(px(16.))
-                            .text_size(px(15.))
-                            .line_height(px(20.))
+                            .mt(ui::rem(16.))
+                            .text_size(ui::rem(15.))
+                            .line_height(ui::rem(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.ink))
                             .child(title),
                     )
                     .child(
                         div()
-                            .mt(px(6.))
-                            .max_w(px(320.))
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .mt(ui::rem(6.))
+                            .max_w(ui::rem(320.))
+                            .text_size(ui::rem(13.))
+                            .line_height(ui::rem(18.))
                             .line_clamp(2)
                             .text_color(rgb(palette.muted))
                             .child(subtitle),
@@ -196,7 +196,7 @@ impl RenderOnce for AuthGateActions {
         };
 
         div()
-            .mt(px(20.))
+            .mt(ui::rem(20.))
             .flex()
             .flex_col()
             .items_center()
@@ -207,7 +207,7 @@ impl RenderOnce for AuthGateActions {
                 Alert::error("auth-gate-error", error)
                     .title(title)
                     .small()
-                    .max_w(px(360.))
+                    .max_w(ui::rem(360.))
                     .text_left()
             }))
     }

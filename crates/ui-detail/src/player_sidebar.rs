@@ -84,9 +84,10 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         let saved = cx.global::<CurrentSettings>().0.media.player_sidebar_width;
-        let viewport = self.player_sidebar_viewport_width(window);
+        let scale = ui::scale(window);
+        let viewport = self.player_sidebar_viewport_width(window) / scale;
         if let Some(width) = width {
-            let width = PlayerSidebarWidth::dragged(f32::from(*width), viewport);
+            let width = PlayerSidebarWidth::dragged(f32::from(*width) / scale, viewport);
             let preview = (f32::from(u16::from(width)) != saved.fits(viewport).floor()).then_some(width);
             if std::mem::replace(&mut self.player_sidebar.preview_width, preview) != preview {
                 cx.notify();
@@ -289,7 +290,9 @@ impl DetailView {
         let selected = self.player_sidebar.tab;
         let palette = self.palette.player();
         let resizable = self.player_sidebar_open()
-            && PlayerSidebarWidth::can_resize(self.player_sidebar_viewport_width(window))
+            && PlayerSidebarWidth::can_resize(
+                self.player_sidebar_viewport_width(window) / ui::scale(window),
+            )
             && resize_rail_available(window, cx);
         let resize = resizable.then(|| {
             horizontal_split_handle(

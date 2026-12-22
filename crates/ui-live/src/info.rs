@@ -73,7 +73,7 @@ impl LiveView {
             .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .min_w_0()
             .children((self.title_placement == PlaybackTitlePlacement::Page).then(|| {
-                self.room_title_row()
+                self.room_title_row(cx.global::<ui_core::services::CurrentSettings>().0.scale())
                     .child(player::title(self.title(), self.palette).line_clamp(2))
             }))
             .child(
@@ -89,12 +89,12 @@ impl LiveView {
             .children(self.details_open.then(|| self.room_details()))
     }
 
-    pub(super) fn room_title_row(&self) -> Div {
+    pub(super) fn room_title_row(&self, scale: f32) -> Div {
         div()
             .flex()
             .items_center()
             .gap_2()
-            .child(self.room_status().badge(self.palette, 1.))
+            .child(self.room_status().badge(self.palette, scale))
     }
 
     fn room_metadata(&self) -> Div {
@@ -131,7 +131,7 @@ impl LiveView {
                     .ghost()
                     .small()
                     .compact()
-                    .h(px(22.))
+                    .h(ui::rem(22.))
                     .px_0()
                     .text_sm()
                     .text_color(rgb(palette.muted))
@@ -260,7 +260,7 @@ impl LiveView {
                     .accessibility_label(name.to_owned())
                     .child(
                         div()
-                            .size(px(28.))
+                            .size(ui::rem(28.))
                             .flex_none()
                             .rounded_full()
                             .overflow_hidden()
@@ -272,7 +272,7 @@ impl LiveView {
                                 if let Some(url) = profile.and_then(|profile| profile.avatar.as_ref()) {
                                     ui::avatar(Some(url)).into_any_element()
                                 } else {
-                                    Icon::new(IconName::CircleUser).size(px(18.)).into_any_element()
+                                    Icon::new(IconName::CircleUser).size(ui::rem(18.)).into_any_element()
                                 },
                             ),
                     )
@@ -343,11 +343,11 @@ fn room_tool_button(id: &'static str, icon: &'static str, label: &'static str) -
     Button::new(id)
         .ghost()
         .small()
-        .size(px(28.))
+        .size(ui::rem(28.))
         .p_0()
         .rounded(px(6.))
         .flex_none()
-        .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(px(18.)))
+        .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(ui::rem(18.)))
         .tooltip(label)
         .accessibility_label(label)
 }
@@ -356,8 +356,8 @@ pub(super) fn action_button(id: &'static str) -> Button {
     Button::new(id)
         .ghost()
         .small()
-        .h(px(ACTION_HEIGHT))
-        .rounded(px(ACTION_HEIGHT / 2.))
+        .h(ui::rem(ACTION_HEIGHT))
+        .rounded_full()
         .px_2()
         .text_sm()
 }

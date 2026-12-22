@@ -270,7 +270,7 @@ fn account_identity(
                 .child(name.to_owned()),
         )
         .children(main.then(|| {
-            ui::content_badge(palette, "主账号", Some(palette.info), true)
+            ui::badge(palette, "主账号", Some(palette.info), true)
                 .debug_selector(|| "main-account-badge".into())
         }));
     div()
@@ -391,7 +391,7 @@ impl RenderOnce for LoginButton {
             Alert::error((ElementId::from(self.id), "error"), message)
                 .title("无法读取登录账号")
                 .small()
-                .max_w(px(360.))
+                .max_w(ui::rem(360.))
         });
         div()
             .flex()
@@ -730,8 +730,8 @@ impl AccountView {
                 .title(action)
                 .child(
                     div()
-                        .text_size(px(14.))
-                        .line_height(px(22.))
+                        .text_size(ui::rem(14.))
+                        .line_height(ui::rem(22.))
                         .child(format!("{}（UID {}）", account.name, account.mid))
                         .child(div().mt_2().child(if logout {
                             "此操作会注销 B 站会话并删除本机信息。使用此账号的场景将切换到游客模式。"
@@ -958,7 +958,7 @@ impl AccountView {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(160.))
+                                .min_w(ui::rem(160.))
                                 .child(Input::new(&self.device_input).disabled(busy)),
                         )
                         .child(
@@ -1121,8 +1121,8 @@ impl Render for AccountView {
 
 fn muted(palette: Palette, text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(12.))
-        .line_height(px(18.))
+        .text_size(ui::rem(12.))
+        .line_height(ui::rem(18.))
         .text_color(rgb(palette.muted))
         .child(text.into())
 }

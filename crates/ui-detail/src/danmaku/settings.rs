@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb,
+    rgb,
 };
 
 use ui_core::navigation::SettingsSection as Section;
@@ -57,8 +57,8 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_2()
-            .text_size(px(13.))
-            .line_height(px(16.))
+            .text_size(ui::rem(13.))
+            .line_height(ui::rem(16.))
             .font_features(ui::tabular_numbers())
             .child(
                 div()
@@ -142,7 +142,7 @@ impl DetailView {
                     |status| {
                         status
                             .text_color(accent)
-                            .child(Icon::new(IconName::Check).size(px(12.)).text_color(accent))
+                            .child(Icon::new(IconName::Check).size(ui::rem(12.)).text_color(accent))
                             .child("已设为全局")
                     },
                     |status| status.child("已同步全局默认"),
@@ -166,7 +166,7 @@ impl DetailView {
                             .custom(ghost_colors(palette.muted, palette, cx))
                             .h(CONTROL_HEIGHT)
                             .accessibility_label("更多弹幕设置")
-                            .child(Icon::new(IconName::ChevronRight).size(px(12.))),
+                            .child(Icon::new(IconName::ChevronRight).size(ui::rem(12.))),
                     ),
             )
             .when(pending, |footer| match &state.defaults_feedback {
@@ -174,7 +174,7 @@ impl DetailView {
                     div()
                         .px_2()
                         .pt_1()
-                        .text_size(px(11.))
+                        .text_size(ui::rem(11.))
                         .text_color(rgb(palette.danger.ink))
                         .child(error.clone()),
                 ),
@@ -257,7 +257,7 @@ impl DetailView {
         };
         let palette = self.palette.player();
         player::danmaku_setting(label)
-            .h(px(28.))
+            .h(ui::rem(28.))
             .child(
                 div()
                     .flex_1()
@@ -265,7 +265,7 @@ impl DetailView {
                     .px_1()
                     .child(Slider::new(&slider).accessibility_label(label).bg(rgb(palette.accent))),
             )
-            .child(div().w(px(44.)).flex_none().text_right().child(display))
+            .child(div().w(ui::rem(44.)).flex_none().text_right().child(display))
     }
 
     fn danmaku_area(&self, cx: &Context<Self>) -> Div {
@@ -278,7 +278,7 @@ impl DetailView {
         player::danmaku_setting(div().flex().flex_col().child(label).children(
             (!AREA_PRESETS.contains(&value)).then(|| {
                 div()
-                    .text_size(px(11.))
+                    .text_size(ui::rem(11.))
                     .text_color(rgb(palette.muted))
                     .child(format(value))
             }),
@@ -318,7 +318,7 @@ impl DetailView {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(28.))
+            .h(ui::rem(28.))
             .child(label)
             .child(
                 div()
@@ -332,7 +332,7 @@ impl DetailView {
                         "降低",
                         value.saturating_sub(step).max(minimum),
                     ))
-                    .child(div().w(px(36.)).text_center().child(format(value)))
+                    .child(div().w(ui::rem(36.)).text_center().child(format(value)))
                     .child(stepper(
                         "danmaku-cloud-up",
                         "+",
@@ -353,7 +353,7 @@ impl DetailView {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(28.))
+            .h(ui::rem(28.))
             .child(label)
             .child(
                 Switch::new(label)

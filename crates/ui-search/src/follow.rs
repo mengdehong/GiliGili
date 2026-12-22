@@ -204,7 +204,10 @@ impl SearchView {
             users.and_then(|users| users.states.get(&uid).copied())
         };
         let Some(followed) = user_followed(state, initial) else {
-            let button = Button::new("follow-search-result").small().ghost().h(px(26.));
+            let button = Button::new("follow-search-result")
+                .small()
+                .ghost()
+                .h(ui_kit::ui::rem(26.));
             return div().child(if let Some(Read::Failed(error)) = users.map(|users| &users.request) {
                 button
                     .label("重试")
@@ -230,7 +233,7 @@ impl SearchView {
         let button = Button::new("follow-search-result")
             .small()
             .custom(colors)
-            .h(px(26.))
+            .h(ui_kit::ui::rem(26.))
             .px_2p5()
             .rounded(px(6.))
             .disabled(saving)

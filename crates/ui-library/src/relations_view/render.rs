@@ -335,7 +335,7 @@ impl RelationsView {
         let search = row()
             .child(
                 div()
-                    .w(px(220.))
+                    .w(ui::rem(220.))
                     .max_w_full()
                     .child(Input::new(&self.search_input).cleanable(true)),
             )

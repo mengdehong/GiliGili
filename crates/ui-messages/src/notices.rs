@@ -447,7 +447,7 @@ impl MessagesView {
                     .gap_1()
                     .child(
                         div()
-                            .min_h(px(24.))
+                            .min_h(ui::rem(24.))
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -472,7 +472,7 @@ impl MessagesView {
                         body.child(
                             div()
                                 .id("notice-reply")
-                                .text_size(px(14.))
+                                .text_size(ui::rem(14.))
                                 .text_color(rgb(palette.ink))
                                 .child(self.notice_message(message, owner.filter(|_| mentioned))),
                         )
@@ -497,8 +497,8 @@ impl MessagesView {
             .children(notice.cover.as_ref().filter(|_| !liked).map(|cover| {
                 div()
                     .flex_none()
-                    .w(px(72.))
-                    .h(px(45.))
+                    .w(ui::rem(72.))
+                    .h(ui::rem(45.))
                     .border_1()
                     .border_color(palette.panel_border())
                     .rounded_md()
@@ -512,7 +512,7 @@ impl MessagesView {
                         .ghost()
                         .small()
                         .flex_none()
-                        .min_w(px(62.))
+                        .min_w(ui::rem(62.))
                         .justify_end()
                         .rounded_full()
                         .border_1()

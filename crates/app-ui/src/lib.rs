@@ -2200,6 +2200,7 @@ impl Render for MainView {
         self.set_theater_view(theater_view, window, cx);
         self.cancel_unavailable_history_swipe(window, cx);
         let scale = self.settings.scale();
+        window.set_rem_size(ui::BASE_REM_SIZE * scale);
         let [viewport, mut height] =
             navigation::chrome::workspace_size(window, self.toolbar_height(), player_fullscreen);
         let sidebar = self.sidebar_layout(!player_fullscreen && !theater, viewport, window, cx);
@@ -2212,6 +2213,7 @@ impl Render for MainView {
         if bottom_navigation {
             height = (height - navigation::chrome::BOTTOM_HEIGHT * scale).max(1.);
         }
+        let sidebar_height = height;
         let audio = self.background_audio(cx);
         if let Some(audio) = &audio {
             use background_playback::AudioPanel;
@@ -2222,7 +2224,7 @@ impl Render for MainView {
             {
                 self.audio_menu.close();
             }
-            height = (height - background_playback::AUDIO_HEIGHT).max(1.);
+            height = (height - background_playback::AUDIO_HEIGHT * scale).max(1.);
         } else {
             self.audio_menu.close();
         }
@@ -2249,7 +2251,6 @@ impl Render for MainView {
         } else {
             (palette, None)
         };
-        window.set_rem_size(ui::BASE_REM_SIZE * scale);
         if self.appearance_observer.0 != window.window_handle() {
             self.appearance_observer = Self::observe_appearance(window, cx);
             cx.defer_in(window, |view, window, cx| view.apply_theme(window, cx));
@@ -2379,8 +2380,9 @@ impl Render for MainView {
                 || !self.settings.hide_bottom_on_scroll
                 || self.bottom_navigation_focus.contains_focused(window, cx)))
         .then(|| self.bottom_navigation_bar(active, palette, cx));
-        let sidebar_bar =
-            sidebar.map(|layout| self.sidebar_bar(active, layout, audio.is_some(), palette, cx));
+        let sidebar_bar = sidebar.map(|layout| {
+            self.sidebar_bar(active, layout, sidebar_height, audio.is_some(), palette, cx)
+        });
         let toolbar = playback_toolbar.or_else(|| {
             (!player_fullscreen)
                 .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx).0)

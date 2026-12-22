@@ -169,7 +169,7 @@ impl LiveView {
             }
             .render(Self::send_player_chat, window, cx)
         };
-        if width >= 600. {
+        if width >= 600. * ui::scale(window) {
             return compose::ToolbarEditor::Inline(editor().into_any_element());
         }
         let trigger = self
@@ -239,7 +239,7 @@ impl LiveView {
                         Button::new("live-emotes")
                             .small()
                             .ghost()
-                            .icon(Icon::empty().path("iconoir/emoji-satisfied.svg").size(px(16.)))
+                            .icon(Icon::empty().path("iconoir/emoji-satisfied.svg").size(ui::rem(16.)))
                             .tooltip("表情")
                             .accessibility_label("表情")
                             .selected(state.pane == Some(Pane::Emotes))
@@ -285,8 +285,8 @@ impl LiveView {
                             .small()
                             .primary()
                             .rounded(px(6.))
-                            .min_w(px(60.))
-                            .h(px(26.))
+                            .min_w(ui::rem(60.))
+                            .h(ui::rem(26.))
                             .label(if state.send.is_some() {
                                 "发送中"
                             } else if state.send_confirmation.is_some() {
@@ -378,7 +378,7 @@ impl LiveView {
                     .flex_1()
                     .min_w_0()
                     .text_sm()
-                    .line_height(px(18.))
+                    .line_height(ui::rem(18.))
                     .children(sender.map(|sender| {
                         div()
                             .flex()
@@ -386,7 +386,7 @@ impl LiveView {
                             .flex_wrap()
                             .gap_1()
                             .text_xs()
-                            .line_height(px(16.))
+                            .line_height(ui::rem(16.))
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -619,7 +619,7 @@ impl LiveView {
                             .gap_1()
                             .children(emote.image.as_ref().map(|url| {
                                 div()
-                                    .size(px(22.))
+                                    .size(ui::rem(22.))
                                     .child(ui::fitted_image(url.as_str(), ObjectFit::Contain))
                             }));
                         match action {
@@ -907,7 +907,7 @@ impl LiveView {
                             .gap_2()
                             .text_sm()
                             .items_center()
-                            .child(self.chat_caption(format!("{}", index + 1)).w(px(24.)))
+                            .child(self.chat_caption(format!("{}", index + 1)).w(ui::rem(24.)))
                             .child(div().flex_1().min_w_0().child(name))
                             .child(self.chat_caption(score))
                     }))
@@ -963,8 +963,8 @@ impl LiveView {
             .bg(fill)
             .text_color(ink)
             .text_xs()
-            .line_height(px(14.))
-            .child(div().max_w(px(88.)).truncate().px_1().child(name.to_owned()))
+            .line_height(ui::rem(14.))
+            .child(div().max_w(ui::rem(88.)).truncate().px_1().child(name.to_owned()))
             .child(
                 div()
                     .border_l_1()
@@ -1001,7 +1001,7 @@ fn sender_label(sender: &DanmakuSender) -> String {
 
 fn message_content(message: &LiveDanmaku) -> Div {
     if let Some(image) = &message.image {
-        return div().size(px(46.)).child(ui::emote::image(image.as_str()));
+        return div().size(ui::rem(46.)).child(ui::emote::image(image.as_str()));
     }
     if message.emotes.is_empty() {
         return div().child(message.text.clone());
@@ -1010,7 +1010,9 @@ fn message_content(message: &LiveDanmaku) -> Div {
     for part in message.parts() {
         body = match part {
             Part::Text(text) => body.child(text),
-            Part::Emote { url, .. } => body.child(div().size(px(24.)).child(ui::emote::image(&url))),
+            Part::Emote { url, .. } => {
+                body.child(div().size(ui::rem(24.)).child(ui::emote::image(&url)))
+            }
         };
     }
     body

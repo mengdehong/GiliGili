@@ -572,7 +572,7 @@ impl Render for PgcReviews {
 
 impl PgcReviews {
     fn row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row = div().w_full().max_w(px(1060.)).mx_auto().px_5();
+        let row = div().w_full().max_w(ui::rem(1060.)).mx_auto().px_5();
         let Some(index) = index.checked_sub(1) else {
             return Some(row.pt_5().pb_4().child(self.header(cx)).into_any_element());
         };
@@ -663,7 +663,7 @@ impl PgcReviews {
                                         }
                                     })),
                             )
-                            .child(div().w(px(1.)).h(px(14.)).bg(palette.panel_border()))
+                            .child(div().w(px(1.)).h(ui::rem(14.)).bg(palette.panel_border()))
                             .child(
                                 ui::page::icon_button("pgc-review-refresh", IconName::RefreshCw, "刷新")
                                     .disabled(self.list_request.is_some() || self.write.is_some())
@@ -876,7 +876,7 @@ impl PgcReviews {
             .children(review.score.map(|score| stars(palette, score).ml_auto()));
         let title = review.title.as_ref().map(|title| {
             div()
-                .text_size(px(16.))
+                .text_size(ui::rem(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.clone())
         });
@@ -972,7 +972,7 @@ fn preview(content: &str) -> (String, bool) {
 
 fn body(palette: Palette) -> Div {
     div()
-        .text_size(px(14.))
+        .text_size(ui::rem(14.))
         .font_weight(FontWeight::NORMAL)
         .line_height(gpui_kit::relative(1.7))
         .text_color(rgb(palette.ink).opacity(0.82))
@@ -1010,17 +1010,17 @@ fn overall_rating(palette: Palette, rating: Rating) -> Div {
         .items_center()
         .gap(px(7.))
         .text_color(rgb(palette.muted))
-        .text_size(px(13.))
+        .text_size(ui::rem(13.))
         .child(
             div()
                 .relative()
                 .flex_none()
-                .w(px(24.))
-                .h(px(20.))
+                .w(ui::rem(24.))
+                .h(ui::rem(20.))
                 .child(
                     svg()
                         .path(ui::icons::RATING_STAR)
-                        .size(px(20.))
+                        .size(ui::rem(20.))
                         .text_color(gold)
                         .with_transformation(Transformation::rotate(radians(-9_f32.to_radians()))),
                 )
@@ -1030,7 +1030,7 @@ fn overall_rating(palette: Palette, rating: Rating) -> Div {
                         .absolute()
                         .right_0()
                         .top(-px(1.))
-                        .size(px(8.))
+                        .size(ui::rem(8.))
                         .text_color(rgb(if palette.is_dark() { 0xfff1bb } else { 0xf5ab27 })),
                 ),
         )
@@ -1041,7 +1041,7 @@ fn overall_rating(palette: Palette, rating: Rating) -> Div {
                 } else {
                     ".SystemUIFont"
                 })
-                .text_size(px(17.))
+                .text_size(ui::rem(17.))
                 .text_color(if palette.is_dark() {
                     gold
                 } else {
@@ -1065,7 +1065,7 @@ fn stars(palette: Palette, score: ReviewScore) -> gpui_kit::Stateful<Div> {
         .children(ReviewScore::ALL.into_iter().map(|star| {
             svg()
                 .path(ui::icons::RATING_STAR)
-                .size(px(16.))
+                .size(ui::rem(16.))
                 .text_color(if star <= score { gold } else { gold.opacity(0.22) })
         }))
 }

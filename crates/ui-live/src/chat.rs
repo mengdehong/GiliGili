@@ -40,6 +40,7 @@ pub(super) struct Chat {
     selection_focus: gpui_kit::FocusHandle,
     shield_input: Entity<InputState>,
     timeline: ChatList,
+    typography: ui_kit::ui::ListTypography,
     session: RoomSession,
     _subscriptions: [Subscription; 3],
 }
@@ -221,6 +222,10 @@ impl RoomSession {
 }
 
 impl Chat {
+    pub(super) fn update_typography(&mut self, window: &Window) {
+        self.typography.update(window, &self.timeline.state);
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<LiveView>) -> Self {
         let composer = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
         let player_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
@@ -257,6 +262,7 @@ impl Chat {
             selection_focus: cx.focus_handle(),
             shield_input,
             timeline: ChatList::new(),
+            typography: ui_kit::ui::ListTypography::new(window),
             session: RoomSession::default(),
             _subscriptions: [compose_events, player_events, shield_events],
         }

@@ -5,7 +5,7 @@ use gpui_kit::{
         button::Button,
         slider::{Slider, SliderEvent, SliderState, SliderValue},
     },
-    div, px,
+    div,
     prelude::*,
 };
 use media_core::playback::Volume;
@@ -181,10 +181,10 @@ impl VolumeControl {
             )))
             .child(
                 div()
-                    .w(px(82.))
+                    .w(ui::rem(82.))
                     .child(Slider::new(&self.slider).horizontal().accessibility_label("音量")),
             )
-            .child(div().w(px(38.)).text_right().child(format!("{level}%")))
+            .child(div().w(ui::rem(38.)).text_right().child(format!("{level}%")))
     }
 
     pub fn menu<T: 'static>(

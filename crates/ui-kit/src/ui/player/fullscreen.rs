@@ -76,15 +76,15 @@ impl FullscreenHeader<'_> {
         let title = div()
             .min_w_0()
             .truncate()
-            .text_size(px(15.))
+            .text_size(ui::rem(15.))
             .font_weight(FontWeight::MEDIUM)
             .child(self.title);
         let owner = self.owner.map(|owner| {
             div()
-                .max_w(px(200.))
+                .max_w(ui::rem(200.))
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.))
+                .text_size(ui::rem(13.))
                 .text_color(white().opacity(0.68))
                 .child(format!("· {owner}"))
         });
@@ -93,7 +93,7 @@ impl FullscreenHeader<'_> {
             .top_0()
             .left_0()
             .right_0()
-            .h(px(FULLSCREEN_HEADER_HEIGHT))
+            .h(ui::rem(FULLSCREEN_HEADER_HEIGHT))
             .pl(px(self.inset))
             .pr(px(self.inset + self.right_inset))
             .flex()
@@ -123,7 +123,7 @@ impl FullscreenHeader<'_> {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(13.))
+                    .text_size(ui::rem(13.))
                     .font_features(ui::tabular_numbers())
                     .text_color(white().opacity(0.68))
                     .child(clock.read(cx).time.clone()),

@@ -50,6 +50,7 @@ pub(super) struct SubtitleList {
     input: Entity<InputState>,
     _events: Subscription,
     scroll: ListState,
+    typography: ui::ListTypography,
     sections: Sections,
     chapter: Option<usize>,
     position: Option<PlaybackLine>,
@@ -170,6 +171,7 @@ impl SubtitleList {
             input,
             _events: events,
             scroll,
+            typography: ui::ListTypography::new(window),
             sections: Sections::default(),
             chapter: None,
             position: None,
@@ -220,7 +222,7 @@ impl SubtitleList {
                         list.sections = Sections::new(&view.timeline.chapters, data);
                         list.scroll.reset_with_uniform_height(
                             data.cues().len() + list.sections.len(),
-                            px(SIDEBAR_ROW_HEIGHT),
+                            ui::rem(SIDEBAR_ROW_HEIGHT).to_pixels(list.typography.rem_size),
                         );
                         list.update_position(position);
                         list.search(cx);
@@ -239,8 +241,10 @@ impl SubtitleList {
         let mut offset = self.scroll.logical_scroll_top();
         let top = self.sections.row(offset.item_ix);
         self.sections = Sections::new(chapters, data);
-        self.scroll
-            .reset_with_uniform_height(data.cues().len() + self.sections.len(), px(SIDEBAR_ROW_HEIGHT));
+        self.scroll.reset_with_uniform_height(
+            data.cues().len() + self.sections.len(),
+            ui::rem(SIDEBAR_ROW_HEIGHT).to_pixels(self.typography.rem_size),
+        );
         if let Row::Cue(_) = top {
             offset.item_ix = self.sections.index(top);
             self.scroll.scroll_to(offset);
@@ -361,6 +365,7 @@ impl DetailView {
             self.sync_subtitles(cx);
         }
         if let Some(list) = &mut self.subtitles.list {
+            list.typography.update(window, &list.scroll);
             list.sync_sections(&self.timeline.chapters);
         }
         self.follow_subtitle_position();
@@ -432,7 +437,7 @@ impl DetailView {
         }
     }
 
-    pub(crate) fn subtitle_popover_list(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn subtitle_popover_list(&self, scale: f32, cx: &Context<Self>) -> Div {
         let back = player::menu_row(Button::new("subtitle-list-back").label("字幕列表"), "chevron-left")
             .accessibility_label("返回字幕菜单")
             .on_click(cx.listener(|view, _, window, cx| {
@@ -450,7 +455,7 @@ impl DetailView {
                     .child(back),
             )
             .child(self.subtitle_list(
-                Some((self.content_height * 0.55 - 118.).clamp(96., 330.)),
+                Some((self.content_height * 0.55 - 118. * scale).clamp(96. * scale, 330. * scale)),
                 None,
                 cx,
             ))
@@ -650,7 +655,7 @@ impl DetailView {
                 ]
                 .map(|(id, icon, label, backwards)| {
                     sidebar_tool_button(id, icon, label)
-                        .size(px(22.))
+                        .size(ui::rem(22.))
                         .disabled(!found)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.step_subtitle_match(backwards, cx);
@@ -748,7 +753,7 @@ impl DetailView {
                 .group("subtitle-row")
                 .relative()
                 .w_full()
-                .min_h(px(SIDEBAR_ROW_HEIGHT))
+                .min_h(ui::rem(SIDEBAR_ROW_HEIGHT))
                 .flex()
                 .items_center()
                 .gap(SIDEBAR_COLUMN_GAP)
@@ -853,12 +858,12 @@ impl DetailView {
                 .flex()
                 .flex_none()
                 .items_center()
-                .w(time_width)
+                .w(time_width(window))
                 .child(time);
             let time = if window.last_input_was_touch() {
                 time.flex_col().items_start().child(actions)
             } else {
-                time.child(div().absolute().left(px(-3.)).child(actions))
+                time.child(div().absolute().left(ui::rem(-3.)).child(actions))
             };
             row.when(active, |row| {
                 row.bg(palette.accent_fill(0.10)).child(
@@ -873,7 +878,7 @@ impl DetailView {
                 )
             })
             .child(time)
-            .child(div().min_w_0().flex_1().line_height(px(18.)).child(text))
+            .child(div().min_w_0().flex_1().line_height(ui::rem(18.)).child(text))
             .on_click(move |_, window, cx| {
                 let _ = seek.update(cx, |view, cx| {
                     view.seek_to_time(start, window, cx);
@@ -922,7 +927,7 @@ fn copy_action(
     let feedback = Feedback::for_control(id, window, cx);
     let copied = feedback.read(cx).active();
     RowActions::icon_button(id, if copied { IconName::Check } else { icon }, label)
-        .size(px(20.))
+        .size(ui::rem(20.))
         .px_0()
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -955,12 +960,15 @@ mod tests {
     fn following_keeps_wrapped_cues_in_view_with_room_to_read_ahead() {
         use gpui_kit::{TestAppContext, TestDispatcher};
 
-        struct Rows(ListState);
+        struct Rows(ListState, ui::ListTypography);
 
         impl Render for Rows {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.1.update(window, &self.0);
                 list(self.0.clone(), |index, _, _| {
-                    div().h(px(if index % 3 == 0 { 64. } else { 32. })).into_any_element()
+                    div()
+                        .h(ui::rem(if index % 3 == 0 { 64. } else { 32. }))
+                        .into_any_element()
                 })
                 .size(px(240.))
             }
@@ -968,17 +976,26 @@ mod tests {
 
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         let scroll = ListState::new(100, ListAlignment::Top, px(160.));
-        let (rows, cx) = app.add_window_view(|_, _| Rows(scroll.clone()));
-        cx.run_until_parked();
-        for index in [0, 1, 2, 3, 4, 5, 6, 70, 71, 20, 70, 99, 0] {
-            align_playback(&scroll, index);
-            cx.update(|_, cx| cx.notify(rows.entity_id()));
+        let (rows, cx) =
+            app.add_window_view(|window, _| Rows(scroll.clone(), ui::ListTypography::new(window)));
+        for scale in [1., 2., 1.25, 0.5, 1.] {
+            cx.update(|window, cx| {
+                window.set_rem_size(ui::BASE_REM_SIZE * scale);
+                cx.notify(rows.entity_id());
+            });
             cx.run_until_parked();
-            let viewport = scroll.viewport_bounds();
-            let row = scroll.bounds_for_item(index).unwrap();
-            assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
-            if index < 99 {
-                assert!(row.top() - viewport.top() <= viewport.size.height / 3., "{index}");
+            for index in [0, 1, 2, 3, 4, 5, 6, 70, 71, 20, 70, 99, 0] {
+                align_playback(&scroll, index);
+                cx.update(|_, cx| cx.notify(rows.entity_id()));
+                cx.run_until_parked();
+                let viewport = scroll.viewport_bounds();
+                let row = scroll.bounds_for_item(index).unwrap();
+                let height = if index % 3 == 0 { 64. } else { 32. };
+                assert_eq!(row.size.height, px(height * scale));
+                assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
+                if index < 99 {
+                    assert!(row.top() - viewport.top() <= viewport.size.height / 3., "{index}");
+                }
             }
         }
     }

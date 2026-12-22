@@ -37,7 +37,7 @@ use gpui_kit::{
 use media_core::playback::Phase;
 use ui_core::{services::CurrentSettings, shortcuts::Shortcut};
 
-use super::{Palette, theme::player as color};
+use super::{Palette, rem, theme::player as color};
 
 pub use panel::CachedPanel;
 pub use fullscreen::{FULLSCREEN_HEADER_HEIGHT, FullscreenHeader};
@@ -80,17 +80,24 @@ pub enum MiniPlayerToggle {
 pub const ASPECT_RATIO: f32 = 16. / 9.;
 
 pub const CONTROL_SIZE: f32 = 32.;
-pub const VOD_STRIP: f32 = vod::TIMELINE_HEIGHT + vod::CONTROL_SIZE + 6.;
+
+pub fn control_scale(requested: f32, available: f32, minimum: f32) -> f32 {
+    requested.min((available / minimum).max(0.5))
+}
+
+pub fn vod_strip_height(scale: f32) -> f32 {
+    vod::TIMELINE_HEIGHT + (vod::CONTROL_SIZE + 6.) * scale
+}
 pub const EXIT_FULLSCREEN_TOOLTIP: &str = "退出全屏  [Esc]";
 const FRAME_RADIUS: f32 = 6.;
 
 pub mod vod {
     use gpui_kit::{
         AnyElement, App, Context, ElementId, SharedString, StyleRefinement, Window,
-        component::button::Button, div, prelude::*, px,
+        component::button::Button, div, prelude::*,
     };
 
-    use super::{control, control_glyph};
+    use super::{control, control_glyph, rem};
 
     pub const CONTROL_SIZE: f32 = 28.;
     pub const WAVE_TOP: f32 = 2.;
@@ -112,7 +119,7 @@ pub mod vod {
         let owner = cx.weak_entity();
         window.cached_element(
             id,
-            StyleRefinement::default().size(px(CONTROL_SIZE)).flex_none(),
+            StyleRefinement::default().size(rem(CONTROL_SIZE)).flex_none(),
             cx,
             move |_, cx| {
                 owner
@@ -124,6 +131,10 @@ pub mod vod {
 
     pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
         control(id, CONTROL_SIZE, cx).label(label)
+    }
+
+    pub fn speed_button(id: impl Into<ElementId>, label: String, cx: &App) -> Button {
+        text_button(id, label, cx).min_w(rem(48.)).px_0()
     }
 
     pub fn icon_control(
@@ -143,7 +154,7 @@ pub mod vod {
         cx: &App,
     ) -> Button {
         control(id, CONTROL_SIZE, cx)
-            .w(px(CONTROL_SIZE))
+            .w(rem(CONTROL_SIZE))
             .px_0()
             .map(|button| match hint {
                 Some(key) => button.child(crate::ui::keycaps::hint_cap(key, 1., cx)),
@@ -163,7 +174,7 @@ pub fn danmaku_toolbar(
     div()
         .flex()
         .items_center()
-        .h(px(vod::CONTROL_SIZE))
+        .h(rem(vod::CONTROL_SIZE))
         .flex_none()
         .min_w_0()
         .rounded(DANMAKU_RADIUS)
@@ -174,7 +185,7 @@ pub fn danmaku_toolbar(
             let toolbar =
                 toolbar.child(div().w(px(1.)).h(px(14.)).flex_none().bg(white().opacity(0.08)));
             match editor {
-                compose::ToolbarEditor::Inline(input) => toolbar.flex_1().max_w(px(440.)).child(input),
+                compose::ToolbarEditor::Inline(input) => toolbar.flex_1().max_w(rem(440.)).child(input),
                 compose::ToolbarEditor::Trigger(trigger) => toolbar.child(trigger),
             }
         })
@@ -218,7 +229,7 @@ pub fn danmaku_setting(label: impl IntoElement) -> Div {
         .flex()
         .items_center()
         .gap_2()
-        .child(div().w(px(74.)).flex_none().child(label))
+        .child(div().w(rem(74.)).flex_none().child(label))
 }
 
 pub fn danmaku_presets(palette: Palette) -> Div {
@@ -249,8 +260,8 @@ pub fn danmaku_preset(
 pub fn title(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .min_w_0()
-        .text_size(px(20.))
-        .line_height(px(30.))
+        .text_size(rem(20.))
+        .line_height(rem(30.))
         .font_weight(palette.title_weight())
         .child(text.into())
 }
@@ -299,8 +310,8 @@ pub fn sidebar_tabs(palette: Palette) -> Div {
 }
 
 pub const SIDEBAR_ROW_HEIGHT: f32 = 32.;
-pub const SIDEBAR_COLUMN_GAP: Pixels = px(10.);
-const SIDEBAR_TOOL_SIZE: Pixels = px(28.);
+pub const SIDEBAR_COLUMN_GAP: gpui_kit::Rems = rem(10.);
+const SIDEBAR_TOOL_SIZE: gpui_kit::Rems = rem(28.);
 
 pub fn sidebar_toolbar(summary: impl IntoElement, actions: Div, palette: Palette) -> Div {
     div()
@@ -327,7 +338,7 @@ pub fn sidebar_tool_button(
     icon: &'static str,
     label: impl Into<SharedString>,
 ) -> Button {
-    sidebar_tool_control(id, control_glyph(icon).size(px(14.)), label)
+    sidebar_tool_control(id, control_glyph(icon).size(rem(14.)), label)
 }
 
 pub fn sidebar_tool_control(
@@ -361,7 +372,7 @@ pub fn menu_row(button: Button, icon: &'static str) -> Button {
         .small()
         .w_full()
         .justify_start()
-        .icon(Icon::empty().path(format!("iconoir/{icon}.svg")).size(px(16.)))
+        .icon(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(16.)))
         .child(div().flex_1())
 }
 
@@ -424,14 +435,14 @@ pub fn icon_control(
     cx: &App,
 ) -> Button {
     control(id, CONTROL_SIZE, cx)
-        .w(px(CONTROL_SIZE))
+        .w(rem(CONTROL_SIZE))
         .px_0()
         .icon(control_glyph(icon))
         .accessibility_label(label)
 }
 
 fn control_glyph(icon: &'static str) -> Icon {
-    Icon::empty().path(format!("iconoir/{icon}.svg")).size(px(16.))
+    Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(16.))
 }
 
 fn control(id: impl Into<ElementId>, size: f32, cx: &App) -> Button {
@@ -443,10 +454,10 @@ fn control(id: impl Into<ElementId>, size: f32, cx: &App) -> Button {
                 .active(rgb(color::PRESSED).into()),
         )
         .with_size(Size::Size(px(size)))
-        .h(px(size))
+        .h(rem(size))
         .flex_none()
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .text_size(rem(13.))
+        .line_height(rem(18.))
 }
 
 pub fn strip(height: f32, fullscreen: bool) -> Div {
@@ -549,8 +560,8 @@ impl Hint {
                         .rounded(px(6.))
                         .bg(rgba(color::OVERLAY))
                         .text_color(rgb(color::INK))
-                        .text_size(px(14.))
-                        .line_height(px(22.))
+                        .text_size(rem(14.))
+                        .line_height(rem(22.))
                         .px(px(12.))
                         .py(px(8.))
                         .child(message.clone()),
@@ -692,6 +703,55 @@ pub fn rate_label(rate: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn playback_controls_follow_interface_zoom_independently_of_display_density() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+
+        struct Controls(f32);
+        impl Render for Controls {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(crate::ui::BASE_REM_SIZE * self.0);
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex().debug_selector(|| "speed".into()).child(vod::speed_button(
+                        "rate",
+                        current_rate_label(125),
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .debug_selector(|| "play".into())
+                            .child(vod::icon_control("play", "play", "播放", cx)),
+                    )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (controls, cx) = app.add_window_view(|_, _| Controls(1.));
+        for scale in [1., 1.25, 1.5, 1.75, 2., 0.5, 1.] {
+            for density in [1., 1.25, 1.5, 2.] {
+                cx.update(|window, cx| {
+                    window.set_scale_factor(density);
+                    controls.update(cx, |controls, cx| {
+                        controls.0 = scale;
+                        cx.notify();
+                    });
+                });
+                cx.run_until_parked();
+                let speed = cx.debug_bounds("speed").unwrap();
+                let play = cx.debug_bounds("play").unwrap();
+                assert!(speed.size.width >= px(48. * scale) - px(1.));
+                assert!((play.size.width - px(28. * scale)).abs() <= px(1.));
+                assert_eq!(play.size.height, speed.size.height);
+                assert!(play.left() >= speed.right());
+            }
+        }
+    }
 
     #[test]
     fn current_speed_preserves_normal_and_fractional_labels() {

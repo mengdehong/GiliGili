@@ -3192,9 +3192,25 @@ fn join_metadata(fields: impl IntoIterator<Item = Option<String>>) -> Option<Str
     (!text.is_empty()).then_some(text)
 }
 
-fn sidebar_time_width(last: Option<Duration>) -> gpui_kit::Pixels {
-    let extra = last.map_or(0, |time| timestamp(time.as_secs_f64()).len().saturating_sub("00:00".len()));
-    px(38. + extra as f32 * 7.)
+fn sidebar_time_width(last: Option<Duration>) -> impl Fn(&Window) -> gpui_kit::Pixels {
+    let width = std::cell::OnceCell::new();
+    move |window| {
+        *width.get_or_init(|| {
+            let sample = timestamp(last.unwrap_or_default().as_secs_f64())
+                .replace(|c: char| c.is_ascii_digit(), "8");
+            let mut font = window.text_style().font();
+            font.features = ui::tabular_numbers();
+            let run = gpui_kit::TextRun { len: sample.len(), font, ..Default::default() };
+            let size = gpui_kit::rems(0.75).to_pixels(window.rem_size());
+            let measured = window.text_system().shape_line(sample.into(), size, &[run], None).width;
+            let minimum = if last.is_some_and(|at| at.as_secs() >= 3600) {
+                52.
+            } else {
+                38.
+            };
+            measured.max(ui::rem(minimum).to_pixels(window.rem_size())).ceil()
+        })
+    }
 }
 
 fn timestamp(seconds: f64) -> String {
@@ -3221,6 +3237,32 @@ mod tests {
             part: None,
             start: None,
         };
+    #[test]
+    fn sidebar_timestamps_fit_the_column_at_each_zoom_and_duration() {
+        use gpui_kit::{TestAppContext, TestDispatcher, TextRun, px, rems};
+        use std::time::Duration;
+        use super::{sidebar_time_width, timestamp, ui};
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.update(|window, _| {
+            for scale in [0.5, 1., 1.25, 1.5, 1.75, 2.] {
+                window.set_rem_size(ui::BASE_REM_SIZE * scale);
+                for seconds in [0, 3599, 3600, 35999, 36000, 359999] {
+                    let column = sidebar_time_width(Some(Duration::from_secs(seconds)))(window);
+                    let label = timestamp(seconds as f64);
+                    let mut font = window.text_style().font();
+                    font.features = ui::tabular_numbers();
+                    let run = TextRun { len: label.len(), font, ..Default::default() };
+                    let size = rems(0.75).to_pixels(window.rem_size());
+                    let actual = window.text_system().shape_line(label.into(), size, &[run], None);
+                    assert!(column >= actual.width, "{seconds}s at {scale}");
+                    assert!(column >= px(38. * scale));
+                }
+            }
+        });
+    }
+
         let mut episode = Episode {
             link: link.clone(),
             title: "列表标题".into(),

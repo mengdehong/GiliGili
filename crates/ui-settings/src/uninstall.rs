@@ -168,9 +168,12 @@ impl Render for Uninstall {
             .gap_3()
             .child(div().text_sm().child(intro))
             .child(section("移除内容", None, options, cx));
-        let note = div().min_h(px(33.)).pt_2().when(model.scope.configuration, |note| {
-            note.child(hint("清理后无法恢复，可在「数据」页先导出 ZIP 备份。", cx))
-        });
+        let note = div()
+            .min_h(ui_kit::ui::rem(33.))
+            .pt_2()
+            .when(model.scope.configuration, |note| {
+                note.child(hint("清理后无法恢复，可在「数据」页先导出 ZIP 备份。", cx))
+            });
         page.child(
             note.when(busy(cx), |note| note.child(hint("请等待更新或数据操作完成后再卸载。", cx)))
                 .when_some(

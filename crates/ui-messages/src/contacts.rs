@@ -16,7 +16,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
 };
 
 use ui_kit::ui;
@@ -213,8 +212,8 @@ impl MessagesView {
                     .bg(self.palette.surface_fill())
                     .children(draft.card.cover.as_ref().map(|cover| {
                         div()
-                            .w(px(84.))
-                            .h(px(52.))
+                            .w(ui::rem(84.))
+                            .h(ui::rem(52.))
                             .rounded_md()
                             .overflow_hidden()
                             .child(ui::cover(Some(cover), ObjectFit::Cover))
@@ -268,9 +267,9 @@ impl MessagesView {
                     .when(contacts.tab == ContactList::Following, |bar| {
                         bar.child(
                             div()
-                                .min_w(px(184.))
+                                .min_w(ui::rem(184.))
                                 .flex_1()
-                                .max_w(px(440.))
+                                .max_w(ui::rem(440.))
                                 .child(Input::new(&contacts.search)),
                         )
                         .child(

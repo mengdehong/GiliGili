@@ -68,7 +68,7 @@ pub(super) fn open(intent: LoginIntent, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| {
         let on_close = login.downgrade();
         ui::dialog(dialog, window, DialogSize::Small)
-            .max_w(px(352.))
+            .max_w(ui::rem(352.).to_pixels(window.rem_size()))
             .when(cx.theme().is_dark(), |dialog| {
                 dialog
                     .bg(rgb(0x18191c))
@@ -468,8 +468,8 @@ impl Render for Login {
                     .px(px(12.))
                     .py(px(8.))
                     .text_color(rgb(palette.warning.ink))
-                    .text_size(px(14.))
-                    .line_height(px(22.)),
+                    .text_size(ui::rem(14.))
+                    .line_height(ui::rem(22.)),
                 )
                 .child(
                     Input::new(&self.cookie)
@@ -544,7 +544,7 @@ impl Render for Login {
                     .mx(px(-24.))
                     .mt(px(8.))
                     .px(px(16.))
-                    .h(px(42.))
+                    .h(ui::rem(42.))
                     .flex_none()
                     .rounded_b(px(11.))
                     .border_t_1()
@@ -564,9 +564,9 @@ impl Render for Login {
                             .custom(ghost(palette, cx))
                             .px_0()
                             .accessibility_label(other_label)
-                            .child(div().text_size(px(12.)).child(other_label))
+                            .child(div().text_size(ui::rem(12.)).child(other_label))
                             .when(matches!(self.method, Method::Qr), |button| {
-                                button.child(Icon::new(IconName::ChevronRight).size(px(12.)))
+                                button.child(Icon::new(IconName::ChevronRight).size(ui::rem(12.)))
                             })
                             .disabled(busy)
                             .on_click(cx.listener(move |view, _, window, cx| {
@@ -588,7 +588,7 @@ impl Render for Login {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(ui::rem(11.))
                             .text_color(rgb(palette.meta))
                             .font_family(cx.theme().mono_font_family.clone())
                             .child("Esc 关闭"),
@@ -642,7 +642,7 @@ impl Login {
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
-                .text_size(px(14.))
+                .text_size(ui::rem(14.))
                 .bg(rgba(0x18191cd9))
                 .text_color(rgb(0xf3f4f6))
         };
@@ -656,7 +656,7 @@ impl Login {
         let mut details = None;
         let card = match &self.qr {
             QrState::Loading => {
-                details = Some(div().h(px(46.)));
+                details = Some(div().h(ui::rem(46.)));
                 card.child(muted(palette, "正在获取二维码…"))
             }
             QrState::Idle => {
@@ -680,7 +680,7 @@ impl Login {
                     .child(
                         muted(palette, format!("{remaining}s"))
                             .font_family(cx.theme().mono_font_family.clone())
-                            .w(px(31.))
+                            .w(ui::rem(31.))
                             .text_right(),
                     )
                     .child(refresh(
@@ -694,11 +694,11 @@ impl Login {
                         .flex_col()
                         .items_center()
                         .gap(px(2.))
-                        .min_h(px(46.))
+                        .min_h(ui::rem(46.))
                         .child(
                             div()
-                                .text_size(px(13.))
-                                .line_height(px(20.))
+                                .text_size(ui::rem(13.))
+                                .line_height(ui::rem(20.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(if *scanned {
                                     "等待手机确认登录"
@@ -716,7 +716,7 @@ impl Login {
                     overlay()
                         .child(Icon::new(IconName::Check).size(px(40.)).text_color(rgb(qr::BLUE)))
                         .child("扫码成功")
-                        .child(div().text_size(px(12.)).child("请在手机端点击确认")),
+                        .child(div().text_size(ui::rem(12.)).child("请在手机端点击确认")),
                 )
             }
             QrState::Expired(qr) | QrState::Ready { content: qr, .. } => {

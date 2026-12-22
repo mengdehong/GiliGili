@@ -253,7 +253,7 @@ impl Render for CommentsView {
                         )
                         .when(self.episodes_open, |body| {
                             let width = f32::from(self.content_width(window));
-                            let scale = f32::from(window.rem_size()) / f32::from(ui::BASE_REM_SIZE);
+                            let scale = ui::scale(window);
                             let columns = (width / (160. * scale)).floor().clamp(1., 5.) as u16;
                             let grid = ui::grid::CardGrid::fit(width, 6. * scale, columns);
                             let episodes = grid.items(

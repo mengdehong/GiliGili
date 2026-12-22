@@ -95,10 +95,8 @@ impl DetailView {
                 self.control_popover(
                     "player-speed-popover",
                     ControlPanel::Speed,
-                    vod::text_button("speed-menu", label.clone(), cx)
-                        .w(px(48.))
+                    vod::speed_button("speed-menu", label.clone(), cx)
                         .accessibility_label(format!("倍速 · {label}"))
-                        .px_0()
                         .when(self.control_menu.active().is_none(), |button| button.tooltip("播放倍速")),
                     width.min(WIDTH * scale),
                     (self.control_menu.active() == Some(ControlPanel::Speed))

@@ -884,7 +884,7 @@ impl MainView {
                             .when(show_status, |cover| {
                                 cover.child(
                                     div().absolute().opacity(visual.opacity).top_2().left_2().child(
-                                        ui::content_badge(
+                                        ui::badge(
                                             palette,
                                             if card.live { "直播中" } else { "未开播" },
                                             card.live.then_some(palette.danger),
@@ -895,12 +895,7 @@ impl MainView {
                             })
                             .children(card.online.map(|online| {
                                 div().absolute().opacity(visual.opacity).right_2().bottom_2().child(
-                                    ui::content_badge(
-                                        Palette::DARK,
-                                        format!("{online} 人在线"),
-                                        None,
-                                        false,
-                                    ),
+                                    ui::badge(Palette::DARK, format!("{online} 人在线"), None, false),
                                 )
                             })),
                     )

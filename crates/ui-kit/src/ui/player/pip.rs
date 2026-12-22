@@ -1439,9 +1439,12 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         if presence.should_render() && !show_tools && !window.is_window_active() {
             window.request_animation_frame_while_inactive();
         }
-        let controls = presence
-            .should_render()
-            .then(|| self.controls(&content, presence.progress, show_tools, cx));
+        let controls = presence.should_render().then(|| {
+            let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
+            let scale = super::control_scale(scale, f32::from(rect.size.width), 176.);
+            let scale = super::control_scale(scale, f32::from(rect.size.height) - 28., 80.);
+            ui::page::scaled_content(scale, self.controls(&content, presence.progress, show_tools, cx))
+        });
         let timeline = content.timeline.take().filter(|_| !self.locked).map(|timeline| {
             self.timeline(
                 timeline,

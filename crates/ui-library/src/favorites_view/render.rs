@@ -373,8 +373,8 @@ impl FavoritesView {
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(ui::rem(14.))
+                    .line_height(ui::rem(22.))
                     .line_clamp(2)
                     .child(title.to_owned()),
             )

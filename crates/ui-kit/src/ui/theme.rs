@@ -45,7 +45,7 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
     }
     Theme::update(cx, |theme| {
         theme.font_family = family.to_owned().into();
-        theme.font_size = px(14.);
+        theme.font_size = super::BASE_REM_SIZE;
         theme.radius = px(4.);
         theme.radius_lg = px(6.);
         theme.window_radius = px(0.);

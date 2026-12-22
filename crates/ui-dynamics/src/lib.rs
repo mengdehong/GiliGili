@@ -785,6 +785,11 @@ impl DynamicsView {
         self.width = width;
         self.column_width = column_width;
         self.comment_width = settings.dynamic_comment_width;
+        if self.scale != scale
+            && let Body::Feed(feed) = &mut self.body
+        {
+            feed.followed_sizes.take();
+        }
         self.scale = scale;
         self.palette = palette;
         if self.prefs.filters.hide_commercial != settings.dynamics.filters.hide_commercial

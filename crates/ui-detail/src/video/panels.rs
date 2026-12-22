@@ -194,8 +194,8 @@ fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette) -> Div {
                 .font_weight(palette.title_weight())
                 .line_clamp(2)
                 .text_ellipsis()
-                .text_size(px(14.))
-                .line_height(px(22.))
+                .text_size(ui::rem(14.))
+                .line_height(ui::rem(22.))
                 .child(title.to_owned()),
         )
         .children(subtitle.map(|subtitle| {
@@ -505,7 +505,9 @@ impl DetailView {
                         let _ = owner.update(cx, |view, cx| action(view, window, cx));
                     })
                 };
-                menu = menu.accessibility_label("更多操作").max_w(px(216.));
+                menu = menu
+                    .accessibility_label("更多操作")
+                    .max_w(px(216. * cx.global::<ui_core::services::CurrentSettings>().0.scale()));
                 if let Some((season, _, label)) = view.collection_subscription_option() {
                     let owner = owner.clone();
                     menu = menu.item(
@@ -668,8 +670,8 @@ impl DetailView {
 
     fn related_heading() -> Div {
         div()
-            .text_size(px(16.))
-            .line_height(px(24.))
+            .text_size(ui::rem(16.))
+            .line_height(ui::rem(24.))
             .font_weight(FontWeight::MEDIUM)
             .child(Self::RELATED_TITLE)
     }
@@ -768,8 +770,8 @@ impl DetailView {
         let palette = site.palette(self.palette);
         let caption = |text: &str| self.video_caption(text).text_color(rgb(palette.meta));
         let columns = site.columns();
-        let cover_width = px(48.);
-        let cover_height = px(64.);
+        let cover_width = ui::rem(48.).to_pixels(window.rem_size());
+        let cover_height = ui::rem(64.).to_pixels(window.rem_size());
         let cover_size = ui::cover_size(cover_width, cover_height, window.scale_factor());
         Some(match &season.recommendations {
             SeasonRecommendations::Pending => return None,
@@ -1065,7 +1067,7 @@ impl DetailView {
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .h(px(76.))
+                .h(ui::rem(76.))
                 .rounded_md()
                 .border_1()
                 .border_color(self.palette.panel_border())
@@ -1094,7 +1096,7 @@ impl DetailView {
         div()
             .id("video-coin-options")
             .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
-            .w(px(252.))
+            .w(ui::rem(252.))
             .flex()
             .flex_col()
             .gap_3()
@@ -1306,7 +1308,7 @@ impl DetailView {
         div()
             .id("video-folder-picker")
             .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
-            .w(px(180.))
+            .w(ui::rem(180.))
             .flex()
             .flex_col()
             .gap_2()
@@ -1321,7 +1323,7 @@ impl DetailView {
             .child(ui::nested_vertical_scroll(
                 div()
                     .id("video-folder-list")
-                    .max_h(px(238.))
+                    .max_h(ui::rem(238.))
                     .when(searchable, |list| list.border_t_1().border_color(self.palette.panel_border()))
                     .child(rows),
             ))
@@ -1455,7 +1457,7 @@ impl DetailView {
                 .accessibility_label(folder.title.clone())
                 .checked(selection.selected.contains(&id))
                 .disabled(self.video_busy() || folder.is_full() && !folder.contains_video)
-                .h(px(34.))
+                .h(ui::rem(34.))
                 .px_1()
                 .w_full()
                 .min_w_0()
@@ -1786,7 +1788,7 @@ impl DetailView {
             });
         let content =
             div()
-                .w(px(188.))
+                .w(ui::rem(188.))
                 .max_w_full()
                 .flex()
                 .flex_col()
@@ -1832,7 +1834,7 @@ impl DetailView {
                         .label("包含当前时间")
                         .tooltip(timestamp(time.as_secs_f64()))
                         .checked(current.is_some())
-                        .h(px(34.))
+                        .h(ui::rem(34.))
                         .pl(gpui_kit::relative(0.19))
                         .w_full()
                         .items_center()
@@ -1846,7 +1848,7 @@ impl DetailView {
                     panel.child(ui::nested_vertical_scroll(
                         div()
                             .id("share-parts")
-                            .max_h(px(112.))
+                            .max_h(ui::rem(112.))
                             .flex()
                             .flex_col()
                             .gap_1()

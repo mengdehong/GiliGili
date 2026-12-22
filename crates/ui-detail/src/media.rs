@@ -861,7 +861,7 @@ impl DetailView {
             cx,
         )
         .px_2()
-        .max_w(px(max_label_width))
+        .max_w(ui::rem(max_label_width))
         .accessibility_label(caption.clone())
         .when(self.control_menu.active().is_none(), |button| {
             if let Some(key) = self.shortcut_label(ui_core::shortcuts::Shortcut::Quality, cx) {

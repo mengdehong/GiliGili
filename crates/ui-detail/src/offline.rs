@@ -592,22 +592,24 @@ impl DetailView {
                 ))
             }),
         );
+        let scale = ui::scale(window);
         let body = match selected {
             CachedList::Playlist => Some(self.episode_choices(
                 QueueRows::offline(self.mode.cached()?),
                 EpisodeListLayout::Bounded {
-                    height: 224.,
+                    height: 224. * scale,
                     frame,
                     tab: SidebarTab::Episodes(EpisodeList::Playlist),
                 },
                 None,
                 cx,
             )),
-            CachedList::Subtitles => {
-                Some(self.subtitle_list(Some(280.), Some(frame), cx).into_any_element())
-            }
+            CachedList::Subtitles => Some(
+                self.subtitle_list(Some(280. * scale), Some(frame), cx)
+                    .into_any_element(),
+            ),
             CachedList::Danmaku => self
-                .sidebar_danmaku_list(Some(224.), false, frame, cx)
+                .sidebar_danmaku_list(Some(224. * scale), false, frame, cx)
                 .map(IntoElement::into_any_element),
         };
         Some(div().flex().flex_col().gap_2().child(tabs).children(body))
@@ -774,7 +776,7 @@ impl DetailView {
             .px_3()
             .py(px(6.))
             .text_sm()
-            .line_height(px(22.))
+            .line_height(ui::rem(22.))
             .border_t_1()
             .border_color(self.palette.panel_border())
             .child(

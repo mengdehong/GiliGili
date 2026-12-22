@@ -427,6 +427,8 @@ pub(super) struct ProgressTime {
 impl Render for ProgressTime {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hours = self.label.duration >= 3600;
+        let font_size = ui_kit::ui::rem(11.).to_pixels(window.rem_size());
+        let line_height = ui_kit::ui::rem(16.);
         let position = display_time(self.label.position, hours);
         let position = if window.is_a11y_active() {
             div()
@@ -443,7 +445,7 @@ impl Render for ProgressTime {
             run.font.features = tabular_numbers();
             let width = window
                 .text_system()
-                .shape_line(position.into(), px(11.), std::slice::from_ref(&run), None)
+                .shape_line(position.into(), font_size, std::slice::from_ref(&run), None)
                 .width;
             let time = cx.weak_entity();
             canvas(
@@ -454,7 +456,7 @@ impl Render for ProgressTime {
                         let text = display_time(time.read(cx).label.position, hours);
                         let line = window.text_system().shape_line(
                             text.into(),
-                            px(11.),
+                            font_size,
                             std::slice::from_ref(&run),
                             None,
                         );
@@ -471,7 +473,7 @@ impl Render for ProgressTime {
                 },
             )
             .w(width.ceil())
-            .h(px(16.))
+            .h(line_height)
             .flex_none()
             .into_any_element()
         };
@@ -481,9 +483,9 @@ impl Render for ProgressTime {
             .flex()
             .items_center()
             .gap_1()
-            .text_size(px(11.))
+            .text_size(font_size)
             .font_features(tabular_numbers())
-            .line_height(px(16.))
+            .line_height(line_height)
             .whitespace_nowrap()
             .child(position)
             .when(!self.compact, |time| {

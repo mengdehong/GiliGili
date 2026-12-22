@@ -69,10 +69,15 @@ impl DetailView {
     }
 
     pub(crate) fn subtitle_panel(&self, window: &Window, cx: &Context<Self>) -> (f32, Option<Div>) {
+        let scale = ui::scale(window);
         match self.control_menu.active() {
-            Some(ControlPanel::Subtitles) => (MENU_WIDTH, Some(self.subtitle_options(window, cx))),
-            Some(ControlPanel::SubtitleList) => (400., Some(self.subtitle_popover_list(cx))),
-            _ => (MENU_WIDTH, None),
+            Some(ControlPanel::Subtitles) => {
+                (MENU_WIDTH * scale, Some(self.subtitle_options(window, cx)))
+            }
+            Some(ControlPanel::SubtitleList) => {
+                (400. * scale, Some(self.subtitle_popover_list(scale, cx)))
+            }
+            _ => (MENU_WIDTH * scale, None),
         }
     }
 

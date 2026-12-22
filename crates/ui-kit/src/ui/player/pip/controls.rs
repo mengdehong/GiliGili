@@ -39,8 +39,8 @@ impl<T: PipSource> MiniPlayer<T> {
         dimmed: bool,
     ) -> Button {
         ui::player::icon_button(id, icon, label, cx)
-            .h(px(24.))
-            .w(px(24.))
+            .h(ui::rem(24.))
+            .w(ui::rem(24.))
             .rounded_full()
             .when(dimmed, |button| button.text_color(rgb(ui::theme::player::INK).opacity(0.52)))
     }
@@ -204,8 +204,8 @@ impl<T: PipSource> MiniPlayer<T> {
                 .with_size(Size::XSmall)
                 .label(seconds.to_string())
                 .px_0()
-                .h(px(28.))
-                .w(px(42.))
+                .h(ui::rem(28.))
+                .w(ui::rem(42.))
             };
             let mut controls = capsule().relative();
             if content.timeline.is_some() {
@@ -222,8 +222,8 @@ impl<T: PipSource> MiniPlayer<T> {
                 };
                 controls = controls.child(
                     Self::action_button(cx, id, icon, label, false, action)
-                        .h(px(34.))
-                        .w(px(34.)),
+                        .h(ui::rem(34.))
+                        .w(ui::rem(34.)),
                 );
             }
             if content.timeline.is_some() {

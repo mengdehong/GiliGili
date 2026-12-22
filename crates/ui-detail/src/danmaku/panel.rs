@@ -124,7 +124,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if layout == ControlLayout::CompactQueue
+        if layout == ControlLayout::CompactMedia
             && let Some(trigger) = self.danmaku_compose_button("chat-lines", cx)
         {
             return div()
@@ -169,7 +169,7 @@ impl DetailView {
                 let popup = self.floating_danmaku_editor(trigger, width, window, cx);
                 ToolbarEditor::Trigger(popup.into_any_element())
             }),
-            ControlLayout::Compact | ControlLayout::CompactQueue => None,
+            ControlLayout::Compact | ControlLayout::CompactMedia => None,
         };
         player::danmaku_toolbar(
             toggle,
@@ -318,12 +318,17 @@ impl DetailView {
     }
 
     pub(crate) fn danmaku_feedback(&self, cx: &Context<Self>) -> Option<Div> {
+        let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
         let error = self.danmaku.notice.as_deref().or(self.danmaku.prefs_error.as_deref());
         let notice = error.or(self.danmaku.send_confirmation.as_ref().map(|_| "弹幕已发送。"))?;
         Some(
             div()
                 .absolute()
-                .bottom(px(player::VOD_STRIP) + FLOATING_HEIGHT + FLOATING_GAP * 2.)
+                .bottom(
+                    px(player::vod_strip_height(scale))
+                        + FLOATING_GAP * 2.
+                        + FLOATING_HEIGHT.to_pixels(ui::BASE_REM_SIZE * scale),
+                )
                 .left_2()
                 .max_w_full()
                 .flex()
@@ -418,6 +423,7 @@ impl DetailView {
         let page = list.page;
         let total = self.danmaku_page_count();
         let rows = data.map(|data| data.rows.clone()).unwrap_or_default();
+        let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
         let time_width = crate::sidebar_time_width(rows.last().map(|row| row.position));
         let selected = list.selected;
         let keyboard_row = match surface {
@@ -446,7 +452,8 @@ impl DetailView {
             let count = rows.len();
             let list_scroll = &list.sidebar_scroll;
             let hints = self.list_hints.clone();
-            let list = uniform_list(("danmaku-rows", page), count, move |range, _, cx| {
+            let list = uniform_list(("danmaku-rows", page), count, move |range, window, cx| {
+                let time_width = time_width(window);
                 let quick = weak.upgrade().and_then(|view| view.read(cx).danmaku.quick.as_ref());
                 rows[range]
                     .iter()
@@ -464,7 +471,7 @@ impl DetailView {
                         div()
                             .id(("danmaku-row", id.get()))
                             .w_full()
-                            .h(px(SIDEBAR_ROW_HEIGHT))
+                            .h(ui::rem(SIDEBAR_ROW_HEIGHT))
                             .px_2()
                             .gap(SIDEBAR_COLUMN_GAP)
                             .group("danmaku-row")
@@ -504,7 +511,7 @@ impl DetailView {
                                             .children(row.picture.as_deref().map(|picture| {
                                                 div()
                                                     .flex_none()
-                                                    .size(px(18.))
+                                                    .size(ui::rem(18.))
                                                     .child(ui::emote::image(picture.url().as_str()))
                                             }))
                                             .child(div().min_w_0().truncate().child(content.clone())),
@@ -559,7 +566,7 @@ impl DetailView {
                                     .px(px(3.))
                                     .bg(rgb(palette.muted).opacity(0.08))
                                     .text_xs()
-                                    .line_height(px(15.))
+                                    .line_height(ui::rem(15.))
                                     .text_color(rgb(palette.muted))
                                     .child(mode)
                             }))
@@ -608,7 +615,9 @@ impl DetailView {
                     })
                     .collect::<Vec<_>>()
             })
-            .h(px((SIDEBAR_ROW_HEIGHT * count as f32).min(height.unwrap_or(224.))))
+            .h(px(
+                (SIDEBAR_ROW_HEIGHT * scale * count as f32).min(height.unwrap_or(224. * scale))
+            ))
             .w_full()
             .when(matches!(surface, ListSurface::Sidebar { .. }), |rows| {
                 rows.track_scroll(list_scroll)
@@ -827,7 +836,7 @@ impl DetailView {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_size(px(12.))
+                        .text_size(ui::rem(12.))
                         .whitespace_nowrap()
                         .child(Icon::empty().path(format!("iconoir/{icon}.svg")).with_size(px(13.)))
                         .child(label),

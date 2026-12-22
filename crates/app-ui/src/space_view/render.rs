@@ -4,9 +4,9 @@ use app_core::{
     comments::Source as CommentSource,
     links::LinkTarget,
     messages::{ShareCard, ShareSource},
-    space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab, VideoMetadata},
+    space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab},
 };
-use chrono::{DateTime, Utc};
+use chrono::Local;
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
@@ -25,7 +25,7 @@ use ui_core::snapshot::{Load, Read};
 use ui_library::relations_view::OwnRelationsTab;
 use ui_core::actions::ShareMessage;
 use ui_kit::{
-    gallery::{CardMenu, VideoCardMenu, VideoCreator},
+    gallery::{CardMenu, VideoCardMenu, VideoCreator, VideoTile},
     ui::{
         self,
         browse::CONTROL_HEIGHT,
@@ -103,7 +103,7 @@ impl SpaceView {
             && let Panel::Content(content) = &self.panel
             && content.tab == SpaceTab::Home
         {
-            return self.content_panel(profile, content, cx);
+            return self.content_panel(profile, content, window, cx);
         }
         let feed = matches!(self.panel, Panel::Dynamics { .. });
         let selected = match &self.panel {
@@ -126,10 +126,10 @@ impl SpaceView {
             _ => None,
         };
         let about: AnyElement = match &self.panel {
-            Panel::Home => self.home(profile, own, cx).into_any_element(),
+            Panel::Home => self.home(profile, own, window, cx).into_any_element(),
             Panel::Dynamics { feed, .. } => feed.clone().into_any_element(),
             Panel::Content(content) => self
-                .content_panel(profile, content, cx)
+                .content_panel(profile, content, window, cx)
                 .w_full()
                 .max_w(px(content_width))
                 .mx_auto()
@@ -457,7 +457,7 @@ impl SpaceView {
         let name = div()
             .min_w_0()
             .truncate()
-            .when_else(compact, |name| name.text_lg(), |name| name.text_size(px(18.)))
+            .when_else(compact, |name| name.text_lg(), |name| name.text_size(ui::rem(18.)))
             .font_weight(FontWeight::SEMIBOLD)
             .child(profile.name.clone());
         let name = if let Some(accounts) = accounts {
@@ -494,8 +494,8 @@ impl SpaceView {
                 .bg(rgb(color).opacity(0.12))
                 .when(!compact, |badge| badge.bg(black().opacity(0.46)))
                 .text_color(rgb(color))
-                .text_size(px(11.))
-                .line_height(px(17.))
+                .text_size(ui::rem(11.))
+                .line_height(ui::rem(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label)
         };
@@ -748,7 +748,7 @@ impl SpaceView {
         (header, Some(div().child(section)))
     }
 
-    fn home(&self, profile: &Profile, own: bool, cx: &Context<Self>) -> Div {
+    fn home(&self, profile: &Profile, own: bool, window: &Window, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -780,7 +780,7 @@ impl SpaceView {
                             .child(self.heading(kind.label()))
                             .child(all),
                     )
-                    .child(self.items(tab, kind, &items[..items.len().min(4)], cx))
+                    .child(self.items(tab, kind, &items[..items.len().min(4)], window, cx))
             }))
     }
 
@@ -1024,7 +1024,13 @@ impl SpaceView {
         }
     }
 
-    fn content_panel(&self, profile: &Profile, content: &Content, cx: &Context<Self>) -> Div {
+    fn content_panel(
+        &self,
+        profile: &Profile,
+        content: &Content,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let kind = content.kind;
         let tab = content.tab;
         let entry = profile.tabs.iter().find(|entry| entry.kind == tab);
@@ -1046,7 +1052,7 @@ impl SpaceView {
                 };
                 ui::notice(self.palette, message, None)
             }
-            Read::Ready(page) => self.items(tab, kind, &page.items, cx),
+            Read::Ready(page) => self.items(tab, kind, &page.items, window, cx),
         };
         let number = content.cursors.len();
         let next = matches!(&content.data, Read::Ready(page) if page.next.is_some());
@@ -1105,7 +1111,14 @@ impl SpaceView {
             })
     }
 
-    fn items(&self, tab: SpaceTab, kind: ContentKind, items: &[ContentItem], cx: &Context<Self>) -> Div {
+    fn items(
+        &self,
+        tab: SpaceTab,
+        kind: ContentKind,
+        items: &[ContentItem],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let accent = self.palette.accent;
         let emotes = match &self.emotes {
             Read::Ready(emotes) => Some(emotes),
@@ -1121,13 +1134,25 @@ impl SpaceView {
         let recent = self.mode == Mode::Mine
             && matches!(kind, ContentKind::RecentCoins | ContentKind::RecentLikes);
         let cover_height = px((width * 9. / 16.).min(200. * self.layout.scale));
-        let now = Utc::now();
+        let now = Local::now();
+        let tile = VideoTile::feed(width, self.layout.scale, window);
+        let background = ui::wallpaper::card_backgrounds(self.palette);
         let hover = self.palette.hover_fill();
         let border = rgb(self.palette.input);
         div().child(
             grid.container()
                 .id(("space-items", kind as usize))
-                .gap_y(px(grid.gap))
+                .gap_y(
+                    if matches!(
+                        kind,
+                        ContentKind::AllUploads | ContentKind::Videos | ContentKind::ChargingVideos
+                    ) || recent
+                    {
+                        window.pixel_snap(px(tile.row_gap()))
+                    } else {
+                        px(grid.gap)
+                    },
+                )
                 .children(items.iter().enumerate().map(|(index, item)| {
                     let target = item.target.clone();
                     let title = item.title.clone();
@@ -1150,84 +1175,34 @@ impl SpaceView {
                     let upload_video = matches!(kind, ContentKind::Videos | ContentKind::ChargingVideos)
                         || (tab == SpaceTab::Uploads
                             && matches!(&target, ItemTarget::Link(LinkTarget::Video(_))));
-                    let metadata = item.video_metadata.as_ref().filter(|_| upload_video || recent);
-                    let cover = if upload_video || recent {
-                        Some(div().relative().w_full().aspect_ratio(16. / 9.).child(
-                            div().absolute().inset_0().child(thumbnail(
-                                ui::cover(item.image.as_ref(), ObjectFit::Cover),
-                                metadata.and_then(|metadata| metadata.duration),
-                                None,
-                                self.palette,
-                            )),
-                        ))
-                    } else if kind == ContentKind::Favorites {
-                        Some(
-                            div()
-                                .w_full()
-                                .h(cover_height)
-                                .child(ui::collection_cover(item.image.as_ref(), self.palette)),
-                        )
-                    } else {
-                        item.image.as_ref().map(|image| {
-                            div()
-                                .w_full()
-                                .h(cover_height)
-                                .child(ui::cover(Some(image), ObjectFit::Cover))
-                        })
-                    };
-                    let page_link = match &target {
-                        ItemTarget::Link(LinkTarget::Page(url) | LinkTarget::Short(url)) => {
-                            Some(url.to_string())
+                    let page_menu = match &target {
+                        ItemTarget::Link(
+                            link_target @ (LinkTarget::Page(url) | LinkTarget::Short(url)),
+                        ) => {
+                            let link = url.to_string();
+                            Some(
+                                CardMenu::new(None, move |mut menu, _, _| {
+                                    if let Some(share) = &share {
+                                        menu = menu.menu(
+                                            "分享至站内私信",
+                                            Box::new(ShareMessage(share.clone())),
+                                        );
+                                    }
+                                    menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
+                                })
+                                .with_target(Some(link_target)),
+                            )
                         }
                         _ => None,
+                    };
+                    let label = if tab == SpaceTab::Uploads {
+                        ui_dynamics::upload_title(&title, emotes, self.palette)
+                    } else {
+                        title.clone().into_any_element()
                     };
                     let content = div()
                         .id(("space-item-content", index))
                         .text_color(rgb(self.palette.ink))
-                        .children(cover)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .p_3()
-                                .when(tab == SpaceTab::Uploads || upload_video || recent, |body| {
-                                    body.p_2()
-                                })
-                                .when(video.is_some() || page_link.is_some(), |body| {
-                                    body.pr(ui::rem(24.))
-                                })
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .map(|text| {
-                                            if recent {
-                                                text.truncate()
-                                            } else {
-                                                text.line_clamp(2)
-                                            }
-                                        })
-                                        .child(if tab == SpaceTab::Uploads {
-                                            ui_dynamics::upload_title(&title, emotes, self.palette)
-                                        } else {
-                                            title.clone().into_any_element()
-                                        }),
-                                )
-                                .children(metadata.and_then(|metadata| {
-                                    if recent && let Some(creator) = &metadata.creator {
-                                        return Some(self.muted(creator.clone()).truncate());
-                                    }
-                                    self.video_metadata(metadata, now)
-                                }))
-                                .when(
-                                    !item.description.is_empty() && !upload_video && !recent,
-                                    |body| {
-                                        body.child(self.muted(item.description.clone()).line_clamp(3))
-                                    },
-                                ),
-                        )
                         .when(clickable, |card| {
                             card.focusable()
                                 .tab_stop(true)
@@ -1248,23 +1223,74 @@ impl SpaceView {
                                     ItemTarget::None => {}
                                 }))
                         });
+                    if upload_video || recent {
+                        let metadata = item.video_metadata.as_ref();
+                        let cover =
+                            tile.cover(item.image.as_deref(), None, metadata.and_then(|m| m.duration));
+                        let later = video.as_ref().map(|video| video.later(cx).overlay(tile.scale));
+                        let menu = video.map(VideoCardMenu::menu).or(page_menu);
+                        let creator = metadata
+                            .filter(|_| recent)
+                            .and_then(|m| m.creator.clone())
+                            .unwrap_or_default();
+                        let details = tile.video_metadata_at(
+                            self.palette,
+                            creator,
+                            metadata.and_then(|m| m.views),
+                            metadata.and_then(|m| m.published_at).map(|date| (date, now)),
+                            menu.as_ref(),
+                        );
+                        let card = tile
+                            .card(content, self.palette, background(), cover, label, details)
+                            .children(later);
+                        return match menu {
+                            Some(menu) => menu.bind(card),
+                            None => card.into_any_element(),
+                        };
+                    }
+                    let cover = if kind == ContentKind::Favorites {
+                        Some(
+                            div()
+                                .w_full()
+                                .h(cover_height)
+                                .child(ui::collection_cover(item.image.as_ref(), self.palette)),
+                        )
+                    } else {
+                        item.image.as_ref().map(|image| {
+                            div()
+                                .w_full()
+                                .h(cover_height)
+                                .child(ui::cover(Some(image), ObjectFit::Cover))
+                        })
+                    };
+                    let content = content.children(cover).child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_3()
+                            .when(tab == SpaceTab::Uploads, |body| body.p_2())
+                            .when(video.is_some() || page_menu.is_some(), |body| body.pr(ui::rem(24.)))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .line_clamp(2)
+                                    .child(label),
+                            )
+                            .when(!item.description.is_empty(), |body| {
+                                body.child(self.muted(item.description.clone()).line_clamp(3))
+                            }),
+                    );
                     let content = if let Some(video) = video {
                         video.attach(content, self.layout.scale, cx)
-                    } else if let Some(link) = page_link {
-                        let target = LinkTarget::parse(&link);
-                        CardMenu::new(None, move |mut menu, _, _| {
-                            if let Some(share) = &share {
-                                menu =
-                                    menu.menu("分享至站内私信", Box::new(ShareMessage(share.clone())));
-                            }
-                            menu.item(ui::feedback::copy_text_item("复制链接", link.clone()))
-                        })
-                        .with_target(target.as_ref())
-                        .attach(content)
+                    } else if let Some(menu) = page_menu {
+                        menu.attach(content)
                     } else {
                         content.into_any_element()
                     };
-                    let colors = if tab == SpaceTab::Uploads || upload_video || recent {
+                    let colors = if tab == SpaceTab::Uploads {
                         Some(self.palette.card_colors())
                     } else {
                         None
@@ -1288,34 +1314,8 @@ impl SpaceView {
                             card.hover(move |card| card.bg(hover).border_color(border))
                         })
                         .child(content)
+                        .into_any_element()
                 })),
-        )
-    }
-
-    fn video_metadata(&self, metadata: &VideoMetadata, now: DateTime<Utc>) -> Option<Div> {
-        let VideoMetadata { views, published_at, .. } = *metadata;
-        if views.is_none() && published_at.is_none() {
-            return None;
-        }
-        Some(
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap_1()
-                .whitespace_nowrap()
-                .text_size(px(11. * self.layout.scale))
-                .text_color(rgb(self.palette.muted))
-                .children(views.map(|views| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Icon::new(IconName::Play).size(px(12. * self.layout.scale)))
-                        .child(ui::abbreviated_count(views))
-                }))
-                .when(views.is_some() && published_at.is_some(), |row| row.child("·"))
-                .children(published_at.map(|date| ui_library::relative_date(date, now))),
         )
     }
 

@@ -56,6 +56,7 @@ impl RecommendationRow {
 
 impl DetailView {
     pub(crate) fn playback_finished(&self, layout: PlayerLayout, cx: &Context<Self>) -> Div {
+        let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
         let cards = self.related_cards();
         let [width, height] = layout.stage();
         let fullscreen = layout.fullscreen();
@@ -67,7 +68,7 @@ impl DetailView {
                     .hover(white().opacity(0.21))
                     .active(white().opacity(0.26)),
             )
-            .h(px(HEADER_HEIGHT))
+            .h(ui::rem(HEADER_HEIGHT))
             .flex_none()
             .rounded(px(6.))
             .border_1()
@@ -88,16 +89,18 @@ impl DetailView {
             .flex()
             .items_center()
             .justify_center();
-        let Some(RecommendationRow { count, card_width }) =
-            RecommendationRow::fit([width - sidebar_inset, height], fullscreen.is_some(), cards.len())
-        else {
+        let Some(RecommendationRow { count, card_width }) = RecommendationRow::fit(
+            [(width - sidebar_inset) / scale, height / scale],
+            fullscreen.is_some(),
+            cards.len(),
+        ) else {
             return overlay.child(replay);
         };
         overlay.child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(CARD_GAP))
+                .gap(ui::rem(CARD_GAP))
                 .child(
                     div()
                         .flex()
@@ -107,11 +110,10 @@ impl DetailView {
                         .child(replay),
                 )
                 .child(
-                    div().flex().gap(px(CARD_GAP)).children(
-                        cards
-                            .iter()
-                            .take(count)
-                            .map(|card| finished_card(card, card_width, self.palette, cx)),
+                    div().flex().gap(ui::rem(CARD_GAP)).children(
+                        cards.iter().take(count).map(|card| {
+                            finished_card(card, card_width * scale, scale, self.palette, cx)
+                        }),
                     ),
                 ),
         )
@@ -121,6 +123,7 @@ impl DetailView {
 fn finished_card(
     card: &VideoCard,
     card_width: f32,
+    scale: f32,
     palette: Palette,
     cx: &Context<DetailView>,
 ) -> AnyElement {
@@ -178,18 +181,18 @@ fn finished_card(
                 .py_1()
                 .child(
                     div()
-                        .h(px(2. * TITLE_LINE_HEIGHT))
+                        .h(ui::rem(2. * TITLE_LINE_HEIGHT))
                         .text_sm()
-                        .line_height(px(TITLE_LINE_HEIGHT))
+                        .line_height(ui::rem(TITLE_LINE_HEIGHT))
                         .line_clamp(2)
                         .child(card.title.clone()),
                 )
                 .child(
                     div()
-                        .h(px(META_LINE_HEIGHT))
+                        .h(ui::rem(META_LINE_HEIGHT))
                         .text_xs()
-                        .pr(px(20.))
-                        .line_height(px(META_LINE_HEIGHT))
+                        .pr(ui::rem(20.))
+                        .line_height(ui::rem(META_LINE_HEIGHT))
                         .text_color(white().opacity(0.66))
                         .truncate()
                         .child(metadata),
@@ -204,7 +207,7 @@ fn finished_card(
                 action: RelatedAction::ContinueInPlayer,
             });
         }));
-    video.attach(element, 1., cx)
+    video.attach(element, scale, cx)
 }
 
 #[cfg(test)]

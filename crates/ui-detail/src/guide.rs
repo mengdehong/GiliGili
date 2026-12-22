@@ -141,7 +141,9 @@ impl DetailView {
                     if comments {
                         bar.top_3()
                     } else if self.expanded_player_mode(window).is_some() {
-                        bar.bottom(px(super::overlay::DOCK_FOOTPRINT + 8.))
+                        bar.bottom(px(super::overlay::DOCK_BOTTOM
+                            + ui_kit::ui::player::vod_strip_height(ui_kit::ui::scale(window))
+                            + 8.))
                     } else {
                         bar.bottom_3()
                     }

@@ -257,8 +257,8 @@ impl MessagesView {
             .children((time.is_some() || menu.is_some()).then(|| {
                 div()
                     .relative()
-                    .w(px(44.))
-                    .h(px(22.))
+                    .w(ui::rem(44.))
+                    .h(ui::rem(22.))
                     .flex()
                     .items_center()
                     .justify_end()
@@ -670,9 +670,12 @@ impl MessagesView {
     fn emote_picker(&self, chat: &Chat, cx: &Context<Self>) -> Div {
         match chat.emotes.as_ref() {
             Some(Load::Ready(emotes)) if emotes.is_empty() => self.caption("暂无表情"),
-            Some(Load::Ready(emotes)) => {
-                div().child(div().id("message-emotes").max_h(px(152.)).overflow_y_scroll().child(
-                    div().flex().flex_wrap().gap_2().children(emotes.iter().enumerate().map(
+            Some(Load::Ready(emotes)) => div().child(
+                div()
+                    .id("message-emotes")
+                    .max_h(ui::rem(152.))
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_wrap().gap_2().children(emotes.iter().enumerate().map(
                         |(index, emote)| {
                             let token = emote.token.clone();
                             div()
@@ -695,9 +698,8 @@ impl MessagesView {
                                     }
                                 }))
                         },
-                    )),
-                ))
-            }
+                    ))),
+            ),
             Some(Load::Failed(error)) => div()
                 .flex()
                 .items_center()

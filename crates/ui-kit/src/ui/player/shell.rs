@@ -140,12 +140,14 @@ pub struct ExpandedSidebar {
 }
 
 impl ExpandedSidebar {
-    pub fn new(viewport: f32, width: f32, reveal: f32, theater: bool) -> Self {
-        let mode = if theater && viewport >= THEATER_MIN_STAGE_WIDTH + PlayerSidebarWidth::MAX as f32 {
-            TheaterDrawerMode::Push
-        } else {
-            TheaterDrawerMode::Overlay
-        };
+    pub fn new(viewport: f32, width: f32, reveal: f32, theater: bool, scale: f32) -> Self {
+        let width = width * scale;
+        let mode =
+            if theater && viewport / scale >= THEATER_MIN_STAGE_WIDTH + PlayerSidebarWidth::MAX as f32 {
+                TheaterDrawerMode::Push
+            } else {
+                TheaterDrawerMode::Overlay
+            };
         Self { width, visible_width: width * reveal, mode }
     }
 
@@ -380,12 +382,12 @@ mod tests {
     fn theater_push_reserves_only_the_revealed_width() {
         for width in [320., 520.] {
             let viewport = 1240.;
-            let drawer = ExpandedSidebar::new(viewport, width, 0.5, true);
+            let drawer = ExpandedSidebar::new(viewport, width, 0.5, true, 1.);
             assert_eq!(drawer.mode, TheaterDrawerMode::Push);
             assert_eq!(drawer.overlay_width(), 0.);
             assert_eq!(drawer.right_offset(), -width * 0.5);
             assert_eq!(ExpandedSidebar::stage_width(viewport, Some(drawer)), viewport - width * 0.5);
-            let open = ExpandedSidebar::new(viewport, width, 1., true);
+            let open = ExpandedSidebar::new(viewport, width, 1., true, 1.);
             assert_eq!(ExpandedSidebar::stage_width(viewport, Some(open)), viewport - width);
             assert!(ExpandedSidebar::stage_width(viewport, Some(open)) >= 720.);
         }
@@ -396,7 +398,7 @@ mod tests {
     fn narrow_theater_and_fullscreen_overlay_leave_the_stage_width_unchanged() {
         for (viewport, theater) in [(1239., true), (1440., false), (560., true)] {
             let width = PlayerSidebarWidth::from(520).fits(viewport);
-            let drawer = ExpandedSidebar::new(viewport, width, 0.5, theater);
+            let drawer = ExpandedSidebar::new(viewport, width, 0.5, theater, 1.);
             assert_eq!(drawer.mode, TheaterDrawerMode::Overlay);
             assert_eq!(drawer.overlay_width(), width * 0.5);
             assert_eq!(drawer.right_offset(), -width * 0.5);

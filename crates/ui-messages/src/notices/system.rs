@@ -57,8 +57,8 @@ impl MessagesView {
         }
         buttons.push(self.notice_delete_button(notice, cx));
         let body = div()
-            .text_size(px(14.))
-            .line_height(px(22.4))
+            .text_size(ui::rem(14.))
+            .line_height(ui::rem(22.4))
             .text_color(rgb(palette.ink).opacity(0.88))
             .when(notice.system_segments.is_empty(), |body| body.child(notice.content.clone()))
             .when(!notice.system_segments.is_empty(), |body| {
@@ -96,7 +96,7 @@ impl MessagesView {
                     .gap_1()
                     .child(
                         div()
-                            .min_h(px(24.))
+                            .min_h(ui::rem(24.))
                             .flex()
                             .items_start()
                             .gap_2()

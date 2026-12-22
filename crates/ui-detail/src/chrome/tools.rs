@@ -278,7 +278,7 @@ impl DetailView {
                     status.is_some(),
                     fullscreen,
                     theater_available,
-                    layout == ControlLayout::CompactQueue,
+                    layout == ControlLayout::CompactMedia,
                     cx,
                 ))
             })

@@ -84,8 +84,8 @@ impl Gallery {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(16.))
-                                    .line_height(px(23.))
+                                    .text_size(ui::rem(16.))
+                                    .line_height(ui::rem(23.))
                                     .child(SelectableText::new(
                                         "video-cover-title",
                                         panel.cover.title.clone(),
@@ -100,8 +100,8 @@ impl Gallery {
                                     .then(|| {
                                         div()
                                             .text_color(rgb(palette.muted))
-                                            .text_size(px(13.))
-                                            .line_height(px(19.))
+                                            .text_size(ui::rem(13.))
+                                            .line_height(ui::rem(19.))
                                             .line_clamp(2)
                                             .text_overflow(gpui_kit::TextOverflow::Truncate("…".into()))
                                             .overflow_hidden()
@@ -300,7 +300,7 @@ impl Gallery {
                     .px_1()
                     .rounded(px(4.))
                     .text_xs()
-                    .line_height(px(18.))
+                    .line_height(ui::rem(18.))
                     .font_features(ui::tabular_numbers())
                     .bg(rgba(ui::theme::COVER_TIME))
                     .text_color(rgb(ui::theme::player::INK))
@@ -314,7 +314,7 @@ impl Gallery {
                     .px_1()
                     .rounded(px(4.))
                     .text_xs()
-                    .line_height(px(18.))
+                    .line_height(ui::rem(18.))
                     .font_features(ui::tabular_numbers())
                     .bg(rgba(ui::theme::COVER_TIME))
                     .text_color(rgb(ui::theme::player::INK))
@@ -391,7 +391,7 @@ impl Gallery {
             .gap_2()
             .items_center()
             .text_xs()
-            .line_height(px(18.))
+            .line_height(ui::rem(18.))
             .font_features(ui::tabular_numbers())
             .text_color(rgb(palette.muted))
             .when_else(
@@ -402,7 +402,7 @@ impl Gallery {
                             .ghost()
                             .compact()
                             .p_0()
-                            .h(px(20.))
+                            .h(ui::rem(20.))
                             .max_w(px(175.))
                             .tooltip(format!("打开 {} 的主页", owner.name))
                             .child(div().min_w_0().truncate().child(format!("{} ↗", owner.name)))
@@ -426,7 +426,7 @@ impl Gallery {
                     .ghost()
                     .compact()
                     .p_0()
-                    .h(px(20.))
+                    .h(ui::rem(20.))
                     .text_color(rgb(palette.muted))
                     .tooltip("复制 BV 号 (B)")
                     .label(bvid.to_string())

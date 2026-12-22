@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Utc};
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Pixels, SharedString, TextOverflow, Window,
+    AnyElement, Div, FontWeight, Pixels, SharedString, Stateful, TextOverflow, Window,
     assets::IconName,
     component::{
         Icon, Sizable, Size,
@@ -146,6 +146,26 @@ impl VideoTile {
             }))
     }
 
+    pub fn card(
+        self,
+        card: Stateful<Div>,
+        palette: Palette,
+        background: Div,
+        cover: Div,
+        title: impl IntoElement,
+        metadata: Div,
+    ) -> Stateful<Div> {
+        card.group(super::CardOverlay::GROUP)
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(background)
+            .child(cover)
+            .text_color(rgb(palette.panel_ink()))
+            .child(self.title_block(self.title_line * 2.).child(title))
+            .child(metadata)
+    }
+
     pub fn play_button(
         self,
         cover: impl IntoElement,
@@ -176,13 +196,16 @@ impl VideoTile {
     }
 
     pub fn title_container(self, height: Pixels, palette: Palette) -> Div {
+        self.title_block(height).text_color(rgb(palette.panel_ink()))
+    }
+
+    fn title_block(self, height: Pixels) -> Div {
         div()
             .mt(self.title_margin)
             .w_full()
             .h(height)
             .overflow_hidden()
             .text_size(self.title_size)
-            .text_color(rgb(palette.panel_ink()))
             .font_weight(Self::TITLE_WEIGHT)
             .line_height(self.title_line)
             .line_clamp(2)

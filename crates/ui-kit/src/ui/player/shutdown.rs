@@ -139,7 +139,7 @@ impl Timer {
         Some(
             ui::player::text_button("sleep-badge", label, cx)
                 .small()
-                .icon(Icon::empty().path("iconoir/clock.svg").size(px(14.)))
+                .icon(Icon::empty().path("iconoir/clock.svg").size(ui::rem(14.)))
                 .font_features(ui::tabular_numbers())
                 .accessibility_label(description.clone())
                 .tooltip(description)
@@ -245,7 +245,7 @@ impl Timer {
     fn setup(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let field = if self.editing {
-            div().w(px(142.)).min_w_0().child(
+            div().w(ui::rem(142.)).min_w_0().child(
                 Input::new(&self.custom)
                     .small()
                     .accessibility_id("sleep-duration")
@@ -265,7 +265,7 @@ impl Timer {
                     .child(
                         Icon::empty()
                             .path("iconoir/pencil.svg")
-                            .size(px(13.))
+                            .size(ui::rem(13.))
                             .text_color(rgb(palette.muted)),
                     )
                     .tooltip("自定义时长，可输入分钟数或时:分:秒")
@@ -278,7 +278,7 @@ impl Timer {
             .gap_1()
             .child(
                 row()
-                    .child(Icon::empty().path("iconoir/clock.svg").size(px(16.)))
+                    .child(Icon::empty().path("iconoir/clock.svg").size(ui::rem(16.)))
                     .child(field)
                     .child(div().flex_1())
                     .child(
@@ -340,7 +340,7 @@ impl Timer {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(ui::rem(18.))
                             .font_weight(FontWeight::MEDIUM)
                             .font_features(ui::tabular_numbers())
                             .child(remaining(deadline)),

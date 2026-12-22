@@ -38,7 +38,7 @@ impl DynamicsView {
                         .take(18)
                         .map(|c| if c.is_ascii() { 7. } else { 14. })
                         .sum::<f32>();
-                    size(px(54. + units.min(120.)), px(30.))
+                    size(px((54. + units.min(120.)) * self.scale), px(30. * self.scale))
                 })
                 .collect::<Vec<_>>();
             std::rc::Rc::new(sizes)
@@ -72,7 +72,7 @@ impl DynamicsView {
                     .collect()
             })
             .track_scroll(scroll)
-            .h(px(30.))
+            .h(ui::rem(30.))
             .w_full();
 
         followed_row()
@@ -138,7 +138,7 @@ impl DynamicsView {
                     .flex_none()
                     .items_center()
                     .gap_1()
-                    .child(self.muted(message).max_w(px(160.)).truncate())
+                    .child(self.muted(message).max_w(ui::rem(160.)).truncate())
                     .child(retry)
             }))
             .when(followed.request.is_some(), |rail| {
@@ -166,9 +166,9 @@ impl DynamicsView {
         Button::new(id)
             .ghost()
             .small()
-            .h(px(30.))
+            .h(ui::rem(30.))
             .px_2()
-            .rounded(px(15.))
+            .rounded(px(15. * self.scale))
             .cursor_pointer()
             .selected(selected)
             .toggled(selected)
@@ -183,7 +183,7 @@ impl DynamicsView {
     fn followed_identity(&self, person: &Person, has_update: bool) -> Div {
         let avatar = div()
             .relative()
-            .size(px(AVATAR_SIZE))
+            .size(ui::rem(AVATAR_SIZE))
             .flex_none()
             .child(if person.avatar.is_some() {
                 ui::avatar(person.avatar.as_ref())
@@ -196,7 +196,7 @@ impl DynamicsView {
                     .rounded_full()
                     .bg(self.palette.surface_fill())
                     .text_color(rgb(self.palette.muted))
-                    .child(Icon::new(IconName::User).size(px(14.)))
+                    .child(Icon::new(IconName::User).size(ui::rem(14.)))
             })
             .when(has_update, |avatar| {
                 avatar.child(
@@ -204,23 +204,23 @@ impl DynamicsView {
                         .absolute()
                         .top_0()
                         .right_0()
-                        .size(px(6.))
+                        .size(ui::rem(6.))
                         .rounded_full()
                         .bg(rgb(self.palette.primary_fill())),
                 )
             });
-        div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .gap_1p5()
-            .child(avatar)
-            .child(div().min_w_0().max_w(px(120.)).truncate().child(person.name.clone()))
+        div().flex().items_center().min_w_0().gap_1p5().child(avatar).child(
+            div()
+                .min_w_0()
+                .max_w(ui::rem(120.))
+                .truncate()
+                .child(person.name.clone()),
+        )
     }
 }
 
 fn followed_row() -> Div {
-    div().flex().w_full().min_w_0().h(px(40.)).items_center().gap_2()
+    div().flex().w_full().min_w_0().h(ui::rem(40.)).items_center().gap_2()
 }
 
 fn chevron_button(id: &'static str, label: &'static str) -> Button {
@@ -228,5 +228,5 @@ fn chevron_button(id: &'static str, label: &'static str) -> Button {
         .ghost()
         .small()
         .label(label)
-        .child(Icon::new(IconName::ChevronRight).size(px(12.)))
+        .child(Icon::new(IconName::ChevronRight).size(ui::rem(12.)))
 }

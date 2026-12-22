@@ -261,7 +261,7 @@ impl LiveView {
             div()
                 .absolute()
                 .right_3()
-                .top(px(ui_kit::ui::player::FULLSCREEN_HEADER_HEIGHT + 8.))
+                .top(ui_kit::ui::rem(ui_kit::ui::player::FULLSCREEN_HEADER_HEIGHT + 8.))
                 .w(px(f32::from(prefs.super_chat_width).min((width - 24.).max(1.))))
                 .opacity(f32::from(prefs.super_chat_opacity) / 100.)
                 .child(self.super_chat_card(chat))

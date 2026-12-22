@@ -16,6 +16,7 @@ use media_core::playback::{Phase, Status};
 use ui_core::services::CurrentSettings;
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{
+    rem, scale,
     player::{
         self,
         input::focus_after_pointer,
@@ -40,7 +41,7 @@ pub(super) use speed::SpeedWheel;
 const CONTENT_INSET: Pixels = px(STRIP_INSET);
 const CONTROL_ROW_INSET: Pixels = px(4.);
 const DOCK_ROW_INSET: Pixels = px(8.);
-const DANMAKU_POPOVER_WIDTH: Pixels = px(316.);
+const DANMAKU_POPOVER_WIDTH: gpui_kit::Rems = rem(316.);
 const DANMAKU_POPOVER_INSET: Pixels = px(12.);
 const DANMAKU_POPOVER_GAP: Pixels = px(4.);
 const DANMAKU_POPOVER_PADDING: Pixels = px(10.);
@@ -51,12 +52,12 @@ pub(crate) enum ControlLayout {
     Wide,
     Medium,
     Compact,
-    CompactQueue,
+    CompactMedia,
 }
 
 impl ControlLayout {
     fn compact(self) -> bool {
-        matches!(self, Self::Compact | Self::CompactQueue)
+        matches!(self, Self::Compact | Self::CompactMedia)
     }
 
     fn for_strip(width: f32, docked: bool, next: bool, picker: bool) -> Self {
@@ -67,8 +68,8 @@ impl ControlLayout {
         } else {
             Self::at_width(available)
         };
-        if layout == Self::Compact && (next || picker) {
-            Self::CompactQueue
+        if layout == Self::Compact && available >= 340. {
+            Self::CompactMedia
         } else {
             layout
         }
@@ -228,13 +229,10 @@ impl Render for ControlStrip {
 }
 
 impl DetailView {
-    pub(super) fn control_strip(&self) -> impl IntoElement + use<> {
-        self.controls.clone().cached(
-            gpui_kit::StyleRefinement::default()
-                .w_full()
-                .h(px(player::VOD_STRIP))
-                .flex_none(),
-        )
+    pub(super) fn control_strip(&self, height: f32) -> impl IntoElement + use<> {
+        self.controls
+            .clone()
+            .cached(gpui_kit::StyleRefinement::default().w_full().h(px(height)).flex_none())
     }
 
     pub(super) fn poster_play(&self, hint: Option<String>, cx: &Context<Self>) -> Div {
@@ -283,8 +281,8 @@ impl DetailView {
                     .rounded_md()
                     .px(px(8.))
                     .py(px(4.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(rem(12.))
+                    .line_height(rem(16.))
                     .text_color(rgb(player_color::INK))
                     .bg(rgb(player_color::CANVAS).opacity(0.64))
                     .child(hint)
@@ -343,7 +341,7 @@ impl DetailView {
             return None;
         }
         let (tab, _) = self.player_sidebar_episode_tab()?;
-        let trigger = vod::text_button("choose-episode", "选集", cx).w(px(42.)).px_0();
+        let trigger = vod::text_button("choose-episode", "选集", cx).min_w(rem(42.)).px_0();
         if expanded {
             return Some(
                 trigger
@@ -356,7 +354,8 @@ impl DetailView {
         let content = (self.control_menu.active() == Some(ControlPanel::Episodes)).then(|| {
             self.episode_picker_body(
                 tab,
-                (controls.stage_height - player::VOD_STRIP - 32.).clamp(100., 320.),
+                (controls.stage_height - player::vod_strip_height(scale(window)) - 32.)
+                    .clamp(100., 320.),
                 window,
                 cx,
             )
@@ -398,9 +397,11 @@ impl DetailView {
         let next = self.next_episode_preview();
         let picker = self.episode_picker(controls, window, cx);
         let navigation = next.is_some() || picker.is_some();
-        let layout = ControlLayout::for_strip(width, docked, next.is_some(), picker.is_some());
+        let height = player::vod_strip_height(scale(window));
+        let layout =
+            ControlLayout::for_strip(width / scale(window), docked, next.is_some(), picker.is_some());
         let compact = layout.compact();
-        let compact_navigation = layout == ControlLayout::CompactQueue;
+        let compact_navigation = layout == ControlLayout::CompactMedia;
         progress.set_compact(compact, cx);
         let danmaku_open = self.control_menu.active() == Some(ControlPanel::DanmakuSettings);
         let strip_bounds = self
@@ -423,13 +424,13 @@ impl DetailView {
         let strip = if video {
             div()
                 .w_full()
-                .h(px(player::VOD_STRIP))
+                .h(px(height))
                 .flex_none()
                 .flex()
                 .flex_col()
                 .text_color(rgb(player_color::INK))
         } else {
-            player::strip(player::VOD_STRIP, fullscreen)
+            player::strip(height, fullscreen)
         };
         strip
             .when_some(strip_bounds, |strip, measured| {
@@ -447,7 +448,7 @@ impl DetailView {
             )
             .child(
                 player::control_row()
-                    .h(px(vod::CONTROL_SIZE))
+                    .h(rem(vod::CONTROL_SIZE))
                     .flex_none()
                     .px(if docked { DOCK_ROW_INSET } else { CONTROL_ROW_INSET })
                     .when(docked || layout == ControlLayout::Medium || compact_navigation, |row| {
@@ -497,7 +498,7 @@ impl DetailView {
                             .child(progress.time.clone())
                             .when(
                                 docked
-                                    && (!compact_navigation && self.options.show_interactions
+                                    && (!compact && self.options.show_interactions
                                         || self.reaction_popover_open(ActionSite::Fullscreen)),
                                 |row| {
                                     row.children(self.reaction_buttons(ActionSite::Fullscreen, true, cx))
@@ -804,7 +805,8 @@ impl DetailView {
 
     fn danmaku_popover(popover: Popover, width: Pixels) -> Popover {
         popover
-            .w(DANMAKU_POPOVER_WIDTH.min(width))
+            .w(DANMAKU_POPOVER_WIDTH)
+            .max_w(width)
             .p(DANMAKU_POPOVER_PADDING)
             .rounded(px(8.))
     }
@@ -943,7 +945,7 @@ impl DetailView {
             "player-volume",
             ControlPanel::Volume,
             trigger,
-            width.min(MENU_WIDTH),
+            width.min(MENU_WIDTH * cx.global::<CurrentSettings>().0.scale()),
             content,
             cx,
         )
@@ -970,10 +972,12 @@ mod tests {
         assert_eq!(ControlLayout::for_strip(780., false, false, false), Wide);
         assert_eq!(ControlLayout::for_strip(780., false, true, false), Medium);
         assert_eq!(ControlLayout::for_strip(858., false, true, true), Wide);
-        assert_eq!(ControlLayout::for_strip(560., false, true, true), CompactQueue);
-        assert_eq!(ControlLayout::for_strip(560., false, false, true), CompactQueue);
-        assert_eq!(ControlLayout::for_strip(600., true, true, true), CompactQueue);
-        assert_eq!(ControlLayout::for_strip(500., false, false, false), Compact);
+        assert_eq!(ControlLayout::for_strip(560., false, true, true), CompactMedia);
+        assert_eq!(ControlLayout::for_strip(560., false, false, true), CompactMedia);
+        assert_eq!(ControlLayout::for_strip(600., true, true, true), CompactMedia);
+        assert_eq!(ControlLayout::for_strip(350., false, true, true), Compact);
+        assert_eq!(ControlLayout::for_strip(500., false, false, false), CompactMedia);
+        assert_eq!(ControlLayout::for_strip(330., false, false, false), Compact);
     }
 
     #[test]

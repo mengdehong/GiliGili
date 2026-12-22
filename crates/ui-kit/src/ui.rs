@@ -82,6 +82,33 @@ pub const fn rem(px_at_default: f32) -> Rems {
     rems(px_at_default / BASE_REM_PX)
 }
 
+pub fn scale(window: &Window) -> f32 {
+    window.rem_size() / BASE_REM_SIZE
+}
+
+#[derive(PartialEq)]
+pub struct ListTypography {
+    pub rem_size: Pixels,
+    font: gpui_kit::Font,
+}
+
+impl ListTypography {
+    pub fn new(window: &Window) -> Self {
+        Self {
+            rem_size: window.rem_size(),
+            font: window.text_style().font(),
+        }
+    }
+
+    pub fn update(&mut self, window: &Window, list: &ListState) {
+        let next = Self::new(window);
+        if *self != next {
+            *self = next;
+            list.remeasure();
+        }
+    }
+}
+
 pub const INLINE_OBJECT: char = '\u{fffc}';
 
 pub fn inline_text(
@@ -298,7 +325,7 @@ pub fn soft_pill(
 ) -> gpui_kit::base::Button {
     let accent: gpui_kit::Hsla = rgb(palette.accent).into();
     gpui_kit::base::Button::new(id)
-        .h(px(26.))
+        .h(rem(26.))
         .px_2()
         .flex()
         .items_center()
@@ -561,7 +588,12 @@ pub fn warm_finished_recommendation_cover(url: &str, cx: &mut App) {
 }
 
 pub fn related_cover(url: Option<&String>, window: &Window) -> Div {
-    sidebar_cover(url, px(96.), px(54.), window)
+    sidebar_cover(
+        url,
+        rem(96.).to_pixels(window.rem_size()),
+        rem(54.).to_pixels(window.rem_size()),
+        window,
+    )
 }
 
 pub fn sidebar_cover(url: Option<&String>, width: Pixels, height: Pixels, window: &Window) -> Div {
@@ -798,11 +830,11 @@ pub fn button(id: impl Into<ElementId>, label: &str, primary: bool) -> Button {
     Button::new(id)
         .label(label.to_owned())
         .when(primary, |button| button.primary())
-        .min_h(px(32.))
+        .min_h(rem(32.))
         .max_w_full()
         .flex_none()
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .text_size(rem(13.))
+        .line_height(rem(18.))
 }
 
 pub fn chip(
@@ -828,30 +860,11 @@ pub fn submit_button(id: &'static str, label: &str, disabled: bool) -> Button {
     Button::new(id).label(label.to_owned()).primary().disabled(disabled)
 }
 
-pub fn content_badge(
-    palette: Palette,
-    label: impl Into<gpui_kit::SharedString>,
-    tone: Option<theme::StatusColor>,
-    account: bool,
-) -> Div {
-    badge_with_units(palette, label, tone, account, |value| rem(value).into())
-}
-
 pub fn badge(
     palette: Palette,
     label: impl Into<gpui_kit::SharedString>,
     tone: Option<theme::StatusColor>,
     account: bool,
-) -> Div {
-    badge_with_units(palette, label, tone, account, |value| px(value).into())
-}
-
-fn badge_with_units(
-    palette: Palette,
-    label: impl Into<gpui_kit::SharedString>,
-    tone: Option<theme::StatusColor>,
-    account: bool,
-    unit: impl Fn(f32) -> gpui_kit::AbsoluteLength,
 ) -> Div {
     let (background, foreground) =
         tone.map_or((palette.surface, palette.muted), |tone| (tone.tint, tone.ink));
@@ -859,13 +872,13 @@ fn badge_with_units(
         .flex()
         .items_center()
         .flex_none()
-        .min_h(unit(if account { 20. } else { 18. }))
-        .px(unit(4.))
-        .rounded(unit(4.))
+        .min_h(rem(if account { 20. } else { 18. }))
+        .px(rem(4.))
+        .rounded(rem(4.))
         .bg(rgb(background).opacity(palette.interface_alpha()))
         .text_color(rgb(foreground))
-        .text_size(unit(if account { 12. } else { 11. }))
-        .line_height(unit(16.))
+        .text_size(rem(if account { 12. } else { 11. }))
+        .line_height(rem(16.))
         .child(label.into())
 }
 
@@ -928,17 +941,17 @@ pub fn status_panel(
         .child(Icon::new(icon).size(px(24.)).text_color(tint))
         .child(
             div()
-                .text_size(px(16.))
-                .line_height(px(24.))
+                .text_size(rem(16.))
+                .line_height(rem(24.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(palette.ink))
                 .child(title.to_owned()),
         )
         .children(message.map(|message| {
             div()
-                .max_w(px(400.))
-                .text_size(px(14.))
-                .line_height(px(22.))
+                .max_w(rem(400.))
+                .text_size(rem(14.))
+                .line_height(rem(22.))
                 .text_color(rgb(palette.muted))
                 .child(message.to_owned())
         }))
@@ -964,7 +977,9 @@ impl DialogSize {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Large => 720.,
         };
-        px(width).min((window.viewport_size().width - px(48.)).max(px(1.)))
+        rem(width)
+            .to_pixels(window.rem_size())
+            .min((window.viewport_size().width - px(48.)).max(px(1.)))
     }
 }
 
