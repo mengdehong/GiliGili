@@ -504,7 +504,7 @@ impl DynamicsView {
             && !quote
             && !media.is_some_and(|media| matches!(media.kind, MediaKind::Video { .. }));
         if let Some(photos) = photos.filter(|_| !pair_attachments) {
-            content = photos.compose(content, card.pictures(), id, scale, palette);
+            content = photos.compose(content, &card, scale, palette);
         }
         if let Some(media) = media {
             let target = media.target.clone();
@@ -657,7 +657,7 @@ impl DynamicsView {
             };
         }
         if let Some(photos) = photos.filter(|_| pair_attachments) {
-            content = photos.compose(content, card.pictures(), id, scale, palette);
+            content = photos.compose(content, &card, scale, palette);
         }
         if let Some(vote) = post.vote {
             content = content.child(

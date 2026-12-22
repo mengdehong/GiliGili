@@ -134,17 +134,19 @@ impl Photos {
     pub(super) fn compose(
         self,
         text: Div,
-        photos: &Arc<[Picture]>,
-        id: DynamicId,
+        card: &crate::snapshot::CardContent<'_>,
         scale: f32,
         palette: Palette,
     ) -> Div {
+        let measured = (self.mode != Layout::Detail).then(|| card.images());
+        if let Some(images) = measured {
+            images.clear();
+        }
         let rows = (0..self.visible).step_by(self.columns).map(|start| {
             let end = (start + self.columns).min(self.visible);
-            div()
-                .flex()
-                .gap(px(self.gap))
-                .children((start..end).map(|index| self.thumbnail(photos.clone(), index, id, palette)))
+            div().flex().gap(px(self.gap)).children((start..end).map(|index| {
+                self.thumbnail(card.pictures().clone(), index, card.post.id, palette, measured)
+            }))
         });
         let images = div()
             .flex()
@@ -180,6 +182,7 @@ impl Photos {
         index: usize,
         id: DynamicId,
         palette: Palette,
+        measured: Option<&ui::ListImages>,
     ) -> Button {
         let actions = self.actions(gallery.clone(), index, palette);
         let badge = if index + 1 == self.visible && gallery.len() > self.visible {
@@ -198,19 +201,21 @@ impl Photos {
             .w(px(self.cell_width()))
             .h(px(self.height))
             .accessibility_label(format!("查看图片 {}", index + 1))
-            .child(
-                ui::cover(
-                    Some(&gallery[index].url),
-                    if self.crop {
-                        ObjectFit::Cover
-                    } else {
-                        ObjectFit::Contain
-                    },
-                )
+            .child({
+                let url = &gallery[index].url;
+                let fit = if self.crop {
+                    ObjectFit::Cover
+                } else {
+                    ObjectFit::Contain
+                };
+                match measured {
+                    Some(images) => images.cover(url, fit),
+                    None => ui::cover(Some(url), fit),
+                }
                 .relative()
                 .children(badge.map(ui::page::cover_badge))
-                .children(actions),
-            )
+                .children(actions)
+            })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 pictures::open(gallery.clone(), index, window, cx);

@@ -45,6 +45,8 @@ pub mod icons;
 pub mod inline_text;
 pub(crate) mod image_cache;
 mod image_policy;
+mod list_images;
+pub use list_images::ListImages;
 pub mod keycaps;
 pub mod link_preview;
 pub mod motion;

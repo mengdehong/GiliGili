@@ -953,7 +953,22 @@ impl DynamicsView {
                 });
             })
         });
-        div().flex().flex_col().flex_1().min_h_0().w_full().child(timeline)
+        let owner = cx.weak_entity();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(timeline)
+            .on_children_prepainted(move |_, window, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    if let Some(listing) = view.body.listing().filter(|listing| listing.source == source)
+                    {
+                        listing.viewport.prefetch_images(&listing.posts.rows, window, cx);
+                    }
+                });
+            })
     }
 
     fn listing_status(&self, listing: &Listing, empty: bool, cx: &Context<Self>) -> Div {

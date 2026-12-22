@@ -163,7 +163,7 @@ impl Visibility {
         }
     }
 
-    fn classify(bounds: Bounds<Pixels>, viewport: Bounds<Pixels>, motion: Motion) -> Self {
+    pub(super) fn classify(bounds: Bounds<Pixels>, viewport: Bounds<Pixels>, motion: Motion) -> Self {
         if bounds.is_empty() || viewport.is_empty() {
             return Self::Distant;
         }

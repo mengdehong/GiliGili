@@ -1070,6 +1070,90 @@ mod tests {
     }
 
     #[test]
+    fn measured_list_images_enter_the_prefetch_band_before_their_row_is_visible() {
+        use gpui_kit::{
+            Context, ListAlignment, ListState, TestAppContext, TestDispatcher, div, list, prelude::*, px,
+        };
+        use std::{cell::RefCell, rc::Rc};
+        use super::super::ListImages;
+
+        struct Timeline {
+            list: ListState,
+            images: ListImages,
+            queued: Rc<RefCell<Vec<Arc<str>>>>,
+        }
+        impl Render for Timeline {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                begin_feed_cover_frame(window, FeedCoverFrame::Other, cx);
+                let images = self.images.clone();
+                let rows = list(self.list.clone(), move |i, _, _| {
+                    if i == 0 {
+                        return div().h(px(241.)).into_any_element();
+                    }
+                    images.clear();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .pt(px(60.))
+                        .h(px(300.))
+                        .child(
+                            div()
+                                .size(px(50.))
+                                .child(images.cover("first", gpui_kit::ObjectFit::Cover)),
+                        )
+                        .child(
+                            div()
+                                .size(px(50.))
+                                .child(images.cover("second", gpui_kit::ObjectFit::Cover)),
+                        )
+                        .into_any_element()
+                });
+                let state = self.list.clone();
+                let images = self.images.clone();
+                let queued = self.queued.clone();
+                div().size(px(200.)).child(rows.size_full()).on_children_prepainted(
+                    move |_, window, cx| {
+                        let row = state.bounds_for_item(1).unwrap();
+                        images.prefetch(row, state.viewport_bounds(), window, cx);
+                        let window = window.window_handle().window_id();
+                        let covers = cx.global_mut::<FeedCovers>();
+                        *queued.borrow_mut() = covers
+                            .windows
+                            .get_mut(&window)
+                            .unwrap()
+                            .requests
+                            .drain(..)
+                            .map(|request| request.key.url)
+                            .collect();
+                    },
+                )
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let state = ListState::new(2, ListAlignment::Top, px(101.));
+        let queued = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = app.add_window_view(|_, _| Timeline {
+            list: state.clone(),
+            images: ListImages::default(),
+            queued: queued.clone(),
+        });
+        cx.run_until_parked();
+        assert!(queued.borrow().is_empty());
+        for (dy, expected) in [(1., 1), (30., 1), (20., 2), (-51., 0)] {
+            state.scroll_by(px(dy));
+            cx.update(|_, cx| cx.notify(view.entity_id()));
+            cx.run_until_parked();
+            let queued = queued.borrow();
+            assert_eq!(queued.len(), expected);
+            if expected == 1 {
+                assert!(state.bounds_for_item(1).unwrap().top() >= state.viewport_bounds().bottom());
+                assert_eq!(&*queued[0], "first");
+            }
+        }
+    }
+
+    #[test]
     fn retained_views_keep_pending_covers_until_they_leave_the_window() {
         use gpui_kit::{
             Context, Entity, StyleRefinement, TestAppContext, TestDispatcher, component::Root, div,

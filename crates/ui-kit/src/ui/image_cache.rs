@@ -275,7 +275,7 @@ impl ImageCache {
         false
     }
 
-    fn nearby(key: ImageKey, distance: f32, bytes: usize, window: &Window, cx: &mut App) {
+    pub(super) fn nearby(key: ImageKey, distance: f32, bytes: usize, window: &Window, cx: &mut App) {
         if Self::pressured(cx) || Self::motion(window, cx).fast() {
             return;
         }
