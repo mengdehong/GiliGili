@@ -197,16 +197,27 @@ impl VideoTile {
         published: Option<DateTime<Utc>>,
         menu: Option<&CardMenu>,
     ) -> Div {
+        self.video_metadata_at(palette, creator, views, published.map(|date| (date, Local::now())), menu)
+    }
+
+    pub fn video_metadata_at(
+        self,
+        palette: Palette,
+        creator: impl IntoElement,
+        views: Option<u64>,
+        published: Option<(DateTime<Utc>, DateTime<Local>)>,
+        menu: Option<&CardMenu>,
+    ) -> Div {
         self.metadata(palette, creator)
             .children(views.map(|count| self.metric(IconName::Eye, count)))
             .when(views.is_some() && published.is_some(), |row| row.child("·"))
-            .children(published.map(|date| {
+            .children(published.map(|(date, now)| {
                 let date = date.with_timezone(&Local);
                 div()
                     .id("video-published")
                     .flex_none()
                     .whitespace_nowrap()
-                    .child(published_label(date, Local::now()))
+                    .child(published_label(date, now))
                     .managed_tooltip(move |window, cx| {
                         Tooltip::new(date.format("%Y-%m-%d %H:%M").to_string()).build(window, cx)
                     })

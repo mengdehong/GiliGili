@@ -648,7 +648,7 @@ impl Palette {
         let highlight = fill.blend(rgb(0xffffff).opacity(light * strength));
         let shade = rgb(0).opacity(shade * strength);
         let shadow = fill.blend(rgb(self.accent).opacity(0.035 * strength)).blend(shade);
-        [highlight, shadow, shadow.blend(shade)]
+        [highlight, shadow, shade]
     }
 
     fn mica(self, fill: Rgba, angle: f32) -> Background {
@@ -667,7 +667,8 @@ impl Palette {
     }
 
     pub fn audio_material(self) -> Background {
-        let [_, start, end] = self.mica_colors(self.navigation_fill());
+        let [_, start, shade] = self.mica_colors(self.navigation_fill());
+        let end = start.blend(shade);
         linear_gradient(90., linear_color_stop(start, 0.), linear_color_stop(end, 1.))
     }
 

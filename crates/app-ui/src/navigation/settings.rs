@@ -75,8 +75,9 @@ impl MainView {
     ) {
         match *event {
             SettingsEvent::PreviewToolbarHeight(height) => {
+                let previous = self.toolbar_height();
                 self.toolbar_preview = height;
-                self.position_window_buttons(window);
+                self.position_window_buttons(window, previous);
                 cx.notify();
             }
             SettingsEvent::SelectSection(section) => self.select_settings_section(section, window, cx),

@@ -37,6 +37,8 @@ use super::{AppendTrigger, CardFocus, Feed, LoadKind, Status, actions::Feedback}
 
 struct FeedCard<'a> {
     card: &'a Card,
+    now: DateTime<Local>,
+    background: Div,
     keyboard: &'a std::cell::RefCell<super::super::GridSelection<CardTarget>>,
     feed: Feed,
     visit: Weak<PageState>,
@@ -259,6 +261,7 @@ impl MainView {
                 card.title_size,
                 self.card_title_style(VideoTile::TITLE_WEIGHT, window, cx),
             );
+            let now = Local::now();
             let mut cards = |first, indices: Vec<usize>| {
                 let heights = indices.chunks(columns).map(|row| {
                     let wraps = row
@@ -320,6 +323,7 @@ impl MainView {
                                 window,
                                 cx,
                             );
+                            let background = ui::wallpaper::card_backgrounds(palette);
                             rows.render_with_height(|position, height| {
                                 let index = indices[position];
                                 let item = &state.cards[index];
@@ -336,6 +340,8 @@ impl MainView {
                                 view.feed_card(
                                     FeedCard {
                                         card: item,
+                                        now,
+                                        background: background(),
                                         keyboard: &state.keyboard,
                                         feed,
                                         visit: visit.clone(),
@@ -521,6 +527,8 @@ impl MainView {
     ) -> AnyElement {
         let FeedCard {
             card,
+            now,
+            background,
             keyboard,
             feed,
             visit,
@@ -622,7 +630,13 @@ impl MainView {
             CardTarget::Dynamic(url) => format!("feed-card-dynamic-{url}").into(),
         };
         let metadata = if matches!(card.target, CardTarget::Video(_)) {
-            layout.video_metadata(palette, creator, card.views, published, Some(&menu))
+            layout.video_metadata_at(
+                palette,
+                creator,
+                card.views,
+                published.map(|date| (date, now)),
+                Some(&menu),
+            )
         } else {
             let date = published.filter(|_| {
                 matches!(feed, Feed::Recommended(Source::Web | Source::Desktop)) && width >= 350. * scale
@@ -658,7 +672,7 @@ impl MainView {
             .id(id)
             .group(CardOverlay::GROUP)
             .relative()
-            .child(ui::wallpaper::card_background(palette))
+            .child(background)
             .w_full()
             .min_w_0()
             .child(

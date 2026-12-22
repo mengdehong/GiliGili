@@ -314,12 +314,7 @@ impl MainView {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
-            let reposition = view.settings.window.toolbar_height != settings.window.toolbar_height
-                || view.settings.scale != settings.scale;
-            view.settings = settings.clone();
-            if reposition {
-                view.position_window_buttons(window);
-            }
+            view.replace_settings(settings.clone(), window);
             if view.settings.wallpaper.path.is_some() {
                 view.settings_view(window, cx);
             }
@@ -573,7 +568,12 @@ impl MainView {
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned();
         ui::theme::apply(&self.settings.theme, window, &family, cx);
-        self.position_window_buttons(window);
+    }
+
+    fn replace_settings(&mut self, settings: Settings, window: &Window) {
+        let previous = self.toolbar_height();
+        self.settings = settings;
+        self.position_window_buttons(window, previous);
     }
 
     fn toolbar_height(&self) -> f32 {
@@ -582,13 +582,15 @@ impl MainView {
         f32::from(height) * self.settings.scale().max(ui::toolbar::TOOLBAR_BUTTON / minimum)
     }
 
-    fn position_window_buttons(&self, _window: &Window) {
+    fn position_window_buttons(&self, _window: &Window, _previous: f32) {
         #[cfg(target_os = "macos")]
         {
             use gpui_kit::component::{TITLE_BAR_HEIGHT, TitleBar};
 
-            if let Some(mut position) = TitleBar::title_bar_options().traffic_light_position {
-                let height = px(self.toolbar_height());
+            let height = px(self.toolbar_height());
+            if height != px(_previous)
+                && let Some(mut position) = TitleBar::title_bar_options().traffic_light_position
+            {
                 position.y += (height - TITLE_BAR_HEIGHT) / 2.;
                 _window.set_traffic_light_position(position);
             }
@@ -634,7 +636,7 @@ impl MainView {
                     || self.settings.scale != next.scale
                     || self.settings.font_family != next.font_family;
                 Self::publish_settings(next.clone(), cx);
-                self.settings = next.clone();
+                self.replace_settings(next.clone(), window);
                 if window_style_changed {
                     self.apply_theme(window, cx);
                 }
@@ -688,7 +690,7 @@ impl MainView {
     }
 
     fn reload_restored_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings = cx.global::<CurrentSettings>().0.clone();
+        self.replace_settings(cx.global::<CurrentSettings>().0.clone(), window);
         let settings = &self.settings;
         let incognito = match (Incognito::from_settings(settings), *cx.global::<Incognito>()) {
             (Incognito::Off, Incognito::Temporary) => Incognito::Temporary,
@@ -1772,6 +1774,8 @@ impl MainView {
     }
 
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.position_window_buttons(window, f32::from(gpui_kit::component::TITLE_BAR_HEIGHT));
         self.sync_window_title(window, cx);
         if window.focused(cx).is_none() {
             window.focus(self.page_focus(), cx);
@@ -2749,14 +2753,14 @@ fn run_with<B: Backend + 'static>(
             .with_move_transition(false)
             .install(cx);
         ui::icons::install(cx);
-        let (data, fonts) = startup.finish().unwrap_or_else(|error| {
-            local.record_error("无法初始化网络", &error);
-            eprintln!("无法初始化网络。{error}");
-            std::process::exit(1);
-        });
+        let (data, startup::WindowResources { fonts, placement }) =
+            startup.finish().unwrap_or_else(|error| {
+                local.record_error("无法初始化网络", &error);
+                eprintln!("无法初始化网络。{error}");
+                std::process::exit(1);
+            });
         let startup::Data {
             accounts,
-            placement,
             session,
             mut settings,
             mut settings_error,

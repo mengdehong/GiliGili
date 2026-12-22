@@ -8,7 +8,7 @@ use ui_account::SavedAccounts;
 use ui_core::{preferences::Settings, services::LocalHistory};
 use ui_kit::ui::{
     theme::{InterfaceFonts, PreparedInterfaceFonts},
-    wallpaper::{PreparedWallpaper, WallpaperFrame},
+    wallpaper::{PreparedWallpaper, WallpaperFrame, navigation_texture},
 };
 
 pub(super) type WallpaperJob = async_channel::Receiver<PreparedWallpaper>;
@@ -29,7 +29,6 @@ fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
 pub(super) struct Data {
     pub settings: Settings,
     pub accounts: Result<SavedAccounts, String>,
-    pub placement: Option<platform::desktop::Placement>,
     pub session: Option<crate::navigation::Session>,
     pub settings_error: Option<String>,
     pub wallpaper: Option<WallpaperJob>,
@@ -60,6 +59,9 @@ impl Data {
                 )
             }
         };
+        if settings.wallpaper.path.is_none() || settings.wallpaper.adjustments.chrome_opacity != 0 {
+            navigation_texture();
+        }
         let wallpaper = prepare_wallpaper(&settings);
         let api = connect(&settings.network)?;
         let accounts = api.accounts().and_then(|store| SavedAccounts::read(store.as_ref()));
@@ -90,7 +92,6 @@ impl Data {
         Ok(Self {
             settings,
             accounts,
-            placement: platform::desktop::Placement::load(),
             session,
             settings_error,
             wallpaper,
@@ -100,15 +101,20 @@ impl Data {
     }
 }
 
+pub(super) struct WindowResources {
+    pub fonts: PreparedInterfaceFonts,
+    pub placement: Option<platform::desktop::Placement>,
+}
+
 pub(super) struct Startup {
     data: JoinHandle<Result<Data, String>>,
-    fonts: JoinHandle<PreparedInterfaceFonts>,
+    window: JoinHandle<WindowResources>,
 }
 
 impl Startup {
-    pub fn finish(self) -> Result<(Data, PreparedInterfaceFonts), String> {
+    pub fn finish(self) -> Result<(Data, WindowResources), String> {
         let data = join(self.data)?;
-        Ok((data, join(self.fonts)))
+        Ok((data, join(self.window)))
     }
 }
 
@@ -136,14 +142,17 @@ pub(super) fn begin(
         }
     };
     let (app, data) = start_platform(prepare);
-    let fonts = {
+    let window = {
         let text = app.text_system();
         thread::spawn(move || {
             let (local, _) = LazyLock::force(&after_reset);
-            InterfaceFonts::prepare(local.as_ref(), &text)
+            WindowResources {
+                fonts: InterfaceFonts::prepare(local.as_ref(), &text),
+                placement: platform::desktop::Placement::load(),
+            }
         })
     };
-    (app, Startup { data, fonts })
+    (app, Startup { data, window })
 }
 
 fn start_platform(
