@@ -1,0 +1,17 @@
+--- a/crates/nsh-core/src/element/builder.rs
++++ b/crates/nsh-core/src/element/builder.rs
+@@ -2698,6 +2698,14 @@
+     /// The id UI tests find it by.
+     fn test_id(mut self, id: &str) -> Self {
+         super::host::set(self.node(), Prop::TestId(Some(id.into())));
++        self
++    }
++
++    /// Like `test_id`, with a binding for elements reused in place. For
++    /// example, a virtualized row can use
++    /// `.bind_test_id(move || format!("row-{}", at.index()))`.
++    fn bind_test_id(mut self, id: impl IntoReactive<String>) -> Self {
++        super::host::bind_prop(self.node(), id, |id| Prop::TestId(Some(id.into())));
+         self
+     }
+ 

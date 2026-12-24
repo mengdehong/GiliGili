@@ -1,0 +1,353 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ImageBox.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ImageBox.java
+index bb63241ba..3b8438a21 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/ImageBox.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ImageBox.java
+@@ -128,6 +128,7 @@ final class ImageBox extends View implements Node {
+         super.onVisibilityAggregated(isVisible);
+         hidden = !isVisible;
+         if (hidden) expireHiddenFade();
++        syncRegions();
+         if (mounter != null) mounter.keyframeVisibility(id, isVisible);
+     }
+ 
+@@ -180,6 +181,17 @@ final class ImageBox extends View implements Node {
+     private int tint;
+     /** What is shown: a Bitmap or an animated Drawable. */
+     private Images.Image current;
++    private ImageRegions regions;
++
++    private void syncRegions() {
++        if (regions != null) {
++            regions.close();
++            regions = null;
++            invalidate();
++        }
++        if (!hidden) regions = ImageRegions.attach(this, current);
++    }
++
+     /** What it fades in over (a placeholder). */
+     private Images.Image previous;
+     /** Natural size of the shown image and of the fading placeholder, in points (not screen pixels). */
+@@ -269,6 +281,7 @@ final class ImageBox extends View implements Node {
+         previous = fadeMs > 0 && content instanceof Bitmap ? current : null;
+         if (previous == null && current != null) current.release();
+         current = next;
++        syncRegions();
+         previousNatW = contentNatW;
+         previousNatH = contentNatH;
+         if (previous != null) previousPaint().setShader(shader((Bitmap) previous.content));
+@@ -343,6 +356,8 @@ final class ImageBox extends View implements Node {
+ 
+     @Override
+     protected void onDetachedFromWindow() {
++        hidden = true;
++        syncRegions();
+         super.onDetachedFromWindow();
+         if (current != null && current.content instanceof Animatable) ((Animatable) current.content).stop();
+     }
+@@ -405,7 +420,8 @@ final class ImageBox extends View implements Node {
+         } else if (image instanceof Bitmap) {
+             paint.getShader().setLocalMatrix(matrix);
+             paint.setAlpha(alpha);
+-            canvas.drawRect(0, 0, vw, vh, paint);
++            if (regions != null && paint == this.paint) regions.draw(canvas, matrix, paint, vw, vh);
++            else canvas.drawRect(0, 0, vw, vh, paint);
+         } else {
+             Drawable d = (Drawable) image;
+             canvas.clipRect(0, 0, vw, vh);
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ImageRegions.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ImageRegions.java
+new file mode 100644
+index 000000000..604e1d55b
+--- /dev/null
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ImageRegions.java
+@@ -0,0 +1,243 @@
++package com.longbridge.nsh;
++
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.graphics.BitmapRegionDecoder;
++import android.graphics.Canvas;
++import android.graphics.Matrix;
++import android.graphics.Paint;
++import android.graphics.Rect;
++import android.graphics.RectF;
++import android.os.Handler;
++import android.os.Looper;
++import android.view.ViewTreeObserver;
++
++import java.util.concurrent.Future;
++import java.util.concurrent.atomic.AtomicInteger;
++
++/**
++ * Add detail to a zoomed, oversized still without uploading it as one texture.
++ * The preview stays usable during a read, at overview scale and on failure.
++ * View transforms can change without onDraw (a retained HWUI display list).
++ * Inspect them on existing traversals, never request an animation frame.
++ */
++final class ImageRegions implements ViewTreeObserver.OnPreDrawListener {
++    static final int MAX_PIXELS = 4 << 20;
++    private static final int MAX_VIEWS = 2;
++    private static final AtomicInteger active = new AtomicInteger();
++    private static final Handler main = new Handler(Looper.getMainLooper());
++
++    static boolean eligible(int w, int h, int bytes, int requested, int blur) {
++        return android.os.Build.VERSION.SDK_INT >= 31 && blur == 0 && requested >= 4096
++                && Math.max(w, h) > CoverDecode.MAX_SIDE && Math.max(w, h) <= 131072
++                && w > 0 && h > 0 && (long) w * h <= 64L << 20 && bytes <= 12 << 20;
++    }
++
++    static ImageRegions attach(ImageBox view, Images.Image source) {
++        if (source == null || source.regionSource == null || !view.isAttachedToWindow()) return null;
++        if (active.incrementAndGet() > MAX_VIEWS) {
++            active.decrementAndGet();
++            return null;
++        }
++        return new ImageRegions(view, source);
++    }
++
++    static int activeCount() { return active.get(); }
++
++    private final Images.Image source;
++    private final Bitmap preview;
++    private final AtomicInteger owners = new AtomicInteger(1);
++    private final Matrix placement = new Matrix(), transform = new Matrix(), inverse = new Matrix();
++    private final Rect visible = new Rect(), clip = new Rect();
++    private final RectF area = new RectF();
++    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
++    private ImageBox view;
++    private boolean placed, loading, unavailable;
++    private volatile boolean closed;
++    private Future<?> task;
++    private Bitmap detail;
++    private Rect region;
++    private int sampling;
++    // Only one worker uses the decoder. The final owner disposes it after
++    // any running native decode has returned, even if the view is gone.
++    private BitmapRegionDecoder decoder;
++
++    private ImageRegions(ImageBox view, Images.Image source) {
++        this.view = view;
++        this.source = source;
++        this.preview = (Bitmap) source.content;
++        view.getViewTreeObserver().addOnPreDrawListener(this);
++    }
++
++    void close() {
++        if (closed) return;
++        closed = true;
++        ViewTreeObserver observer = view.getViewTreeObserver();
++        if (observer.isAlive()) observer.removeOnPreDrawListener(this);
++        if (task != null) task.cancel(false);
++        detail = null;
++        view = null;
++        release();
++    }
++
++    private void release() {
++        if (owners.decrementAndGet() == 0) {
++            if (decoder != null) decoder.recycle();
++            active.decrementAndGet();
++        }
++    }
++
++    // Called only for the current image. Place a source-space patch using
++    // exactly the matrix which displayed the preview (also for objectPosition).
++    void draw(Canvas canvas, Matrix matrix, Paint previewPaint, float width, float height) {
++        placement.set(matrix);
++        placement.preScale((float) preview.getWidth() / source.width,
++                (float) preview.getHeight() / source.height);
++        placed = true;
++        update();
++        if (detail == null) {
++            canvas.drawRect(0, 0, width, height, previewPaint);
++            return;
++        }
++        area.set(region);
++        placement.mapRect(area);
++        // Replace rather than blend the same pixels twice in transparent images.
++        canvas.save();
++        canvas.clipOutRect(area);
++        canvas.drawRect(0, 0, width, height, previewPaint);
++        canvas.restore();
++        paint.setAlpha(previewPaint.getAlpha());
++        paint.setColorFilter(previewPaint.getColorFilter());
++        paint.setFilterBitmap(previewPaint.isFilterBitmap());
++        canvas.drawBitmap(detail, null, area, paint);
++    }
++
++    @Override public boolean onPreDraw() {
++        if (placed) update();
++        return true;
++    }
++
++    private void showPreview() {
++        visible.setEmpty();
++        if (detail == null) return;
++        // HWUI can hold a display list referencing the old bitmap.
++        // Never recycle a bitmap previously passed to Canvas.
++        detail = null;
++        region = null;
++        view.invalidate();
++    }
++
++    private void update() {
++        if (closed) return;
++        if (unavailable || !view.getGlobalVisibleRect(clip)) {
++            showPreview();
++            return;
++        }
++        transform.reset();
++        view.transformMatrixToGlobal(transform);
++        view.getRootView().transformMatrixToLocal(transform);
++        transform.preConcat(placement);
++        float scale = transform.mapRadius(1.f);
++        float base = Math.max((float) preview.getWidth() / source.width, (float) preview.getHeight() / source.height);
++        if (!(scale > base * 1.1f) || !transform.invert(inverse)) {
++            showPreview();
++            return;
++        }
++        area.set(clip);
++        inverse.mapRect(area);
++        area.roundOut(visible);
++        if (!visible.intersect(0, 0, source.width, source.height)) {
++            showPreview();
++            return;
++        }
++        if (loading) return;
++        int sample = 1;
++        while (sample * scale < 0.5f || (long) visible.width() * visible.height() > (long) sample * sample * (2 << 20)
++                || Math.max(visible.width(), visible.height()) > 2048 * sample) sample *= 2;
++        if (sample * base >= 1) {
++            showPreview();
++            return;
++        }
++        if (region != null && sampling <= sample && region.contains(visible)) return;
++        request(expand(visible, source.width, source.height, sample), sample);
++    }
++
++    /** Preload an adjacent strip, bounded to four megapixels even when both axes can pan. */
++    static Rect expand(Rect visible, int w, int h, int sample) {
++        int columns = (visible.width() + sample - 1) / sample;
++        int rows = (visible.height() + sample - 1) / sample;
++        int width = Math.min((w + sample - 1) / sample, Math.min(4096, 2 * columns));
++        int height = Math.min((h + sample - 1) / sample, Math.min(4096, 2 * rows));
++        if (width * height > MAX_PIXELS) {
++            width = Math.max(columns, MAX_PIXELS / height);
++            height = Math.min(height, MAX_PIXELS / width);
++        }
++        width = Math.min(w, width * sample);
++        height = Math.min(h, height * sample);
++        int left = Math.max(0, Math.min(w - width, visible.centerX() - width / 2));
++        int top = Math.max(0, Math.min(h - height, visible.centerY() - height / 2));
++        return new Rect(left, top, left + width, top + height);
++    }
++
++    private void request(Rect bounds, int sample) {
++        ImageTasks.Encoded encoded = ImageTasks.Encoded.hold(source.regionSource);
++        if (encoded == null) {
++            unavailable = true;
++            return;
++        }
++        loading = true;
++        owners.incrementAndGet();
++        task = ImageTasks.decode(() -> decode(bounds, sample, encoded.bytes), () -> {
++            encoded.close();
++            release();
++        }, () -> {
++            loading = false;
++            unavailable = true;
++        });
++    }
++
++    private void decode(Rect bounds, int sample, byte[] bytes) {
++        if (closed) return;
++        Bitmap result = null;
++        try {
++            if (decoder == null) decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.length);
++            if (!closed && decoder.getWidth() == source.width && decoder.getHeight() == source.height) {
++                BitmapFactory.Options options = new BitmapFactory.Options();
++                options.inSampleSize = sample;
++                options.inPreferredConfig = Bitmap.Config.ARGB_8888;
++                result = decoder.decodeRegion(bounds, options);
++            }
++        } catch (Exception | OutOfMemoryError ignored) {
++            // Formats unsupported by this device retain the whole-image preview.
++        }
++        if (result != null && result.getAllocationByteCount() > 4 * MAX_PIXELS) {
++            result.recycle();
++            result = null;
++        }
++        if (result != null && !closed) {
++            try { result.prepareToDraw(); }
++            catch (RuntimeException | OutOfMemoryError ignored) { ImageTasks.PREPARE_ERRORS.incrementAndGet(); }
++        }
++        Bitmap ready = result;
++        main.post(() -> finish(bounds, sample, ready));
++    }
++
++    private void finish(Rect bounds, int sample, Bitmap bitmap) {
++        loading = false;
++        task = null;
++        if (bitmap == null) {
++            unavailable = true;
++            if (!closed) showPreview();
++            return;
++        }
++        if (closed || visible.isEmpty() || !bounds.contains(visible)) {
++            bitmap.recycle(); // never published to HWUI
++            if (!closed && !visible.isEmpty()) update();
++            return;
++        }
++        region = bounds;
++        sampling = sample;
++        detail = bitmap;
++        view.invalidate();
++    }
++}
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java b/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java
+index a15abde98..ab2478cbb 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java
+@@ -48,6 +48,8 @@ final class Images {
+     static final class Image {
+         /** A {@link Bitmap}, or an animated {@code Drawable} (started by the view). */
+         final Object content;
++        // For oversized stills only. Charged to the same cache lease as the preview.
++        byte[] regionSource;
+         final int width, height;
+         /** An SVG drawn into a bitmap: {@code width} and {@code height} are its size in points. */
+         final boolean vector;
+@@ -75,7 +77,9 @@ final class Images {
+         Image retain() {
+             if (cacheKey != null) {
+                 if (owners == 0) {
+-                    lease = Native.holdImage(cacheKey, pixelSource, this, ((Bitmap) content).getAllocationByteCount());
++                    int cost = ((Bitmap) content).getAllocationByteCount();
++                    if (regionSource != null) cost += regionSource.length;
++                    lease = Native.holdImage(cacheKey, pixelSource, this, cost);
+                 }
+                 owners++;
+             }
+@@ -1040,6 +1044,12 @@ final class Images {
+         int width = turned ? bounds.outHeight : bounds.outWidth, height = turned ? bounds.outWidth : bounds.outHeight;
+         BitmapFactory.Options options = new BitmapFactory.Options();
+         options.inSampleSize = sample(width, height, maxPx, coverWidth, coverHeight);
++        boolean regions = orientation <= 1 && ImageRegions.eligible(width, height, bytes.length, maxPx, blurPx);
++        if (regions) {
++            // A power-of-two sample can exceed the requested area by almost 4x.
++            while ((long) (bounds.outWidth / options.inSampleSize) * (bounds.outHeight / options.inSampleSize)
++                    > (8 << 20)) options.inSampleSize *= 2;
++        }
+         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+         if (bitmap == null) return null;
+         // Scaled from its power-of-two sample to the size it needs, where that is worth a second bitmap for a moment.
+@@ -1060,6 +1070,8 @@ final class Images {
+             bitmap = shown;
+         }
+         if (blurPx > 0) bitmap = Blur.blurred(bitmap, blurPx);
+-        return new Image(bitmap, width, height);
++        Image image = new Image(bitmap, width, height);
++        if (regions) image.regionSource = bytes;
++        return image;
+     }
+ }
