@@ -106,25 +106,12 @@ fn phone_settings_switch_commits_once_and_restores_saved_state() -> Result<(), S
     ui.press("id:mine-settings")?;
     key(&mut ui, "down")?;
     open_setting(&mut ui, "id:settings-navigation")?;
-    key(&mut ui, "down")?;
-    key(&mut ui, "ok")?;
-    let popular = "id:nav-tab-1";
-    expect(&mut ui, popular)?;
-    assert_eq!(
-        ui.screen().accessibility_state(popular)?.checked,
-        Some(Checked::True)
-    );
-    ui.press(popular)?;
-    ui.wait_until("hide popular", Duration::from_secs(4), |s| {
-        s.accessibility_state(popular)
-            .is_ok_and(|a| a.checked == Some(Checked::False))
+    expect(&mut ui, "text:启动时打开")?;
+    assert!(ui.screen().id("id:nav-tab-1").is_err());
+    ui.press("text:热门")?;
+    ui.wait_until("save popular as startup", Duration::from_secs(4), |_| {
+        Preferences::load()
+            .is_ok_and(|prefs| prefs.navigation.home_start == mobile_client::catalog::Home::Popular)
     })?;
-    let prefs = Preferences::load().map_err(|_| "load home tabs")?;
-    assert!(
-        !prefs
-            .navigation
-            .tabs()
-            .any(|tab| tab == mobile_client::catalog::Home::Popular)
-    );
     Ok(())
 }
