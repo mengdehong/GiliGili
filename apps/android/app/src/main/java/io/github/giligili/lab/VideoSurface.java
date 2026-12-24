@@ -69,7 +69,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     private final Runnable progress = this::tick;
     private final Runnable releasePaused = this::onHostPause;
     private boolean releasePending;
-    private ExoPlayer player;
+    private Player player;
+    private boolean compatibility;
     private Source source;
     private long generation;
     private long mediaIdentity;
@@ -213,6 +214,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             if (source != null && source.sameMedia(next)) { source = next; updateSystem(false); return; }
             release();
             source = next;
+            compatibility = false;
             mediaIdentity++;
             foreground = lifecycle.resumed(activity()) || lifecycle.keepPlaying(activity(), this);
             updateOutput();
@@ -571,6 +573,11 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     private void applyAudio() {
         if (player == null) return;
         boolean audible = !muted && volume > 0;
+        if (player instanceof MpvPlayer) {
+            player.setVolume(audible ? volume : 0);
+            emit();
+            return;
+        }
         if (!audible) player.setVolume(0);
         player.setAudioAttributes(MEDIA_AUDIO, audible);
         if (audible) player.setVolume(volume);
@@ -589,7 +596,12 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         firstFrameMs = -1;
         decoder = audioDecoder = "";
         openedAt = SystemClock.elapsedRealtime();
-        ExoPlayer current = new ExoPlayer.Builder(context)
+        boolean nativePlayback = !compatibility && source.limitMs == 0
+                && source.video.stream().allMatch(VideoSurface::supportedUri)
+                && source.audio.stream().allMatch(VideoSurface::supportedUri) && MpvPlayer.available();
+        Player current = nativePlayback
+                ? new MpvPlayer(application, source, candidate, positionMs, desiredPlaying, rate, muted ? 0 : volume)
+                : new ExoPlayer.Builder(context)
                 // Media3 can otherwise default to a partial wake lock.
                 // Only an active listening service opts into screen-off playback.
                 .setWakeMode(C.WAKE_MODE_NONE)
@@ -601,15 +613,19 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                         .setPrioritizeTimeOverSizeThresholds(false).build())
                 .build();
         player = current;
-        stats = new DecodeStats();
+        stats = nativePlayback ? null : new DecodeStats();
         refreshLight();
-        current.addAnalyticsListener(stats);
+        if (current instanceof ExoPlayer exo) exo.addAnalyticsListener(stats);
         overlay.attach(source.audioOnly() ? null : current);
         overlay.setActive(!source.audioOnly());
         current.addListener(new Player.Listener() {
             private boolean live() { return !destroyed && token == generation && player == current; }
             @Override public void onEvents(Player ignored, Player.Events changes) {
                 if (!live()) return;
+                if (current instanceof MpvPlayer mpv) {
+                    decoder = mpv.decoder();
+                    audioDecoder = mpv.audioDecoder();
+                }
                 desiredPlaying = playRequested(current);
                 if (heldRate == 0) rate = current.getPlaybackParameters().speed;
                 if (changes.contains(Player.EVENT_TIMELINE_CHANGED)) durationEstimated = LocalMedia.estimated(current.getCurrentTimeline());
@@ -661,6 +677,10 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             }
             @Override public void onPlayerError(PlaybackException error) {
                 if (!live()) return;
+                if (current instanceof MpvPlayer mpv) {
+                    fallback(mpv, firstFrame ? 0 : deadline);
+                    return;
+                }
                 boolean behind = source.live && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW;
                 if (behind && current.getPlayWhenReady() && foreground && attached) {
                     long now = SystemClock.elapsedRealtime();
@@ -686,7 +706,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                 failCandidate(current, next, safeError(error), firstFrame ? 0 : deadline);
             }
         });
-        current.addAnalyticsListener(new AnalyticsListener() {
+        if (current instanceof ExoPlayer exo) exo.addAnalyticsListener(new AnalyticsListener() {
             @Override public void onVideoDecoderInitialized(EventTime time, String name, long timestamp, long duration) {
                 if (token != generation || destroyed) return;
                 decoder = decoderName(name);
@@ -708,6 +728,13 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             });
         }
         if (!source.audioOnly()) output.connect(current);
+        if (current instanceof MpvPlayer) {
+            current.prepare();
+            if (source.live && !firstFrame && token == generation) watchFirstFrame(current, token, deadline);
+            emit();
+            return;
+        }
+        ExoPlayer exo = (ExoPlayer) current;
         current.setPlaybackSpeed(rate);
         current.setVolume(muted ? 0 : volume);
         try {
@@ -737,8 +764,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             if (source.limitMs > 0) {
                 media = new ClippingMediaSource.Builder(media).setEndPositionMs(source.limitMs).build();
             }
-            if (source.live) current.setMediaSource(media);
-            else current.setMediaSource(media, positionMs);
+            if (source.live) exo.setMediaSource(media);
+            else exo.setMediaSource(media, positionMs);
             current.setPlayWhenReady(desiredPlaying);
             openedAt = SystemClock.elapsedRealtime();
             current.prepare();
@@ -754,21 +781,42 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         }
     }
 
-    private void watchFirstFrame(ExoPlayer current, long token, long deadline) {
+    private static boolean supportedUri(Uri uri) {
+        return "file".equals(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
+    }
+
+    private void fallback(MpvPlayer current, long deadline) {
+        compatibility = true;
+        boolean play = current.getPlayWhenReady();
+        long resume = current.getCurrentPosition();
+        android.util.Log.w("GiliGiliMedia", "mpv unavailable, switching to Media3");
+        release();
+        desiredPlaying = play;
+        if (!source.live) positionMs = Math.max(0, resume);
+        long token = generation;
+        current.afterStop(() -> {
+            if (token == generation && foreground && attached) open(deadline);
+        });
+        emit();
+    }
+
+    private void watchFirstFrame(Player current, long token, long deadline) {
         pendingFirstFrame = () -> {
             pendingFirstFrame = null;
             if (destroyed || token != generation || current != player || firstFrame
                     || !foreground || !attached || !playRequested(current)) return;
+            if (current instanceof MpvPlayer) compatibility = true;
             errorCategory = "live_timeout";
             errorCode = PlaybackException.ERROR_CODE_TIMEOUT;
             videoFailure = false;
             failCandidate(current, nextCandidate(null), "直播连接超时，请重试或切换线路。", deadline);
         };
-        long left = Math.max(0, deadline - SystemClock.elapsedRealtime());
+        long attemptEnd = retryCount == 0 ? deadline - LIVE_TRANSPORT_MS + LIVE_ATTEMPT_MS : deadline;
+        long left = Math.max(0, attemptEnd - SystemClock.elapsedRealtime());
         handler.postDelayed(pendingFirstFrame, Math.min(left, LIVE_ATTEMPT_MS));
     }
 
-    private void failCandidate(ExoPlayer current, int next, String message, long deadline) {
+    private void failCandidate(Player current, int next, String message, long deadline) {
         long resume = Math.max(0, current.getCurrentPosition());
         if (current.getPlaybackState() == Player.STATE_IDLE && resume == 0) resume = positionMs;
         boolean play = current.getPlayWhenReady();
@@ -820,7 +868,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             if (pauseLive) systemPlayback.pauseLive();
             else { systemPlayback.release(); systemPlayback = null; }
         }
-        ExoPlayer old = player;
+        Player old = player;
         overlay.setActive(false);
         overlay.attach(null);
         player = null;
@@ -835,15 +883,19 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             durationEstimated = LocalMedia.estimated(old.getCurrentTimeline());
             positionMs = Math.max(0, old.getCurrentPosition());
             output.disconnect(old);
+            if (old instanceof MpvPlayer mpv) droppedFrames += mpv.dropped();
             old.release();
-            stats.video.finish();
-            stats.audio.finish();
-            droppedFrames += stats.video.dropped();
-            renderedFrames += stats.video.rendered();
-            audioBuffers += stats.audio.rendered();
+            if (stats != null) {
+                stats.video.finish();
+                stats.audio.finish();
+                droppedFrames += stats.video.dropped();
+                renderedFrames += stats.video.rendered();
+                audioBuffers += stats.audio.rendered();
+            }
             stats = null;
-            android.util.Log.i("GiliGiliMedia", "release renderedFrames=" + renderedFrames + " droppedFrames=" + droppedFrames
-                    + " audioBuffers=" + audioBuffers + " firstFrameMs=" + firstFrameMs + " retries=" + retryCount
+            String counters = old instanceof MpvPlayer ? "mpv" : "exo renderedFrames=" + renderedFrames + " audioBuffers=" + audioBuffers;
+            android.util.Log.i("GiliGiliMedia", "release " + counters + " droppedFrames=" + droppedFrames
+                    + " firstFrameMs=" + firstFrameMs + " retries=" + retryCount
                     + " videoDecoder=" + decoder + " audioDecoder=" + audioDecoder);
         }
     }
@@ -871,7 +923,9 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         data.put("retries", retryCount);
         if (firstFrame && firstFrameMs >= 0) data.put("firstFrameMs", firstFrameMs);
         if (player != null) {
-            PlaybackSnapshot.read(player, data);
+            data.put("engine", player instanceof MpvPlayer ? "mpv" : "exo");
+            if (player instanceof MpvPlayer mpv) mpv.statistics(data);
+            else PlaybackSnapshot.read((ExoPlayer) player, data);
             if (!source.audioOnly()) {
                 data.put("videoOutput", output.transformed() ? "texture" : "surface");
                 String kind = VideoCodecs.kind(decoder);
@@ -883,8 +937,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             }
             if (!decoder.isEmpty()) {
                 data.put("decoder", decoder);
-                data.put("renderedFrames", renderedFrames + stats.video.rendered());
-                data.put("droppedFrames", droppedFrames + stats.video.dropped());
+                if (player instanceof ExoPlayer) data.put("renderedFrames", renderedFrames + stats.video.rendered());
+                data.put("droppedFrames", droppedFrames + (player instanceof MpvPlayer mpv ? mpv.dropped() : stats.video.dropped()));
             }
             if (!audioDecoder.isEmpty()) data.put("audioDecoder", audioDecoder);
         }
@@ -893,7 +947,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
 
     private void emit() {
         if (destroyed || source == null) return;
-        ExoPlayer current = player;
+        Player current = player;
         int state = current == null ? (audioEnded ? Player.STATE_ENDED : Player.STATE_IDLE)
                 : current.getPlaybackState();
         if (current != null) {
@@ -927,9 +981,12 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         data.put("audioReady", audioReady);
         data.put("backgroundAudio", listeningActive());
         data.put("firstFrameMs", firstFrameMs);
-        data.put("droppedFrames", droppedFrames + (current == null ? 0 : stats.video.dropped()));
-        data.put("renderedFrames", renderedFrames + (current == null ? 0 : stats.video.rendered()));
-        data.put("audioBuffers", audioBuffers + (current == null ? 0 : stats.audio.rendered()));
+        data.put("engine", current instanceof MpvPlayer ? "mpv" : current == null ? "" : "exo");
+        data.put("droppedFrames", droppedFrames + (current instanceof MpvPlayer mpv ? mpv.dropped() : current == null ? 0 : stats.video.dropped()));
+        if (!(current instanceof MpvPlayer)) {
+            data.put("renderedFrames", renderedFrames + (stats == null ? 0 : stats.video.rendered()));
+            data.put("audioBuffers", audioBuffers + (stats == null ? 0 : stats.audio.rendered()));
+        }
         data.put("audioDecoder", audioDecoder);
         data.put("errorCategory", errorCategory);
         data.put("videoFailure", videoFailure);
@@ -1053,7 +1110,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         }
     }
 
-    private record Source(long id, List<Uri> video, List<Uri> audio, String referer,
+    record Source(long id, List<Uri> video, List<Uri> audio, String referer,
             String userAgent, String title, String videoMime, String audioMime, List<LocalMedia.Segment> segments, boolean local, boolean live,
             long position, boolean playing, float rate, boolean muted, long limitMs,
             boolean previous, boolean next) {

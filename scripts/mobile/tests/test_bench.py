@@ -166,6 +166,16 @@ Flags,IntendedVsync,Vsync,FrameDeadline,FrameCompleted,
         self.assertIsNone(event["first_frame_ms"])
         self.assertEqual(event["counter_scope"], "source_cumulative")
 
+    def test_native_release_does_not_invent_surface_counters(self):
+        prefix = "1790000001.0 1 2 I GiliGiliMedia: release "
+        suffix = " droppedFrames=2 firstFrameMs=120 retries=0 videoDecoder=mediacodec audioDecoder=aac"
+        native = bench.parse_log_line(prefix + "mpv" + suffix)[1]
+        self.assertEqual((native["engine"], native["first_frame_ms"], native["dropped_frames"]), ("mpv", 120, 2))
+        self.assertIsNone(native["rendered_frames"])
+        self.assertIsNone(native["audio_buffers"])
+        fallback = bench.parse_log_line(prefix + "exo renderedFrames=100 audioBuffers=30" + suffix)[1]
+        self.assertEqual((fallback["engine"], fallback["rendered_frames"], fallback["audio_buffers"]), ("exo", 100, 30))
+
     def test_log_cursor_does_not_double_count_same_timestamp(self):
         first = "1790000000.125 1 2 I nsh: ui_nsh::features::player::session: media id=123 ready playing=true position=900 duration=123456 dropped=2 released=false"
         second = first.replace("ready playing=true", "buffering playing=false")

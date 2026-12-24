@@ -49,6 +49,7 @@ final class ListeningTest {
                 video.setProp("source", source(1, uri));
             });
             await(() -> yes("audioReady") && yes("playing"), "local audio");
+            if (!"mpv".equals(state.get().get("engine"))) throw new AssertionError("mpv audio fallback");
             runner.runOnMainSync(() -> video.onHostPause());
             await(() -> yes("released") && !yes("playing"), "default background release");
             runner.runOnMainSync(() -> {

@@ -15,6 +15,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import com.longbridge.nsh.LabActivity;
@@ -46,12 +47,12 @@ public final class ListeningService extends Service {
     static final class Session {
         final long id;
         final VideoSurface owner;
-        final ExoPlayer player;
+        final Player player;
         final SystemPlayback system;
         final boolean local;
         private ListeningService service;
 
-        Session(long id, VideoSurface owner, ExoPlayer player, SystemPlayback system, boolean local) {
+        Session(long id, VideoSurface owner, Player player, SystemPlayback system, boolean local) {
             this.id = id;
             this.owner = owner;
             this.player = player;
@@ -113,7 +114,8 @@ public final class ListeningService extends Service {
             requested = VideoSurface.playRequested(next.player);
             startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             next.service = this;
-            next.player.setWakeMode(next.local ? C.WAKE_MODE_LOCAL : C.WAKE_MODE_NETWORK);
+            if (next.player instanceof MpvPlayer mpv) mpv.background(true);
+            else ((ExoPlayer) next.player).setWakeMode(next.local ? C.WAKE_MODE_LOCAL : C.WAKE_MODE_NETWORK);
             if (!requested) handler.postDelayed(expire, PAUSE_GRACE_MS);
             next.owner.listeningStarted(next);
         } catch (RuntimeException denied) {
@@ -178,7 +180,8 @@ public final class ListeningService extends Service {
         current = null;
         handler.removeCallbacks(expire);
         previous.service = null;
-        previous.player.setWakeMode(C.WAKE_MODE_NONE);
+        if (previous.player instanceof MpvPlayer mpv) mpv.background(false);
+        else ((ExoPlayer) previous.player).setWakeMode(C.WAKE_MODE_NONE);
         previous.system.setActivity(null);
         stopForeground(STOP_FOREGROUND_REMOVE);
         if (stop) stopSelfResult(lastStart);

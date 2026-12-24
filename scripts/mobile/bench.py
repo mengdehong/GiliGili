@@ -324,10 +324,23 @@ def parse_log_line(line):
             return None
         message = message[prefix.end():]
     if tag == "GiliGiliMedia":
-        release = re.fullmatch(r"release renderedFrames=(\d+) droppedFrames=(\d+) audioBuffers=(\d+) firstFrameMs=(-?\d+) retries=(\d+) videoDecoder=[A-Za-z0-9_.-]* audioDecoder=[A-Za-z0-9_.-]*", message)
+        release = re.fullmatch(
+            r"release (?:mpv droppedFrames=(?P<mpv_drops>\d+)"
+            r"|exo renderedFrames=(?P<exo_frames>\d+) audioBuffers=(?P<exo_audio>\d+) droppedFrames=(?P<exo_drops>\d+)"
+            r"|renderedFrames=(?P<frames>\d+) droppedFrames=(?P<drops>\d+) audioBuffers=(?P<audio>\d+))"
+            r" firstFrameMs=(?P<first>-?\d+) retries=(?P<retries>\d+) videoDecoder=[A-Za-z0-9_.-]* audioDecoder=[A-Za-z0-9_.-]*",
+            message,
+        )
         if release:
-            keys = ("rendered_frames", "dropped_frames", "audio_buffers", "first_frame_ms", "retries")
-            values = dict(zip(keys, map(int, release.groups())))
+            engine = "mpv" if release["mpv_drops"] else "exo"
+            values = {
+                "engine": engine,
+                "first_frame_ms": int(release["first"]),
+                "retries": int(release["retries"]),
+                "dropped_frames": int(release["mpv_drops"] or release["exo_drops"] or release["drops"]),
+                "rendered_frames": None if engine == "mpv" else int(release["exo_frames"] or release["frames"]),
+                "audio_buffers": None if engine == "mpv" else int(release["exo_audio"] or release["audio"]),
+            }
             if values["first_frame_ms"] < 0:
                 values["first_frame_ms"] = None
             return float(timestamp), {"kind": "release", "counter_scope": "source_cumulative", **values}

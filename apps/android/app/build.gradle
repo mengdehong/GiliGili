@@ -20,6 +20,7 @@ android {
     sourceSets.androidTest.java.srcDir System.getenv('LAB_IMAGES') == 'bounded' ?
             'src/patchedAndroidTest/java' : 'src/upstreamAndroidTest/java'
     sourceSets.main {
+        assets.srcDir '../../../.lab/build/mpv-assets'
         res.srcDirs = ['src/main/res', '../../../assets/brand/mobile']
         java.srcDir System.getenv('LAB_NSH_JAVA') ?: '../../../.lab/build/sources/nsh-runtime/crates/nsh-platform-android/java'
         jniLibs.srcDir System.getenv('LAB_NATIVE_LIBS') ?: 'build/rust'

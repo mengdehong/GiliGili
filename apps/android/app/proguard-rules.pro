@@ -3,3 +3,4 @@
 -keep class io.github.giligili.lab.CredentialStore { *; }
 -keepclasseswithmembernames,includedescriptorclasses class io.github.giligili.lab.VideoOverlay { native <methods>; }
 -keepclasseswithmembernames,includedescriptorclasses class io.github.giligili.lab.VideoSurface { native <methods>; }
+-keepclasseswithmembernames,includedescriptorclasses class io.github.giligili.lab.MpvPlayer { native <methods>; }

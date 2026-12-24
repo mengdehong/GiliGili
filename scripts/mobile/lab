@@ -185,10 +185,13 @@ setup() {
     for package in platforms/android-36 "ndk/$NDK" "build-tools/$TOOLS" platform-tools; do
         sdk_install "$package"
     done
+    cargo fetch --manifest-path apps/android/mpv/Cargo.toml --locked --target x86_64-linux-android --target aarch64-linux-android
     mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu --target x86_64-linux-android --target aarch64-linux-android
 }
 
 host_test() {
+    cargo fmt --manifest-path apps/android/mpv/Cargo.toml --check
+    cargo clippy --manifest-path apps/android/mpv/Cargo.toml --locked --no-deps -- -D warnings
     mobile_cargo fmt --check -p mobile-client -p ui-nsh -p giligili-android -p giligili-tvos -p native-overlay
     mobile_cargo test --workspace --locked --no-fail-fast
     mobile_cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
@@ -197,6 +200,24 @@ host_test() {
 
 apk_path() {
     printf '%s/dist/GiliGiliLab-%s-%s.apk\n' "$ROOT" "$1" "$2"
+}
+
+build_mpv() {
+    local abi=$1 triple=$2 variant=$3 digest
+    shift 3
+    case "$abi" in
+        arm64-v8a) digest=0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d;;
+        x86_64) digest=347cef5d0c2fe76ec95e19685597ad5d208e5309cc0642d51ae656b125ce1d07;;
+        *) fail "Unsupported mpv ABI: $abi";;
+    esac
+    local version=2026-09-17
+    local apk="$LAB/tmp/downloads/mpv-$version-$abi.apk"
+    download "https://github.com/mpv-android/mpv-android/releases/download/$version/app-default-$abi-release.apk" "$apk" "$digest"
+    unzip -oqj "$apk" "lib/$abi/*.so" -x "lib/$abi/libplayer.so" -d "$LAB_NATIVE_LIBS/$abi"
+    mkdir -p "$LAB/build/mpv-assets"
+    unzip -p "$apk" assets/cacert.pem > "$LAB/build/mpv-assets/cacert.pem"
+    cargo build --manifest-path apps/android/mpv/Cargo.toml --locked --target "$triple" "$@"
+    llvm-strip --strip-unneeded -o "$LAB_NATIVE_LIBS/$abi/libgili_mpv.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_mpv.so"
 }
 
 build_apk() {
@@ -224,6 +245,7 @@ build_apk() {
         esac
         mobile_cargo build -p giligili-android --locked --target "$triple" "${flags[@]}"
         mkdir -p "$LAB_NATIVE_LIBS/$abi"
+        build_mpv "$abi" "$triple" "$variant" "${flags[@]}"
         llvm-strip --strip-unneeded -o "$LAB_NATIVE_LIBS/$abi/libnsh.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_android.so"
     done
     gradle --console=plain -p apps/android :app:clean ":app:assemble${variant^}"
@@ -311,6 +333,7 @@ case "${1:-help}" in
         ;;
     test)
         host_test
+        cargo clippy --manifest-path apps/android/mpv/Cargo.toml --target aarch64-linux-android --locked --no-deps -- -D warnings
         mobile_cargo clippy --locked -p giligili-android -p native-overlay --target aarch64-linux-android --no-deps -- -D warnings
         desktop_cargo test --locked -p app-core -p media-core -p adapter -p storage -p ui-model -p danmaku-core --no-fail-fast
         ;;

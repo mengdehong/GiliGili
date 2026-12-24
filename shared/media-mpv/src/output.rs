@@ -35,15 +35,17 @@ pub trait VideoOutput {
         measurements: &mut Measurements,
     ) -> Changes;
     fn capture(&self, request: Self::Capture);
-    fn reset(&mut self);
-    fn discard(&mut self);
+    fn reset(&mut self) {}
+    fn discard(&mut self) {}
     fn loaded(&mut self) {}
-    fn reconfigure(&mut self);
-    fn seek(&mut self);
-    fn visible(&mut self, visible: bool);
-    fn set_audio_only(&mut self, audio: bool, status: &Status);
-    fn advance(&mut self) -> Result<bool, String>;
-    fn redraw(&mut self);
+    fn reconfigure(&mut self) {}
+    fn seek(&mut self) {}
+    fn visible(&mut self, _visible: bool) {}
+    fn set_audio_only(&mut self, _audio: bool, _status: &Status) {}
+    fn advance(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn redraw(&mut self) {}
     fn deadline(&self) -> Option<Instant> {
         None
     }
