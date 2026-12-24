@@ -19,6 +19,7 @@ fn tablet_backup_validates_files_confirms_changes_and_forgets_credentials() -> R
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-cat-4")?;
     ui.press("id:settings-cat-4")?;
+    ui.press("id:settings-data")?;
     ui.press("id:settings-backup")?;
     ui.wait_for("id:backup-settings")?;
     ui.press("id:settings-import")?;

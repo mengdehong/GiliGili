@@ -49,7 +49,7 @@ impl Detail {
             Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
             Self::Inbox | Self::Keywords => Category::Accounts,
-            Self::Network | Self::Cache | Self::Backup => Category::Privacy,
+            Self::Network | Self::Cache | Self::Backup => Category::Data,
         }
     }
 

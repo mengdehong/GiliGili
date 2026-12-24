@@ -37,7 +37,7 @@ fn remote_moves_between_the_toolbar_groups_and_an_anchored_choice() -> Result<()
                     .is_some_and(|item| !item.clipped && !item.hidden)
         },
     )?;
-    for step in ["left", "right", "right", "down", "down", "ok"] {
+    for step in ["left", "right", "right", "down", "right", "down", "ok"] {
         key(&mut ui, step)?;
     }
     ui.wait_for("id:keys-help")?;

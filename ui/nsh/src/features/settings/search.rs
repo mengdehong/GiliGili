@@ -11,7 +11,7 @@ struct Hit {
 
 impl Hit {
     fn location(self) -> String {
-        let section = Section::for_category(self.page).label().0;
+        let section = self.page.page().category().label();
         if section == self.group {
             section.to_owned()
         } else {
@@ -82,15 +82,14 @@ impl Editor {
     fn find(self, term: &str) {
         let q = term.trim().to_lowercase();
         let mut hits = Vec::new();
-        let mut pages = vec![
-            Category::Accounts,
-            Category::Appearance,
-            Category::Playback,
-            Category::Danmaku,
-            Category::Subtitles,
-            Category::Content,
-            Category::Privacy,
-        ];
+        let mut pages = Vec::new();
+        for section in Section::ALL {
+            if section.tabs().is_empty() {
+                pages.push(Category::from(section.target(Default::default())));
+            } else {
+                pages.extend(section.tabs().iter().copied().map(Category::from));
+            }
+        }
         let mut i = 0;
         while i < pages.len() {
             let page = pages[i];

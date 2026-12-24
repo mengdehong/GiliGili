@@ -1,55 +1,59 @@
 use super::*;
+pub(super) use ui_model::settings::SettingsCategory as Section;
+use ui_model::settings::SettingsSection as Page;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Section {
-    Accounts,
-    Appearance,
-    Viewing,
-    Content,
-    System,
+impl Category {
+    pub(super) fn page(self) -> Page {
+        match self {
+            Self::Accounts => Page::Accounts,
+            Self::Appearance => Page::Appearance,
+            Self::Playback => Page::Playback,
+            Self::Danmaku => Page::Danmaku,
+            Self::Subtitles => Page::Subtitles,
+            Self::Content => Page::Content,
+            Self::Privacy => Page::General,
+            Self::Keys => Page::Shortcuts,
+            Self::Data => Page::NetworkData,
+            Self::Detail(detail) => detail.parent().page(),
+        }
+    }
 }
 
-const TABS: [(Category, &str, &str); 3] = [
-    (Category::Playback, "播放", "settings-cat-0"),
-    (Category::Danmaku, "弹幕", "settings-cat-2"),
-    (Category::Subtitles, "字幕", "settings-cat-3"),
-];
+impl From<Page> for Category {
+    fn from(page: Page) -> Self {
+        match page {
+            Page::Accounts => Self::Accounts,
+            Page::Appearance => Self::Appearance,
+            Page::Playback => Self::Playback,
+            Page::Danmaku => Self::Danmaku,
+            Page::Subtitles => Self::Subtitles,
+            Page::Content => Self::Content,
+            Page::General => Self::Privacy,
+            Page::Shortcuts => Self::Keys,
+            Page::NetworkData => Self::Data,
+        }
+    }
+}
 
-impl Section {
-    const ALL: [Self; 5] = [
-        Self::Accounts,
-        Self::Appearance,
-        Self::Viewing,
-        Self::Content,
-        Self::System,
-    ];
-    pub(super) fn label(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Accounts => ("账号", "settings-account"),
-            Self::Appearance => ("外观", "settings-cat-1"),
-            Self::Viewing => ("观看", "settings-viewing"),
-            Self::Content => ("内容", "settings-content"),
-            Self::System => ("系统", "settings-cat-4"),
-        }
+fn id(section: Section) -> &'static str {
+    match section {
+        Section::Accounts => "settings-account",
+        Section::Appearance => "settings-cat-1",
+        Section::Viewing => "settings-viewing",
+        Section::Content => "settings-content",
+        Section::System => "settings-cat-4",
     }
-    pub(super) fn for_category(cat: Category) -> Self {
-        match cat {
-            Category::Detail(page) => Self::for_category(page.parent()),
-            Category::Accounts => Self::Accounts,
-            Category::Appearance => Self::Appearance,
-            Category::Content => Self::Content,
-            Category::Privacy => Self::System,
-            _ => Self::Viewing,
-        }
-    }
-    fn target(self, viewing: Category) -> Category {
-        match self {
-            Self::Accounts => Category::Accounts,
-            Self::Appearance => Category::Appearance,
-            Self::Viewing => viewing,
-            Self::Content => Category::Content,
-            Self::System => Category::Privacy,
-        }
+}
+
+fn tab_id(page: Page) -> &'static str {
+    match page {
+        Page::Playback => "settings-cat-0",
+        Page::Danmaku => "settings-cat-2",
+        Page::Subtitles => "settings-cat-3",
+        Page::General => "settings-general",
+        Page::Shortcuts => "settings-keys",
+        Page::NetworkData => "settings-data",
+        _ => id(page.category()),
     }
 }
 
@@ -65,12 +69,15 @@ impl Editor {
         } else {
             self.origin.replace(None);
         }
-        let root = match cat {
-            Category::Detail(d) => d.parent(),
-            _ => cat,
-        };
-        if Section::for_category(root) == Section::Viewing {
-            self.viewing.replace(root);
+        let page = cat.page();
+        match page.category() {
+            Section::Viewing => {
+                self.viewing.replace(page);
+            }
+            Section::System => {
+                self.system.replace(page);
+            }
+            _ => {}
         }
         if cat != Category::Detail(Detail::Backup) {
             self.backup.clear();
@@ -85,7 +92,11 @@ impl Editor {
     }
 
     fn open_section(self, section: Section) {
-        self.select(section.target(self.viewing.get()));
+        let last = match section {
+            Section::System => self.system.get(),
+            _ => self.viewing.get(),
+        };
+        self.select(section.target(last).into());
     }
 
     fn sections(self) -> impl Iterator<Item = Section> {
@@ -101,13 +112,10 @@ impl Editor {
             self.shell.ui_ctx,
             move || {
                 self.sections()
-                    .map(|section| {
-                        let (label, id) = section.label();
-                        TabItem::new(label).with_test_id(id)
-                    })
+                    .map(|section| TabItem::new(section.label()).with_test_id(id(section)))
                     .collect()
             },
-            move || index(Section::for_category(self.category.get())).unwrap_or_default(),
+            move || index(self.category.get().page().category()).unwrap_or_default(),
             move || match self.focus.get() {
                 FocusArea::Category(section) if self.focused(FocusArea::Category(section)) => {
                     index(section)
@@ -123,7 +131,7 @@ impl Editor {
         )
     }
 
-    fn viewing_tabs(self) -> View {
+    fn tabs(self, section: Section) -> View {
         let ctx = self.shell.ui_ctx;
         view()
             .flex_row()
@@ -134,19 +142,34 @@ impl Editor {
             .h(move || px(ctx.get().sheet_row_height()))
             .items_center()
             .gap(px(tokens::space::XS))
-            .children(TABS.into_iter().map(move |(cat, title, id)| {
+            .children(section.tabs().iter().map(move |&page| {
+                let cat = Category::from(page);
+                let title = page.label();
+                let width = title.chars().count() as f32;
                 let selected = move || self.category.get() == cat;
                 let focused = move || self.focused(FocusArea::Tab(cat));
                 crate::kit::tabs::fixed_tab(self.shell, title, selected, focused, move || {
                     self.select(cat)
                 })
-                .max_w(move || px(if ctx.get().is_tv() { 84. } else { 52. }))
-                .test_id(id)
+                .max_w(move || {
+                    px(if ctx.get().is_tv() {
+                        28. * width + 28.
+                    } else {
+                        18. * width + 16.
+                    })
+                })
+                .test_id(tab_id(page))
             }))
     }
 
     pub(super) fn large_screen(self) -> View {
         let ctx = self.shell.ui_ctx;
+        let tabs = computed(move || {
+            let category = self.category.get();
+            let section = category.page().category();
+            (!matches!(category, Category::Detail(_)) && !section.tabs().is_empty())
+                .then_some(section)
+        });
         view()
             .flex_1()
             .min_h_0()
@@ -169,15 +192,9 @@ impl Editor {
                             tokens::space::XXL
                         })
                     })
-                    .child(when(
-                        move || {
-                            self.category.with(|&cat| {
-                                !matches!(cat, Category::Detail(_))
-                                    && Section::for_category(cat) == Section::Viewing
-                            })
-                        },
-                        move || self.viewing_tabs(),
-                    ))
+                    .child(dynamic(move || {
+                        tabs.get().map(|section| self.tabs(section))
+                    }))
                     .child(dynamic(move || {
                         let Category::Detail(page) = self.category.get() else {
                             return None;
@@ -211,7 +228,7 @@ impl Editor {
                 }
             }
             (FocusArea::Parent, "up") => self.focus.set(FocusArea::Category(
-                Section::for_category(self.category.get_untracked()),
+                self.category.get_untracked().page().category(),
             )),
             (FocusArea::Parent, "down") => {
                 if let Some(first) = self
@@ -234,9 +251,8 @@ impl Editor {
                     rows.next()
                 };
                 if let Some(next) = next {
+                    self.open_section(next);
                     self.focus.set(FocusArea::Category(next));
-                    self.category.set(next.target(self.viewing.get()));
-                    self.list.scroll_to_offset(px(0.), false);
                 } else if key == "left" {
                     self.focus.set(FocusArea::Back);
                 } else {
@@ -244,41 +260,51 @@ impl Editor {
                 }
             }
             (FocusArea::Back, "right" | "down") => self.focus.set(FocusArea::Category(
-                Section::for_category(self.category.get_untracked()),
+                self.category.get_untracked().page().category(),
             )),
             (FocusArea::Category(_), "down")
                 if matches!(self.category.get_untracked(), Category::Detail(_)) =>
             {
                 self.focus.set(FocusArea::Parent)
             }
-            (FocusArea::Category(Section::Viewing), "down") => self
-                .focus
-                .set(FocusArea::Tab(self.category.get_untracked())),
+            (FocusArea::Category(section), "down") if !section.tabs().is_empty() => {
+                if self.category.get_untracked().page().category() != section {
+                    self.open_section(section);
+                }
+                self.focus
+                    .set(FocusArea::Tab(self.category.get_untracked()));
+            }
             (FocusArea::Category(section), "down" | "ok") => self.open_section(section),
             (FocusArea::Tab(cat), "left" | "right") => {
-                let index = TABS.iter().position(|(item, ..)| *item == cat).unwrap_or(0);
+                let section = cat.page().category();
+                let tabs = section.tabs();
+                let index = tabs
+                    .iter()
+                    .position(|page| *page == cat.page())
+                    .unwrap_or(0);
                 if key == "left" && index == 0 {
-                    self.focus.set(FocusArea::Category(Section::Viewing));
-                } else if let Some(&(next, ..)) =
-                    TABS.get(if key == "left" { index - 1 } else { index + 1 })
+                    self.focus.set(FocusArea::Category(section));
+                } else if let Some(&page) =
+                    tabs.get(if key == "left" { index - 1 } else { index + 1 })
                 {
-                    self.viewing.replace(next);
-                    self.category.set(next);
+                    let next = Category::from(page);
+                    self.select(next);
                     self.focus.set(FocusArea::Tab(next));
-                    self.list.scroll_to_offset(px(0.), false);
                 }
             }
             (FocusArea::Tab(cat), "ok" | "down") => self.select(cat),
-            (FocusArea::Tab(_), "up") => self.focus.set(FocusArea::Category(Section::Viewing)),
+            (FocusArea::Tab(cat), "up") => {
+                self.focus.set(FocusArea::Category(cat.page().category()))
+            }
             (FocusArea::Item(_), "left") => self.focus.set(FocusArea::Category(
-                Section::for_category(self.category.get_untracked()),
+                self.category.get_untracked().page().category(),
             )),
             (FocusArea::Item(index), "up" | "down" | "pageUp" | "pageDown") => {
                 let category = self.category.get_untracked();
-                let section = Section::for_category(category);
+                let section = category.page().category();
                 let above = if matches!(category, Category::Detail(_)) {
                     FocusArea::Parent
-                } else if section == Section::Viewing {
+                } else if !section.tabs().is_empty() {
                     FocusArea::Tab(category)
                 } else {
                     FocusArea::Category(section)

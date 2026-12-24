@@ -13,6 +13,7 @@ fn tablet_connection_settings_validate_manual_input_and_clear_only_after_confirm
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-cat-4")?;
     ui.press("id:settings-cat-4")?;
+    ui.press("id:settings-data")?;
     ui.press("id:settings-network")?;
     ui.wait_for("id:network-settings")?;
     ui.press("id:settings-proxy")?;
