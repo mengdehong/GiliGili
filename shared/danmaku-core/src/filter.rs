@@ -86,6 +86,16 @@ impl Filter {
         prefs: &Prefs,
         uid: Option<UserHash>,
     ) -> Vec<Group<'a>> {
+        self.select_with_cloud(rows, prefs, uid, None)
+    }
+
+    pub fn select_with_cloud<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Danmaku>,
+        prefs: &Prefs,
+        uid: Option<UserHash>,
+        cloud: Option<&crate::cloud::CloudRules>,
+    ) -> Vec<Group<'a>> {
         if !prefs.enabled || prefs.opacity == 0 {
             return Vec::new();
         }
@@ -96,6 +106,7 @@ impl Filter {
             |row| {
                 allows_style(row, prefs.cloud_level, |kind| prefs.blocked.contains(&kind))
                     && !self.blocks(row.display_text(), row.user_hash)
+                    && !cloud.is_some_and(|rules| rules.matcher.blocks(row.display_text(), row.user_hash))
             },
             |row, own| Group { row, own, count: 1 },
             |group, _, _| group.count += 1,
