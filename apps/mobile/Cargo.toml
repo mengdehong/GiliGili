@@ -1,5 +1,5 @@
 [workspace]
-members = ["client", "overlay"]
+members = ["client", "overlay", "../../ui/nsh"]
 exclude = ["../../.lab"]
 resolver = "3"
 
@@ -28,7 +28,11 @@ serde_json = { version = "1", features = ["raw_value"] }
 storage = { path = "../../shared/storage" }
 tempfile = "3.27"
 url = "2"
+mobile-client = { path = "client" }
 native-overlay = { path = "overlay" }
+nsh-base = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-base", default-features = false }
+nsh-core = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-core", features = ["svg"] }
+nsh-testing = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-testing", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 log = "0.4"
 
