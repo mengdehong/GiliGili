@@ -1,0 +1,113 @@
+//! Drives the real Rust root and guest services. Headless observes native
+//! components being mounted, it cannot validate a platform decoder.
+use std::time::Duration;
+
+use nsh_core::{platform::Os, prelude::*};
+use nsh_engine::EngineConfig;
+use nsh_testing::{Headless, windowed_root};
+use serde_json::{Value, json};
+
+pub fn key(ui: &mut Headless, key: &'static str) -> Result<(), &'static str> {
+    ui.send_host_event("lab.key", json!(key))
+        .map_err(|_| "key rejected")?;
+    if matches!(key, "right" | "ok") {
+        ui.send_host_event("lab.keyUp", json!(key))
+            .map_err(|_| "key up rejected")?;
+    }
+    Ok(())
+}
+
+/// Follow the same virtualized list a remote uses without depending on the
+/// number of preceding settings.
+#[allow(dead_code)]
+pub fn open_setting(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
+    expect(ui, "id:settings")?;
+    for _ in 0..40 {
+        if ui
+            .screen()
+            .accessibility_state(id)
+            .is_ok_and(|a| a.selected)
+        {
+            return key(ui, "ok");
+        }
+        key(ui, "down")?;
+    }
+    Err(id)
+}
+
+#[track_caller]
+pub fn expect(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
+    let line = std::panic::Location::caller().line();
+    ui.wait_for_within(id, Duration::from_secs(15))
+        .map_err(|_| {
+            // The same selector occurs at several navigation steps. Never
+            // include the full accessibility tree or remote data on failure.
+            eprintln!(
+                "check line={line} empty={} card={} restricted={}",
+                ui.screen().id("id:grid-empty").is_ok(),
+                ui.screen().id("id:video-card-1").is_ok(),
+                ui.screen().id("id:library-sign-in").is_ok(),
+            );
+            id
+        })
+}
+
+#[allow(dead_code)]
+pub fn media_id(screen: &nsh_testing::Screen) -> Option<i64> {
+    let view = screen.native_component("id:native-player").ok()??;
+    view.props.get("source")?.get("id")?.as_i64()
+}
+
+#[allow(dead_code)]
+pub fn wait_media(ui: &mut Headless, after: i64) -> Result<i64, &'static str> {
+    ui.wait_until("media source", Duration::from_secs(20), |screen| {
+        media_id(screen).is_some_and(|id| id > after)
+    })
+    .map_err(|_| "media did not resolve")?;
+    media_id(ui.screen()).ok_or("media identity")
+}
+
+#[allow(dead_code)]
+pub fn guest() -> Result<(tempfile::TempDir, Headless), &'static str> {
+    guest_with_pip(false)
+}
+
+pub fn guest_with_pip(pip: bool) -> Result<(tempfile::TempDir, Headless), &'static str> {
+    guest_platform(true, pip, false)
+}
+
+pub fn guest_platform(
+    tv: bool,
+    pip: bool,
+    offline: bool,
+) -> Result<(tempfile::TempDir, Headless), &'static str> {
+    let private = tempfile::tempdir().map_err(|_| "temporary root")?;
+    let dir = private.path();
+    let root = windowed_root::<ui_nsh::App>()
+        .app_id("io.github.giligili.lab.test")
+        .links(ui_nsh::incoming_links())
+        .capabilities_json(r#"{"clipboard":true,"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
+    let mut cfg = EngineConfig::new(root);
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(960.),
+        height: px(540.),
+    };
+    cfg.support_dir = Some(dir.join("runtime"));
+    cfg.data_dir = Some(dir.join("state"));
+    let launch = json!({"tv":tv, "can_rotate":false, "online_audio":true, "background_audio":!tv, "pip":pip, "secure_storage":false, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
+        "files":dir.join("files"),"cache":dir.join("cache")});
+    cfg.host
+        .send("lab.environment", launch)
+        .map_err(|_| "launch environment")?;
+    cfg.host
+        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
+    for name in ["lab.canBack", "lab.fullscreen", "lab.finish"] {
+        cfg.host.handle(name, |call| call.resolve(Value::Null));
+    }
+    cfg.host
+        .handle("lab.rotate", |call| call.resolve(json!(false)));
+    let mut ui = Headless::start(cfg).map_err(|_| "headless start")?;
+    ui.first_render().map_err(|_| "initial render")?;
+    Ok((private, ui))
+}
