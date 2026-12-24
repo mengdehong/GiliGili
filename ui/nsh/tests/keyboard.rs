@@ -60,8 +60,8 @@ fn check_statistics(ui: &mut Headless, id: i64) -> Result<(), &'static str> {
     ui.wait(Duration::from_millis(1150)).map_err(|_| "wait")?;
     assert!(ui.screen().id("id:media-statistics").is_err());
     assert!(commands(ui, "statistics").is_empty());
-    ui.press("id:player-statistics")
-        .map_err(|_| "stats button")?;
+    ui.press("id:player-more").map_err(|_| "more")?;
+    ui.press("id:more-stats").map_err(|_| "stats button")?;
     expect(ui, "id:media-statistics")?;
     report(ui, id, token, 9)?;
     assert!(ui.screen().id("text:正在读取播放器信息…").is_ok());
@@ -89,7 +89,7 @@ fn browser_player_and_modal_focus_use_shared_shortcuts() -> Result<(), &'static 
     expect(&mut ui, "id:settings")?;
     key(&mut ui, "back")?;
     chord(&mut ui, "secondary-2")?;
-    expect(&mut ui, "id:library-sections")?;
+    expect(&mut ui, "id:large-social-body")?;
     chord(&mut ui, "secondary-1")?;
     expect(&mut ui, "id:video-card-0")?;
     ui.answer_dialogs_myself();

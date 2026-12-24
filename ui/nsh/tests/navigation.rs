@@ -102,10 +102,17 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     ui.press("id:rail-home")?;
     assert!(!ui.shows("每周必看"));
     assert!(!ui.shows("入站必刷"));
-    ui.set_viewport(Size {
-        width: px(320.),
-        height: px(660.),
-    })?;
+    for width in [390., 320.] {
+        ui.set_viewport(Size {
+            width: px(width),
+            height: px(660.),
+        })?;
+        assert!(position(ui.screen(), "id:bottom-nav").is_some());
+        assert!(position(ui.screen(), "id:home-tab-5").is_some());
+        assert!(position(ui.screen(), "id:home-tab-6").is_some());
+        assert!(ui.screen().id("id:rail-anime").is_err());
+        assert!(ui.screen().id("id:rail-film").is_err());
+    }
     let mut last = 0.;
     for item in ["live", "0", "1", "5", "6"] {
         let id = format!("id:home-tab-{item}");
@@ -255,11 +262,12 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:video-card-0")?;
     key(&mut ui, "up")?;
-    for _ in 0..6 {
+    for _ in 0..4 {
         key(&mut ui, "right")?;
     }
-    assert!(ui.screen().id("id:refresh").is_err());
-    assert!(selected(ui.screen(), "id:home-tab-6"));
+    assert!(ui.screen().id("id:refresh").is_ok());
+    assert!(selected(ui.screen(), "id:home-tab-4"));
+    assert!(ui.screen().id("id:home-tab-6").is_err());
     for (width, height, bottom, end_id) in [
         (390., 780., false, "id:rail-settings"),
         (640., 800., false, "id:rail-settings"),
@@ -288,10 +296,10 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     assert!(selected(ui.screen(), "id:nav-tab-1"));
     steps(&mut ui, &["back", "back", "back"])?;
     assert!(selected(ui.screen(), "id:video-card-1"));
-    ui.send_host_event("lab.shortcut", json!("secondary-2"))
-        .map_err(|_| "shortcut")?;
+    ui.press("id:rail-history").map_err(|_| "history")?;
     expect(&mut ui, "id:history-heading")?;
     key(&mut ui, "back")?;
+    key(&mut ui, "tab")?;
     assert!(selected(ui.screen(), "id:video-card-1"));
     edit(&mut ui)?;
     steps(&mut ui, &["down", "ok", "down", "ok"])?;
@@ -301,8 +309,16 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     assert!(ui.screen().id("id:home-tab-0").is_err());
     assert!(selected(ui.screen(), "id:home-tab-1"));
     key(&mut ui, "left")?;
-    key(&mut ui, "down")?;
-    assert!(selected(ui.screen(), "id:rail-history"));
+    for id in [
+        "id:rail-social",
+        "id:rail-live",
+        "id:rail-anime",
+        "id:rail-film",
+        "id:rail-history",
+    ] {
+        key(&mut ui, "down")?;
+        assert!(selected(ui.screen(), id), "{id}");
+    }
     steps(&mut ui, &["ok", "back"])?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
     assert!(ui.screen().id("id:home-tab-0").is_err());
