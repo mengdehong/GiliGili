@@ -77,15 +77,17 @@ impl GridResize {
     fn handles(self, b: Browser, pane: Pane) -> View {
         let shell = b.shell;
         let geometry = b.geometry;
+        const HIT_WIDTH: f32 = 20.;
         let gutter = move || geometry.get().margin + TileMetrics::INSET;
         let width = move || pane.viewport - 2. * gutter();
+        let pending = stored(None);
         let handle = move |left: bool| {
-            let offset = move || px((gutter() - 20.).max(0.));
+            let offset = move || px((gutter() - HIT_WIDTH).max(0.));
             let base = view()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .w(px(20.))
+                .w(move || px(gutter().min(HIT_WIDTH)))
                 .label("内容网格宽度")
                 .tooltip(kit::controls::icon_hint(
                     "拖动调整内容网格宽度，双击切换自动宽度",
@@ -100,15 +102,22 @@ impl GridResize {
                 shell,
                 move || untracked(width),
                 move |event| match event {
-                    Resize::Cancel => self.preview.set(None),
+                    Resize::Cancel => {
+                        pending.replace(None);
+                        self.preview.set(None);
+                    }
                     Resize::Reset => shell.sidebars.commit_grid(shell, pane.kind, None),
                     Resize::Drag { start, delta, end } => {
                         let target = start + if left { -2. * delta } else { 2. * delta };
                         let value = design::resized_width(target, pane.minimum, pane.maximum);
                         if end {
                             shell.sidebars.commit_grid(shell, pane.kind, Some(value));
-                        } else {
-                            self.preview.set(Some(value));
+                        } else if pending.replace(Some(value)).is_none() {
+                            drop(request_animation_frame(move |_| {
+                                if let Some(latest) = pending.replace(None) {
+                                    self.preview.set(Some(latest));
+                                }
+                            }));
                         }
                     }
                 },
@@ -117,8 +126,8 @@ impl GridResize {
         view()
             .absolute()
             .inset_0()
-            .right(px(shell.policy_untracked().overscan_padding().right))
-            .bottom(px(shell.policy_untracked().overscan_padding().bottom))
+            .right(move || px(shell.policy().overscan_padding().right))
+            .bottom(move || px(shell.policy().overscan_padding().bottom))
             .pointer_events(PointerEvents::BoxNone)
             .items_center()
             .child(handle(true))

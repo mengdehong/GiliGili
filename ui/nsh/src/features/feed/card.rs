@@ -17,21 +17,24 @@ impl Browser {
             return social::tile(self, at, read, focused);
         }
         let geo = self.geometry;
-        let width = move || {
-            let display = ctx.get().viewport.width.0 * pixel_ratio() / geo.get().columns as f32;
-            if display <= 352. {
+        let cover_size = computed(move || {
+            let layout = geo.get();
+            let display = layout.width * pixel_ratio();
+            let width = if display <= 352. {
                 352
             } else if display <= 480. {
                 480
             } else {
                 640
-            }
-        };
+            };
+            (width, layout.portrait)
+        });
         let cover = VideoCover::new(ctx, move || {
             let Some(card) = read() else {
                 return Default::default();
             };
-            let cover = catalog::cover_url(card.cover.as_deref(), width(), geo.get().portrait);
+            let (width, portrait) = cover_size.get();
+            let cover = catalog::cover_url(card.cover.as_deref(), width, portrait);
             let mut item = video_item(&card, cover);
             if self.shell.family == UiFamily::LargeScreen
                 && let Some(tab @ (Home::Anime | Home::Film)) = self.route.with(Browse::tab)

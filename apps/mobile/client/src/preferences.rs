@@ -417,6 +417,34 @@ mod tests {
     }
 
     #[test]
+    fn grid_widths_keep_the_manual_choice_across_adaptive_and_fill_modes()
+    -> Result<(), RequestError> {
+        let mut p = Preferences::decode(json!({}))?;
+        let g = &mut p.grid_widths;
+        assert_eq!(g.get(GridKind::Home).resolve(GridKind::Home, 1300.), None);
+        g.shared = g.shared.resized(GridKind::Live, Some((864., false)));
+        g.posters = g.posters.resized(GridKind::Posters, Some((700., false)));
+        g.shared = g.shared.resized(GridKind::Home, None);
+        assert_eq!(g.shared.resolve(GridKind::Shared, 1200.), Some(864.));
+        assert_eq!(g.shared.resolve(GridKind::Live, 1200.), None);
+        g.shared = g.shared.resized(GridKind::Shared, Some((1200., true)));
+        let restored = Preferences::decode(p.encode(Value::Null)?)?.grid_widths;
+        assert_eq!(restored.shared.resolve(GridKind::Home, 1500.), Some(1500.));
+        assert_eq!(
+            restored
+                .shared
+                .resized(GridKind::Shared, None)
+                .resolve(GridKind::Home, 1500.),
+            Some(864.)
+        );
+        assert_eq!(
+            restored.posters.resolve(GridKind::Posters, 1200.),
+            Some(700.)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn temporary_rate_uses_session_selection_and_respects_host_limit() {
         let mut options = Preferences::default();
         assert_eq!(options.held_rate(150), 200);
