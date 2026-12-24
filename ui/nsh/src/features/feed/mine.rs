@@ -24,9 +24,9 @@ impl Entry {
         match self {
             Account => ("mine-account", "账号管理", PROFILE),
             Settings => ("mine-settings", "设置", SETTINGS),
-            Downloads => ("mine-downloads", "离线缓存", DOWNLOAD),
-            History => ("mine-history", "历史记录", HISTORY),
-            Favorites => ("mine-favorites", "我的收藏", SAVE),
+            Downloads => ("mine-downloads", "离线下载", DOWNLOAD),
+            History => ("mine-history", "本机历史", HISTORY),
+            Favorites => ("mine-favorites", "收藏夹", SAVE),
             Later => ("mine-later", "稍后再看", CLOCK),
             Saved => ("mine-saved", "本机片单", LIST),
             Cloud => ("mine-cloud", "云端历史", HISTORY),
@@ -71,7 +71,7 @@ fn identity(shell: Shell) -> View {
             )))
         },
         move |result| match result {
-            Ok(None) => name.set("点击登录".into()),
+            Ok(None) => name.set("登录".into()),
             Err(_) => name.set("账号暂不可用".into()),
             Ok(Some((mid, local))) => {
                 name.set(local);
@@ -103,28 +103,17 @@ fn identity(shell: Shell) -> View {
             rich::avatar(avatar.get().as_deref(), 60.).into_element()
         }))
         .child(
-            view()
+            text(move || name.get())
                 .flex_1()
                 .min_w_0()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    text(move || name.get())
-                        .number_of_lines(1)
-                        .text_size(move || {
-                            px(TypeScale::for_distance(shell.ui_ctx.get().distance).page_title)
-                        })
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(tokens::INK)),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .child(label("账号管理", 12., tokens::MUTED))
-                        .child(icon(CHEVRON_RIGHT, 14., || rgb(tokens::MUTED))),
-                ),
+                .number_of_lines(1)
+                .text_size(move || {
+                    px(TypeScale::for_distance(shell.ui_ctx.get().distance).page_title)
+                })
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tokens::INK)),
         )
+        .child(icon(CHEVRON_RIGHT, 16., || rgb(tokens::MUTED)))
 }
 
 impl Browser {
@@ -221,8 +210,8 @@ impl Browser {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .h(px(78.))
-                        .gap(px(7.))
+                        .h(px(68.))
+                        .gap(px(tokens::space::SM))
                         .role(AccessibilityRole::Button)
                         .label(title)
                         .on_press(move || self.press_mine(entry))

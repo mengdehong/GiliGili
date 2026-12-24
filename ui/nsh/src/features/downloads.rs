@@ -301,7 +301,7 @@ impl Manager {
                         if self.filtered() {
                             "没有匹配的离线任务".into()
                         } else {
-                            "还没有离线任务，可在视频详情中选择分集".into()
+                            "暂无下载，可在视频详情页添加".into()
                         }
                     })
                 })

@@ -4,7 +4,7 @@ use crate::{
         controls::{cover_scrim, icon_button},
         focus::{focus_chrome, shows_focus},
     },
-    policy::{InputMode, WindowClass},
+    policy::WindowClass,
     tokens::{self, TypeScale},
 };
 use nsh_core::element::ImageSrc;
@@ -37,7 +37,7 @@ fn transfer_status(row: &Row) -> String {
         State::Failed(_) => "下载失败，请检查网络与剩余空间后重试",
         State::Complete => {
             let quality = row.quality.map_or("已完成", |q| q.label());
-            return format!("{quality}   ·   {}", format_size(row.progress.bytes));
+            return format!("{quality} · {}", format_size(row.progress.bytes));
         }
         State::Removing => "正在删除",
         State::DeleteFailed(_) => "删除失败，请重试",
@@ -89,14 +89,11 @@ impl Manager {
                 let p = ctx.get();
                 px(p.overscan_padding().right + if p.is_tv() { 24. } else { 16. })
             })
-            .py(px(10.))
+            .py(px(tokens::space::SM))
             .gap(px(10.))
             .child(
                 text(move || {
                     self.rows.with(|rows| {
-                        if rows.is_empty() {
-                            return "离开应用会暂停下载，返回后可继续".to_owned();
-                        }
                         let complete = rows
                             .iter()
                             .filter(|row| row.state == State::Complete)
@@ -104,11 +101,7 @@ impl Manager {
                         let bytes = rows
                             .iter()
                             .fold(0u64, |bytes, row| bytes.saturating_add(row.progress.bytes));
-                        format!(
-                            "已完成 {complete} / {}   ·   {}",
-                            rows.len(),
-                            format_size(bytes)
-                        )
+                        format!("已完成 {complete}/{} · {}", rows.len(), format_size(bytes))
                     })
                 })
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
@@ -118,25 +111,17 @@ impl Manager {
                 .min_w_0(),
             )
             .child(when(
-                move || self.rows.with(|r| !r.is_empty()),
                 move || {
-                    text(move || {
-                        let p = ctx.get();
-                        match p.input {
-                            InputMode::DpadRemote => "菜单键按组连播   ·   离开应用会暂停下载",
-                            InputMode::SiriRemote => "顶部管理可按组连播   ·   离开应用会暂停下载",
-                            InputMode::Touch | InputMode::PointerKeyboard => {
-                                if p.window == WindowClass::Compact {
-                                    "长按连播"
-                                } else {
-                                    "长按已完成项可按组连播   ·   离开应用会暂停下载"
-                                }
-                            }
-                        }
+                    self.rows.with(|rows| {
+                        rows.iter()
+                            .any(|row| matches!(row.state, State::Queued | State::Downloading))
                     })
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(tokens::MUTED))
-                    .number_of_lines(1)
+                },
+                move || {
+                    text("离开应用会暂停下载")
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                        .text_color(rgb(tokens::MUTED))
+                        .number_of_lines(1)
                 },
             ))
     }

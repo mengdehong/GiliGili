@@ -101,14 +101,14 @@ impl Manager {
                 if entries.count() > 1 {
                     order.into()
                 } else {
-                    "本机离线播放".to_owned()
+                    String::new()
                 },
             );
             if entries.count() > 1 {
                 push(
                     Action::Play(Order::Reverse, false),
                     "倒序播放",
-                    "从末条开始".into(),
+                    String::new(),
                 );
                 push(
                     Action::Play(Order::Shuffle, entries.anchor.is_some()),

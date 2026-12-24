@@ -9,17 +9,17 @@ use nsh_core::element::ImageSrc;
 
 use super::*;
 use crate::{
-    kit::focus::{focus_chrome, shows_focus},
+    kit::{
+        controls::icon_button,
+        focus::{focus_chrome, shows_focus},
+    },
     policy::WindowClass,
     tokens::{self, TypeScale},
 };
 
 #[derive(Clone)]
 enum Command {
-    Back,
-    Begin,
-    Cancel,
-    Refresh,
+    Login,
     Scope(Option<Purpose>),
     Select(Identity),
     Remove(NonZeroU64),
@@ -55,6 +55,7 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     remove: Signal<Option<NonZeroU64>>,
     focus: Signal<usize>,
     message: Signal<String>,
+    reading: Signal<bool>,
     phase: Signal<Phase>,
     image: Signal<Option<ImageSrc>>,
     flow: Stored<Option<QrLogin>>,
@@ -75,8 +76,9 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
         rows: signal_with(Vec::new(), SignalEquals::Never),
         scope: signal(None),
         remove: signal(None),
-        focus: signal(0),
-        message: signal("正在读取本机账号…".to_owned()),
+        focus: signal(2),
+        message: signal(String::new()),
+        reading: signal(true),
         phase: signal(Phase::Idle),
         image: signal_with(None, SignalEquals::Never),
         flow: stored(None),
@@ -129,9 +131,11 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
             page.activate(page.focus.get_untracked());
             return;
         }
-        let count = page.rows.with(|rows| rows.len());
+        let count = page.rows.with(|rows| rows.len()) + 2;
         let at = page.focus.get_untracked();
         let next = match key {
+            "up" if at <= 2 => 0,
+            "down" if at < 2 => 2,
             "up" | "left" => at.saturating_sub(1),
             "down" | "right" => (at + 1).min(count.saturating_sub(1)),
             "pageUp" => at.saturating_sub(5),
@@ -139,8 +143,12 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
             _ => return,
         };
         page.focus.set(next);
-        page.list
-            .scroll_to_index(next as u32, Percentage(0.5), px(0.), false);
+        page.list.scroll_to_index(
+            next.saturating_sub(2) as u32,
+            Percentage(0.5),
+            px(0.),
+            false,
+        );
     });
     on_back_press(move || {
         page.leave();
@@ -160,34 +168,74 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                 .border_b_1()
                 .border_color(tokens::hairline())
                 .pt(move || px(ctx.get().overscan_padding().top))
-                .pl(move || px(ctx.get().overscan_padding().left + tokens::space::XXL))
-                .pr(move || px(ctx.get().overscan_padding().right + tokens::space::XXL))
+                .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
+                .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
                 .child(
                     view()
                         .h(move || px(ctx.get().top_bar_height()))
-                        .justify_center()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::space::SM))
                         .child(
-                            text("账号")
+                            icon_button(
+                                ctx,
+                                BACK,
+                                "返回",
+                                move || shell.keys.get() && page.focus.get() == 0,
+                                || false,
+                                move || {
+                                    shell.note_touch_input();
+                                    page.leave();
+                                },
+                            )
+                            .test_id("account-back"),
+                        )
+                        .child(
+                            text("账号管理")
+                                .flex_1()
                                 .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).page_title)
+                                    px(TypeScale::for_distance(ctx.get().distance).section)
                                 })
                                 .text_color(rgb(tokens::INK))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .number_of_lines(1),
+                        )
+                        .child(
+                            icon_button(
+                                ctx,
+                                REFRESH,
+                                "刷新账号",
+                                move || shell.keys.get() && page.focus.get() == 1,
+                                || false,
+                                move || {
+                                    shell.note_touch_input();
+                                    page.activate(1);
+                                },
+                            )
+                            .test_id("account-refresh"),
                         ),
                 ),
         )
-        .child(
-            view()
-                .pl(move || px(ctx.get().overscan_padding().left + tokens::space::XXL))
-                .pr(move || px(ctx.get().overscan_padding().right + tokens::space::XXL))
-                .py(px(tokens::space::MD))
-                .child(
-                    text(move || page.message.get())
+        .child(when(
+            move || page.reading.get() || !page.message.get().is_empty(),
+            move || {
+                view()
+                    .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
+                    .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
+                    .py(px(tokens::space::SM))
+                    .child(
+                        text(move || {
+                            if page.reading.get() && page.message.get().is_empty() {
+                                "正在读取本机账号…".to_owned()
+                            } else {
+                                page.message.get()
+                            }
+                        })
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
                         .text_color(rgb(tokens::MUTED)),
-                ),
-        )
+                    )
+            },
+        ))
         .child(
             view()
                 .flex_1()
@@ -195,7 +243,7 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                 .pl(move || px(ctx.get().overscan_padding().left))
                 .pr(move || px(ctx.get().overscan_padding().right))
                 .pb(move || px(ctx.get().overscan_padding().bottom))
-                .style_when(wide_qr, |style| style.flex_row())
+                .style_when(wide_qr, |style| style.flex_row().justify_center())
                 .child(when(
                     move || page.image.get().is_some(),
                     move || {
@@ -217,10 +265,11 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                         move |at| page.row(at),
                     )
                     .element_ref(&page.list)
+                    .style_when(wide_qr, |s| s.max_w(px(tokens::space::SETTINGS_MAX_WIDTH)))
                     .flex_1()
-                    .estimated_item_size(move || px(if ctx.get().is_tv() { 80. } else { 68. }))
-                    .content_padding(px(tokens::space::LG))
-                    .row_gap(px(tokens::space::SM))
+                    .estimated_item_size(move || px(if ctx.get().is_tv() { 62. } else { 50. }))
+                    .content_padding(px(tokens::space::SM))
+                    .row_gap(px(tokens::space::XS))
                     .on_scroll_drag_start(move |_: &Point<Points>| page.shell.note_touch_input()),
                 ),
         )
@@ -261,31 +310,20 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         let scope = self.scope.get_untracked();
         let mut rows = vec![
             Row {
-                label: "返回浏览".into(),
-                detail: String::new(),
-                command: Command::Back,
+                label: "扫码登录".into(),
+                detail: if self
+                    .snapshot
+                    .with(|s| s.as_ref().is_some_and(|s| s.accounts.is_empty()))
+                {
+                    "首次登录用于所有用途".into()
+                } else {
+                    String::new()
+                },
+                command: Command::Login,
                 selected: false,
             },
             Row {
-                label: "添加账号 · 扫码登录".into(),
-                detail: "仅在当前前台画面显示。首次登录将用于所有用途。".into(),
-                command: Command::Begin,
-                selected: false,
-            },
-            Row {
-                label: "取消扫码登录".into(),
-                detail: String::new(),
-                command: Command::Cancel,
-                selected: false,
-            },
-            Row {
-                label: "刷新本机账号".into(),
-                detail: String::new(),
-                command: Command::Refresh,
-                selected: false,
-            },
-            Row {
-                label: "切换范围 · 所有用途".into(),
+                label: "所有用途".into(),
                 detail: String::new(),
                 command: Command::Scope(None),
                 selected: scope.is_none(),
@@ -313,14 +351,14 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 .unwrap_or_else(|| "正在读取".into());
             rows.push(Row {
                 label: purpose.label().into(),
-                detail: format!("当前 · {selected}"),
+                detail: selected,
                 command: Command::Scope(Some(purpose)),
                 selected: scope == Some(purpose),
             });
         }
         rows.push(Row {
-            label: "使用游客模式".into(),
-            detail: "仅改变所选范围，已保存账号继续保留。".into(),
+            label: "游客模式".into(),
+            detail: "仅切换所选用途，保留已登录账号".into(),
             command: Command::Select(Identity::Guest),
             selected: false,
         });
@@ -344,7 +382,11 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                             },
                             account.name
                         ),
-                        detail: "移除本机凭据及该账号的本机片单，相关用途恢复游客模式。".into(),
+                        detail: if confirm {
+                            "删除本机凭据和该账号的本机片单，相关用途切换到游客模式。".into()
+                        } else {
+                            String::new()
+                        },
                         command: if confirm {
                             Command::ConfirmRemove(account.mid)
                         } else {
@@ -356,43 +398,72 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             }
         });
         self.focus
-            .set(self.focus.get_untracked().min(rows.len().saturating_sub(1)));
+            .set(self.focus.get_untracked().min(rows.len() + 1));
         self.rows.set(rows);
     }
 
     fn reload(self) {
-        self.shell.load(self.request, Priority::Interactive, |app| account::snapshot(app).map_err(account_error), move |result| {
-            match result {
-                Ok(snapshot) => { self.snapshot.replace(Some(snapshot)); self.rebuild(); if self.phase.get_untracked() == Phase::Idle { self.message.set("选择切换范围，再选择账号或游客模式。主账号切换会同步跟随原主账号的用途。".into()); } }
-                Err(error) => self.message.set(message(&error)),
-            }
-        });
+        self.shell.load(
+            self.request,
+            Priority::Interactive,
+            |app| account::snapshot(app).map_err(account_error),
+            move |result| {
+                self.reading.set(false);
+                match result {
+                    Ok(snapshot) => {
+                        self.snapshot.replace(Some(snapshot));
+                        self.rebuild();
+                    }
+                    Err(error) => self.message.set(message(&error)),
+                }
+            },
+        );
+    }
+
+    fn signing_in(self) -> bool {
+        matches!(
+            self.phase.get(),
+            Phase::Preparing | Phase::Waiting | Phase::Scanned
+        )
     }
 
     fn activate(self, at: usize) {
-        let Some(command) = self
-            .rows
-            .with(|rows| rows.get(at).map(|row| row.command.clone()))
-        else {
-            return;
-        };
-        if matches!(command, Command::Back) {
+        if at == 0 {
             self.leave();
             return;
         }
         if self.phase.get_untracked() == Phase::Saving {
             return;
         }
-        match command {
-            Command::Back => {}
-            Command::Begin => self.begin(),
-            Command::Cancel => {
-                self.stop_qr();
-                self.message.set("登录已取消。".into());
+        if at == 1 {
+            if !self.signing_in() {
+                self.reading.set(true);
+                self.message.set(String::new());
             }
-            Command::Refresh => self.reload(),
+            self.reload();
+            return;
+        }
+        let Some(command) = self
+            .rows
+            .with(|rows| rows.get(at - 2).map(|row| row.command.clone()))
+        else {
+            return;
+        };
+        match command {
+            Command::Login if self.signing_in() => {
+                self.stop_qr();
+                self.message.set("登录已取消".into());
+            }
+            Command::Login => self.begin(),
             Command::Scope(scope) => {
                 self.scope.set(scope);
+                if !self.signing_in() {
+                    self.message.set(match scope {
+                        None => "更改所有用途的账号".into(),
+                        Some(Purpose::Main) => "跟随原主账号的用途将同步切换".into(),
+                        Some(purpose) => format!("仅更改「{}」的账号", purpose.label()),
+                    });
+                }
                 self.remove.set(None);
                 self.rebuild();
             }
@@ -471,8 +542,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     self.image
                         .set(Some(ImageSrc::rgba(qr.width, qr.height, qr.rgba)));
                     self.phase.set(Phase::Waiting);
-                    self.message
-                        .set("使用哔哩哔哩客户端扫码，随后在手机确认登录。".into());
+                    self.message.set("请用哔哩哔哩 App 扫码".into());
                     self.expiry.start(async move {
                         timer(qr.expires_at.saturating_duration_since(Instant::now())).await;
                         self.stop_qr();
@@ -565,24 +635,52 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     fn row(self, at: Position) -> View {
         let ctx = self.shell.ui_ctx;
         let row = move || list_item(self.rows, at);
-        let focused = move || self.shell.keys.get() && self.focus.get() == at.index();
+        let focused = move || self.shell.keys.get() && self.focus.get() == at.index() + 2;
         let selected = move || row().is_some_and(|row| row.selected);
+        let cancel = move || at.index() == 0 && self.signing_in();
+        let title = move || {
+            if cancel() {
+                "取消扫码登录".to_owned()
+            } else {
+                row().map_or(String::new(), |row| row.label)
+            }
+        };
+        let detail = move || {
+            if cancel() {
+                String::new()
+            } else {
+                row().map_or(String::new(), |row| row.detail)
+            }
+        };
+        let side = move || {
+            row().is_some_and(|r| {
+                matches!(
+                    r.command,
+                    Command::Scope(_) | Command::Select(Identity::Saved(_))
+                )
+            })
+        };
+
         let base = view()
-            .min_h(move || px(if ctx.get().is_tv() { 72. } else { 62. }))
+            .bind_test_id(move || format!("account-row-{}", at.index()))
+            .min_h(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
+            .justify_center()
+            .style_when(side, |s| s.flex_row().items_center())
             .px(px(tokens::space::LG))
             .py(px(tokens::space::SM))
             .gap(px(4.))
-            .label(move || row().map_or(String::new(), |row| row.label))
+            .label(title)
             .role(AccessibilityRole::Button)
             .accessibility_state(move || selection(selected() || shows_focus(ctx.get(), focused())))
             .on_press(move || {
                 self.shell.note_touch_input();
-                let index = at.index();
+                let index = at.index() + 2;
                 self.focus.set(index);
                 self.activate(index);
             })
             .child(
-                text(move || row().map_or(String::new(), |row| row.label))
+                text(title)
+                    .style_when(side, |s| s.flex_1().min_w_0())
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
                     .text_color(move || {
                         let is_focused = shows_focus(ctx.get(), focused());
@@ -596,12 +694,16 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     })
                     .number_of_lines(1),
             )
-            .child(
-                text(move || row().map_or(String::new(), |row| row.detail))
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(tokens::MUTED))
-                    .number_of_lines(2),
-            );
+            .child(when(
+                move || !detail().is_empty(),
+                move || {
+                    text(detail)
+                        .flex_shrink(1.)
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                        .text_color(rgb(tokens::MUTED))
+                        .number_of_lines(2)
+                },
+            ));
         focus_chrome(base, ctx, focused, selected, tokens::radius::MD)
     }
 }
