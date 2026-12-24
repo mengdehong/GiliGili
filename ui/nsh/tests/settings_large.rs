@@ -13,6 +13,24 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
     ] {
         assert!(ui.shows(title), "{title}");
     }
+    ui.press("id:settings-cat-2")?;
+    key(&mut ui, "up")?;
+    assert!(ui.screen().id("id:settings-danmaku").is_ok());
+    key(&mut ui, "right")?;
+    key(&mut ui, "down")?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:settings-subtitles")?
+            .selected
+    );
+    for key_name in ["left", "down", "up", "ok"] {
+        key(&mut ui, key_name)?;
+    }
+    assert!(
+        ui.screen()
+            .accessibility_state("id:settings-subtitles")?
+            .selected
+    );
     for width in [960., 390., 320., 840.] {
         ui.set_viewport(Size {
             width: px(width),

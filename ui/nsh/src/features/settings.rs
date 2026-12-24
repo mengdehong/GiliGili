@@ -22,7 +22,7 @@ use crate::{
         focus::{focus_chrome, reveal_focused, shows_focus},
         navigation::{toolbar, toolbar_button},
         picker::{choice_header, choice_panel},
-        sheet::option_row,
+        sheet::{Popover, option_row},
     },
     policy::{InputMode, UiFamily},
     tokens::{self, ControlScale, TypeScale},
@@ -101,6 +101,18 @@ impl Category {
             Self::Privacy => &[Setting::Remember],
             Self::Content => &[Setting::Feed],
         }
+    }
+
+    fn visible_items(self, family: UiFamily) -> impl DoubleEndedIterator<Item = (usize, Setting)> {
+        self.items()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(move |(_, setting)| {
+                family == UiFamily::Phone
+                    || self != Category::Appearance
+                    || *setting != Setting::Feed
+            })
     }
 
     fn flat_offset(self) -> usize {
@@ -504,6 +516,8 @@ struct Editor {
     navigation: navigation::Panel,
     feed_open: Signal<bool>,
     category: Signal<Category>,
+    viewing: Stored<Category>,
+    anchors: Stored<[ElementRef; Setting::ALL.len()]>,
     account_open: Signal<bool>,
     focus: Signal<FocusArea>,
     picker: Signal<Option<Setting>>,
@@ -523,6 +537,8 @@ fn editor(shell: Shell) -> Editor {
         navigation: navigation::Panel::new(shell),
         feed_open: signal(false),
         category: signal(Category::Playback),
+        viewing: stored(Category::Playback),
+        anchors: stored(std::array::from_fn(|_| element_ref())),
         account_open: signal(false),
         focus: signal(FocusArea::Item(0)),
         picker: signal(None),
@@ -691,15 +707,8 @@ impl Editor {
         let input = ctx.get().input;
         let items = cat.items();
         let start = cat.flat_offset();
-        let rows = items
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(move |(_, setting)| {
-                self.shell.family == UiFamily::Phone
-                    || cat != Category::Appearance
-                    || *setting != Setting::Feed
-            })
+        let rows = cat
+            .visible_items(self.shell.family)
             .map(move |(local, setting)| {
                 self.setting_row(start + local, setting, input, local + 1 < items.len())
             });
@@ -762,7 +771,10 @@ impl Editor {
                 setting,
                 Setting::Rules | Setting::Navigation | Setting::Feed
             );
-            let trailing = value_indicator(ctx, value, selector);
+            let mut trailing = value_indicator(ctx, value, selector);
+            if selector && self.shell.family == UiFamily::LargeScreen {
+                trailing = trailing.element_ref(&self.anchors.with(|anchors| anchors[flat_index]));
+            }
             grouped_row(
                 ctx, None, title, subtitle, trailing, false, 0., focused, press,
             )
@@ -991,8 +1003,6 @@ impl Editor {
             self.picker.set(None);
         };
 
-        let header = choice_header(ctx, setting.title(), dismiss);
-
         let rows = list(count, move |at| {
             let caption = move || {
                 let index = at.index();
@@ -1026,6 +1036,30 @@ impl Editor {
         .estimated_item_size(move || px(ctx.get().sheet_row_height()))
         .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input());
 
+        if self.shell.family == UiFamily::LargeScreen
+            && ctx.get_untracked().safe_width() >= 600.
+            && let FocusArea::Item(index) = self.focus.get_untracked()
+        {
+            return Popover {
+                id: "settings-picker",
+                anchor: self.anchors.with(|anchors| anchors[index]),
+                title: setting.title().into(),
+                back: false,
+                width: if self.shell.tv { 320. } else { 276. },
+                rows: count + 1,
+            }
+            .view(
+                ctx,
+                view()
+                    .test_id("choice-panel")
+                    .flex_1()
+                    .min_h_0()
+                    .child(rows),
+                |_| {},
+                dismiss,
+            );
+        }
+        let header = choice_header(ctx, setting.title(), dismiss);
         choice_panel(ctx, "settings-picker", move || count, header, rows, dismiss)
     }
 }

@@ -40,12 +40,11 @@ impl Section {
             _ => Self::Viewing,
         }
     }
-    fn target(self, current: Category) -> Option<Category> {
+    fn target(self, viewing: Category) -> Option<Category> {
         match self {
             Self::Accounts => None,
             Self::Appearance => Some(Category::Appearance),
-            Self::Viewing if Self::for_category(current) == self => Some(current),
-            Self::Viewing => Some(Category::Playback),
+            Self::Viewing => Some(viewing),
             Self::Content => Some(Category::Content),
             Self::System => Some(Category::Privacy),
         }
@@ -54,12 +53,15 @@ impl Section {
 
 impl Editor {
     fn select(self, cat: Category) {
+        if Section::for_category(cat) == Section::Viewing {
+            self.viewing.replace(cat);
+        }
         self.focus_item(cat.flat_offset());
         self.list.scroll_to_offset(px(0.), false);
     }
 
     fn open_section(self, section: Section) {
-        if let Some(cat) = section.target(self.category.get_untracked()) {
+        if let Some(cat) = section.target(self.viewing.get()) {
             self.select(cat);
         } else {
             self.focus.set(FocusArea::Category(Section::Accounts));
@@ -235,7 +237,7 @@ impl Editor {
                 };
                 if let Some(next) = next {
                     self.focus.set(FocusArea::Category(next));
-                    if let Some(target) = next.target(self.category.get_untracked()) {
+                    if let Some(target) = next.target(self.viewing.get()) {
                         self.category.set(target);
                         self.list.scroll_to_offset(px(0.), false);
                     }
@@ -254,6 +256,7 @@ impl Editor {
                 } else if let Some(&(next, ..)) =
                     TABS.get(if key == "left" { index - 1 } else { index + 1 })
                 {
+                    self.viewing.replace(next);
                     self.category.set(next);
                     self.focus.set(FocusArea::Tab(next));
                     self.list.scroll_to_offset(px(0.), false);
@@ -264,7 +267,35 @@ impl Editor {
             (FocusArea::Item(_), "left") => self.focus.set(FocusArea::Category(
                 Section::for_category(self.category.get_untracked()),
             )),
-            (FocusArea::Item(0), "up") => self.focus.set(FocusArea::Tab(Category::Playback)),
+            (FocusArea::Item(index), "up" | "down" | "pageUp" | "pageDown") => {
+                let category = self.category.get_untracked();
+                let section = Section::for_category(category);
+                let offset = category.flat_offset();
+                let indices = category
+                    .visible_items(UiFamily::LargeScreen)
+                    .map(|(local, _)| offset + local);
+                if key == "up" && index == offset {
+                    self.focus.set(if section == Section::Viewing {
+                        FocusArea::Tab(category)
+                    } else {
+                        FocusArea::Category(section)
+                    });
+                } else {
+                    let page = if matches!(key, "pageUp" | "pageDown") {
+                        4
+                    } else {
+                        1
+                    };
+                    let target = if matches!(key, "up" | "pageUp") {
+                        indices.rev().filter(|&row| row < index).take(page).last()
+                    } else {
+                        indices.filter(|&row| row > index).take(page).last()
+                    };
+                    if let Some(row) = target {
+                        self.focus.set(FocusArea::Item(row));
+                    }
+                }
+            }
             _ => return false,
         }
         true
