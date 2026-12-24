@@ -4,6 +4,8 @@ mod picture;
 mod presentation;
 mod startup;
 pub mod stream;
+#[cfg(feature = "session")]
+pub mod session;
 mod wheel;
 pub use wheel::{ScrollAction, VOLUME_STEP, VolumeSteps};
 
@@ -76,6 +78,39 @@ impl Mode {
     pub fn audio_only(self) -> bool {
         matches!(self, Self::Audio | Self::Live { audio_only: true })
     }
+}
+
+pub enum Command<C = std::convert::Infallible> {
+    SetAudioOnly(bool),
+    TogglePause,
+    SetPaused(bool),
+    Suspend,
+    Resume { paused: bool },
+    SetSpeed(f64),
+    SetVolume(u16),
+    SetSegmentMute(bool),
+    SetSuperResolution(SuperResolution),
+    SetHdrOutput(HdrOutput),
+    SetInterpolation(Interpolation),
+    Resize([u32; 2]),
+    SetDisplay(Option<DisplayTiming>),
+    CaptureFrame(C),
+    Rotate(u16),
+    SetMirror(bool),
+    SetSubtitle { file: Option<SubtitleFile>, revision: u64 },
+    SeekTo { position: f64, revision: u64 },
+    Replay { revision: u64 },
+}
+
+pub struct Options<T = ()> {
+    pub window_id: u64,
+    pub start: Start,
+    pub mode: Mode,
+    pub video: VideoOptions,
+    pub output: OutputOptions,
+    pub target: Option<T>,
+    pub mode_switch: bool,
+    pub startup_trace: Option<StartupTrace>,
 }
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]

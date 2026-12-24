@@ -4979,7 +4979,10 @@ dependencies = [
 name = "media-core"
 version = "0.1.24"
 dependencies = [
+ "async-channel",
+ "async-io",
  "fastrand",
+ "futures-util",
  "regex",
  "serde",
 ]
@@ -5026,8 +5029,6 @@ name = "media-output"
 version = "0.1.24"
 dependencies = [
  "async-channel",
- "async-io",
- "futures-util",
  "gpui_video_frame",
  "media-core",
 ]

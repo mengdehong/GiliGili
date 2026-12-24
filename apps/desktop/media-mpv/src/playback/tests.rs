@@ -8,7 +8,7 @@ use std::{
 
 use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start};
 use media_output::Update;
-use media_core::source::{LocalMedia, Media};
+use media_core::source::{LocalMedia, Media, TrackVolume};
 
 use super::*;
 

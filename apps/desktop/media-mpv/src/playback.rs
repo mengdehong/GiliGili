@@ -29,9 +29,7 @@ use media_core::{
         FramePacer, Mode, OutputOptions, Phase, StartupStage, StartupTrace, Status, SubtitleFile,
         stream::{PositionSample, Retry, START_TIMEOUT, StreamError, StreamEvent, StreamState},
     },
-    source::{
-        AudioCandidates, LocalTracks, MediaCandidate, PlaybackRelay, RelayFactory, Source, TrackVolume,
-    },
+    source::{AudioCandidates, LocalTracks, MediaCandidate, PlaybackRelay, RelayFactory, Source},
 };
 use media_output::{Backend, Command, Frame, Options, OutputGate, Player, Reporter, Target, Updates};
 
@@ -417,22 +415,15 @@ impl MpvBackend {
         let initial_read_ahead = (preview && options.start.paused).then_some(PREVIEW_READ_AHEAD);
         let config = WorkerConfig {
             online: matches!(media, Source::Online(_)),
-            gain: match &media {
-                _ if !options.output.volume.balance => 0.,
-                Source::Online(media) => media.volume.as_ref().map_or(0., TrackVolume::gain),
-                Source::Local(media) => media.volume.as_ref().map_or(0., TrackVolume::gain),
-                _ => 0.,
+            gain: if options.output.volume.balance {
+                media.volume_gain()
+            } else {
+                0.
             },
             preview,
             ..WorkerConfig::online(&options, user_agent)
         };
-        let can_switch = !preview
-            && options.mode == Mode::Video
-            && match &media {
-                Source::File(_) => true,
-                Source::Local(local) => matches!(local.tracks, LocalTracks::Video { audio: None, .. }),
-                Source::Online(media) => media.candidates.iter().all(|c| c.audio.is_none()),
-            };
+        let can_switch = !preview && options.mode == Mode::Video && media.can_switch_audio_only();
         let sessions = if preview { &self.previews } else { &self.sessions };
         let slot = sessions.get(options.window_id);
         let worker = slot.dispatch(
@@ -1253,7 +1244,7 @@ impl Playback<'_> {
                 measurements.reset_timings();
                 changes.redraw = true;
             }
-            command @ Command::CaptureFrame { .. } => capture_frame(renderer.as_ref(), command),
+            command @ Command::CaptureFrame(_) => capture_frame(renderer.as_ref(), command),
             Command::SetInterpolation(settings) => {
                 if let Some(renderer) = renderer {
                     renderer.redraw();
@@ -2062,7 +2053,7 @@ fn play_url(
 }
 
 fn capture_frame(renderer: Option<&Renderer<'_>>, command: Command) {
-    if let Command::CaptureFrame { frame, reply } = command
+    if let Command::CaptureFrame(media_output::Capture { frame, reply }) = command
         && !reply.is_closed()
     {
         let result = renderer
