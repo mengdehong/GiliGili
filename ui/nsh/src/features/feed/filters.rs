@@ -174,7 +174,7 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
             })
         })
         .child(when(
-            move || !ctx.get().is_tv(),
+            move || b.shell.family == UiFamily::Phone,
             move || {
                 b.toolbar_button(
                     BACK,
@@ -188,7 +188,7 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                 )
             },
         ))
-        .child(query_pill)
+        .child((b.shell.family == UiFamily::Phone).then_some(query_pill))
         .child(tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter))
         .child(when(
             move || configurable(category()),
@@ -207,7 +207,7 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
             },
         ))
         .child(when(
-            move || ctx.get().shows_top_bar_refresh(),
+            move || b.shell.family == UiFamily::Phone && ctx.get().shows_top_bar_refresh(),
             move || {
                 b.toolbar_button(
                     REFRESH,

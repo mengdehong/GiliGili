@@ -182,6 +182,8 @@ pub struct Card {
     pub target: Target,
     pub title: String,
     pub owner: String,
+    #[serde(default)]
+    pub published: Option<i64>,
     pub owner_id: Option<NonZeroU64>,
     pub danmaku: Option<u64>,
     pub cover: Option<String>,
@@ -198,6 +200,14 @@ pub struct Card {
 }
 
 impl Card {
+    pub fn published_label(&self) -> Option<String> {
+        let date = chrono::DateTime::from_timestamp(self.published.filter(|v| *v > 0)?, 0)?;
+        Some(ui_model::format::published_label(
+            date.with_timezone(&chrono::Local),
+            chrono::Local::now(),
+        ))
+    }
+
     pub fn display_title(&self) -> std::borrow::Cow<'_, str> {
         if self.history_key.is_some()
             && let Target::Online(link) = &self.target
@@ -246,6 +256,7 @@ impl Card {
             views: card.views,
             document: None,
             post: None,
+            published: card.published,
             owner_id: card.owner_id,
             danmaku: card.danmaku,
             history_key: None,
@@ -268,6 +279,7 @@ impl Card {
             views: room.online,
             document: None,
             post: None,
+            published: None,
             owner_id: None,
             danmaku: None,
             history_key: None,

@@ -71,7 +71,7 @@ pub(super) fn help(b: Browser) -> View {
         item(app::OPEN),
         item(app::REFRESH),
         item(app::SETTINGS),
-        if !b.shell.phone_navigation {
+        if b.shell.family == UiFamily::LargeScreen {
             Choice::new("切换前五个侧栏入口", "Ctrl + 1–5", false)
         } else {
             Choice::new("切换首页、动态和我的", "Ctrl + 1–3", false)

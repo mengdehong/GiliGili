@@ -338,6 +338,7 @@ pub(crate) fn card(owner: Location, item: ContentItem) -> Option<Card> {
         duration: metadata.as_ref().and_then(|v| v.duration),
         document: None,
         post: None,
+        published: None,
         owner_id: None,
         danmaku: None,
         history_key: None,

@@ -156,6 +156,7 @@ pub(super) fn seasons(page: series::Page) -> Page {
                 views: None,
                 document: None,
                 post: None,
+                published: None,
                 owner_id: None,
                 danmaku: None,
                 history_key: None,

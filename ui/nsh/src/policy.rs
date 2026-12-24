@@ -427,10 +427,8 @@ impl UiContext {
         self.metrics().bar_height
     }
 
-    /// Top chrome stays spotless without a redundant Refresh icon across all platforms;
-    /// pull-to-refresh and remote refresh remain available.
     pub const fn shows_top_bar_refresh(&self) -> bool {
-        false
+        matches!(self.family(), UiFamily::LargeScreen)
     }
 
     // ---- Browse grid & card queries ----
@@ -477,13 +475,6 @@ impl UiContext {
     pub const fn detail_two_pane(&self) -> bool {
         matches!(self.family(), UiFamily::LargeScreen)
             && matches!(self.window, WindowClass::Expanded)
-    }
-
-    /// Detail omits the redundant top header across TV, Tablet, and Phone so video
-    /// titles never print twice (TV uses physical Back + left column; Tablet & Phone
-    /// use the floating Back pill on the video scrim).
-    pub const fn detail_shows_top_header(&self) -> bool {
-        false
     }
 
     /// Width share of the left player/info column in two-pane Detail.
@@ -650,13 +641,12 @@ mod tests {
         assert!(!c.uses_top_search_pill());
         assert!(!c.card_shows_overflow_button());
         assert!(c.detail_two_pane());
-        assert!(!c.detail_shows_top_header());
         assert_eq!(c.detail_left_pane_ratio(), 0.58);
         assert!(c.player_starts_fullscreen());
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 380.);
         assert!(c.settings_two_pane());
-        assert!(!c.shows_top_bar_refresh());
+        assert!(c.shows_top_bar_refresh());
         assert!(!c.card_shows_views_badge(320.));
     }
 
@@ -691,9 +681,8 @@ mod tests {
         assert!(!c.shows_rail_labels());
         assert!(!c.uses_top_search_pill());
         assert!(c.detail_two_pane());
-        assert!(!c.detail_shows_top_header());
         assert_eq!(c.detail_left_pane_ratio(), 0.58);
-        assert!(!c.shows_top_bar_refresh());
+        assert!(c.shows_top_bar_refresh());
         assert!(c.settings_two_pane());
     }
 
@@ -714,19 +703,18 @@ mod tests {
         assert!(!c.shows_focus_ring());
         assert!(c.touch_gestures_enabled());
         assert!(c.uses_side_rail(NavigationLayout::Sidebar, 7));
-        assert!(c.uses_bottom_nav(NavigationLayout::Bottom, 7));
+        assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 7));
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
         assert!(c.uses_top_search_pill());
         assert!(c.detail_two_pane());
-        assert!(!c.detail_shows_top_header());
         assert_eq!(c.detail_left_pane_ratio(), 0.62);
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 340.);
         assert!(c.settings_two_pane());
         assert!(c.card_shows_overflow_button());
         assert!(!c.card_shows_views_badge(282.));
-        assert!(!c.shows_top_bar_refresh());
+        assert!(c.shows_top_bar_refresh());
         assert!(!c.player_starts_fullscreen());
         assert!(!c.auto_landscape_fullscreen(true, 16. / 9.));
         // Editorial 4-column grid on Landscape Tablet (~282dp cards on 1172dp usable width).
@@ -755,7 +743,7 @@ mod tests {
         assert!(c.settings_two_pane());
         // Sidebar preference honored on portrait tablet when width >= 680dp.
         assert!(c.uses_side_rail(NavigationLayout::Sidebar, 7));
-        assert!(c.uses_bottom_nav(NavigationLayout::Bottom, 7));
+        assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 7));
         assert_eq!(c.grid_columns(768., false, CardDensity::Standard), 3);
     }
 
@@ -789,9 +777,8 @@ mod tests {
         assert_eq!(split_b.window, WindowClass::Medium);
         assert!(!split_b.detail_two_pane());
         assert!(split_b.uses_top_search_pill());
-        assert!(!split_b.detail_shows_top_header());
         assert!(split_b.uses_side_rail(NavigationLayout::Sidebar, 7));
-        assert!(!split_b.shows_top_bar_refresh());
+        assert!(split_b.shows_top_bar_refresh());
         assert!(!split_b.card_shows_views_badge(194.));
         assert!(!split_b.card_shows_views_badge(320.));
     }
@@ -867,7 +854,6 @@ mod tests {
         assert!(c.touch_gestures_enabled());
         assert!(c.uses_bottom_nav(NavigationLayout::Sidebar, 8));
         assert!(!c.detail_two_pane());
-        assert!(!c.detail_shows_top_header());
         assert!(c.prefers_bottom_sheet());
         assert!(!c.shows_top_bar_refresh());
         assert!(c.uses_top_search_pill());
@@ -901,7 +887,6 @@ mod tests {
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 320.);
         assert!(!c.detail_two_pane());
-        assert!(!c.detail_shows_top_header());
         assert!(!c.shows_top_bar_refresh());
         assert!(!c.card_shows_views_badge(400.));
         assert_eq!(c.grid_columns(767., false, CardDensity::Standard), 3);

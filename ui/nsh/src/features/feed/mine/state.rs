@@ -308,6 +308,7 @@ fn offline_card(row: downloads::Row) -> Option<Card> {
         views: None,
         document: None,
         post: None,
+        published: None,
         badge: None,
     })
 }
@@ -382,6 +383,7 @@ mod tests {
                 badge: None,
                 document: None,
                 post: None,
+                published: None,
                 history_key: None,
                 duration: Some(Duration::from_secs(600)),
                 progress: Some(Progress::Elapsed(at)),

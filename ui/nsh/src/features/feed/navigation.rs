@@ -20,13 +20,24 @@ pub(super) struct Chrome {
 impl Chrome {
     pub(super) fn new(
         prefs: &Navigation,
-        desktop: bool,
+        family: UiFamily,
         supported: impl Fn(Primary) -> bool,
     ) -> Self {
+        let desktop = family == UiFamily::LargeScreen;
         let (tabs, primary) = if desktop {
             (
                 prefs.tabs().map(Tab::Feed).collect(),
-                prefs.primary().filter(|&item| supported(item)).collect(),
+                prefs
+                    .primary()
+                    .filter(|&item| supported(item) || item == Primary::Account)
+                    .map(|item| {
+                        if item == Primary::Account {
+                            Primary::Mine
+                        } else {
+                            item
+                        }
+                    })
+                    .collect(),
             )
         } else {
             (
@@ -62,13 +73,14 @@ impl Chrome {
         for &item in &self.primary {
             if matches!(
                 item,
-                Primary::Downloads | Primary::Account | Primary::Settings
+                Primary::Downloads | Primary::Account | Primary::Settings | Primary::Mine
             ) {
                 utility.push(item);
             } else {
                 browse.push(item);
             }
         }
+        utility.sort_by_key(|item| *item == Primary::Mine);
         (browse, utility)
     }
 
@@ -190,8 +202,9 @@ impl Browser {
                 tabs.active = Tab::Feed(nav.start);
             }
         });
-        self.previous
-            .with(|stack| stack.retain(|origin| nav.visible(&origin.grid.route)));
+        for pages in [self.previous, self.forward] {
+            pages.with(|stack| stack.retain(|origin| nav.visible(&origin.grid.route)));
+        }
         match self.focus.get_untracked() {
             Focus::Rail(item) if !nav.primary.contains(&item) => {
                 self.focus.set(Focus::Rail(Primary::Home))
@@ -297,7 +310,7 @@ impl Browser {
         let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
         let count = (browse_items.len() + utility_items.len()) as f32;
         let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
-        let button = if policy.is_tv() { 48. } else { 40. };
+        let button = ui_model::design::RAIL_BUTTON * if policy.is_tv() { 1.2 } else { 1. };
         let measured = signal(policy.content_height());
         let spacing = computed(move || {
             let room = measured.get() - button * count - 1.;
@@ -305,7 +318,12 @@ impl Browser {
             (room / ideal).clamp(0.25, button / 40.)
         });
         let render_item = move |item: Primary| {
-            let (glyph, id) = rail_icon(item);
+            let (glyph, id) = if item == Primary::Mine && self.shell.family == UiFamily::LargeScreen
+            {
+                (PROFILE, "rail-account")
+            } else {
+                rail_icon(item)
+            };
             let focused = move || self.focused(Focus::Rail(item));
             let active = move || {
                 self.route
@@ -345,7 +363,13 @@ impl Browser {
             .border_r_1()
             .border_color(tokens::hairline())
             .pl(move || px(ctx.get().overscan_padding().left))
-            .pt(move || px(ctx.get().overscan_padding().top))
+            .pt(move || {
+                px(if self.shell.family == UiFamily::Phone {
+                    ctx.get().overscan_padding().top
+                } else {
+                    0.
+                })
+            })
             .pb(move || px(ctx.get().overscan_padding().bottom))
             .child(
                 scroll()
@@ -537,12 +561,21 @@ impl Browser {
         let ctx = self.shell.ui_ctx;
         let full_pill = move || {
             let p = ctx.get();
-            p.is_tablet() && p.safe_width() >= 720.
+            p.content_width() >= 900.
+                && self
+                    .route
+                    .with(|r| matches!(r, Browse::Home(_) | Browse::Channel(_) | Browse::Search(_)))
         };
-        let show_short_label = move || full_pill() || ctx.get().safe_width() >= 360.;
+        let show_short_label = move || full_pill();
         view()
             .test_id("search-open")
-            .h(px(34.))
+            .h(move || {
+                px(if full_pill() {
+                    36.
+                } else {
+                    ControlScale::for_distance(ctx.get().distance).button
+                })
+            })
             .flex_none()
             .flex_row()
             .items_center()
@@ -567,7 +600,7 @@ impl Browser {
                     tokens::space::SM + 2.
                 })
             })
-            .rounded(px(tokens::radius::PILL))
+            .rounded(px(tokens::radius::SM))
             .border(move || {
                 px(if shows_focus(ctx.get(), focused()) {
                     crate::kit::focus::focus_border_width(ctx.get())
@@ -579,14 +612,22 @@ impl Browser {
                 if shows_focus(ctx.get(), focused()) {
                     rgb(tokens::FOCUS_RING)
                 } else {
-                    tokens::hairline()
+                    if full_pill() {
+                        tokens::hairline()
+                    } else {
+                        tokens::transparent()
+                    }
                 }
             })
             .bg(move || {
                 if shows_focus(ctx.get(), focused()) {
                     rgb(tokens::FOCUS_SURFACE)
                 } else {
-                    rgb(tokens::SURFACE)
+                    if full_pill() {
+                        rgb(tokens::SURFACE)
+                    } else {
+                        tokens::transparent()
+                    }
                 }
             })
             .hover(|s| s.bg(rgb(tokens::RAISED)))
@@ -596,7 +637,11 @@ impl Browser {
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .on_press(press)
             .child(dynamic(move || {
-                let size = if full_pill() { 16. } else { 15. };
+                let size = if full_pill() {
+                    16.
+                } else {
+                    ControlScale::for_distance(ctx.get().distance).icon
+                };
                 icon(SEARCH, size, move || {
                     rgb(if shows_focus(ctx.get(), focused()) {
                         tokens::ACCENT
@@ -607,11 +652,10 @@ impl Browser {
             }))
             .child(when(show_short_label, move || {
                 text(move || {
-                    if full_pill() {
-                        "搜索视频、番剧、UP主"
-                    } else {
-                        "搜索"
-                    }
+                    self.route.with(|r| match r {
+                        Browse::Search(q) => q.term.clone(),
+                        _ => "搜索视频、番剧、UP主".to_owned(),
+                    })
                 })
                 .flex_shrink(1.)
                 .min_w_0()
@@ -650,7 +694,7 @@ mod tests {
         prefs.toggle_destination(Primary::History);
         prefs.move_home(Home::Film, Home::Recommended);
         prefs.toggle_home(Home::Weekly);
-        let chrome = Chrome::new(&prefs, true, |p| {
+        let chrome = Chrome::new(&prefs, UiFamily::LargeScreen, |p| {
             !matches!(p, Primary::Account | Primary::Downloads | Primary::Search)
         });
         assert_eq!(
@@ -659,6 +703,7 @@ mod tests {
                 Primary::Home,
                 Primary::Social,
                 Primary::Live,
+                Primary::Mine,
                 Primary::Settings
             ]
         );
@@ -684,7 +729,9 @@ mod tests {
         let mut prefs: Navigation = serde_json::from_str("{}").expect("legacy settings");
         let full = ctx(DeviceKind::Handheld, 1280., 800., Some(800.));
         let split = ctx(DeviceKind::Handheld, 390., 800., Some(800.));
-        let desktop = |prefs: &Navigation| Chrome::new(prefs, true, |item| item != Primary::Search);
+        let desktop = |prefs: &Navigation| {
+            Chrome::new(prefs, UiFamily::LargeScreen, |item| item != Primary::Search)
+        };
         let default = desktop(&prefs);
         assert!(default.uses_rail(full) && default.uses_rail(split));
         prefs.layout = NavigationLayout::Bottom;
@@ -702,13 +749,19 @@ mod tests {
         };
         for chart in CHARTS {
             prefs.home_start = chart;
-            assert_eq!(Chrome::new(&prefs, false, |_| true).start, Home::Popular);
-            assert_eq!(Chrome::new(&prefs, true, |_| true).start, chart);
+            assert_eq!(
+                Chrome::new(&prefs, UiFamily::Phone, |_| true).start,
+                Home::Popular
+            );
+            assert_eq!(
+                Chrome::new(&prefs, UiFamily::LargeScreen, |_| true).start,
+                chart
+            );
         }
         prefs.toggle_destination(Primary::Social);
         prefs.move_home(Home::Film, Home::Recommended);
         prefs.toggle_home(Home::Weekly);
-        let nav = Chrome::new(&prefs, false, |_| true);
+        let nav = Chrome::new(&prefs, UiFamily::Phone, |_| true);
         assert_eq!(nav.start, Home::Popular);
         assert_eq!(nav.tabs, PHONE_TABS);
         assert!(nav.visible(&Browse::Home(Home::Weekly)));

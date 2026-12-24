@@ -16,6 +16,7 @@ impl Card {
             views: None,
             document: None,
             post: None,
+            published: None,
             owner_id: None,
             danmaku: None,
             history_key: match item.key {

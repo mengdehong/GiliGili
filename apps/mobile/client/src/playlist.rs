@@ -432,6 +432,7 @@ mod tests {
             duration: None,
             document: None,
             post: None,
+            published: None,
             owner_id: None,
             danmaku: None,
             history_key: None,

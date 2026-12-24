@@ -1,5 +1,17 @@
 //! Compact values on video cards and in library and player controls.
 use std::time::Duration;
+use chrono::{DateTime, Datelike, Local};
+
+pub fn published_label(date: DateTime<Local>, now: DateTime<Local>) -> String {
+    let age = now.signed_duration_since(date);
+    match age.num_seconds() {
+        0..60 => "刚刚".into(),
+        60..3600 => format!("{}分钟前", age.num_minutes()),
+        3600..86400 => format!("{}小时前", age.num_hours()),
+        _ if date.year() == now.year() => date.format("%m-%d").to_string(),
+        _ => date.format("%Y-%m-%d").to_string(),
+    }
+}
 
 pub fn partial_source(available: Duration, total: Duration) -> String {
     let time = |d: Duration| clock(d.as_secs_f64().round() as u64);

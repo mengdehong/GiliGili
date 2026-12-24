@@ -27,3 +27,16 @@ pub const PAGE_INSET: f32 = 24.;
 pub const SMALL_GAP: f32 = 8.;
 pub const ITEM_GAP: f32 = 12.;
 pub const GUTTER: f32 = 16.;
+
+pub const CARD_WEIGHT: u16 = 600;
+pub const COVER_RADIUS: f32 = 4.;
+pub const CARD_TITLE: f32 = 15.;
+pub const TITLE_GAP: f32 = 6.;
+pub const TITLE_LINE: f32 = 22.;
+pub const METADATA_HEIGHT: f32 = 28.;
+pub const ROW_GAP: f32 = 24.;
+
+pub fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
+    let growth = (width / (280. * scale)).sqrt().clamp(1., 1.65) - 1.;
+    (scale * (1. + 0.75 * growth), scale * (1. + growth))
+}

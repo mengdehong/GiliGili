@@ -301,6 +301,11 @@ pub(super) fn searchable(route: &Browse) -> bool {
 
 impl Browser {
     fn view_space(self, query: Query, focus: Focus) {
+        if self.shell.family == UiFamily::LargeScreen {
+            self.go(Browse::Creator(query));
+            self.focus.set(focus);
+            return;
+        }
         self.reset_grid();
         self.route.set(Browse::Creator(query));
         self.focus.set(focus);

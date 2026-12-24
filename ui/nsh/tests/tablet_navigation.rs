@@ -55,7 +55,39 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     assert!(!ui.shows("GiliGili"));
     assert!(!ui.shows("首页"));
     assert!(!ui.shows("设置"));
-    assert!(ui.screen().id("id:refresh").is_err());
+    assert!(ui.screen().id("id:refresh").is_ok());
+    assert!(
+        ui.screen()
+            .accessibility_state("id:workspace-back")?
+            .disabled
+    );
+    assert!(
+        ui.screen()
+            .accessibility_state("id:workspace-forward")?
+            .disabled
+    );
+    let toolbar = ui.screen().layout("id:workspace-toolbar")?.unwrap().bounds;
+    let rail = ui.screen().layout("id:side-rail")?.unwrap().bounds;
+    assert!(toolbar.size.width.0 >= 1279. && rail.origin.y.0 >= toolbar.size.height.0);
+    ui.press("id:home-tab-1")?;
+    ui.press("id:workspace-back")?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    assert!(
+        !ui.screen()
+            .accessibility_state("id:workspace-forward")?
+            .disabled
+    );
+    ui.press("id:workspace-forward")?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+    ui.press("id:workspace-back")?;
+    ui.press("id:rail-history")?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:workspace-forward")?
+            .disabled
+    );
+    ui.press("id:workspace-back")?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
 
     ui.drag("id:videos", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-1"));

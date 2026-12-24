@@ -343,7 +343,7 @@ impl Search {
             _ => {
                 let tab = self.words.tab.get_untracked();
                 let n = self.rows(tab).with_untracked(Vec::len);
-                let next = if self.is_global() && self.shell.phone_navigation {
+                let next = if self.is_global() && self.shell.family == UiFamily::Phone {
                     match (focus, key) {
                         (Item::Submit, "right" | "tab") => Item::Topics,
                         (Item::Topics, "left" | "shiftTab") => Item::Submit,
@@ -517,22 +517,24 @@ impl Search {
                                 )
                                 .test_id("search-submit"),
                             )
-                            .children((self.shell.phone_navigation && self.is_global()).then(
-                                || {
-                                    crate::kit::controls::pill_button(
-                                        ctx,
-                                        None,
-                                        "话题",
-                                        move || self.active(Item::Topics),
-                                        || false,
-                                        move || {
-                                            self.shell.note_touch_input();
-                                            self.activate(Item::Topics)
-                                        },
-                                    )
-                                    .test_id("search-topics")
-                                },
-                            )),
+                            .children(
+                                (self.shell.family == UiFamily::Phone && self.is_global()).then(
+                                    || {
+                                        crate::kit::controls::pill_button(
+                                            ctx,
+                                            None,
+                                            "话题",
+                                            move || self.active(Item::Topics),
+                                            || false,
+                                            move || {
+                                                self.shell.note_touch_input();
+                                                self.activate(Item::Topics)
+                                            },
+                                        )
+                                        .test_id("search-topics")
+                                    },
+                                ),
+                            ),
                     )
                     .child(when(
                         move || self.pending.get() || !self.error.get().is_empty(),

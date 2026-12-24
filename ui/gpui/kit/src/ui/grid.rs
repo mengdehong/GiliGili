@@ -19,9 +19,9 @@ use super::{
 use crate::gallery::VideoTile;
 use ui_core::preferences::{CardDensity, GridKind, Settings};
 
-const CARD_GAP: f32 = 16.;
+const CARD_GAP: f32 = ui_core::design::GUTTER;
 const POSTER_WIDTH: u16 = 170;
-const ROW_GAP: f32 = 24.;
+const ROW_GAP: f32 = ui_core::design::ROW_GAP;
 
 pub struct TitleLayout {
     style: TextStyle,

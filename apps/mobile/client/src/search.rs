@@ -127,6 +127,10 @@ pub fn submit(app: &Application, query: Query) -> Result<Destination, RequestErr
 }
 
 fn card(item: SearchItem) -> Option<Card> {
+    let published = match &item.kind {
+        SearchKind::Video(video) => video.published.map(|date| date.timestamp()),
+        _ => None,
+    };
     let (target, owner, badge, duration, views) = match item.kind {
         SearchKind::Video(v) => {
             let LinkTarget::Video(link) = item.target else {
@@ -214,6 +218,7 @@ fn card(item: SearchItem) -> Option<Card> {
         views,
         document: None,
         post: None,
+        published,
         owner_id: item.uid,
         danmaku: None,
         history_key: None,
