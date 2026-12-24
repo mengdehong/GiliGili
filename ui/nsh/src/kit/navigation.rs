@@ -12,8 +12,9 @@ use nsh_core::{element::ImageSrc, prelude::*};
 use ui_model::design;
 
 fn navigation_surface(ctx: Memo<UiContext>, vertical: bool) -> View {
+    let base = view().bg(tokens::CHROME);
     if ctx.get_untracked().is_phone() {
-        return view().bg(tokens::CHROME);
+        return base;
     }
     let colors = computed(|| {
         if crate::theme::local::backdrop().is_some() {
@@ -28,9 +29,9 @@ fn navigation_surface(ctx: Memo<UiContext>, vertical: bool) -> View {
         ]
     });
     let surface = if vertical {
-        view().bg_linear_to_b()
+        base.bg_linear_to_b()
     } else {
-        view().bg_linear_to_r()
+        base.bg_linear_to_r()
     };
     surface
         .gradient_from(move || colors.get()[0])
