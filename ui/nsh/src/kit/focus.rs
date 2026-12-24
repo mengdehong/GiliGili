@@ -139,45 +139,13 @@ pub fn nav_icon_pill(
     active: impl Fn() -> bool + Copy + 'static,
     focused: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    view()
+    let pill = view()
         .w(px(52.))
         .h(px(28.))
         .flex_none()
         .items_center()
-        .justify_center()
-        .rounded(px(tokens::radius::PILL))
-        .border(move || px(focus_border_width(ctx.get())))
-        .border_color(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else {
-                tokens::transparent()
-            }
-        })
-        .bg(move || {
-            let policy = ctx.get();
-            if shows_focus(policy, focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else if active() && policy.family() == crate::policy::UiFamily::LargeScreen {
-                rgb(tokens::SELECTION)
-            } else if active() {
-                tokens::active_fill_rgba()
-            } else {
-                tokens::transparent()
-            }
-        })
-}
-
-/// Compatibility no-op: active controls rely on crisp `ACCENT` ink + whisper-soft
-/// borderless tint instead of redundant indicator dots.
-pub fn active_dot(_active: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    view().size(px(0.)).pointer_events(PointerEvents::None)
-}
-
-/// Compatibility no-op: removes redundant bottom dot clutter from nav/HUD items
-/// without shifting surrounding layout.
-pub fn active_bottom_dot(_active: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    view().size(px(0.)).pointer_events(PointerEvents::None)
+        .justify_center();
+    focus_chrome(pill, ctx, focused, active, tokens::radius::PILL)
 }
 
 #[cfg(test)]

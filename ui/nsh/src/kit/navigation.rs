@@ -1,0 +1,331 @@
+use super::{
+    InputContext,
+    controls::icon_button,
+    focus::{focus_chrome, shows_focus},
+    style::{icon, selection},
+};
+use crate::{
+    policy::UiContext,
+    tokens::{self, ControlScale},
+};
+use nsh_core::prelude::*;
+
+#[derive(Clone, Copy)]
+pub struct RailItem<T> {
+    pub value: T,
+    pub id: &'static str,
+    pub glyph: &'static str,
+    pub label: &'static str,
+}
+
+pub enum RailPlacement {
+    Bottom,
+    Sidebar { main: usize },
+}
+
+pub fn destinations<T: Copy + 'static>(
+    input: impl Into<InputContext>,
+    placement: RailPlacement,
+    items: Vec<RailItem<T>>,
+    active: impl Fn(T) -> bool + Copy + 'static,
+    focused: impl Fn(T) -> bool + Copy + 'static,
+    press: impl Fn(T) + Copy + 'static,
+) -> View {
+    let input = input.into();
+    let ctx = input.ui_ctx;
+    let split = match placement {
+        RailPlacement::Bottom => 0,
+        RailPlacement::Sidebar { main } => main.min(items.len()),
+    };
+    let horizontal = matches!(placement, RailPlacement::Bottom);
+    if horizontal {
+        return view()
+            .test_id("bottom-nav")
+            .bg(rgb(tokens::CHROME))
+            .flex_none()
+            .w_full()
+            .border_t_1()
+            .border_color(tokens::hairline())
+            .pb(move || px(ctx.get().overscan_padding().bottom))
+            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::XS))
+            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::XS))
+            .child(
+                view()
+                    .flex_row()
+                    .w_full()
+                    .h(move || px(ctx.get().bottom_nav_height()))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(tokens::space::XS))
+                    .children(items.into_iter().map(move |item| {
+                        let RailItem {
+                            value,
+                            glyph,
+                            id,
+                            label,
+                        } = item;
+                        let focused = move || focused(value);
+                        let active = move || active(value);
+                        let tint = move || {
+                            rgb(if active() {
+                                tokens::ACCENT
+                            } else {
+                                tokens::MUTED
+                            })
+                        };
+                        let button = view()
+                            .test_id(id)
+                            .flex_1()
+                            .h(move || px(ctx.get().bottom_nav_height() - 4.))
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.))
+                            .role(AccessibilityRole::Button)
+                            .label(label)
+                            .accessibility_state(move || selection(active()))
+                            .on_press(move || {
+                                input.note_touch();
+                                press(value);
+                            })
+                            .child(icon(glyph, 23., tint))
+                            .child(
+                                text(label)
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tint)
+                                    .number_of_lines(1),
+                            );
+                        focus_chrome(button, ctx, focused, || false, tokens::radius::MD)
+                    })),
+            );
+    }
+
+    let policy = ctx.get_untracked();
+    let mut browse_items = items;
+    let utility_items = browse_items.split_off(split);
+    let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
+    let count = (browse_items.len() + utility_items.len()) as f32;
+    let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
+    let natural = ui_model::design::RAIL_BUTTON * if policy.is_tv() { 1.2 } else { 1. };
+    let measured = signal(policy.content_height() - policy.top_bar_height());
+    let ideal = 32. + 12. * gaps as f32 + if has_groups { 20. } else { 0. };
+    let button = computed(move || {
+        ((measured.get() - 2. - ideal * 0.25) / count.max(1.))
+            .floor()
+            .clamp(if policy.is_tv() { 40. } else { 36. }, natural)
+    });
+
+    let spacing = computed(move || {
+        let button = button.get();
+        let room = measured.get() - button * count - 1.;
+        (room / ideal).clamp(0.25, button / 40.)
+    });
+    let render_item = move |RailItem {
+                                value,
+                                glyph,
+                                id,
+                                label,
+                            }: RailItem<T>| {
+        let focused = move || focused(value);
+        let active = move || active(value);
+        let base = view()
+            .test_id(id)
+            .element_ref(&super::focus::reveal_focused(ctx, focused))
+            .size(move || px(button.get()))
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .role(AccessibilityRole::Button)
+            .label(label)
+            .tooltip(super::controls::icon_hint(label))
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
+            .on_press(move || {
+                input.note_touch();
+                press(value);
+            })
+            .child(icon(glyph, natural * 0.5, move || {
+                rgb(if shows_focus(ctx.get(), focused()) || active() {
+                    tokens::ACCENT
+                } else {
+                    tokens::MUTED
+                })
+            }));
+        focus_chrome(base, ctx, focused, active, tokens::radius::SM)
+    };
+
+    view()
+        .test_id("side-rail")
+        .bg(rgb(tokens::CHROME))
+        .flex_none()
+        .flex_col()
+        .border_r_1()
+        .border_color(tokens::hairline())
+        .pl(move || px(ctx.get().overscan_padding().left))
+        .pt(move || {
+            px(if policy.family() == crate::policy::UiFamily::Phone {
+                ctx.get().overscan_padding().top
+            } else {
+                0.
+            })
+        })
+        .pb(move || px(ctx.get().overscan_padding().bottom))
+        .child(
+            scroll()
+                .flex_1()
+                .w(move || px(ctx.get().rail_width()))
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    if bounds.size.height.0 > 0. {
+                        measured.set(bounds.size.height.0);
+                    }
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .min_h(move || px(measured.get()))
+                        .flex_col()
+                        .items_center()
+                        .py(move || px(16. * spacing.get()))
+                        .child(
+                            view()
+                                .flex_none()
+                                .flex_col()
+                                .gap(move || px(12. * spacing.get()))
+                                .children(browse_items.into_iter().map(render_item)),
+                        )
+                        .children(has_groups.then(|| {
+                            view()
+                                .flex_grow(1.)
+                                .justify_end()
+                                .py(move || px(10. * spacing.get()))
+                                .child(
+                                    view()
+                                        .w(move || px(button.get()))
+                                        .h(px(1.))
+                                        .bg(tokens::hairline()),
+                                )
+                        }))
+                        .child(
+                            view()
+                                .flex_none()
+                                .flex_col()
+                                .gap(move || px(12. * spacing.get()))
+                                .children(utility_items.into_iter().map(render_item)),
+                        ),
+                ),
+        )
+}
+
+pub fn workspace(
+    toolbar: impl IntoElement,
+    sidebar: impl IntoElement,
+    content: impl IntoElement,
+) -> View {
+    view()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex_col()
+        .child(toolbar)
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .child(sidebar)
+                .child(view().flex_1().min_w_0().min_h_0().child(content)),
+        )
+}
+
+pub fn toolbar(
+    ctx: Memo<UiContext>,
+    leading: impl IntoElement,
+    center: impl IntoElement,
+    trailing: impl IntoElement,
+) -> View {
+    let inset = move || {
+        if ctx.get().content_width() < 560. {
+            2.
+        } else {
+            8.
+        }
+    };
+    view()
+        .w_full()
+        .flex_none()
+        .bg(rgb(tokens::CHROME))
+        .pt(move || px(ctx.get().overscan_padding().top))
+        .pl(move || px(ctx.get().overscan_padding().left + inset()))
+        .pr(move || px(ctx.get().overscan_padding().right + inset()))
+        .border_b_1()
+        .border_color(rgb(tokens::BORDER))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .h(move || px(ctx.get().top_bar_height()))
+                .items_center()
+                .child(leading)
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .justify_center()
+                        .child(center),
+                )
+                .child(trailing),
+        )
+}
+
+pub fn actions() -> View {
+    view().flex_row().flex_none().items_center()
+}
+
+pub fn toolbar_button(
+    ctx: Memo<UiContext>,
+    glyph: &'static str,
+    label: &'static str,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    icon_button(ctx, glyph, label, focused, active, press).size(move || {
+        let policy = ctx.get();
+        px(ControlScale::for_distance(policy.distance)
+            .button
+            .min(policy.top_bar_height() - 6.))
+    })
+}
+
+pub fn history_button(
+    ctx: Memo<UiContext>,
+    forward: bool,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let (glyph, label) = if forward {
+        (super::style::CHEVRON_RIGHT, "前进")
+    } else {
+        (super::style::BACK, "后退")
+    };
+    toolbar_button(
+        ctx,
+        glyph,
+        label,
+        move || enabled() && focused(),
+        || false,
+        move || {
+            if enabled() {
+                press()
+            }
+        },
+    )
+    .accessibility_state(move || AccessibilityState {
+        disabled: !enabled(),
+        ..selection(enabled() && shows_focus(ctx.get(), focused()))
+    })
+    .disabled(move || !enabled())
+    .opacity(move || if enabled() { 1. } else { 0.33_f32 })
+}

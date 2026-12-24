@@ -1,0 +1,228 @@
+use nsh_core::{platform::Os, prelude::*};
+use nsh_engine::EngineConfig;
+use nsh_testing::{Headless, windowed_root};
+use ui_nsh::{
+    kit::{InputContext, ScrollableTabs, TabItem, navigation::*, search::*},
+    policy::{DeviceKind, reactive_context},
+    tokens::icons,
+};
+
+#[component]
+fn NavigationFixture() -> impl IntoElement {
+    let keys = signal(true);
+    let ctx = reactive_context(DeviceKind::AndroidTv, keys, Some(540.));
+    let input = InputContext {
+        ui_ctx: ctx,
+        keys,
+        fullscreen_input: false,
+    };
+    let current = signal(0usize);
+    let open = signal(false);
+    let term = signal(String::new());
+    let items = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(value, id)| RailItem {
+        value,
+        id,
+        label: id,
+        glyph: icons::HOME,
+    })
+    .collect();
+    let rail = destinations(
+        input,
+        RailPlacement::Sidebar { main: 6 },
+        items,
+        move |i| i == current.get(),
+        |_| false,
+        move |i| current.set(i),
+    );
+    let center = ScrollableTabs::new().view(
+        ctx,
+        || {
+            ["首页", "推荐", "精选", "每周必看", "入站必刷"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, label)| TabItem::new(label).with_test_id(format!("tab-{i}")))
+                .collect()
+        },
+        move || current.get().min(4),
+        || None,
+        move |i| current.set(i),
+    );
+    let bar = toolbar(
+        ctx,
+        actions().child(
+            history_button(
+                ctx,
+                false,
+                move || current.get() > 0,
+                || false,
+                move || current.set(0),
+            )
+            .test_id("prev"),
+        ),
+        center,
+        actions().child(search_trigger(
+            ctx,
+            move || ctx.get().content_width() > 700.,
+            || "搜索".to_string(),
+            || false,
+            move || open.set(true),
+        )),
+    )
+    .test_id("bar");
+    view()
+        .size_full()
+        .child(workspace(bar, rail, view().flex_1().test_id("page")))
+        .child(when(open, move || {
+            search_surface(
+                ctx,
+                || Some(8),
+                move || open.set(false),
+                view()
+                    .test_id("panel")
+                    .child(
+                        view().flex_row().child(
+                            search_field(ctx, "关键词", 24, || true)
+                                .test_id("field")
+                                .value(term)
+                                .on_change(move |s: &str| term.set(s.into())),
+                        ),
+                    )
+                    .child(text(move || term.get())),
+            )
+        }))
+}
+
+#[test]
+fn full_width_toolbar_and_grouped_destinations_survive_resize() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<NavigationFixture>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(960.),
+        height: px(540.),
+    };
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    let top = ui.screen().layout("id:bar")?.unwrap().bounds;
+    let rail = ui.screen().layout("id:side-rail")?.unwrap().bounds;
+    assert!(top.size.width.0 > 900. && rail.origin.y.0 >= top.origin.y.0 + top.size.height.0 - 1.);
+    for id in ["id:one", "id:nine"] {
+        let row = ui.screen().layout(id)?.unwrap();
+        assert!(!row.hidden && !row.clipped, "{id}");
+    }
+    assert!(ui.screen().accessibility_state("id:prev")?.disabled);
+    ui.press("id:five")?;
+    assert!(ui.screen().accessibility_state("id:five")?.selected);
+    assert!(!ui.screen().accessibility_state("id:prev")?.disabled);
+    ui.set_viewport(Size {
+        width: px(390.),
+        height: px(560.),
+    })?;
+    ui.wait_until("last tab visible", std::time::Duration::from_secs(2), |s| {
+        s.layout("id:tab-4")
+            .ok()
+            .flatten()
+            .is_some_and(|r| !r.hidden && !r.clipped)
+    })?;
+    ui.press("id:prev")?;
+    assert!(ui.screen().accessibility_state("id:one")?.selected);
+    ui.press("id:search-open")?;
+    ui.type_text("id:field", "test")?;
+    assert!(ui.shows("test"));
+    ui.set_viewport(Size {
+        width: px(1280.),
+        height: px(720.),
+    })?;
+    let panel = ui.screen().layout("id:panel")?.unwrap().bounds;
+    assert!(panel.origin.x.0 > 640. && panel.size.width.0 <= 560.);
+    assert!(ui.shows("test"));
+    Ok(())
+}
+
+#[component]
+fn PhoneFixture() -> impl IntoElement {
+    let keys = signal(false);
+    let ctx = reactive_context(DeviceKind::Handheld, keys, Some(320.));
+    let input = InputContext {
+        ui_ctx: ctx,
+        keys,
+        fullscreen_input: false,
+    };
+    let current = signal(1usize);
+    let dest = signal(0usize);
+    let tab_bar = actions()
+        .h(px(48.))
+        .children(
+            ["直播", "推荐", "热门", "番剧", "影视"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    ui_nsh::kit::tabs::fixed_tab(
+                        input,
+                        label,
+                        move || current.get() == i,
+                        || false,
+                        move || current.set(i),
+                    )
+                    .test_id(&format!("tab-{i}"))
+                }),
+        )
+        .child(search_trigger(ctx, || false, String::new, || false, || {}));
+    let items = ["home", "social", "me"]
+        .into_iter()
+        .enumerate()
+        .map(|(value, id)| RailItem {
+            value,
+            id,
+            label: id,
+            glyph: icons::HOME,
+        })
+        .collect();
+    view()
+        .size_full()
+        .child(tab_bar)
+        .child(view().flex_1())
+        .child(destinations(
+            input,
+            RailPlacement::Bottom,
+            items,
+            move |i| dest.get() == i,
+            |_| false,
+            move |i| dest.set(i),
+        ))
+}
+
+#[test]
+fn fixed_phone_tabs_and_thumb_targets_fit_at_320dp() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<PhoneFixture>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(320.),
+        height: px(640.),
+    };
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    for id in ["id:tab-0", "id:tab-4", "id:me", "id:home", "id:search-open"] {
+        let row = ui.screen().layout(id)?.unwrap();
+        assert!(!row.hidden && !row.clipped, "{id}");
+    }
+    assert_eq!(
+        ui.screen()
+            .layout("id:search-open")?
+            .unwrap()
+            .bounds
+            .size
+            .width
+            .0,
+        48.
+    );
+    ui.press("id:tab-4")?;
+    ui.press("id:me")?;
+    assert!(ui.screen().accessibility_state("id:tab-4")?.selected);
+    assert!(ui.screen().accessibility_state("id:me")?.selected);
+    Ok(())
+}

@@ -45,9 +45,7 @@ impl TabItem {
 /// appear ONLY on TV/keyboard (`shows_focus_ring()`), keeping touch chrome editorial and box-free.
 #[derive(Clone, Copy)]
 pub struct ScrollableTabs {
-    scroller: ElementRef,
-    viewport_width: Stored<f32>,
-    item_bounds: Stored<Vec<(f32, f32)>>,
+    items: Stored<Vec<ElementRef>>,
 }
 
 impl Default for ScrollableTabs {
@@ -59,27 +57,20 @@ impl Default for ScrollableTabs {
 impl ScrollableTabs {
     pub fn new() -> Self {
         Self {
-            scroller: element_ref(),
-            viewport_width: stored(0.),
-            item_bounds: stored(Vec::new()),
+            items: stored(Vec::new()),
         }
     }
 
     /// Scroll the horizontal strip so tab `index` is comfortably visible.
     pub fn reveal(self, index: usize) {
-        let viewport = self.viewport_width.get();
-        if viewport <= 0. {
-            return;
+        if let Some(target) = self.items.with(|items| items.get(index).copied()) {
+            target.reveal(
+                RevealOptions::default()
+                    .horizontal(ScrollAlignment::Center)
+                    .vertical(ScrollAlignment::Nearest)
+                    .animated(false),
+            );
         }
-        let target = self.item_bounds.with(|bounds| bounds.get(index).copied());
-        let Some((x, width)) = target else {
-            return;
-        };
-        if width <= 0. {
-            return;
-        }
-        let centered = (x + width * 0.5 - viewport * 0.5).max(0.);
-        self.scroller.scroll_to_offset(px(centered), true);
     }
 
     /// Render the scrollable underlined tab strip.
@@ -96,60 +87,54 @@ impl ScrollableTabs {
         focused: impl Fn() -> Option<usize> + Copy + 'static,
         on_select: impl Fn(usize) + Copy + 'static,
     ) -> View {
-        effect(move || {
-            let target = focused().unwrap_or_else(selected);
-            self.reveal(target);
-        });
+        let target = move || focused().unwrap_or_else(selected);
+        effect(move || self.reveal(target()));
+        let width = signal(0.);
+        let desktop = ctx.get_untracked().family() == crate::policy::UiFamily::LargeScreen;
         view()
             .flex_1()
             .min_w_0()
             .on_layout(move |bounds: &Bounds<Points>| {
-                if bounds.size.width.0 > 0. {
-                    self.viewport_width.replace(bounds.size.width.0);
+                if bounds.size.width.0 > 0. && width.get_untracked() != bounds.size.width.0 {
+                    width.set(bounds.size.width.0);
+                    self.reveal(target());
                 }
             })
             .child(
-                scroll()
-                    .element_ref(&self.scroller)
-                    .horizontal()
-                    .scrollbar(false)
-                    .w_full()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(move || {
-                                px(if ctx.get().is_tv() {
-                                    tokens::space::MD
-                                } else {
-                                    tokens::space::XS
-                                })
+                scroll().horizontal().scrollbar(false).w_full().child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .when(desktop, |row| {
+                            row.min_w(move || px(width.get())).justify_center()
+                        })
+                        .gap(move || {
+                            px(if ctx.get().is_tv() {
+                                tokens::space::MD
+                            } else {
+                                tokens::space::XS
                             })
-                            .px(px(tokens::space::XS))
-                            .child(dynamic(move || {
-                                let tabs = items();
-                                self.item_bounds.with(|bounds| {
-                                    bounds.resize(tabs.len(), (0., 0.));
-                                });
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(move || {
-                                        px(if ctx.get().is_tv() {
-                                            tokens::space::MD
-                                        } else {
-                                            tokens::space::XS
-                                        })
+                        })
+                        .px(px(tokens::space::XS))
+                        .child(dynamic(move || {
+                            let tabs = items();
+                            self.items
+                                .replace((0..tabs.len()).map(|_| element_ref()).collect());
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(move || {
+                                    px(if ctx.get().is_tv() {
+                                        tokens::space::MD
+                                    } else {
+                                        tokens::space::XS
                                     })
-                                    .children(tabs.into_iter().enumerate().map(
-                                        move |(index, item)| {
-                                            self.render_tab(
-                                                ctx, index, item, selected, focused, on_select,
-                                            )
-                                        },
-                                    ))
-                            })),
-                    ),
+                                })
+                                .children(tabs.into_iter().enumerate().map(move |(index, item)| {
+                                    self.render_tab(ctx, index, item, selected, focused, on_select)
+                                }))
+                        })),
+                ),
             )
     }
 
@@ -168,7 +153,9 @@ impl ScrollableTabs {
         let label_text = item.label.clone();
         let badge_text = item.badge.clone();
 
+        let target = self.items.with(|items| items[index]);
         let mut tab = view()
+            .element_ref(&target)
             .flex_none()
             .relative()
             .flex_col()
@@ -205,12 +192,10 @@ impl ScrollableTabs {
             .role(AccessibilityRole::Tab)
             .label(label_text.clone())
             .accessibility_state(move || selection(is_selected() || is_focused()))
-            .on_layout(move |bounds: &Bounds<Points>| {
-                self.item_bounds.with(|list| {
-                    if let Some(slot) = list.get_mut(index) {
-                        *slot = (bounds.origin.x.0, bounds.size.width.0);
-                    }
-                });
+            .on_layout(move |_: &Bounds<Points>| {
+                if focused().unwrap_or_else(selected) == index {
+                    self.reveal(index);
+                }
             })
             .on_press(move || on_select(index))
             .child(
@@ -346,6 +331,62 @@ pub(crate) fn swipe_from(
                 on_swipe(swipe, x);
             }
         })
+}
+
+pub fn fixed_tab(
+    input: impl Into<super::InputContext>,
+    title: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let input = input.into();
+    let ctx = input.ui_ctx;
+    let base = view()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Tab)
+        .label(title)
+        .accessibility_state(move || selection(selected() || shows_focus(ctx.get(), focused())))
+        .on_press(move || {
+            input.note_touch();
+            press();
+        })
+        .child(
+            text(title)
+                .text_size(move || {
+                    px(if ctx.get().is_tv() {
+                        TypeScale::for_distance(ctx.get().distance).label
+                    } else if ctx.get().safe_width() < 350. {
+                        14.
+                    } else {
+                        16.
+                    })
+                })
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .text_color(move || {
+                    rgb(if selected() {
+                        tokens::ACCENT
+                    } else {
+                        tokens::INK
+                    })
+                }),
+        )
+        .child(when(selected, || {
+            view()
+                .absolute()
+                .bottom(px(2.))
+                .w(px(22.))
+                .h(px(3.))
+                .rounded(px(2.))
+                .bg(rgb(tokens::ACCENT))
+                .pointer_events(PointerEvents::None)
+        }));
+    super::focus::focus_chrome(base, ctx, focused, || false, tokens::radius::SM)
 }
 
 #[cfg(test)]

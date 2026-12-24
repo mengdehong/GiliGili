@@ -23,9 +23,13 @@ impl InputContext {
 
 pub mod controls;
 pub mod focus;
+pub mod media;
+pub mod navigation;
 pub(crate) mod picker;
 pub mod player_chrome;
+pub mod search;
 pub mod sheet;
+pub mod status;
 pub(crate) mod style;
 pub mod tabs;
 
@@ -34,8 +38,8 @@ pub use controls::{
     pill_button, section_header,
 };
 pub use focus::{
-    active_bottom_dot, active_dot, focus_border_width, focus_card_chrome, focus_chrome,
-    focus_ring_only, nav_icon_pill, shows_focus,
+    focus_border_width, focus_card_chrome, focus_chrome, focus_ring_only, nav_icon_pill,
+    shows_focus,
 };
 pub use player_chrome::{
     QuickActionTile, ToolEntry, ToolEntryKind, bottom_scrim, floating_back_button,
