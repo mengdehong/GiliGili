@@ -21,7 +21,8 @@ futures-util.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 http.workspace = true
-media-core = { workspace = true, features = ["frame-output"] }
+media-core.workspace = true
+media-output.workspace = true
 platform.workspace = true
 regex.workspace = true
 serde.workspace = true

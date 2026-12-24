@@ -16,9 +16,8 @@ use std::{
 
 use libmpv2::{Error as MpvError, Mpv, mpv_error};
 use libmpv2_sys as sys;
-use media_core::playback::{
-    fit_video, BgraImage, Frame, FrameBackend, HardwareDecode, SharedFrame, SuperResolution, Target,
-};
+use media_core::playback::{fit_video, FrameBackend, HardwareDecode, SuperResolution};
+use media_output::{BgraImage, Frame, SharedFrame, Target};
 
 use super::software::SoftwareRenderer;
 use super::wake::Wake;

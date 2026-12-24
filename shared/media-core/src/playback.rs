@@ -1,7 +1,5 @@
 mod enhancement;
 pub mod interpolation;
-#[cfg(feature = "frame-output")]
-mod output;
 mod picture;
 mod presentation;
 mod startup;
@@ -22,11 +20,6 @@ pub use enhancement::{
     EnhancementTier, FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
 };
 pub use interpolation::Interpolation;
-#[cfg(feature = "frame-output")]
-pub use output::{
-    Backend, BgraImage, Frame, Options, OutputGate, Player, Reporter, SharedFrame, Target, Update,
-    Updates,
-};
 pub use picture::{ASPECT_RATIO, FITS, Picture, PictureFit};
 pub use presentation::{DisplayTiming, FramePacer};
 pub use startup::{StartupStage, StartupTrace};
@@ -51,42 +44,6 @@ pub fn step_rate(rates: &[u16], current: u16, direction: Direction) -> Option<u1
         Direction::Forward => rates.iter().find(|&&rate| rate > current),
     }
     .copied()
-}
-
-pub enum Command {
-    SetAudioOnly(bool),
-    TogglePause,
-    SetPaused(bool),
-    Suspend,
-    Resume {
-        paused: bool,
-    },
-    SetSpeed(f64),
-    SetVolume(u16),
-    SetSegmentMute(bool),
-    SetSuperResolution(SuperResolution),
-    SetHdrOutput(HdrOutput),
-    SetInterpolation(Interpolation),
-    Resize([u32; 2]),
-    SetDisplay(Option<DisplayTiming>),
-    #[cfg(feature = "frame-output")]
-    CaptureFrame {
-        frame: SharedFrame,
-        reply: async_channel::Sender<Result<BgraImage, String>>,
-    },
-    Rotate(u16),
-    SetMirror(bool),
-    SetSubtitle {
-        file: Option<SubtitleFile>,
-        revision: u64,
-    },
-    SeekTo {
-        position: f64,
-        revision: u64,
-    },
-    Replay {
-        revision: u64,
-    },
 }
 
 #[derive(Clone)]

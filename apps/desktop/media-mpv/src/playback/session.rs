@@ -6,7 +6,8 @@ use std::{
     time::Duration,
 };
 
-use media_core::playback::{Phase, Reporter, StartupStage, Status};
+use media_core::playback::{Phase, StartupStage, Status};
+use media_output::Reporter;
 
 use super::{Job, WorkerConfig};
 
@@ -247,7 +248,7 @@ mod tests {
         MpvBackend,
         tests::{online, video, video_options},
     };
-    use media_core::playback::Backend;
+    use media_output::Backend;
 
     #[test]
     fn a_replaced_waiter_exits_without_acquiring_the_native_slot() {

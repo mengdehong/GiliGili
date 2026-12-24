@@ -2,7 +2,7 @@ use std::ptr;
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::BgraImage;
+use media_output::BgraImage;
 
 use super::renderer::{RenderContext, end_param, param, render_image};
 

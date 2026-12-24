@@ -13,13 +13,70 @@ use async_io::Timer;
 use futures_util::future::{Either, select};
 pub use video_frame::{BgraImage, SharedFrame, Target};
 
-use super::{
-    Command, Mode, OutputOptions, Phase, Start, StartupTrace, Status, SubtitleFile, VideoOptions,
-    interpolation, stream,
+use media_core::{
+    playback::{
+        DisplayTiming, EnhancementPipeline, FrameBackend, HdrOutput, Interpolation, Mode, OutputOptions,
+        Phase, Start, StartupTrace, Status, SubtitleFile, SuperResolution, VideoCapabilities,
+        VideoOptions, interpolation, stream,
+    },
+    source::Source,
 };
-use crate::source::Source;
+use video_frame::{Presentation, VideoRange};
 
 const START_WATCHDOG: Duration = stream::START_TIMEOUT.saturating_add(Duration::from_secs(3));
+
+pub enum Command {
+    SetAudioOnly(bool),
+    TogglePause,
+    SetPaused(bool),
+    Suspend,
+    Resume {
+        paused: bool,
+    },
+    SetSpeed(f64),
+    SetVolume(u16),
+    SetSegmentMute(bool),
+    SetSuperResolution(SuperResolution),
+    SetHdrOutput(HdrOutput),
+    SetInterpolation(Interpolation),
+    Resize([u32; 2]),
+    SetDisplay(Option<DisplayTiming>),
+    CaptureFrame {
+        frame: SharedFrame,
+        reply: async_channel::Sender<Result<BgraImage, String>>,
+    },
+    Rotate(u16),
+    SetMirror(bool),
+    SetSubtitle {
+        file: Option<SubtitleFile>,
+        revision: u64,
+    },
+    SeekTo {
+        position: f64,
+        revision: u64,
+    },
+    Replay {
+        revision: u64,
+    },
+}
+
+pub fn presentation(
+    caps: VideoCapabilities,
+    hdr: HdrOutput,
+    pipeline: Option<EnhancementPipeline>,
+) -> Presentation {
+    use media_core::playback::DynamicRange::*;
+    let range = match (caps.backend, hdr, caps.range) {
+        (FrameBackend::Pixels, _, _) | (_, HdrOutput::Off, _) => VideoRange::Sdr,
+        (_, _, Some(Pq | Hdr10 | Hlg | DolbyVision { .. })) => VideoRange::Pq,
+        (_, HdrOutput::Expand, Some(Sdr)) => VideoRange::Expand,
+        _ => VideoRange::Sdr,
+    };
+    Presentation {
+        range,
+        sharpen: matches!(pipeline, Some(EnhancementPipeline::D3d11)),
+    }
+}
 
 pub struct Options {
     pub window_id: u64,
@@ -350,6 +407,35 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
+
+    #[test]
+    fn expansion_only_applies_to_known_sdr_on_shared_surfaces() {
+        use media_core::playback::DynamicRange::*;
+        for backend in [FrameBackend::CoreVideo, FrameBackend::D3d11, FrameBackend::DmaBuf] {
+            let range = |source, hdr| {
+                presentation(
+                    VideoCapabilities { backend, range: source, ..Default::default() },
+                    hdr,
+                    None,
+                )
+                .range
+            };
+            assert_eq!(range(Some(Sdr), HdrOutput::Auto), VideoRange::Sdr);
+            assert_eq!(range(Some(Sdr), HdrOutput::Expand), VideoRange::Expand);
+            assert_eq!(range(None, HdrOutput::Expand), VideoRange::Sdr);
+            for source in [Pq, Hdr10, Hlg, DolbyVision { profile: 8, level: Some(10) }] {
+                assert_eq!(range(Some(source), HdrOutput::Expand), VideoRange::Pq);
+                assert_eq!(range(Some(source), HdrOutput::Auto), VideoRange::Pq);
+                assert_eq!(range(Some(source), HdrOutput::Off), VideoRange::Sdr);
+            }
+        }
+        for source in [Pq, DolbyVision { profile: 8, level: None }] {
+            let fallback = VideoCapabilities { range: Some(source), ..Default::default() };
+            for hdr in [HdrOutput::Auto, HdrOutput::Expand] {
+                assert_eq!(presentation(fallback, hdr, None).range, VideoRange::Sdr);
+            }
+        }
+    }
 
     #[test]
     fn watchdog_arms_only_after_the_worker_begins_an_attempt() {

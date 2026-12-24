@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use media_core::playback::{
-    Command, Phase, Status,
+    Phase, Status,
     stream::{
         PositionSample, RecoveryStep, Retry, RouteRecovery, StreamError, StreamEvent, StreamState,
     },
@@ -137,7 +137,7 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
         Some((29.51, true))
     );
 
-    stream.command(&Command::SeekTo { position: 30., revision: 7 }, now);
+    stream.begin_seek(30., 7, now);
     stream.update_status(&mut status, at(29.5, Some(false)), now);
     assert_eq!(status.seek_revision, 0);
     assert_eq!(status.confirmed_position, None);
@@ -154,7 +154,7 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
     assert_eq!(status.danmaku_clock.position(now), Some((30.2505, true)));
 
     stream.begin_poll();
-    stream.command(&Command::Replay { revision: 8 }, now);
+    stream.begin_seek(0., 8, now);
     stream.update_status(&mut status, at(0., Some(false)), now);
     assert_eq!(status.seek_revision, 7);
     stream.observe(StreamEvent::Seeking);
@@ -209,7 +209,7 @@ fn a_speculative_position_does_not_cancel_paused_seek_recovery() {
     assert_eq!(stream.prepare(Duration::ZERO, false, || true), Ok(true));
     let now = Instant::now();
     let mut status = Status::default();
-    stream.command(&Command::SeekTo { position: 20., revision: 2 }, now);
+    stream.begin_seek(20., 2, now);
     stream.update_status(
         &mut status,
         PositionSample {
@@ -237,9 +237,9 @@ fn only_an_outstanding_seek_allows_recovery_while_paused() {
     let status = Status { phase: Phase::Paused, ..Status::default() };
     assert_eq!(stream.stalled_position(&status, at(0), None), Ok(None));
     assert_eq!(stream.stalled_position(&status, at(20), None), Ok(None));
-    stream.command(&Command::SeekTo { position: 30., revision: 1 }, at(21));
+    stream.begin_seek(30., 1, at(21));
     assert_eq!(stream.stalled_position(&status, at(21), None), Ok(None));
-    stream.command(&Command::SeekTo { position: 12., revision: 2 }, at(25));
+    stream.begin_seek(12., 2, at(25));
     assert_eq!(stream.stalled_position(&status, at(25), None), Ok(None));
     assert_eq!(stream.stalled_position(&status, at(26), None), Ok(None));
     assert_eq!(
@@ -272,7 +272,7 @@ fn reopening_a_seek_keeps_the_last_target_and_original_deadline() {
     let status = Status::default();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    stream.command(&Command::SeekTo { position: 42., revision: 3 }, start);
+    stream.begin_seek(42., 3, start);
     assert_eq!(stream.stalled_position(&status, start, None), Ok(None));
     assert_eq!(stream.reopen(true), Some(Duration::from_secs(42)));
     assert_eq!(stream.stalled_position(&status, at(3999), None), Ok(None));

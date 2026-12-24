@@ -44,9 +44,10 @@ use ui_kit::ui::{
     theme::Palette,
 };
 use media_core::{
-    playback::{Command, Enhancement, EnhancementState, Phase, SuperResolution},
+    playback::{Enhancement, EnhancementState, Phase, SuperResolution},
     source::Source,
 };
+use media_output::Command;
 
 use super::{DetailView, Load, Playback, VideoFrame, chrome::ControlPanel};
 

@@ -1,6 +1,6 @@
 use std::fs;
 
-use media_core::playback::Backend;
+use media_output::Backend;
 use media_mpv::MpvBackend;
 
 #[test]

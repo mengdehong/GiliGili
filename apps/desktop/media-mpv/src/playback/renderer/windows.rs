@@ -2,7 +2,7 @@ use std::{ffi::c_void, ptr, slice, sync::Arc};
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::{BgraImage, Frame, SharedFrame};
+use media_output::{BgraImage, Frame, SharedFrame};
 use video_frame::{
     ImportFeedback,
     windows::{self as video, Slot, Target},

@@ -10,9 +10,10 @@ use std::{
 };
 
 use media_core::{
-    playback::{Backend, Buffer, HardwareDecode, Mode, Options, OutputOptions, Phase, Start},
+    playback::{Buffer, HardwareDecode, Mode, OutputOptions, Phase, Start},
     source::{AudioCandidates, Media, MediaCandidate, Source},
 };
+use media_output::{Backend, Options};
 use media_mpv::MpvBackend;
 
 #[test]

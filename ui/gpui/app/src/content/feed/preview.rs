@@ -9,9 +9,10 @@ use app_core::{
 };
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use media_core::{
-    playback::{Mode, Phase, Player},
+    playback::{Mode, Phase},
     source::Source,
 };
+use media_output::Player;
 
 use ui_kit::ui::player::frame::VideoFrame;
 

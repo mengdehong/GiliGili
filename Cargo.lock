@@ -326,6 +326,7 @@ dependencies = [
  "gpui_platform_windows",
  "http",
  "media-core",
+ "media-output",
  "platform",
  "serde",
  "serde_json",
@@ -4978,11 +4979,7 @@ dependencies = [
 name = "media-core"
 version = "0.1.24"
 dependencies = [
- "async-channel",
- "async-io",
  "fastrand",
- "futures-util",
- "gpui_video_frame",
  "regex",
  "serde",
 ]
@@ -5005,6 +5002,7 @@ dependencies = [
  "libmpv2",
  "libmpv2-sys",
  "media-core",
+ "media-output",
  "memory-allocator",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -5021,6 +5019,17 @@ dependencies = [
  "url",
  "windows 0.62.2",
  "zip",
+]
+
+[[package]]
+name = "media-output"
+version = "0.1.24"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "futures-util",
+ "gpui_video_frame",
+ "media-core",
 ]
 
 [[package]]
@@ -8804,6 +8813,7 @@ dependencies = [
  "gpui-kit",
  "http",
  "media-core",
+ "media-output",
  "platform",
  "regex",
  "serde",
@@ -8826,6 +8836,7 @@ dependencies = [
  "http",
  "image",
  "media-core",
+ "media-output",
  "regex",
  "serde",
  "smallvec",
@@ -8891,6 +8902,7 @@ dependencies = [
  "libwebp-sys",
  "material-colors",
  "media-core",
+ "media-output",
  "memory-allocator",
  "platform",
  "resvg",
@@ -8924,6 +8936,7 @@ dependencies = [
  "gpui-kit",
  "http",
  "media-core",
+ "media-output",
  "platform",
  "serde",
  "ui-account",

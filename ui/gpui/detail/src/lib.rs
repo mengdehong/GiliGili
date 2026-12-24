@@ -73,11 +73,10 @@ use app_core::{
 };
 
 use media_core::{
-    playback::{
-        Command, Phase, Player, PlayerOptions, Start, StartupStage, StartupTrace, Status, Update,
-    },
+    playback::{Phase, PlayerOptions, Start, StartupStage, StartupTrace, Status},
     source::Source,
 };
+use media_output::{Command, Player, Update};
 use ui_comments::{CommentsPresentation, CommentsView, HistoryComments};
 use ui_core::{
     accounts::{AccountChanges, VideoIdentity},
@@ -1533,7 +1532,7 @@ impl DetailView {
         start: Start,
         window: &Window,
         cx: &Context<Self>,
-    ) -> media_core::playback::Options {
+    ) -> media_output::Options {
         let mut output = self.media_prefs.output(false, self.super_resolution(cx));
         output.volume = self.player_volume();
         let mode = media_core::playback::Mode::vod(self.media.audio_only);
@@ -1541,7 +1540,7 @@ impl DetailView {
             &self.playback,
             Playback::Active { media_track, .. } if media_track.mode() != mode
         );
-        media_core::playback::Options {
+        media_output::Options {
             start,
             mode,
             video: self.video_options(),

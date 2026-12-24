@@ -6,7 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 use app_core::{Application, NetworkPrefs, backup::LocalData, links::Bvid};
-use media_core::playback::{Backend, Phase};
+use media_core::playback::Phase;
+use media_output::Backend;
 use gpui_kit::{AsyncWindowContext, WeakEntity};
 use ui_core::shortcuts::PLAYBACK_SPACE;
 pub use ui_detail::playback_test::{Sample, Step};

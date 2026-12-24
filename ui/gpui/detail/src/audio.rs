@@ -1,5 +1,6 @@
 use gpui_kit::{Context, Div, Window, ObjectFit};
-use media_core::playback::{OutputGate, Phase, Status};
+use media_core::playback::{Phase, Status};
+use media_output::OutputGate;
 
 use super::{DetailView, Playback};
 

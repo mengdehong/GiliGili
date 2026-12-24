@@ -26,14 +26,14 @@ use libmpv2::{
 };
 use media_core::{
     playback::{
-        OutputGate, Backend, Command, Frame, FramePacer, Mode, Options, OutputOptions, Target, Phase,
-        Player, Reporter, StartupStage, StartupTrace, Status, SubtitleFile, Updates,
+        FramePacer, Mode, OutputOptions, Phase, StartupStage, StartupTrace, Status, SubtitleFile,
         stream::{PositionSample, Retry, START_TIMEOUT, StreamError, StreamEvent, StreamState},
     },
     source::{
         AudioCandidates, LocalTracks, MediaCandidate, PlaybackRelay, RelayFactory, Source, TrackVolume,
     },
 };
+use media_output::{Backend, Command, Frame, Options, OutputGate, Player, Reporter, Target, Updates};
 
 use audio_add::AudioAdd;
 use diagnostics::{Measurements, playback_info};
@@ -1287,7 +1287,7 @@ impl Playback<'_> {
                 changes.status = true;
             }
             Command::Suspend => {
-                stream.command(&command, Instant::now());
+                stream.suspend();
                 if self.pause.suspend(mpv)? {
                     self.discard_frames(frames, measurements);
                     if let Some(renderer) = renderer {
@@ -1332,13 +1332,15 @@ impl Playback<'_> {
                 self.pause.apply(mpv)?;
                 changes.status = true;
             }
-            Command::SeekTo { .. } | Command::Replay { .. } => {
-                stream.command(&command, self.seeks.received.unwrap_or_else(Instant::now));
+            Command::SeekTo { revision, .. } | Command::Replay { revision } => {
+                let position = match command {
+                    Command::SeekTo { position, .. } => position,
+                    _ => 0.,
+                };
+                stream.begin_seek(position, revision, self.seeks.received.unwrap_or_else(Instant::now));
                 self.discard_frames(frames, measurements);
-                if let Command::SeekTo { position, .. } = command {
-                    mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
-                } else {
-                    mpv.command("seek", &["0", "absolute+exact"])?;
+                mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
+                if matches!(command, Command::Replay { .. }) {
                     self.pause.paused = false;
                     self.pause.apply(mpv)?;
                 }
@@ -1506,11 +1508,15 @@ fn play_url(
             }
             break;
         }
-        if let Ok(Some(seek @ Command::SeekTo { .. })) = &command
+        if let Ok(Some(Command::SeekTo { position, revision })) = &command
             && let Some(relay) = playback.relay
             && (stream.awaiting_seek() || position_sample.seeking == Some(true))
         {
-            stream.command(seek, playback.seeks.received.unwrap_or_else(Instant::now));
+            stream.begin_seek(
+                *position,
+                *revision,
+                playback.seeks.received.unwrap_or_else(Instant::now),
+            );
             relay.cancel_pending();
             return Ok(PlayOutcome::Retarget);
         }

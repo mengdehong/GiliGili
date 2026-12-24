@@ -8,7 +8,8 @@ use image::{
     GrayImage, Luma,
     imageops::{resize, FilterType},
 };
-use media_core::playback::{Frame, HardwareDecode};
+use media_core::playback::HardwareDecode;
+use media_output::Frame;
 
 use super::*;
 use crate::playback::{initialize_mpv, renderer::Renderer};
@@ -89,7 +90,7 @@ fn load(mpv: &Mpv, path: &Path) {
 
 fn gpu_renderer(mpv: &Mpv, mode: SuperResolution) -> Renderer<'_> {
     #[cfg(target_os = "macos")]
-    let target = Some(&media_core::playback::Target::CoreVideo);
+    let target = Some(&media_output::Target::CoreVideo);
     #[cfg(not(target_os = "macos"))]
     let target = None;
     let mut renderer = Renderer::new(mpv, HardwareDecode::Auto, mode, target).unwrap();
@@ -456,7 +457,8 @@ fn general_hd_submits_only_the_requested_filters() {
 #[test]
 #[ignore = "requires bundled libmpv and Metal"]
 fn general_hd_switches_while_paused_without_readback() {
-    use media_core::playback::{EnhancementTier::*, SharedFrame, SuperResolution::*};
+    use media_core::playback::{EnhancementTier::*, SuperResolution::*};
+    use media_output::SharedFrame;
     let mpv = player();
     let mut renderer = gpu_renderer(&mpv, Off);
     let hd = [1920, 1080];
@@ -496,7 +498,8 @@ fn general_hd_switches_while_paused_without_readback() {
 #[test]
 #[ignore = "requires bundled libmpv and Metal"]
 fn classic_anime_reconfigures_paused_hd_frame() {
-    use media_core::playback::{AnimeRestore, EnhancementTier::*, SharedFrame};
+    use media_core::playback::{AnimeRestore, EnhancementTier::*};
+    use media_output::SharedFrame;
     let mpv = player();
     let mut renderer = gpu_renderer(&mpv, SuperResolution::Off);
     let video = clip(&GrayImage::new(3840, 2160), 3);
@@ -538,7 +541,7 @@ fn classic_anime_reconfigures_paused_hd_frame() {
 #[test]
 #[ignore = "requires bundled libmpv and VideoToolbox"]
 fn native_frames_resume_after_downsizing() {
-    use media_core::playback::{SharedFrame, Target};
+    use media_output::{SharedFrame, Target};
     let mpv = player();
     mpv.set_property("sub-visibility", false).unwrap();
     mpv.set_property("secondary-sub-visibility", false).unwrap();
@@ -603,7 +606,7 @@ fn native_frames_resume_after_downsizing() {
 #[test]
 #[ignore = "requires bundled libmpv and Apple low-latency super resolution"]
 fn apple_scaling_preserves_paused_frame_and_colors_across_resizes() {
-    use media_core::playback::{SharedFrame, Target};
+    use media_output::{SharedFrame, Target};
     let mpv = player();
     mpv.set_property("sub-visibility", false).unwrap();
     mpv.set_property("secondary-sub-visibility", false).unwrap();
@@ -775,7 +778,7 @@ fn general_quality_falls_back_after_a_broken_stage_and_downgrades() {
 #[test]
 #[ignore = "requires GPU rendering"]
 fn software_decoding_keeps_yuv_shared_across_filter_and_display_changes() {
-    use media_core::playback::{SharedFrame, Target};
+    use media_output::{SharedFrame, Target};
     let file = clip(&GrayImage::from_fn(128, 64, |x, _| Luma([if x < 64 { 32 } else { 200 }])), 2);
     let mpv = player();
     let mut renderer =
@@ -826,7 +829,7 @@ fn software_decoding_keeps_yuv_shared_across_filter_and_display_changes() {
 #[test]
 #[ignore = "requires bundled libmpv"]
 fn software_ten_bit_keeps_precision_in_corevideo() {
-    use media_core::playback::{SharedFrame, Target};
+    use media_output::{SharedFrame, Target};
     use video_frame::macos::Planes;
     let mut file = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
     writeln!(file, "YUV4MPEG2 W66 H32 F24:1 Ip A1:1 C420p10").unwrap();

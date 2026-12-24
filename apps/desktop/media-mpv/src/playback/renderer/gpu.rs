@@ -22,7 +22,8 @@ use khronos_egl as egl;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
 
-use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame};
+use media_core::playback::HardwareDecode;
+use media_output::{BgraImage, Frame, SharedFrame};
 
 use super::{RenderContext, end_param, param, render_image};
 use shared::{SharedPool, Slot};

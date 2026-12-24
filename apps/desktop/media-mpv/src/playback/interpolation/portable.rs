@@ -2,7 +2,8 @@ use std::sync::{Arc, atomic::Ordering};
 
 use image::RgbaImage;
 use libmpv2::Mpv;
-use media_core::playback::{Frame, BgraImage, interpolation::classify};
+use media_core::playback::interpolation::classify;
+use media_output::{BgraImage, Frame};
 
 use super::{
     *,
