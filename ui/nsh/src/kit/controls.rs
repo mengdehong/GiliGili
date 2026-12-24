@@ -12,7 +12,7 @@ use crate::{
 
 mod button;
 pub(crate) use button::icon_hint;
-pub use button::{ButtonVariant, action_pill, button, icon_button, pill_button};
+pub use button::{ButtonVariant, action_pill, button, icon_button, pill_button, sized_icon_button};
 
 /// Subtle bottom linear gradient scrim overlaid on video/live covers so duration
 /// badges remain legible over bright thumbnails.

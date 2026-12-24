@@ -42,12 +42,41 @@ pub fn icon_button(
     active: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
+    render_icon_button(ctx, glyph, name, None, focused, active, press)
+}
+
+pub fn sized_icon_button(
+    ctx: Memo<UiContext>,
+    glyph: &'static str,
+    name: &'static str,
+    size: f32,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    render_icon_button(ctx, glyph, name, Some(size), focused, active, press)
+}
+
+fn render_icon_button(
+    ctx: Memo<UiContext>,
+    glyph: &'static str,
+    name: &'static str,
+    size: Option<f32>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
     let base = action(view(), ctx, focused, active, || true, press)
-        .size(move || px(ControlScale::for_distance(ctx.get().distance).button))
+        .size(move || {
+            px(size.unwrap_or_else(|| ControlScale::for_distance(ctx.get().distance).button))
+        })
         .label(name)
         .tooltip(icon_hint(name))
         .child(dynamic(move || {
-            let size = ControlScale::for_distance(ctx.get().distance).icon;
+            let size = size.map_or_else(
+                || ControlScale::for_distance(ctx.get().distance).icon,
+                |value| value * 0.5,
+            );
             icon(glyph, size, move || {
                 rgb(if shows_focus(ctx.get(), focused()) || active() {
                     tokens::ACCENT

@@ -15,6 +15,7 @@ use ui_nsh::{
 fn Actions() -> impl IntoElement {
     let ctx = reactive_context(DeviceKind::Handheld, signal(false), Some(800.));
     let enabled = signal(false);
+    let following = signal(false);
     let selected = signal(false);
     let focus = signal(0usize);
     let open = signal(true);
@@ -87,6 +88,18 @@ fn Actions() -> impl IntoElement {
             .test_id("indicator"),
         )
         .child(
+            ui_nsh::kit::controls::sized_icon_button(
+                ctx,
+                ui_nsh::tokens::icons::HISTORY,
+                "跟随播放",
+                48.,
+                || true,
+                move || following.get(),
+                move || following.set(!following.get_untracked()),
+            )
+            .test_id("follow"),
+        )
+        .child(
             hud_switch(
                 ctx,
                 move || HudAction::audio(muted.get()),
@@ -142,6 +155,16 @@ fn actions_keep_selection_disabled_and_switch_semantics_across_input_methods() -
     assert!(ui.screen().accessibility_state("id:quality")?.selected);
     ui.send_host_event("lab.key", json!("back"))?;
     assert!(ui.screen().id("id:quality").is_err());
+    assert_eq!(
+        ui.screen().layout("id:follow")?.unwrap().bounds.size,
+        Size {
+            width: px(48.),
+            height: px(48.)
+        }
+    );
+    assert!(!ui.screen().accessibility_state("id:follow")?.selected);
+    ui.press("id:follow")?;
+    assert!(ui.screen().accessibility_state("id:follow")?.selected);
     ui.press("id:play")?;
     ui.press("id:pause")?;
     ui.press("id:sound")?;
