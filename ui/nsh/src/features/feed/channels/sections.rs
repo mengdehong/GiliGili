@@ -1,6 +1,6 @@
 use super::*;
 use crate::kit::{
-    controls::pill_button,
+    controls::{ButtonVariant, button, pill_button},
     navigation::SectionBar,
     sheet::{Popover, option_row, sheet_key},
 };
@@ -193,13 +193,7 @@ impl Sections {
                 }
                 entries
             }
-            _ if route.tab() == Some(Home::Ranking) => {
-                let mut entries = RankCategory::ALL.map(Entry::Rank).to_vec();
-                if !route.portrait() {
-                    entries.push(Entry::Queue);
-                }
-                entries
-            }
+            _ if route.tab() == Some(Home::Ranking) => RankCategory::ALL.map(Entry::Rank).to_vec(),
             _ if route.tab() == Some(Home::Weekly) => vec![
                 Entry::Step(false),
                 Entry::Week,
@@ -285,9 +279,13 @@ impl Sections {
             Entry::Follow(query) => self.go(b, Browse::Channel(Channel::Following(query))),
             Entry::Film(kind) => {
                 if !self.active(entry, &route) {
+                    let category = IndexCategory::Film(kind);
+                    let route=b.previous.with(|entries|entries.iter().find(|v|matches!(&v.grid.route,Browse::Channel(Channel::Index(c,_)) if *c==category)).map(|v|v.grid.route.clone()));
                     self.go(
                         b,
-                        Browse::Channel(Channel::Index(IndexCategory::Film(kind), Arc::default())),
+                        route.unwrap_or_else(|| {
+                            Browse::Channel(Channel::Index(category, Arc::default()))
+                        }),
                     );
                 }
             }
@@ -337,12 +335,7 @@ impl Sections {
             let filters = self.filters(&route);
             let count = self.issues.with(|v| v.len());
             let week = self.week(b);
-            let mut row = view()
-                .flex_row()
-                .items_center()
-                .gap(px(2.))
-                .flex_1()
-                .flex_none();
+            let mut row = bar.line();
             for (i, entry) in entries.into_iter().enumerate() {
                 let active = self.active(entry, &route);
                 let focused = move || b.focused(Focus::Section(i));
@@ -442,12 +435,18 @@ impl Sections {
                         } else {
                             group.name()
                         };
-                        pill_button(
+                        button(
                             ctx,
                             None,
                             name.to_string(),
+                            if order {
+                                ButtonVariant::Ghost
+                            } else {
+                                ButtonVariant::Subtle
+                            },
                             focused,
                             move || selected,
+                            || true,
                             press,
                         )
                         .px(px(6.))
@@ -462,7 +461,18 @@ impl Sections {
                             .test_id("pgc-retry")
                     }
                 };
-                row = row.child(view().flex_none().element_ref(&targets[i]).child(control));
+                let target = targets[i];
+                effect(move || {
+                    if focused() {
+                        target.reveal(
+                            RevealOptions::default()
+                                .horizontal(ScrollAlignment::Nearest)
+                                .vertical(ScrollAlignment::Nearest)
+                                .animated(false),
+                        );
+                    }
+                });
+                row = row.child(view().flex_none().element_ref(&target).child(control));
             }
             Some(
                 bar.view(move || b.geometry.get().margin + TileMetrics::INSET, row)

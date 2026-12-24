@@ -201,9 +201,10 @@ pub fn query_button(
         )
 }
 
-pub fn result_field(
+pub fn query_field(
     ctx: Memo<UiContext>,
     term: String,
+    id: &'static str,
     focused: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
@@ -212,7 +213,7 @@ pub fn result_field(
             .w_full()
             .max_w(px(560.))
             .h(move || px(ctx.get().top_bar_height() - 12.))
-            .test_id("search-open")
+            .test_id(id)
             .flex_row()
             .items_center()
             .gap(px(8.))

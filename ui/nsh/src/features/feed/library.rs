@@ -1,10 +1,12 @@
 //! Device and account libraries share the grid, but keep different query,
 //! permission and mutation paths.
+mod large_screen;
 use super::*;
 use crate::{
     picker::{Choice, Picker},
     tokens,
 };
+pub(super) use large_screen::{large_bar, swipe_target};
 use mobile_client::library::{self, Query, Sort};
 
 const LABELS: [&str; 5] = ["本机历史", "本机片单", "稍后再看", "收藏夹", "云端历史"];
@@ -230,10 +232,16 @@ pub(super) fn controls(route: &Browse, secure: bool) -> Option<(usize, usize)> {
 pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> {
     let (current, end) = controls(route, b.shell.secure_storage)?;
     let queue = b.count.get_untracked() > 0 && !b.history.editing.get_untracked();
+    if b.shell.family == UiFamily::LargeScreen {
+        return Some(large_screen::range(b, route, queue));
+    }
     Some((current, end - usize::from(!queue)))
 }
 
 pub(super) fn select(b: Browser, index: usize) {
+    if b.shell.family == UiFamily::LargeScreen {
+        return large_screen::activate(b, index);
+    }
     let route = b.route.get_untracked();
     let Some((current, last)) = controls(&route, b.shell.secure_storage) else {
         return;
@@ -345,7 +353,11 @@ pub(super) fn page(b: Browser) -> View {
         loading: signal(false),
         error: signal(None),
     };
-    p.root();
+    if b.shell.family == UiFamily::LargeScreen {
+        p.folders()
+    } else {
+        p.root()
+    }
     let back = move || p.back();
     let choose = move |index| p.choose(index);
     on_back_press(move || {
@@ -514,7 +526,7 @@ impl SheetState {
         );
     }
     fn back(self) {
-        if self.folder.get_untracked() {
+        if self.folder.get_untracked() && self.b.shell.family == UiFamily::Phone {
             self.root();
         } else {
             self.b.sheet.set(None);

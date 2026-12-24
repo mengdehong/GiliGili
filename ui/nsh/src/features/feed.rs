@@ -51,6 +51,7 @@ const REFRESH_TOOL: usize = SEARCH_TOOL + 1;
 const FORWARD_TOOL: usize = SEARCH_TOOL + 6;
 const GLOBAL_TOOL: usize = SEARCH_TOOL + 7;
 const BACK_TOOL: usize = SEARCH_TOOL + 2;
+const MEDIA_TOOL: usize = SEARCH_TOOL + 8;
 const FIND_TOOL: usize = SEARCH_TOOL + 3;
 const RECORD_TOOL: usize = SEARCH_TOOL + 4;
 
@@ -1158,9 +1159,12 @@ impl Browser {
                 self.home(nav.tabs[index]);
             }
         } else if let Some((current, _)) = library::controls(&route, self.shell.secure_storage) {
-            if let Some(index) =
+            let next = if self.shell.family == UiFamily::LargeScreen {
+                library::swipe_target(swipe, current, self.shell.secure_storage)
+            } else {
                 swipe.adjacent(current, library::sections(self.shell.secure_storage))
-            {
+            };
+            if let Some(index) = next {
                 library::select(self, index);
             }
         } else {
@@ -1171,9 +1175,14 @@ impl Browser {
                     }
                 }
                 Browse::Creator(q) => {
-                    if let Some(index) =
-                        swipe.index(&mobile_client::creator::Shelf::MAIN, q.at.shelf.parent())
-                    {
+                    if let Some(index) = swipe.index(
+                        if self.shell.family == UiFamily::LargeScreen {
+                            creator::shelves()
+                        } else {
+                            &mobile_client::creator::Shelf::MAIN
+                        },
+                        q.at.shelf.parent(),
+                    ) {
                         self.creator.activate(self, index);
                     }
                 }
@@ -1185,6 +1194,9 @@ impl Browser {
 
     fn home(self, tab: Tab) {
         let route = if self.route.with_untracked(Tab::of) == Some(tab) {
+            if self.shell.family == UiFamily::LargeScreen {
+                return;
+            }
             tab.root()
         } else {
             self.tabs.with(|tabs| tabs.last(tab))
@@ -1243,7 +1255,10 @@ impl Browser {
             self.tabs.with(|tabs| tabs.social = Some(*filter));
         }
         if (self.shell.family == UiFamily::Phone || !matches!(route, Browse::Live(..)))
-            && let Some(saved) = self.tabs.with(|tabs| tabs.enter(&route, self.shell.family))
+            && let Some(saved) = self
+                .tabs
+                .with(|tabs| tabs.enter(&route, self.shell.family))
+                .or_else(|| self.section_snapshot(&route))
         {
             self.load_header(&route, false);
             self.recall(saved);
@@ -1252,6 +1267,27 @@ impl Browser {
         } else {
             self.fetch(Load::Open);
         }
+    }
+
+    fn section_snapshot(self, route: &Browse) -> Option<SavedTab> {
+        if self.shell.family != UiFamily::LargeScreen
+            || !(matches!(
+                route,
+                Browse::Channel(_)
+                    | Browse::Creator(_)
+                    | Browse::Social(_)
+                    | Browse::Home(Home::Anime | Home::Film | Home::Weekly | Home::Ranking)
+            ))
+        {
+            return None;
+        }
+        self.previous.with(|visits| {
+            visits
+                .iter()
+                .find(|entry| entry.grid.route == *route)
+                .filter(|entry| !entry.grid.rows.items.is_empty() && entry.video.is_none())
+                .map(|entry| entry.grid.clone())
+        })
     }
 
     fn open_grid(self, mut route: Browse, video: Option<detail::ReturnPath>) {
@@ -1430,8 +1466,23 @@ impl Browser {
                 self.travel(false);
             }
             GLOBAL_TOOL => self.search.set(true),
+            SEARCH_TOOL
+                if self.shell.family == UiFamily::LargeScreen
+                    && self.route.with_untracked(channels::rank_queue) =>
+            {
+                self.offer_queue(None)
+            }
+            i if i >= MEDIA_TOOL => self.select_mine_section(i - MEDIA_TOOL),
             RECORD_TOOL => self.sheet.set(Some(Sheet::Recording)),
             FIND_TOOL => self.sheet.set(Some(Sheet::Find)),
+            SEARCH_TOOL
+                if self.shell.family == UiFamily::LargeScreen
+                    && self.route.with_untracked(|r| {
+                        matches!(r, Browse::Social(_)) && !social::topics(r)
+                    }) =>
+            {
+                self.search_topics("")
+            }
             SEARCH_TOOL if matches!(self.route.get_untracked(), Browse::History(_)) => {
                 if self.count.get_untracked() > 0 {
                     self.history.editing.update(|edit| *edit = !*edit);
@@ -1534,7 +1585,12 @@ impl Browser {
                 filters::index(query.category),
                 filters::last(ctx, query.category),
             )),
-            Browse::Creator(q) => Some(self.creator.controls(q.at.shelf)),
+            Browse::Creator(q) => Some(self.creator.controls(q.at.shelf, self.shell.family)),
+            Browse::Social(_)
+                if self.shell.family == UiFamily::LargeScreen && social::topics(&route) =>
+            {
+                None
+            }
             Browse::Social(q)
                 if self.shell.family == UiFamily::LargeScreen || social::topic(&route) =>
             {
@@ -1588,6 +1644,9 @@ impl Browser {
         let desktop = self.shell.family == UiFamily::LargeScreen;
         if desktop {
             tools.retain(|&id| id != BACK_TOOL && id != REFRESH_TOOL);
+            if self.mine_primary(&route).is_some() && !self.history.editing.get_untracked() {
+                tools.splice(0..0, (0..self.mine_tabs()).map(|i| MEDIA_TOOL + i));
+            }
             if self.can_travel(true) {
                 tools.insert(0, FORWARD_TOOL);
             }
@@ -1607,6 +1666,12 @@ impl Browser {
             Primary::Home => Tab::of(&route)
                 .map(|t| nav.primary_tab(t))
                 .map_or_else(|| tools.first().copied().unwrap_or(0), navigation::tool),
+            _ if desktop
+                && !self.history.editing.get_untracked()
+                && self.mine_primary(&route).is_some() =>
+            {
+                MEDIA_TOOL + self.mine_primary(&route).unwrap_or_default()
+            }
             Primary::History if !desktop || self.can_travel(false) => BACK_TOOL,
             _ => SEARCH_TOOL,
         };
@@ -1696,7 +1761,7 @@ impl Browser {
             {
                 return self.sheet.set(Some(Sheet::Feed));
             }
-            (_, "menu") if section.is_some() => Focus::Section(section.unwrap().0),
+            (_, "menu") if section.is_some() => Focus::Section(section.map_or(0, |s| s.0)),
             (_, "menu") if channels::controls(&route).is_some() && !desktop => {
                 return channels::open(self);
             }
@@ -1707,10 +1772,10 @@ impl Browser {
             (Focus::Section(_), "down") => restore(),
             (Focus::Section(_), "up") => filter.map_or(Focus::Tool(top), |(i, _)| Focus::Filter(i)),
             (Focus::Card(i), "up") if i < columns && section.is_some() => {
-                Focus::Section(section.unwrap().0)
+                Focus::Section(section.map_or(0, |s| s.0))
             }
             (Focus::Tool(_) | Focus::Filter(_), "down") if section.is_some() => {
-                Focus::Section(section.unwrap().0)
+                Focus::Section(section.map_or(0, |s| s.0))
             }
             (Focus::Card(i), "menu") if matches!(route, Browse::History(_)) && n > 0 => {
                 return self.ask_remove(i);
@@ -1813,6 +1878,9 @@ impl Browser {
             }
             (Focus::Filter(_), "up") if is_search_results => current,
             // Standard two-row (toolbar + optional sub-bar) header traversal
+            (Focus::Tool(FIND_TOOL), "left") if desktop && matches!(route, Browse::History(_)) => {
+                filter.map_or(rail_focus, |(_, last)| Focus::Filter(last))
+            }
             (Focus::Tool(i), "left" | "right") => {
                 let at = tools
                     .iter()
@@ -1839,6 +1907,17 @@ impl Browser {
                 } else {
                     Focus::Filter(i - 1)
                 }
+            }
+            (Focus::Filter(i), "right")
+                if desktop
+                    && active_rail == Primary::History
+                    && filter.is_some_and(|(_, last)| i == last) =>
+            {
+                Focus::Tool(if matches!(route, Browse::History(_)) {
+                    FIND_TOOL
+                } else {
+                    SEARCH_TOOL
+                })
             }
             (Focus::Filter(i), "right") => Focus::Filter((i + 1).min(filter.map_or(0, |f| f.1))),
             (Focus::Filter(i), "ok") => {
@@ -1976,13 +2055,9 @@ impl Browser {
     fn inline_sections(self) -> bool {
         self.shell.family == UiFamily::LargeScreen
             && self.route.with(|r| match r {
-                Browse::Social(_) => true,
+                Browse::Social(_) => !social::topic(r) && !social::topics(r),
                 _ if r.tab().and_then(Primary::channel).is_some() => true,
-                _ => {
-                    library::controls(r, self.shell.secure_storage).is_some()
-                        && self.shell.policy().content_width() >= 680.
-                        && !self.history.editing.get()
-                }
+                _ => false,
             })
     }
 
@@ -2138,7 +2213,14 @@ impl Browser {
             px(if posts {
                 0.
             } else if self.shell.family == UiFamily::LargeScreen {
-                (ctx.get().grid_margin() - TileMetrics::INSET).max(0.)
+                if self.route.with(|route| {
+                    matches!(route.tab(), Some(Home::Ranking | Home::Weekly))
+                        || matches!(route, Browse::Channel(_))
+                }) {
+                    9.
+                } else {
+                    (ctx.get().grid_margin() - TileMetrics::INSET).max(0.)
+                }
             } else if geo.get().compact {
                 10.
             } else {

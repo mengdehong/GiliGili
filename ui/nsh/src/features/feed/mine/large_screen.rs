@@ -11,6 +11,45 @@ fn sections(secure: bool) -> &'static [Entry] {
 }
 
 impl Browser {
+    pub(in crate::features::feed) fn mine_tabs(self) -> usize {
+        sections(self.shell.secure_storage).len()
+    }
+
+    pub(in crate::features::feed) fn mine_primary(self, route: &Browse) -> Option<usize> {
+        match route {
+            Browse::Library(mobile_client::library::Query::Favorites { .. }, _) => Some(1),
+            Browse::Library(..) | Browse::Saved(_) | Browse::History(_) => Some(0),
+            Browse::Creator(q)
+                if self.mine_state.user.with_untracked(|u| u.id) == Some(q.at.uid) =>
+            {
+                Some(2)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::features::feed) fn select_mine_section(self, index: usize) {
+        let Some(&item) = sections(self.shell.secure_storage).get(index) else {
+            return;
+        };
+        if self.route.get_untracked() == Browse::Mine {
+            self.open_mine(item);
+            return;
+        }
+        if item == Media {
+            self.go(Browse::Mine);
+        } else if self
+            .route
+            .with_untracked(|r| self.mine_primary(r) != Some(index))
+        {
+            let focus = self.focus.get_untracked();
+            self.open_mine(item);
+            if self.focus.get_untracked() == Focus::Mine(item) {
+                self.focus.set(focus);
+            }
+        }
+    }
+
     pub(in crate::features::feed) fn large_mine_toolbar(self) -> View {
         let tabs = sections(self.shell.secure_storage);
         view()
@@ -26,11 +65,18 @@ impl Browser {
                         .map(|(entry, title)| TabItem::new(title).with_test_id(entry.id()))
                         .collect()
                 },
-                || 0,
-                move || tabs.iter().position(|e| self.focused(Focus::Mine(*e))),
+                move || {
+                    self.route
+                        .with(|route| self.mine_primary(route).unwrap_or_default())
+                },
+                move || {
+                    tabs.iter().enumerate().position(|(i, e)| {
+                        self.focused(Focus::Mine(*e)) || self.focused(Focus::Tool(MEDIA_TOOL + i))
+                    })
+                },
                 move |index| {
                     self.shell.note_touch_input();
-                    self.open_mine(tabs[index]);
+                    self.select_mine_section(index);
                 },
             ))
     }

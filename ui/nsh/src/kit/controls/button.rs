@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
     Ghost,
+    Subtle,
     Outlined,
     Primary,
     Destructive,
@@ -109,6 +110,8 @@ pub fn button(
             tokens::status::DANGER
         } else if ring() || active() {
             tokens::ACCENT
+        } else if variant == ButtonVariant::Subtle {
+            tokens::MUTED
         } else {
             tokens::INK
         })
@@ -140,7 +143,7 @@ pub fn button(
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         );
-    if variant == ButtonVariant::Ghost {
+    if matches!(variant, ButtonVariant::Ghost | ButtonVariant::Subtle) {
         return focus_chrome(base, ctx, focused, active, tokens::radius::MD);
     }
     let primary = variant == ButtonVariant::Primary;

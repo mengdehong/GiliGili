@@ -111,8 +111,8 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     ui.drag("id:videos", right, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
     ui.press("id:rail-social")?;
-    ui.wait_for("id:social-tab-0")?;
-    assert!(position(ui.screen(), "id:social-tab-0").is_some());
+    ui.wait_for("id:topic-search")?;
+    assert!(position(ui.screen(), "id:topic-search").is_some());
     ui.press("id:rail-account")?;
     ui.press("id:mine-history")?;
     ui.wait_for("id:grid-empty")?;
@@ -121,7 +121,8 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     key(&mut ui, "right")?;
     assert!(selected(ui.screen(), "id:history-find"));
     key(&mut ui, "left")?;
-    assert!(selected(ui.screen(), "id:library-section-1"));
+    assert!(selected(ui.screen(), "id:library-section-0"));
+    assert!(selected(ui.screen(), "id:mine-media"));
     key(&mut ui, "down")?;
     ui.drag("id:grid-empty", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:library-section-1"));

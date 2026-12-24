@@ -403,6 +403,30 @@ fn tabs(query: &Query, order: &Order, personal: bool) -> (Vec<Button>, usize) {
 }
 
 pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
+    if b.shell.family == UiFamily::LargeScreen {
+        if let Stream::Topic { sort, .. } = query.stream {
+            return b.rows.with(|r| {
+                r.order.as_ref().map_or((0, 0), |o| {
+                    (
+                        o.sorts
+                            .iter()
+                            .position(|item| Some(item.id) == sort.or(o.selected))
+                            .unwrap_or_default(),
+                        o.sorts.len().saturating_sub(1),
+                    )
+                })
+            });
+        }
+        if matches!(query.stream, Stream::Topics(_)) {
+            return (0, 0);
+        }
+        if timeline(&Browse::Social(query.clone())) {
+            return (
+                range(query, &Order::default(), true).0,
+                FeedTab::TABS.len() - 1,
+            );
+        }
+    }
     b.rows.with(|rows| {
         range(
             query,
@@ -425,7 +449,7 @@ pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
         return;
     }
     let (current, more) = controls(b, query);
-    if let Some(index) = swipe.adjacent(current, more) {
+    if let Some(index) = swipe.adjacent(current, more + 1) {
         activate(b, index);
     }
 }
@@ -445,6 +469,12 @@ pub(super) fn activate(b: Browser, index: usize) {
         return;
     }
     let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
+    if b.shell.family == UiFamily::LargeScreen && matches!(q.stream, Stream::Topic { .. }) {
+        if let Some(sort) = order.sorts.get(index) {
+            b.sort_topic(q, sort.id, index);
+        }
+        return;
+    }
     let (buttons, _) = tabs(&q, &order, b.shell.secure_storage);
     let Some(button) = buttons.get(index) else {
         return;
@@ -483,7 +513,7 @@ pub(super) fn activate(b: Browser, index: usize) {
     }
 }
 
-fn topics(route: &Browse) -> bool {
+pub(super) fn topics(route: &Browse) -> bool {
     matches!(
         route,
         Browse::Social(Query {

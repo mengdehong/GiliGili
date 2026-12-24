@@ -183,7 +183,7 @@ pub fn destinations<T: Copy + 'static>(
         .child(
             scroll()
                 .flex_1()
-                .w(move || px(ctx.get().rail_width()))
+                .w(move || px(ctx.get().rail_width() - 1.))
                 .on_layout(move |bounds: &Bounds<Points>| {
                     if bounds.size.height.0 > 0. {
                         measured.set(bounds.size.height.0);
@@ -437,6 +437,15 @@ impl SectionBar {
             )
     }
 
+    pub fn line(self) -> View {
+        view()
+            .flex_row()
+            .items_center()
+            .min_w(move || px(self.width.get()))
+            .gap(px(2.))
+            .flex_none()
+    }
+
     pub fn tab(
         self,
         id: &str,
@@ -470,7 +479,7 @@ impl SectionBar {
             .element_ref(&target)
             .label(label.clone())
             .accessibility_state(move || selection(active))
-            .px(move || px(if ctx.get().is_tv() { 10. } else { 7. }))
+            .px(move || px(if ctx.get().is_tv() { 9. } else { 6. }))
             .h(move || {
                 px(if ctx.get().is_tv() {
                     36.

@@ -27,6 +27,10 @@ pub(super) enum Directory {
     Index(IndexCategory),
 }
 
+pub(super) fn rank_queue(route: &Browse) -> bool {
+    route.tab() == Some(Home::Ranking) && !route.portrait()
+}
+
 pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
     match route.tab()? {
         Home::Ranking | Home::Weekly => Some((0, usize::from(!route.portrait()))),

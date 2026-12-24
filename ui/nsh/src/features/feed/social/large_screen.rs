@@ -3,6 +3,31 @@ use crate::kit::tabs::TabItem;
 
 impl Browser {
     pub(in crate::features::feed) fn large_social_toolbar(self) -> View {
+        if let Browse::Social(Query {
+            stream: Stream::Topics(term),
+            ..
+        }) = self.route.get_untracked()
+        {
+            return crate::kit::search::query_field(
+                self.shell.ui_ctx,
+                if term.is_empty() {
+                    "搜索话题".into()
+                } else {
+                    term
+                },
+                "topic-search",
+                move || self.focused(Focus::Tool(SEARCH_TOOL)),
+                move || self.select_tool(FIND_TOOL),
+            )
+            .test_id("social-header");
+        }
+        if self.route.with_untracked(topic) {
+            return view()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .child(self.page_title());
+        }
         view()
             .flex_1()
             .min_w_0()
@@ -20,6 +45,7 @@ impl Browser {
                     tabs(&q, &order, self.shell.secure_storage)
                         .0
                         .into_iter()
+                        .take(FeedTab::TABS.len())
                         .enumerate()
                         .map(|(i, button)| {
                             TabItem::new(button.label).with_test_id(format!("social-tab-{i}"))
@@ -46,6 +72,7 @@ impl Browser {
     }
     pub(in crate::features::feed) fn large_social_header(self) -> View {
         let ctx = self.shell.ui_ctx;
+        let bar = crate::kit::navigation::SectionBar::new(self.shell);
         view().w_full().flex_none().child(
             when(
                 move || self.route.with(timeline),
@@ -57,8 +84,27 @@ impl Browser {
                         return None;
                     };
                     let scale = TypeScale::for_distance(ctx.get().distance);
+                    if matches!(&q.stream, Stream::Topic { .. }) {
+                        self.revision.get();
+                        let order = self.rows.with(|r| r.order.clone()).unwrap_or_default();
+                        let active = controls(self, &q).0;
+                        let mut row = view().flex_row().items_center().gap(px(2.));
+                        for (i, sort) in order.sorts.into_iter().enumerate() {
+                            row = row.child(bar.tab(
+                                &format!("topic-sort-{i}"),
+                                sort.label,
+                                active == i,
+                                move || self.focused(Focus::Filter(i)),
+                                move || activate(self, i),
+                            ));
+                        }
+                        return Some(
+                            bar.view(move || self.geometry.get().margin.max(12.), row)
+                                .test_id("topic-sorts"),
+                        );
+                    }
                     let title = if matches!(&q.stream,Stream::Topics(term) if term.is_empty()) {
-                        "热门话题".to_string()
+                        "热门话题".to_owned()
                     } else {
                         self.social.title(&q)
                     };

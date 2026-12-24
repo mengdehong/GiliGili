@@ -23,6 +23,24 @@ pub(super) struct Header {
     request: Task,
 }
 
+const SHELVES: [Shelf; 8] = [
+    Shelf::Videos,
+    Shelf::Collections,
+    Shelf::Articles,
+    Shelf::Posts,
+    Shelf::Books,
+    Shelf::Favorites,
+    Shelf::Subscriptions,
+    Shelf::Series,
+];
+
+fn selected(shelf: Shelf) -> usize {
+    SHELVES
+        .iter()
+        .position(|s| *s == shelf.parent())
+        .unwrap_or(0)
+}
+
 impl Header {
     pub(super) fn new() -> Self {
         Self {
@@ -99,7 +117,10 @@ impl Header {
                 _ => Shelf::Videos,
             })
         };
-        let focused = move || browser.focused(Focus::Filter(5 + usize::from(shelf().playable())));
+        let desktop = browser.shell.family == UiFamily::LargeScreen;
+        let count = if desktop { SHELVES.len() } else { 5 };
+        let focused =
+            move || browser.focused(Focus::Filter(count + usize::from(shelf().playable())));
         view()
             .flex_none()
             .bg(rgb(tokens::CHROME))
@@ -174,7 +195,7 @@ impl Header {
                     )
                     .child(when(
                         move || shelf().playable(),
-                        move || playlist::button(browser, 5),
+                        move || playlist::button(browser, count),
                     ))
                     .child(when(
                         move || self.data.with(|p| p.room.is_some()),
@@ -211,8 +232,13 @@ impl Header {
                         },
                     )),
             )
-            .child(
-                view()
+            .child(if desktop {
+                let bar = crate::kit::navigation::SectionBar::new(browser.shell);
+                bar.view(move||browser.geometry.get().margin+TileMetrics::INSET,dynamic(move||{
+                    let active=shelf().parent();
+                    view().flex_row().items_center().gap(px(3.)).children(SHELVES.iter().copied().enumerate().map(move |(index,kind)|bar.tab(&format!("space-tab-{index}"),kind.label(),active==kind,move||browser.focused(Focus::Filter(index)),move||self.activate(browser,index))))
+                }))
+            } else {view()
                     .flex_row()
                     .items_center()
                     .justify_center()
@@ -236,11 +262,19 @@ impl Header {
                         let focus = move || browser.focused(Focus::Filter(i));
                         crate::kit::tabs::section_tab(browser.shell,title,active,focus,move||self.activate(browser,i)).test_id(&format!("space-tab-{i}"))
 
-                    })),
-            )
+                    }))
+            })
     }
 
-    pub(super) fn controls(self, shelf: Shelf) -> (usize, usize) {
+    pub(super) fn controls(self, shelf: Shelf, family: UiFamily) -> (usize, usize) {
+        if family == UiFamily::LargeScreen {
+            return (
+                selected(shelf),
+                SHELVES.len() - 1
+                    + usize::from(shelf.playable())
+                    + usize::from(self.room().is_some()),
+            );
+        }
         (
             shelf.index(),
             4 + usize::from(shelf.playable()) + usize::from(self.room().is_some()),
@@ -251,6 +285,16 @@ impl Header {
         let Browse::Creator(query) = b.route.get_untracked() else {
             return;
         };
+        if b.shell.family == UiFamily::LargeScreen {
+            if let Some(shelf) = SHELVES.get(index) {
+                b.change_shelf(*shelf);
+            } else if index == SHELVES.len() && query.at.shelf.playable() {
+                b.offer_queue(None);
+            } else if let Some(room) = self.room() {
+                b.open(Target::Live(room));
+            }
+            return;
+        }
         if let Some(shelf) = Shelf::MAIN.get(index) {
             b.change_shelf(*shelf);
         } else if index == 4 {
@@ -261,6 +305,10 @@ impl Header {
             b.open(Target::Live(room));
         }
     }
+}
+
+pub(super) fn shelves() -> &'static [Shelf] {
+    &SHELVES
 }
 
 pub(super) fn searchable(route: &Browse) -> bool {
@@ -312,7 +360,11 @@ impl Browser {
                 return;
             }
         }
-        let focus = Focus::Filter(shelf.index());
+        let focus = Focus::Filter(if self.shell.family == UiFamily::LargeScreen {
+            selected(shelf)
+        } else {
+            shelf.index()
+        });
         if query.at.shelf == shelf && query.keyword.is_empty() {
             self.list.scroll_to_offset(px(0.), true);
             self.anchor.replace(0);

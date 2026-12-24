@@ -26,8 +26,8 @@ fn desktop_filters_and_history_survive_tablet_split_screen() -> Result<(), Strin
         width: px(1280.),
         height: px(800.),
     })?;
-    ui.press("id:social-tab-5")?;
-    expect(&mut ui, "text:话题广场")?;
+    ui.press("id:social-topics")?;
+    expect(&mut ui, "id:topic-search")?;
     key(&mut ui, "back")?;
     assert!(ui.screen().accessibility_state("id:social-tab-3")?.selected);
     Ok(())

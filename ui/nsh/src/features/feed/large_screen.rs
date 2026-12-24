@@ -47,7 +47,6 @@ impl Browser {
     pub(super) fn large_workspace(self) -> View {
         let ctx = self.shell.ui_ctx;
         let route = self.route;
-        let inline = computed(move || self.inline_sections());
         let related = computed(move || {
             self.revision.get();
             self.count.get() > 0 && self.rows.with(|rows| rows.related.is_some())
@@ -61,8 +60,8 @@ impl Browser {
                     move || filters::search_toolbar(self, self.search_tabs),
                 ))
                 .child(when(
-                    move || !inline.get() && route.with(|r| library::keyword(r).is_some()),
-                    move || library::bar(self, false),
+                    move || route.with(|r| library::keyword(r).is_some()),
+                    move || library::large_bar(self),
                 ))
                 .child(self.sections.bar(self))
                 .child(when(
@@ -107,7 +106,7 @@ impl Browser {
                         ),
                 );
         chrome::workspace(
-            self.workspace_toolbar(inline),
+            self.workspace_toolbar(),
             when(
                 move || !self.search.get() && self.detail.current.get().is_none(),
                 move || dynamic(move || self.rail(false)),
@@ -139,13 +138,13 @@ impl Browser {
         .test_id(id)
     }
 
-    fn workspace_toolbar(self, inline: Memo<bool>) -> View {
+    fn workspace_toolbar(self) -> View {
         let ctx = self.shell.ui_ctx;
         let route = self.route;
         let contextual = move || route.with(|r| self.local_tool(r).is_some());
         let tabs = dynamic(move || {
             let page = route.get();
-            let merged = inline.get();
+            let library = self.mine_primary(&page).is_some() && !self.history.editing.get();
             untracked(|| match page {
                 _ if page.tab().and_then(Primary::channel).is_some() => {
                     channels::large_toolbar(self).into_element()
@@ -155,9 +154,10 @@ impl Browser {
                 }
                 Browse::Mine => self.large_mine_toolbar().into_element(),
                 Browse::Social(_) => self.large_social_toolbar().into_element(),
-                Browse::Search(query) => crate::kit::search::result_field(
+                Browse::Search(query) => crate::kit::search::query_field(
                     ctx,
                     query.term,
+                    "search-open",
                     move || self.focused(Focus::Tool(SEARCH_TOOL)),
                     move || {
                         self.shell.note_touch_input();
@@ -165,23 +165,43 @@ impl Browser {
                     },
                 )
                 .into_element(),
-                _ if merged => view()
+                _ if library => self
+                    .large_mine_toolbar()
                     .test_id("history-heading")
-                    .child(library::bar(self, true))
                     .into_element(),
                 _ => self.page_title().into_element(),
             })
         });
         let actions = chrome::actions()
-            .child(when(contextual, move || {
-                dynamic(move || match route.get() {
-                    Browse::History(_) => self.history_tools(),
-                    Browse::Live(..) => {
-                        self.tool_icon(SEARCH_TOOL, FILTER, "直播分区", "areas-open")
-                    }
-                    _ => self.tool_icon(SEARCH_TOOL, FILTER, "在当前栏目搜索", "section-find"),
-                })
-            }))
+            .child(when(
+                move || contextual() && !route.with(social::topics),
+                move || {
+                    dynamic(move || match route.get() {
+                        Browse::History(_) => self.history_tools(),
+                        route if channels::rank_queue(&route) => {
+                            self.tool_icon(SEARCH_TOOL, PLAY, "播放全部", "play-list")
+                        }
+                        Browse::Social(_) => crate::kit::controls::pill_button(
+                            ctx,
+                            None,
+                            "#",
+                            move || self.focused(Focus::Tool(SEARCH_TOOL)),
+                            || false,
+                            move || {
+                                self.shell.note_touch_input();
+                                self.search_topics("");
+                            },
+                        )
+                        .test_id("social-topics")
+                        .label("话题广场")
+                        .tooltip(crate::kit::controls::icon_hint("话题广场")),
+                        Browse::Live(..) => {
+                            self.tool_icon(SEARCH_TOOL, FILTER, "直播分区", "areas-open")
+                        }
+                        _ => self.tool_icon(SEARCH_TOOL, FILTER, "在当前栏目搜索", "section-find"),
+                    })
+                },
+            ))
             .child(when(
                 move || !matches!(route.get(), Browse::Search(_)),
                 move || {
@@ -244,6 +264,7 @@ impl Browser {
 
     pub(super) fn local_tool(self, r: &Browse) -> Option<usize> {
         if matches!(r, Browse::History(_) | Browse::Live(..) | Browse::Social(_))
+            || channels::rank_queue(r)
             || creator::searchable(r)
             || library::keyword(r).is_some()
         {

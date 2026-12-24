@@ -86,7 +86,7 @@ impl VideoTile {
                     )
                     .w_full()
                     .child(when(
-                        move || large && !ranked() && read().badge.is_some(),
+                        move || large && !ranked() && !geo.get().portrait && read().badge.is_some(),
                         move || {
                             view()
                                 .absolute()
@@ -104,6 +104,48 @@ impl VideoTile {
                                 )
                         },
                     ))
+                    .child(dynamic(move || {
+                        if !large || !geo.get().portrait {
+                            return None;
+                        }
+                        let label = read().badge.clone()?;
+                        let vip = label.contains("会员");
+                        let scale = geo.get().scale;
+                        let label = if label == "会员" {
+                            "大会员".to_string()
+                        } else {
+                            label
+                        };
+                        Some(
+                            view()
+                                .absolute()
+                                .bottom(px(8. * scale))
+                                .left(px(8. * scale))
+                                .min_h(px(18. * scale))
+                                .justify_center()
+                                .px(px(4. * scale))
+                                .rounded(px(4. * scale))
+                                .bg(if vip {
+                                    rgb(tokens::status::WARNING_TINT)
+                                } else {
+                                    rgb(0).opacity(0.65)
+                                })
+                                .when(!vip, |v| {
+                                    v.border_1().border_color(rgb(0xffffff).opacity(0.14))
+                                })
+                                .child(
+                                    text(label)
+                                        .number_of_lines(1)
+                                        .text_size(px(11. * scale))
+                                        .line_height(px(16. * scale))
+                                        .text_color(if vip {
+                                            rgb(tokens::status::WARNING)
+                                        } else {
+                                            rgb(0xffffff).opacity(0.92)
+                                        }),
+                                ),
+                        )
+                    }))
                     .child(when(ranked, move || {
                         view()
                             .absolute()
@@ -307,11 +349,18 @@ impl VideoTile {
                 .then_some(text)
         });
         let owner = move || {
-            text(move || data.get().owner.clone())
-                .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(tokens::INK))
-                .text_size(move || px(12. * geo.get().scale))
+            dynamic(move || {
+                let portrait = geo.get().portrait;
+                text(move || data.get().owner.clone())
+                    .number_of_lines(1)
+                    .font_weight(if portrait {
+                        FontWeight::NORMAL
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if portrait { tokens::MUTED } else { tokens::INK }))
+                    .text_size(move || px(12. * geo.get().scale))
+            })
         };
         view()
             .w_full()
