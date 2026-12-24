@@ -1,12 +1,12 @@
 mod common;
 use common::*;
 use nsh_core::prelude::{Size, point, px};
-use nsh_testing::{DragOptions, Headless, TouchAction, TouchPointer};
+use nsh_testing::{DragOptions, Screen, TouchAction, TouchPointer};
 use std::time::Duration;
 
-fn edges(ui: &Headless) -> Result<(f32, f32), String> {
+fn edges(screen: &Screen) -> Result<(f32, f32), String> {
     let center = |id: &str| -> Result<f32, String> {
-        let b = ui.screen().layout(id)?.ok_or_else(|| id.to_owned())?.bounds;
+        let b = screen.layout(id)?.ok_or_else(|| id.to_owned())?.bounds;
         Ok(b.origin.x.0 + b.size.width.0 / 2.)
     };
     Ok((center("id:grid-left")?, center("id:grid-right")?))
@@ -21,26 +21,29 @@ fn tablet_resizes_about_center_and_keeps_the_preferred_width() -> Result<(), Str
         height: px(800.),
     };
     ui.set_viewport(size(1280.))?;
-    let initial = edges(&ui)?;
+    let initial = edges(ui.screen())?;
     assert_eq!(ui.screen().count("id:resize-grip")?, 0);
     ui.drag_and_hold(
         "id:grid-left",
         point(px(100.), px(1.)),
         DragOptions::default(),
     )?;
-    assert_eq!(edges(&ui)?, (initial.0 + 100., initial.1 - 100.));
+    let target = (initial.0 + 100., initial.1 - 100.);
+    ui.wait_until("grid drag preview", Duration::from_secs(1), |screen| {
+        edges(screen).is_ok_and(|bounds| bounds == target)
+    })?;
     assert_eq!(ui.screen().count("id:resize-grip")?, 1);
     assert!(ui.screen().id("id:grid-width-preview").is_ok());
     ui.drop_held()?;
     assert_eq!(ui.screen().count("id:resize-grip")?, 0);
-    let fixed = edges(&ui)?;
+    let fixed = edges(ui.screen())?;
     ui.wait(Duration::from_millis(180))?;
-    assert_eq!(edges(&ui)?, fixed);
+    assert_eq!(edges(ui.screen())?, fixed);
     assert!(ui.screen().accessibility_state("id:home-tab-0")?.selected);
     ui.set_viewport(size(540.))?;
-    assert!(edges(&ui)?.1 < 540.);
+    assert!(edges(ui.screen())?.1 < 540.);
     ui.set_viewport(size(1280.))?;
-    assert_eq!(edges(&ui)?, fixed);
+    assert_eq!(edges(ui.screen())?, fixed);
     let down = TouchAction::Down {
         target: "id:grid-right".into(),
         position: None,
@@ -55,17 +58,17 @@ fn tablet_resizes_about_center_and_keeps_the_preferred_width() -> Result<(), Str
             TouchAction::Cancel,
         ],
     )])?;
-    assert_eq!(edges(&ui)?, fixed);
+    assert_eq!(edges(ui.screen())?, fixed);
     ui.touch(&[TouchPointer::new(
         1,
         vec![down.clone(), TouchAction::Up, down, TouchAction::Up],
     )])?;
-    assert_eq!(edges(&ui)?, initial);
+    assert_eq!(edges(ui.screen())?, initial);
     ui.drag(
         "id:grid-right",
         point(px(140.), px(0.)),
         DragOptions::default(),
     )?;
-    assert!(edges(&ui)?.1 > initial.1);
+    assert!(edges(ui.screen())?.1 > initial.1);
     Ok(())
 }
