@@ -55,23 +55,23 @@ impl fmt::Display for StoreError {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
 pub trait CredentialCipher: Send + Sync {
     fn encrypt(&self, mid: NonZeroU64, field: &'static str, value: &str) -> Result<String, StoreError>;
     fn decrypt(&self, mid: NonZeroU64, field: &'static str, value: &str) -> Result<String, StoreError>;
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
 static CREDENTIAL_CIPHER: std::sync::OnceLock<Box<dyn CredentialCipher>> = std::sync::OnceLock::new();
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
 pub fn install_credential_cipher(cipher: Box<dyn CredentialCipher>) -> Result<(), StoreError> {
     CREDENTIAL_CIPHER
         .set(cipher)
         .map_err(|_| StoreError::CredentialProtection)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
 fn credential_value(
     mid: NonZeroU64,
     field: &'static str,
@@ -88,11 +88,11 @@ fn credential_value(
 }
 
 fn allow_account_backup() -> Result<(), StoreError> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
     {
         Err(StoreError::CredentialProtection)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
     {
         Ok(())
     }
@@ -217,7 +217,7 @@ impl AccountStore {
 
     pub fn in_memory() -> Result<Self, StoreError> {
         let connection = Connection::open_in_memory()?;
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
         connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         connection.execute_batch(SCHEMA)?;
         Ok(Self { connection })
@@ -268,9 +268,9 @@ impl AccountStore {
             )
             .optional()?;
         row.map(|(name, method, cookie, access_key)| {
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
             let cookie = credential_value(mid, "cookie", &cookie, false)?;
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
             let access_key = access_key
                 .as_deref()
                 .map(|value| credential_value(mid, "access_key", value, false))
@@ -377,7 +377,7 @@ impl AccountStore {
     }
 
     pub fn forget_session(&self, session: &Session) -> Result<bool, StoreError> {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
         {
             let transaction =
                 Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
@@ -402,7 +402,7 @@ impl AccountStore {
             transaction.commit()?;
             Ok(removed)
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
         {
             let removed = self.connection.execute(
                 "DELETE FROM accounts WHERE mid = ? AND cookie = ?",
@@ -475,9 +475,9 @@ fn save_session(
 ) -> Result<(), StoreError> {
     let mid = account.mid.to_string();
     let cookie = cookies.encoded(None);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
     let cookie = credential_value(account.mid, "cookie", &cookie, true)?;
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
     let access_key = access_key
         .map(|value| credential_value(account.mid, "access_key", value, true))
         .transpose()?;

@@ -219,7 +219,7 @@ pub(super) fn page(b: Browser, close: impl Fn() + Copy + 'static) -> View {
                 ),
         )
         .child(when(p.account, move || {
-            account::page(shell, Some(b), false, move || p.account.set(false))
+            account::page(shell, Some(b), true, move || p.account.set(false))
         }))
 }
 

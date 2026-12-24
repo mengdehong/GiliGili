@@ -28,6 +28,21 @@ fn tablet_keeps_the_media_library_when_narrow_and_restores_it_from_history() -> 
     expect(&mut ui, "id:media-library")?;
     ui.press("id:mine-account")?;
     expect(&mut ui, "id:account-back")?;
+    expect(&mut ui, "id:login-qr")?;
+    assert!(ui.screen().accessibility_state("id:login-qr")?.selected);
+    ui.set_viewport(Size {
+        width: px(390.),
+        height: px(780.),
+    })?;
+    assert!(ui.screen().accessibility_state("id:login-qr")?.selected);
+    assert!(ui.screen().id("id:login-account").is_err());
+    key(&mut ui, "right")?;
+    key(&mut ui, "ok")?;
+    expect(&mut ui, "id:login-send")?;
+    assert!(ui.screen().id("id:login-captcha").is_err());
+    key(&mut ui, "right")?;
+    key(&mut ui, "ok")?;
+    expect(&mut ui, "text:忘记密码")?;
     assert!(ui.screen().accessibility_state("id:rail-account")?.selected);
     key(&mut ui, "back")?;
     expect(&mut ui, "id:media-library")?;

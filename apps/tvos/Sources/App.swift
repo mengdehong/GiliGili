@@ -62,6 +62,8 @@ final class LabController: UIViewController {
     private var testInput: DispatchSourceFileSystemObject?
     private weak var testField: UITextField?
     #endif
+    private let shield = UIView()
+    private var accountOpen = false
     var handlesBack = false
     var editingText = false
 
@@ -113,11 +115,33 @@ final class LabController: UIViewController {
             }
         }
         #endif
+        shield.backgroundColor = .black
+        shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(privacy(_:)), name: .accountPrivacy, object: nil)
+        center.addObserver(self, selector: #selector(privacy(_:)), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(privacy(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
+        #if os(iOS)
+        center.addObserver(self, selector: #selector(privacy(_:)), name: UIScreen.capturedDidChangeNotification, object: nil)
+        #endif
         center.addObserver(self, selector: #selector(beginText(_:)), name: UITextField.textDidBeginEditingNotification, object: nil)
         center.addObserver(self, selector: #selector(endText), name: UITextField.textDidEndEditingNotification, object: nil)
         center.addObserver(self, selector: #selector(backState(_:)), name: .labBackState, object: nil)
         center.addObserver(self, selector: #selector(cancelKeys), name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    @objc private func privacy(_ note: Notification) {
+        if let open = note.object as? Bool { accountOpen = open }
+        var hide = note.name == UIApplication.willResignActiveNotification || UIApplication.shared.applicationState != .active
+        #if os(iOS)
+        hide = hide || view.window?.screen.isCaptured == true
+        #endif
+        if accountOpen && hide {
+            shield.frame = view.bounds
+            view.addSubview(shield)
+        } else {
+            shield.removeFromSuperview()
+        }
     }
 
     @objc private func beginText(_ note: Notification) {
@@ -155,6 +179,7 @@ final class LabController: UIViewController {
 }
 
 extension Notification.Name {
+    static let accountPrivacy = Notification.Name("GiliGiliLabAccountPrivacy")
     static let labBackState = Notification.Name("GiliGiliLabBackState")
 }
 
@@ -162,5 +187,12 @@ extension Notification.Name {
 func setLabBackState(_ active: Bool) {
     DispatchQueue.main.async {
         NotificationCenter.default.post(name: .labBackState, object: active)
+    }
+}
+
+@_cdecl("lab_account_privacy")
+func setAccountPrivacy(_ active: Bool) {
+    DispatchQueue.main.async {
+        NotificationCenter.default.post(name: .accountPrivacy, object: active)
     }
 }

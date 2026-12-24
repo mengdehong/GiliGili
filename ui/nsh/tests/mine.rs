@@ -53,18 +53,31 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     key(&mut ui, "back")?;
     ui.press("id:mine-account")?;
     expect(&mut ui, "id:account-back")?;
-    expect(&mut ui, "id:account-refresh")?;
-    expect(&mut ui, "text:扫码登录")?;
-    assert!(!ui.shows("取消扫码登录"));
-    key(&mut ui, "up")?;
-    key(&mut ui, "right")?;
-    assert!(
-        ui.screen()
-            .accessibility_state("id:account-refresh")?
-            .selected
+    expect(&mut ui, "id:login-send")?;
+    assert!(ui.screen().id("id:login-captcha").is_err());
+    ui.press("id:login-send")?;
+    expect(&mut ui, "text:请先阅读并同意用户协议和隐私政策。")?;
+    ui.press("id:login-agree")?;
+    ui.press("id:login-send")?;
+    expect(&mut ui, "text:请检查区号和手机号。")?;
+    ui.press("id:login-password")?;
+    ui.type_text("id:login-account", "test@example.com")?;
+    ui.press("id:login-submit")?;
+    expect(&mut ui, "text:请输入密码。")?;
+    ui.set_viewport(Size {
+        width: px(580.),
+        height: px(320.),
+    })?;
+    assert_eq!(
+        ui.screen().input_text("id:login-account")?,
+        Some("test@example.com")
     );
-    key(&mut ui, "left")?;
-    key(&mut ui, "ok")?;
+    key(&mut ui, "back")?;
+    ui.set_viewport(Size {
+        width: px(320.),
+        height: px(600.),
+    })?;
+    expect(&mut ui, "id:mine-account")?;
     ui.press("id:mine-later")?;
     ui.press("id:library-filters")?;
     expect(&mut ui, "text:仅显示未看完")?;

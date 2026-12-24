@@ -730,15 +730,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         Sheet::Notifications => notifications::page(b, close).into_element(),
                         Sheet::Settings => settings::page(shell, b, close).into_element(),
                         Sheet::Shortcuts => super::shortcuts::help(shell, close).into_element(),
-                        Sheet::Account => account::page(
-                            shell,
-                            Some(b),
-                            shell.family == UiFamily::Phone
-                                && b.locked.get_untracked()
-                                && b.route.with_untracked(social::timeline),
-                            close,
-                        )
-                        .into_element(),
+                        Sheet::Account => account::page(shell, Some(b), true, close).into_element(),
                     };
                     view()
                         .absolute()

@@ -109,7 +109,7 @@ pub fn guest_with_device(
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.lab.test")
         .links(ui_nsh::incoming_links())
-        .capabilities_json(r#"{"clipboard":true,"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
+        .capabilities_json(r#"{"clipboard":true,"host":["lab.secure","lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
@@ -123,6 +123,9 @@ pub fn guest_with_device(
     cfg.host
         .send("lab.environment", launch)
         .map_err(|_| "launch environment")?;
+    cfg.host.handle("lab.secure", move |call| {
+        call.resolve(json!(secure_storage))
+    });
     cfg.host
         .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
     for name in ["lab.canBack", "lab.fullscreen", "lab.finish"] {

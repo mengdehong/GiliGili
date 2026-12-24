@@ -141,10 +141,10 @@ impl Panel {
             .map(|(source, label)| {
                 Choice::new(
                     label,
-                    if source.is_none() {
-                        "跟随推荐账号"
-                    } else {
-                        ""
+                    match source {
+                        None => "推荐账号有 App 凭据时使用 App 端，否则使用 Web 端",
+                        Some(app_core::feed::Source::App) => "无 App 凭据时无法按账号推荐",
+                        _ => "",
                     },
                     source == prefs.source,
                 )

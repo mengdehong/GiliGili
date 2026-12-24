@@ -28,7 +28,7 @@ fn hosts_share_the_root_model_without_pulling_in_desktop_renderers() {
         let name = package["name"].as_str().unwrap();
         let allowed: &[&str] = match name {
             "giligili-android" => &["mobile-client", "ui-nsh", "native-overlay", "storage"],
-            "giligili-tvos" => &["ui-nsh", "native-overlay"],
+            "giligili-tvos" => &["ui-nsh", "native-overlay", "storage"],
             "mobile-client" => &[
                 "adapter",
                 "app-core",

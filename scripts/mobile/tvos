@@ -130,6 +130,12 @@ build() {
         debug) opts=(-Onone -D LAB_TESTS);;
         *) fail 'Use debug or release';;
     esac
+    if [[ $target == simulator ]]; then
+        local entitlements="$LAB/build/tvos/$OS-simulator.plist"
+        plutil -create xml1 "$entitlements"
+        plutil -insert application-identifier -string "GILILABDEV.$APP" "$entitlements"
+        opts+=(-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$entitlements")
+    fi
     stage
     SDKROOT=$(xcrun --sdk "$sdk" --show-sdk-path)
     export SDKROOT

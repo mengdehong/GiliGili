@@ -22,9 +22,10 @@ pub(crate) fn home_page(
     let reader = Reader::selected(app, Purpose::Recommendations)?;
     let mut weekly_issues = Vec::new();
     let listing = match home {
-        Home::Recommended => {
-            Listing::Recommended(prefs.source_for(reader.session.as_ref().map(|s| s.account())))
-        }
+        Home::Recommended => Listing::Recommended(crate::preferences::feed::source(
+            prefs,
+            reader.session.as_ref(),
+        )),
         Home::Popular => Listing::Popular,
         Home::Ranking => Listing::Ranking(RankCategory::All),
         Home::Weekly => {

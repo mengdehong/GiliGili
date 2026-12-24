@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use app_core::accounts::auth::native::{Attempt, CaptchaProof, SmsCode, Step, Ticket};
 use app_core::{
     Application,
     accounts::{
@@ -12,6 +13,23 @@ use app_core::{
     },
 };
 use ui_model::qr;
+
+pub enum LoginAction {
+    Start(Attempt, Option<CaptchaProof>),
+    Verify(Ticket, SmsCode),
+}
+
+pub fn authenticate(app: &Application, action: LoginAction) -> Result<Step, AccountError> {
+    let login = app
+        .authentication()
+        .native_login()
+        .ok_or(AccountError::State)?;
+    match action {
+        LoginAction::Start(attempt, proof) => login.start(attempt, proof),
+        LoginAction::Verify(ticket, code) => login.verify(&ticket, &code).map(Step::SignedIn),
+    }
+    .map_err(AccountError::Authentication)
+}
 
 pub struct AccountSnapshot {
     pub accounts: Vec<Account>,
@@ -95,10 +113,6 @@ pub enum QrStatus {
     WaitingForConfirmation,
     Expired,
     Confirmed,
-    Saved {
-        account: Account,
-        bound_guest_history: bool,
-    },
 }
 
 #[derive(Clone, Default)]
@@ -237,7 +251,7 @@ impl QrLogin {
         }
     }
 
-    pub fn finish(&self, app: &Application) -> Result<QrStatus, AccountError> {
+    pub fn finish(&self, app: &Application) -> Result<Account, AccountError> {
         let (request, session) = {
             let mut state = self.state()?;
             let pending = state.active.as_mut().ok_or(AccountError::Cancelled)?;
@@ -250,19 +264,23 @@ impl QrLogin {
             state.active = None;
             (request, session)
         };
-        let account = session.account().clone();
-        let outcome = app
-            .accounts()
-            .map_err(|_| AccountError::Storage)?
-            .login(request, &session)
-            .map_err(|_| AccountError::Storage)?;
-        crate::history::invalidate();
-        crate::snapshots::invalidate();
-        Ok(QrStatus::Saved {
-            account,
-            bound_guest_history: outcome.bound_guest_history,
-        })
+        save_login(app, request, session)
     }
+}
+
+pub fn save_login(
+    app: &Application,
+    request: LoginRequest,
+    session: Session,
+) -> Result<Account, AccountError> {
+    let account = session.account().clone();
+    app.accounts()
+        .map_err(|_| AccountError::Storage)?
+        .login(request, &session)
+        .map_err(|_| AccountError::Storage)?;
+    crate::history::invalidate();
+    crate::snapshots::invalidate();
+    Ok(account)
 }
 
 fn qr_image(content: &str, expires_at: Instant) -> Result<QrImage, AccountError> {

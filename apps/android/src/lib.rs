@@ -46,6 +46,8 @@ fn root() -> nsh_core::element::Root {
     let mut capabilities = serde_json::json!({
         "host": ["lab.environment", "lab.getEnvironment", "lab.homeVisible", "lab.codecs", "lab.key", "lab.keyUp", "lab.shortcut", "lab.fullscreen", "lab.rotate", "lab.canRotate", "lab.secure", "lab.finish", "lab.pip", "lab.pipMode"],
         "clipboard": true,
+        "webview": {"hosts": []},
+        "openUrl": {"schemes": ["https"]},
         "network": {"hosts": ["hdslb.com", "*.hdslb.com"]}
     });
     if let Ok(media) = storage::offline::media_root() {

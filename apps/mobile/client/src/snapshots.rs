@@ -6,7 +6,7 @@ use std::{
 use crate::catalog::{self, Cursor, Home, Loaded, Page, Target};
 use app_core::{
     Application, RequestError,
-    accounts::{Account, Accounts, Identity, Purpose},
+    accounts::{Identity, Purpose},
     feed::{Source, preferences::FeedPrefs},
     snapshots::{
         SnapshotLoad, SnapshotLookup, SnapshotPolicy, SnapshotScope, SnapshotStore, SnapshotWrite,
@@ -63,25 +63,6 @@ fn changed() -> RequestError {
     RequestError::Unavailable("首页账号或缓存已变更，请重新打开页面。".into())
 }
 
-fn identity(accounts: &dyn Accounts) -> Result<(Identity, Option<Account>), RequestError> {
-    let failed = |_| RequestError::Retryable("无法读取首页账号。".into());
-    let identity = accounts
-        .selected(Purpose::Recommendations)
-        .map_err(failed)?;
-    let account = match identity {
-        Identity::Guest => None,
-        Identity::Saved(uid) => Some(
-            accounts
-                .accounts()
-                .map_err(failed)?
-                .into_iter()
-                .find(|a| a.mid == uid)
-                .ok_or_else(changed)?,
-        ),
-    };
-    Ok((identity, account))
-}
-
 impl Ticket {
     pub fn home(self) -> Home {
         self.home
@@ -135,7 +116,11 @@ impl Ticket {
         {
             return Err(changed());
         }
-        let (current, _) = identity(app.accounts().map_err(|_| changed())?.as_ref())?;
+        let current = app
+            .accounts()
+            .map_err(|_| changed())?
+            .selected(Purpose::Recommendations)
+            .map_err(|_| changed())?;
         if self.matches(
             current,
             app.snapshots().revision(),
@@ -155,11 +140,23 @@ pub fn open(
     prefs: &FeedPrefs,
 ) -> Result<Opening, RequestError> {
     let epoch = EPOCH.load(Ordering::Acquire);
-    let (identity, account) = identity(app.accounts().map_err(|_| changed())?.as_ref())?;
+    let accounts = app.accounts().map_err(|_| changed())?;
+    let identity = accounts
+        .selected(Purpose::Recommendations)
+        .map_err(|_| changed())?;
+    let session = match identity {
+        Identity::Guest => None,
+        Identity::Saved(uid) => Some(
+            accounts
+                .session(uid)
+                .map_err(|_| changed())?
+                .ok_or_else(changed)?,
+        ),
+    };
     let ticket = Ticket {
         home,
         identity,
-        source: prefs.source_for(account.as_ref()),
+        source: crate::preferences::feed::source(prefs, session.as_ref()),
         filters: filters(home, prefs)?,
         revision: app.snapshots().revision(),
         epoch,

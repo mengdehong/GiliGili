@@ -33,7 +33,7 @@ fn phone_guest_timeline_keeps_filter_and_offers_topics_from_search() -> Result<(
     ui.wait_for("id:social-login")?;
     assert!(ui.screen().accessibility_state("id:social-tab-2")?.selected);
     ui.press("id:social-login")?;
-    ui.wait_for("id:account-back")?;
+    ui.wait_for("id:login-send")?;
     key(&mut ui, "back")?;
     ui.press("id:search-open")?;
     ui.wait_for("id:search-topics")?;

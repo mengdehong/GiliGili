@@ -1,3 +1,6 @@
+mod login;
+
+use login::Form;
 use std::{
     num::NonZeroU64,
     time::{Duration, Instant},
@@ -50,6 +53,7 @@ enum Phase {
 enum LoginDisplay {
     Unavailable,
     Protected,
+    PrivacyShield,
     #[cfg(debug_assertions)]
     EmulatorPreview,
 }
@@ -59,6 +63,7 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     rail: PageRail,
     shell: Shell,
     close: C,
+    from_prompt: Stored<bool>,
     owner: Owner,
     snapshot: Stored<Option<AccountSnapshot>>,
     rows: Signal<Vec<Row>>,
@@ -67,6 +72,7 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     focus: Signal<usize>,
     message: Signal<String>,
     reading: Signal<bool>,
+    form: Form,
     phase: Signal<Phase>,
     image: Signal<Option<ImageSrc>>,
     flow: Stored<Option<QrLogin>>,
@@ -85,10 +91,15 @@ pub(super) fn page(
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let phase = signal(Phase::Idle);
+    let form = Form::new();
     let page = AccountPage {
-        rail: PageRail::new(browser, Primary::Mine, move || phase.get() == Phase::Saving),
+        form,
+        rail: PageRail::new(browser, Primary::Mine, move || {
+            phase.get() == Phase::Saving || form.open.get()
+        }),
         shell,
         close,
+        from_prompt: stored(false),
         owner: Owner::current(),
         snapshot: stored(None),
         rows: signal_with(Vec::new(), SignalEquals::Never),
@@ -115,12 +126,13 @@ pub(super) fn page(
             if lifecycle() != Lifecycle::Active || page.phase.get() != Phase::Idle {
                 pending.replace(false);
             } else if !page.reading.get()
-                && page.display.get() == LoginDisplay::Protected
+                && page.display.get() != LoginDisplay::Unavailable
                 && pending.replace(false)
                 && page
                     .snapshot
                     .with(|s| s.as_ref().is_some_and(|s| s.accounts.is_empty()))
             {
+                page.from_prompt.replace(true);
                 untracked(|| page.begin());
             }
         });
@@ -128,17 +140,20 @@ pub(super) fn page(
     spawn(async move {
         let display = match host_call("lab.secure", Value::Bool(true)).await {
             Ok(Value::Bool(true)) => LoginDisplay::Protected,
+            Ok(Value::String(mode)) if mode == "privacy-shield" => LoginDisplay::PrivacyShield,
             #[cfg(debug_assertions)]
             Ok(Value::String(mode)) if mode == "emulator-preview" => LoginDisplay::EmulatorPreview,
             _ => LoginDisplay::Unavailable,
         };
         page.display.set(display);
         if display == LoginDisplay::Unavailable {
-            page.message
-                .set("无法保护登录画面，二维码登录暂不可用。".into());
+            page.message.set("无法保护登录画面，登录暂不可用。".into());
         }
     });
     effect(move || {
+        if lifecycle() != Lifecycle::Active {
+            form.hide_sensitive();
+        }
         if lifecycle() != Lifecycle::Active
             && matches!(
                 page.phase.get(),
@@ -161,6 +176,10 @@ pub(super) fn page(
         page.shell.note_key_event(key);
         if key == "back" {
             page.leave();
+            return;
+        }
+        if form.open.get_untracked() {
+            page.login_key(key);
             return;
         }
         if page.rail.key(key, page.focus.get_untracked() == 0) {
@@ -194,9 +213,7 @@ pub(super) fn page(
         true
     });
     let ctx = shell.ui_ctx;
-    let wide_qr = move || {
-        ctx.get().window != WindowClass::Compact && page.rail.content_width(ctx.get()) >= 540.
-    };
+
     view()
         .absolute()
         .inset_0()
@@ -207,7 +224,12 @@ pub(super) fn page(
                 ctx,
                 BACK,
                 "返回",
-                move || shell.keys.get() && !page.rail.focused() && page.focus.get() == 0,
+                move || {
+                    !form.open.get()
+                        && shell.keys.get()
+                        && !page.rail.focused()
+                        && page.focus.get() == 0
+                },
                 || false,
                 move || {
                     shell.note_touch_input();
@@ -215,23 +237,34 @@ pub(super) fn page(
                 },
             )
             .test_id("account-back"),
-            text("账号管理")
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                .text_color(rgb(tokens::INK))
-                .font_weight(FontWeight::SEMIBOLD)
-                .number_of_lines(1),
-            toolbar_button(
-                ctx,
-                REFRESH,
-                "刷新账号",
-                move || shell.keys.get() && !page.rail.focused() && page.focus.get() == 1,
-                || false,
+            text(move || {
+                if form.open.get() {
+                    "登录哔哩哔哩"
+                } else {
+                    "账号管理"
+                }
+            })
+            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
+            .text_color(rgb(tokens::INK))
+            .font_weight(FontWeight::SEMIBOLD)
+            .number_of_lines(1),
+            view().child(when(
+                move || !form.open.get(),
                 move || {
-                    shell.note_touch_input();
-                    page.activate(1);
+                    toolbar_button(
+                        ctx,
+                        REFRESH,
+                        "刷新账号",
+                        move || shell.keys.get() && !page.rail.focused() && page.focus.get() == 1,
+                        || false,
+                        move || {
+                            shell.note_touch_input();
+                            page.activate(1);
+                        },
+                    )
+                    .test_id("account-refresh")
                 },
-            )
-            .test_id("account-refresh"),
+            )),
         ))
         .child(
             page.rail.body(
@@ -263,52 +296,40 @@ pub(super) fn page(
                                 )
                         },
                     ))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_h_0()
-                            .pr(move || px(ctx.get().overscan_padding().right))
-                            .pb(move || px(ctx.get().overscan_padding().bottom))
-                            .style_when(wide_qr, |style| style.flex_row().justify_center())
-                            .child(when(
-                                move || page.image.get().is_some(),
-                                move || {
-                                    view()
-                                        .p(px(tokens::space::LG))
-                                        .items_center()
-                                        .justify_center()
-                                        .flex_none()
-                                        .child(dynamic(move || {
-                                            page.image.get().map(|source| {
-                                                image(source).size(px(if wide_qr() {
-                                                    270.
-                                                } else {
-                                                    190.
-                                                }))
-                                            })
-                                        }))
-                                },
-                            ))
-                            .child(
-                                list(
-                                    move || page.rows.with(|rows| rows.len()),
-                                    move |at| page.row(at),
-                                )
-                                .element_ref(&page.list)
-                                .style_when(wide_qr, |s| {
-                                    s.max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
-                                })
+                    .child(when(move || form.open.get(), move || page.login_view()))
+                    .child(when(
+                        move || !form.open.get(),
+                        move || {
+                            view()
                                 .flex_1()
-                                .estimated_item_size(move || {
-                                    px(if ctx.get().is_tv() { 62. } else { 50. })
-                                })
-                                .content_padding(px(tokens::space::SM))
-                                .row_gap(px(tokens::space::XS))
-                                .on_scroll_drag_start(
-                                    move |_: &Point<Points>| page.shell.note_touch_input(),
-                                ),
-                            ),
-                    ),
+                                .min_h_0()
+                                .pr(move || px(ctx.get().overscan_padding().right))
+                                .pb(move || px(ctx.get().overscan_padding().bottom))
+                                .child(
+                                    list(
+                                        move || page.rows.with(|rows| rows.len()),
+                                        move |at| page.row(at),
+                                    )
+                                    .element_ref(&page.list)
+                                    .style_when(
+                                        move || {
+                                            ctx.get().window != WindowClass::Compact
+                                                && page.rail.content_width(ctx.get()) >= 540.
+                                        },
+                                        |s| s.max_w(px(tokens::space::SETTINGS_MAX_WIDTH)),
+                                    )
+                                    .flex_1()
+                                    .estimated_item_size(move || {
+                                        px(if ctx.get().is_tv() { 62. } else { 50. })
+                                    })
+                                    .content_padding(px(tokens::space::SM))
+                                    .row_gap(px(tokens::space::XS))
+                                    .on_scroll_drag_start(
+                                        move |_: &Point<Points>| page.shell.note_touch_input(),
+                                    ),
+                                )
+                        },
+                    )),
                 || false,
             ),
         )
@@ -341,22 +362,31 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     }
 
     fn leave(self) {
+        if self.phase.get_untracked() == Phase::Saving {
+            return;
+        }
+        if self.form.open.get_untracked() {
+            if self.form.back() {
+                self.message.set(String::new());
+                return;
+            }
+            self.stop_qr();
+            self.form.close();
+            if self.from_prompt.replace(false) {
+                (self.close)();
+                return;
+            }
+            self.message.set(String::new());
+            self.focus.set(2);
+            return;
+        }
         if self.rail.key("back", false) {
             return;
         }
-        if self.shell.family == UiFamily::LargeScreen {
-            if self.remove.get_untracked().is_some() {
-                self.remove.set(None);
-                self.rebuild();
-                return;
-            }
-            if self.signing_in() {
-                self.stop_qr();
-                self.message.set("登录已取消".into());
-                self.focus.set(2);
-                self.list.scroll_to_offset(px(0.), false);
-                return;
-            }
+        if self.shell.family == UiFamily::LargeScreen && self.remove.get_untracked().is_some() {
+            self.remove.set(None);
+            self.rebuild();
+            return;
         }
         self.stop_qr();
         (self.close)();
@@ -370,10 +400,10 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .with(|s| s.as_ref().is_some_and(|s| s.accounts.is_empty()));
         let mut rows = vec![
             Row {
-                label: if desktop {
-                    "添加账号"
+                label: if empty {
+                    "登录哔哩哔哩"
                 } else {
-                    "扫码登录"
+                    "添加账号"
                 }
                 .into(),
                 detail: match (desktop, empty) {
@@ -488,13 +518,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         );
     }
 
-    fn signing_in(self) -> bool {
-        matches!(
-            self.phase.get(),
-            Phase::Preparing | Phase::Waiting | Phase::Scanned
-        )
-    }
-
     fn activate(self, at: usize) {
         if at == 0 {
             self.leave();
@@ -504,10 +527,8 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             return;
         }
         if at == 1 {
-            if !self.signing_in() {
-                self.reading.set(true);
-                self.message.set(String::new());
-            }
+            self.reading.set(true);
+            self.message.set(String::new());
             self.reload();
             return;
         }
@@ -518,20 +539,14 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             return;
         };
         match command {
-            Command::Login if self.signing_in() => {
-                self.stop_qr();
-                self.message.set("登录已取消".into());
-            }
             Command::Login => self.begin(),
             Command::Scope(scope) => {
                 self.scope.set(scope);
-                if !self.signing_in() {
-                    self.message.set(match scope {
-                        None => "更改所有用途的账号".into(),
-                        Some(Purpose::Main) => "跟随原主账号的用途将同步切换".into(),
-                        Some(purpose) => format!("仅更改「{}」的账号", purpose.label()),
-                    });
-                }
+                self.message.set(match scope {
+                    None => "更改所有用途的账号".into(),
+                    Some(Purpose::Main) => "跟随原主账号的用途将同步切换".into(),
+                    Some(purpose) => format!("仅更改「{}」的账号", purpose.label()),
+                });
                 self.remove.set(None);
                 self.rebuild();
             }
@@ -591,6 +606,16 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 .set("安全凭据存储或画面保护不可用，请稍后重试。".into());
             return;
         }
+        self.form.open.set(true);
+        self.remove.set(None);
+        self.select_method(if self.shell.ui_ctx.get_untracked().is_phone() {
+            login::Method::Sms
+        } else {
+            login::Method::Qr
+        });
+    }
+
+    fn begin_qr(self) {
         self.stop_qr();
         let flow = QrLogin::default();
         self.foreground.replace(Some(flow.foreground()));
@@ -665,7 +690,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     self.phase.set(Phase::Expired);
                     self.message.set("二维码已过期，请重新生成。".into());
                 }
-                Ok(QrStatus::Saved { .. }) => {}
                 Err(error) => {
                     self.stop_qr();
                     self.message.set(message(&error));
@@ -682,6 +706,17 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         let Some(flow) = self.flow.with(|flow| flow.clone()) else {
             return;
         };
+        self.save(move |app| flow.finish(app));
+    }
+
+    fn save(
+        self,
+        save: impl FnOnce(
+            &app_core::Application,
+        ) -> Result<app_core::accounts::Account, account::AccountError>
+        + Send
+        + 'static,
+    ) {
         self.image.set(None);
         self.expiry.cancel();
         self.phase.set(Phase::Saving);
@@ -690,18 +725,23 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         Owner::detached().run(|| {
             spawn(async move {
                 let result = client
-                    .write(move |app| flow.finish(app).map_err(account_error))
+                    .write(move |app| save(app).map_err(account_error))
                     .await;
                 if let Some(epoch) = self.shell.identity_epoch.try_get() {
                     self.shell.identity_epoch.try_set(epoch.wrapping_add(1));
                 }
                 if self.owner.is_live() {
+                    self.form.close();
                     self.phase.set(Phase::Idle);
+                    self.foreground.replace(None);
                     self.flow.replace(None);
+                    if self.from_prompt.replace(false) && result.is_ok() {
+                        (self.close)();
+                        return;
+                    }
                     self.message.set(match result {
-                        Ok(QrStatus::Saved { account, .. }) => format!("{} 已登录。", account.name),
+                        Ok(account) => format!("{} 已登录。", account.name),
                         Err(error) => message(&error),
-                        _ => "登录未完成，请重试。".into(),
                     });
                     self.reload();
                 }
@@ -723,7 +763,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         };
         view().child(dynamic(move || {
             let row = list_item(self.rows, at)?;
-            let cancel = at.index() == 0 && self.signing_in();
             let side = matches!(
                 row.command,
                 Command::Scope(_) | Command::Select(Identity::Saved(_))
@@ -741,14 +780,9 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     press,
                 )
             } else {
-                let add = self.shell.family == UiFamily::LargeScreen && at.index() == 0 && !cancel;
-                let title = if cancel {
-                    "取消扫码登录".to_owned()
-                } else {
-                    row.label
-                };
-                let subtitle =
-                    (!cancel && !row.detail.is_empty()).then(|| SharedString::from(row.detail));
+                let add = self.shell.family == UiFamily::LargeScreen && at.index() == 0;
+                let title = row.label;
+                let subtitle = (!row.detail.is_empty()).then(|| SharedString::from(row.detail));
                 grouped_row(
                     ctx,
                     add.then_some(PLUS),

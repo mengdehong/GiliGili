@@ -1,5 +1,6 @@
 #![cfg(any(target_os = "ios", target_os = "tvos"))]
 
+mod credentials;
 mod video;
 pub use native_overlay::{lab_plan_comments, picture::lab_picture_size};
 
@@ -75,7 +76,7 @@ pub unsafe extern "C" fn lab_install(parent: *mut UIView, cache: *const c_char) 
         "smallest_width_dp": smallest_width_dp,
         "files": base.join("library"),
         "cache": base.join("cache"),
-        "secure_storage": false,
+        "secure_storage": credentials::install(),
         "offline": false,
         "system_menu": TV,
         "fullscreen_input": TV,
@@ -100,7 +101,13 @@ pub unsafe extern "C" fn lab_install(parent: *mut UIView, cache: *const c_char) 
         }
         call.resolve(Value::Null);
     });
-    host.handle("lab.secure", |call| call.resolve(Value::Bool(false)));
+    host.handle("lab.secure", |call| {
+        unsafe extern "C" {
+            fn lab_account_privacy(active: bool);
+        }
+        unsafe { lab_account_privacy(call.data().as_bool().unwrap_or(false)) };
+        call.resolve(Value::String("privacy-shield".into()));
+    });
     for method in ["lab.fullscreen", "lab.finish"] {
         host.handle(method, |call| call.resolve(Value::Null));
     }
@@ -113,6 +120,8 @@ pub unsafe extern "C" fn lab_install(parent: *mut UIView, cache: *const c_char) 
         .appearance(Appearance::Dark)
         .capabilities_json(r#"{
           "host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.finish","lab.secure","lab.canBack"],
+          "webview":{"hosts":[]},
+          "openUrl":{"schemes":["https"]},
           "network":{"hosts":["hdslb.com","*.hdslb.com"]}
         }"#));
     Box::into_raw(Box::new(view))

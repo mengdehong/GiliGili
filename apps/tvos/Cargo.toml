@@ -15,6 +15,7 @@ crate-type = ["staticlib"]
 
 [target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
 ui-nsh.workspace = true
+storage.workspace = true
 native-overlay.workspace = true
 log.workspace = true
 nsh-core.workspace = true
