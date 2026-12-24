@@ -24,7 +24,6 @@ pub(super) enum Detail {
     Cache,
     Backup,
     Diagnostics,
-    Personal,
     Sponsor,
 }
 
@@ -45,7 +44,6 @@ impl Detail {
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存与本机记录"),
             Self::Backup => ("settings-backup", "备份与恢复"),
-            Self::Personal => ("settings-personal", "配色、壁纸与字体"),
             Self::Diagnostics => ("settings-diagnostics", "版本与诊断信息"),
             Self::Sponsor => ("settings-sponsor", "空降助手 · SponsorBlock"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
@@ -57,7 +55,7 @@ impl Detail {
             Self::Discussion | Self::Comments | Self::Posts | Self::Video | Self::Blacklist => {
                 Category::Content
             }
-            Self::Navigation | Self::Personal => Category::Appearance,
+            Self::Navigation => Category::Appearance,
             Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
             Self::Badges | Self::Inbox | Self::Keywords => Category::Accounts,
@@ -84,7 +82,6 @@ impl Detail {
                 ("管理规则", &[CloudCopy, CloudUpload, CloudRemove]),
             ],
             Self::Sponsor => sponsor::GROUPS,
-            Self::Personal => personal::GROUPS,
             Self::Diagnostics => &[("反馈问题", &[CopyInfo])],
             Self::Backup => &[
                 ("本地文件", &[Export, Import]),
@@ -237,7 +234,6 @@ impl Detail {
             Self::Cache => format!("上限 {}", Setting::CacheLimit.value(p)),
             Self::Blacklist => "屏蔽的 UP 主".into(),
             Self::Backup => "本机文件与 WebDAV".into(),
-            Self::Personal => p.appearance.source.label().into(),
             Self::Diagnostics => env!("CARGO_PKG_VERSION").into(),
             Self::Sponsor => if p.sponsor.enabled() {
                 "已开启"
@@ -320,7 +316,6 @@ impl Editor {
                 Detail::Backup => "backup-settings",
                 Detail::Diagnostics => "diagnostic-settings",
                 Detail::Sponsor => "sponsor-settings",
-                Detail::Personal => "personal-settings",
             })
             .flex_none()
             .w_full()

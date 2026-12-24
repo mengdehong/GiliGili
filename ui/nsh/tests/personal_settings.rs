@@ -22,14 +22,18 @@ fn tablet_personalization_applies_immediately_and_restores_presets() -> Result<(
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-cat-1")?;
     ui.press("id:settings-cat-1")?;
-    ui.press("id:settings-personal")?;
-    ui.wait_for("id:personal-settings")?;
+    ui.wait_for("id:settings-color-source-option-0")?;
+    ui.wait_for("id:settings-accent")?;
+    assert!(ui.screen().id("id:settings-color-seed").is_err());
     assert!(ui.screen().id("id:settings-wallpaper-blur").is_err());
     assert!(ui.screen().id("id:settings-clear-font").is_err());
     let saved = || Preferences::load().map_err(|_| "settings");
     ui.press("id:settings-color-source")?;
     ui.press("id:setting-choice-2")?;
     ui.wait_for("text:请先选择有明显主色的壁纸")?;
+    ui.press("id:settings-color-source-option-1")?;
+    wait_selected(&mut ui, "id:settings-color-source-option-1")?;
+    assert!(ui.screen().id("id:settings-accent").is_err());
     ui.press("id:settings-color-seed")?;
     let field = "id:settings-color-input";
     ui.type_text(field, "xyz")?;
@@ -82,7 +86,7 @@ fn tablet_personalization_applies_immediately_and_restores_presets() -> Result<(
             .ok_or("wallpaper")?;
         assert_eq!(image.bounds.size.width.0, width);
         for id in [
-            "id:settings-color-seed",
+            "id:settings-color-source",
             "id:settings-wallpaper-mask",
             "id:settings-font",
         ] {
@@ -111,6 +115,7 @@ fn tablet_personalization_applies_immediately_and_restores_presets() -> Result<(
     key(&mut ui, "right")?;
     key(&mut ui, "ok")?;
     wait_selected(&mut ui, "id:settings-color-source-option-0")?;
+    ui.wait_for("id:settings-accent")?;
     assert!(ui.screen().id("id:wallpaper-image").is_err());
     assert!(ui.screen().id("id:settings-wallpaper-blur").is_err());
     assert!(saved()?.visuals.wallpaper().is_none());

@@ -185,7 +185,7 @@ mod tests {
     fn editable_chords_have_one_searchable_row_each() {
         let mut actions = BTreeSet::new();
         let mut ids = BTreeSet::new();
-        for setting in Category::Keys.items(false) {
+        for setting in Category::Keys.items(Experience::Tablet) {
             assert!(ids.insert(setting.id()));
             if let Setting::Binding(action, _) = setting {
                 assert!(actions.insert(action));

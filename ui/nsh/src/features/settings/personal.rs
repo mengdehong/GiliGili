@@ -21,16 +21,47 @@ pub(super) enum Visual {
 }
 
 pub(super) const GROUPS: &[Group] = {
-    use Setting::Visual as V;
+    use Setting::{
+        AccentColor, CardWidth, DayTheme, Density, FontSize, More, NightTheme, ThemeMode,
+        Visual as V,
+    };
     use Visual::*;
     &[
-        ("主题配色", &[V(Colors), V(Seed), V(Random)]),
-        ("背景图片", &[V(Wallpaper), V(ClearWallpaper)]),
         (
-            "壁纸效果",
-            &[V(Blur), V(Mask), V(SurfaceOpacity), V(ChromeOpacity)],
+            "主题与配色",
+            &[
+                ThemeMode,
+                V(Colors),
+                DayTheme,
+                NightTheme,
+                AccentColor,
+                V(Seed),
+                V(Random),
+            ],
         ),
-        ("界面字体", &[V(Font), V(ClearFont)]),
+        (
+            "背景壁纸",
+            &[
+                V(Wallpaper),
+                V(ClearWallpaper),
+                V(Blur),
+                V(Mask),
+                V(SurfaceOpacity),
+                V(ChromeOpacity),
+            ],
+        ),
+        (
+            "排版与布局",
+            &[
+                V(Font),
+                V(ClearFont),
+                FontSize,
+                Density,
+                CardWidth(CardList::Browse),
+                CardWidth(CardList::Search),
+            ],
+        ),
+        ("导航", &[More(Detail::Navigation)]),
     ]
 };
 
@@ -67,7 +98,6 @@ impl Visual {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Colors => "选择浅色主题、深色主题或强调色会切回预设。",
             Self::Seed => "同时生成浅色和深色主题。",
             Self::Wallpaper => "仅在本机使用，壁纸和字体文件不随设置备份。",
             Self::Font => "支持 24 MiB 以内的 TTF 和 OTF 字体。字幕和弹幕单独设置。",
@@ -236,11 +266,17 @@ impl Editor {
         self.persist_then(p, move || self.close_text());
     }
 
-    pub(super) fn choose_colors(self, next: Preferences) {
+    pub(super) fn choose_colors(self, mut next: Preferences) {
         match next.appearance.source {
             Source::Generated if next.appearance.seed.is_none() => {
-                self.picker.set(None);
-                self.edit_text(Setting::Visual(Visual::Seed));
+                let a = next.appearance;
+                let color =
+                    ui_model::design::theme::Palette::new(a.light, a.dark, a.accent, dark())
+                        .accent
+                        .fill;
+                let [_, r, g, b] = color.to_be_bytes();
+                next.appearance.seed = Some([r, g, b]);
+                self.persist(next);
             }
             Source::Wallpaper if next.visuals.seed().is_none() => {
                 self.picker.set(None);

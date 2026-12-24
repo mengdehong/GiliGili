@@ -147,13 +147,12 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
 
     ui.send_host_event("giligili.key", json!("back"))?;
     ui.press("id:rail-settings")?;
-    ui.wait_for("id:settings-cat-0")?;
-    assert!(ui.screen().id("id:settings-cat-1").is_ok());
+    ui.wait_for("id:settings-cat-1")?;
     ui.press("id:settings-cat-1")?;
     ui.wait_for("id:settings-navigation")?;
     assert!(ui.screen().id("id:settings-density").is_ok());
-    key(&mut ui, "ok")?;
-    ui.wait_for("text:首页与导航")?;
+    ui.press("id:settings-navigation")?;
+    ui.wait_for("id:settings-parent")?;
     assert!(!ui.shows("宽屏导航位置"));
     assert!(ui.shows("导航栏入口"));
     Ok(())

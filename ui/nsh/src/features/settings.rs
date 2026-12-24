@@ -48,7 +48,7 @@ use crate::{
         picker::{choice_header, choice_panel},
         sheet::{Popover, option_row},
     },
-    policy::{InputMode, UiFamily},
+    policy::{Experience, InputMode, UiFamily},
     tokens::{self, TypeScale},
 };
 use media_core::playback::{HoldRate, SubtitlePolicy};
@@ -93,7 +93,8 @@ impl Category {
         }
     }
 
-    fn groups(self, phone: bool) -> &'static [Group] {
+    fn groups(self, experience: Experience) -> &'static [Group] {
+        let phone = experience == Experience::Phone;
         use Setting::*;
         match self {
             Self::Detail(page) => page.groups(),
@@ -128,27 +129,16 @@ impl Category {
                 ),
                 ("播放缓冲", &[VodSize, VodDuration, LiveSize, LiveDuration]),
             ],
+            Self::Appearance if experience == Experience::Tablet => personal::GROUPS,
             Self::Appearance if phone => &[("外观与导航", &[Navigation, Feed, Density])],
             Self::Appearance => &[
                 (
                     "排版与布局",
-                    &[
-                        More(details::Detail::Navigation),
-                        Density,
-                        CardWidth(CardList::Browse),
-                        CardWidth(CardList::Search),
-                        FontSize,
-                    ],
+                    &[More(details::Detail::Navigation), Density, FontSize],
                 ),
                 (
                     "主题与颜色",
-                    &[
-                        ThemeMode,
-                        DayTheme,
-                        NightTheme,
-                        AccentColor,
-                        More(Detail::Personal),
-                    ],
+                    &[ThemeMode, DayTheme, NightTheme, AccentColor],
                 ),
             ],
             Self::Danmaku => &[
@@ -288,12 +278,12 @@ impl Category {
         }
     }
 
-    fn items(self, phone: bool) -> impl Iterator<Item = Setting> {
-        self.groups(phone)
+    fn items(self, experience: Experience) -> impl Iterator<Item = Setting> {
+        self.groups(experience)
             .iter()
             .flat_map(|(_, items)| items.iter().copied())
             .filter(move |item| {
-                !phone
+                experience != Experience::Phone
                     || !matches!(
                         item,
                         Setting::More(Detail::Typeface | Detail::Sponsor | Detail::Cloud)
@@ -330,6 +320,7 @@ struct Editor {
     messages: messages::Panel,
     keyboard: keyboard::Panel,
     visuals: Memo<mobile_client::preferences::appearance::Local>,
+    colors: Memo<mobile_client::preferences::appearance::Source>,
     system_controls: Memo<bool>,
     backup: backup::Panel,
     cloud: cloud::Panel,
@@ -372,6 +363,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         messages: messages::Panel::new(shell),
         keyboard: keyboard::Panel::new(shell),
         visuals: computed(move || shell.preferences.with(|p| p.visuals)),
+        colors: computed(move || shell.preferences.with(|p| p.appearance.source)),
         system_controls: computed(move || shell.preferences.with(|p| p.system_media.enabled)),
         backup: backup::Panel::new(),
         cloud: cloud::Panel::new(shell),
@@ -653,7 +645,13 @@ impl Editor {
             Setting::Blocked(blocks::Kind::Platform)
             | Setting::AddBlock(blocks::Kind::Platform) => self.shell.secure_storage,
             Setting::ResetKeys => !self.shell.tv,
-            Setting::More(Detail::Personal) => self.shell.policy_untracked().is_tablet(),
+            Setting::DayTheme | Setting::NightTheme | Setting::AccentColor => {
+                !self.shell.policy_untracked().is_tablet()
+                    || self.colors.get() == mobile_client::preferences::appearance::Source::Preset
+            }
+            Setting::Visual(Visual::Seed | Visual::Random) => {
+                self.colors.get() == mobile_client::preferences::appearance::Source::Generated
+            }
             Setting::Visual(item) => {
                 self.shell.policy_untracked().is_tablet() && item.available(self.visuals.get())
             }
@@ -694,7 +692,7 @@ impl Editor {
         if phone {
             return group(
                 cat.title(),
-                &cat.items(true)
+                &cat.items(Experience::Phone)
                     .filter(|&item| self.visible(item))
                     .collect::<Vec<_>>(),
             );
@@ -705,7 +703,7 @@ impl Editor {
             Category::Detail(Detail::Diagnostics) => content = content.child(self.diagnostics()),
             _ => {}
         }
-        for &(title, items) in cat.groups(false) {
+        for &(title, items) in cat.groups(ctx.get().experience) {
             let visible = items
                 .iter()
                 .copied()
@@ -1263,7 +1261,7 @@ impl Editor {
             (FocusArea::Item(item), "up" | "down" | "pageUp" | "pageDown") => {
                 let items = Category::PHONE
                     .into_iter()
-                    .flat_map(|cat| cat.items(true))
+                    .flat_map(|cat| cat.items(Experience::Phone))
                     .filter(|&item| self.visible(item))
                     .collect::<Vec<_>>();
                 self.move_item(item, key, &items, FocusArea::Back);
@@ -1443,7 +1441,10 @@ mod tests {
         assert_eq!(private.quality, original.quality);
         assert_eq!(private.rate_percent, original.rate_percent);
         assert_eq!(Setting::Skip.apply(&original, 99), original);
-        for setting in Category::PHONE.into_iter().flat_map(|cat| cat.items(true)) {
+        for setting in Category::PHONE
+            .into_iter()
+            .flat_map(|cat| cat.items(Experience::Phone))
+        {
             for choice in 0..setting.field(&original).count() {
                 let edited = setting.apply(&original, choice);
                 assert_eq!(setting.field(&edited).selected(), choice);

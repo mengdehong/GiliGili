@@ -55,9 +55,10 @@ impl Hit {
             Setting::SystemControls => "锁屏标题 通知 控制中心 耳机 媒体键",
             Setting::PrivateTitle => "隐藏播放信息 标题 隐私",
             Setting::TrackButtons => "耳机 上一首 下一首 快进 快退 切换选集",
-            Setting::More(Detail::Personal) => "主题 取色 随机 壁纸 自定义 主色 导入字体",
             Setting::Visual(Visual::Wallpaper) => "图片 背景模糊 遮罩 面板不透明度 导航栏不透明度",
-            Setting::Visual(Visual::Colors) => "跟随壁纸 配色来源 自动取色",
+            Setting::Visual(Visual::Colors) => {
+                "跟随壁纸 配色来源 自动取色 预设主题 强调色 自定义主色 随机"
+            }
             Setting::Visual(Visual::Seed) => "颜色生成 主题色 RGB 十六进制",
             Setting::Visual(Visual::Font) => "OTF TTF 文字",
             Setting::ThemeMode => "主题 跟随系统 暗色 夜间 日间",
@@ -124,7 +125,7 @@ impl Editor {
             if page == Category::Accounts && !self.shell.secure_storage {
                 continue;
             }
-            for &(group, settings) in page.groups(false) {
+            for &(group, settings) in page.groups(self.shell.policy_untracked().experience) {
                 for &setting in settings {
                     if !matches!(setting, Setting::Message(_)) && !self.visible(setting) {
                         continue;

@@ -89,7 +89,10 @@ impl Editor {
         self.cdn.clear();
         self.network.enter(self.shell, cat);
         self.message.set(String::new());
-        if let Some(first) = cat.items(false).find(|&item| self.visible(item)) {
+        if let Some(first) = cat
+            .items(self.shell.policy_untracked().experience)
+            .find(|&item| self.visible(item))
+        {
             self.focus_item(first);
         } else if matches!(cat, Category::Detail(_)) {
             self.focus.set(FocusArea::Parent);
@@ -240,7 +243,7 @@ impl Editor {
                 if let Some(first) = self
                     .category
                     .get_untracked()
-                    .items(false)
+                    .items(self.shell.policy_untracked().experience)
                     .find(|&item| self.visible(item))
                 {
                     self.focus_item(first)
@@ -319,7 +322,7 @@ impl Editor {
                     index,
                     key,
                     &category
-                        .items(false)
+                        .items(self.shell.policy_untracked().experience)
                         .filter(|&item| self.visible(item))
                         .collect::<Vec<_>>(),
                     above,
