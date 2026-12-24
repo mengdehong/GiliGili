@@ -143,6 +143,7 @@ impl Search {
             self.focus(Item::Clear);
         } else {
             self.stop_words();
+            self.read.cancel();
             dismiss_keyboard();
             match self.scope {
                 Scope::Global(_, finish) => finish.with(|f| f(None)),
