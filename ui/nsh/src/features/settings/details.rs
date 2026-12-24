@@ -14,6 +14,7 @@ pub(super) enum Detail {
     Posts,
     Navigation,
     Typeface,
+    Cloud,
     Network,
     Cache,
     Backup,
@@ -28,6 +29,7 @@ impl Detail {
             Self::Posts => ("settings-post-filter", "动态屏蔽"),
             Self::Video => ("settings-feed", "视频过滤"),
             Self::Typeface => ("settings-danmaku-style", "弹幕字号与样式"),
+            Self::Cloud => ("settings-cloud", "云端屏蔽规则"),
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存管理"),
             Self::Backup => ("settings-backup", "备份与恢复"),
@@ -40,7 +42,7 @@ impl Detail {
         match self {
             Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
             Self::Navigation => Category::Appearance,
-            Self::Typeface => Category::Danmaku,
+            Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
             Self::Network | Self::Cache | Self::Backup => Category::Privacy,
         }
@@ -49,6 +51,10 @@ impl Detail {
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Cloud => &[
+                ("主账号", &[CloudSync, CloudRefresh]),
+                ("管理规则", &[CloudCopy, CloudUpload, CloudRemove]),
+            ],
             Self::Sponsor => sponsor::GROUPS,
             Self::Backup => &[
                 ("本地文件", &[Export, Import]),
@@ -185,6 +191,7 @@ impl Detail {
                 "未开启"
             }
             .into(),
+            Self::Cloud => String::new(),
             Self::Typeface => format!(
                 "{} / {}",
                 Control::WindowSize.value(&p.danmaku),
@@ -248,6 +255,7 @@ impl Editor {
                 Detail::Video => "feed-settings",
                 Detail::Navigation => "navigation-settings",
                 Detail::Typeface => "danmaku-settings",
+                Detail::Cloud => "cloud-settings",
                 Detail::Cache => "cache-settings",
                 Detail::Network => "network-settings",
                 Detail::Backup => "backup-settings",

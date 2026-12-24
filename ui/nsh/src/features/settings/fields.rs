@@ -41,6 +41,11 @@ pub(super) enum Setting {
     EndBehavior,
     Skip,
     Credits(PgcKind),
+    CloudSync,
+    CloudRefresh,
+    CloudCopy,
+    CloudRemove,
+    CloudUpload,
     SponsorEnabled,
     SponsorMinimum,
     SponsorServer,
@@ -195,6 +200,11 @@ impl Setting {
             Self::WatchSync => ("settings-watch-sync", "同步观看进度到哔哩哔哩"),
             Self::EndBehavior => ("settings-end-behavior", "播完后"),
             Self::Skip => ("settings-skip", "快进与快退步长"),
+            Self::CloudSync => ("settings-cloud-enabled", "同步主账号的屏蔽规则"),
+            Self::CloudRefresh => ("settings-cloud-refresh", "刷新云端规则"),
+            Self::CloudCopy => ("settings-cloud-copy", "查看云端规则与复制到本机"),
+            Self::CloudUpload => ("settings-cloud-upload", "复制本机规则到云端"),
+            Self::CloudRemove => ("settings-cloud-remove", "删除云端规则"),
             Self::SponsorEnabled => ("settings-sponsor-enabled", "启用空降助手"),
             Self::SponsorMinimum => ("settings-sponsor-minimum", "最短片段时长"),
             Self::SponsorServer => ("settings-sponsor-address", "空降助手服务器"),
@@ -273,6 +283,10 @@ impl Setting {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
             }
             Self::EndBehavior => "「跟随来源」仅在队列中连播。",
+            Self::CloudSync => "播放时同时使用本机与哔哩哔哩的规则。关闭后仅使用本机规则。",
+            Self::CloudCopy => "支持复制关键词和兼容的正则。账号屏蔽的用户仅在云端生效。",
+            Self::CloudUpload => "逐条选择并确认。不会自动上传本机规则。",
+            Self::CloudRemove => "影响同一账号的其他设备，不会删除本机副本。",
             Self::SponsorEnabled => {
                 "播放普通视频时向社区服务器发送视频和分 P 标识，按标记跳过或静音。番剧使用官方标记。"
             }
@@ -386,6 +400,12 @@ impl Setting {
                 labels: control.labels(&p.danmaku),
                 write: Box::new(move |p, i| control.apply(&mut p.danmaku, i)),
             },
+            Self::CloudSync => toggle(p.danmaku.sync_rules(), |p, enabled| {
+                p.danmaku.set_sync_rules(enabled)
+            }),
+            Self::CloudRefresh | Self::CloudCopy | Self::CloudRemove | Self::CloudUpload => {
+                Link(String::new())
+            }
             Self::SponsorEnabled => toggle(p.sponsor.enabled(), |p, enabled| {
                 p.sponsor.set_enabled(enabled)
             }),

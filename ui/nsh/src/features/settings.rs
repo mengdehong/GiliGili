@@ -1,5 +1,6 @@
 mod accounts;
 mod backup;
+mod cloud;
 mod details;
 pub(crate) mod feed;
 mod fields;
@@ -115,7 +116,10 @@ impl Category {
                 ),
             ],
             Self::Danmaku => &[
-                ("弹幕与屏蔽", &[Comment(Control::Enabled), Rules]),
+                (
+                    "弹幕与屏蔽",
+                    &[Comment(Control::Enabled), Rules, More(Detail::Cloud)],
+                ),
                 (
                     "显示效果",
                     &[
@@ -230,7 +234,11 @@ impl Category {
             .iter()
             .flat_map(|(_, items)| items.iter().copied())
             .filter(move |item| {
-                !phone || !matches!(item, Setting::More(Detail::Typeface | Detail::Sponsor))
+                !phone
+                    || !matches!(
+                        item,
+                        Setting::More(Detail::Typeface | Detail::Sponsor | Detail::Cloud)
+                    )
             })
     }
 }
@@ -259,6 +267,7 @@ struct Editor {
     accounts: accounts::Panel,
     network: network::Panel,
     backup: backup::Panel,
+    cloud: cloud::Panel,
     confirm: Signal<Option<Confirm>>,
     yes: Signal<bool>,
     search: search::Search,
@@ -294,6 +303,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         accounts: accounts::Panel::new(shell),
         network: network::Panel::new(),
         backup: backup::Panel::new(),
+        cloud: cloud::Panel::new(shell),
         confirm: signal(None),
         yes: signal(false),
         search: search::Search::new(),
@@ -413,6 +423,7 @@ pub(super) fn page(
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
                         || editor.accounts.open.get()
+                        || editor.cloud.open.get()
                         || editor.confirm.get().is_some()
                         || editor.shortcuts_open.get()
                         || editor.text.setting.get().is_some()
@@ -494,6 +505,7 @@ pub(super) fn page(
                 .map(|action| editor.confirm_dialog(action))
         }))
         .child(when(editor.accounts.open, move || editor.folder_view()))
+        .child(when(editor.cloud.open, move || editor.cloud_view()))
         .child(when(editor.shortcuts_open, move || {
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
         }))
@@ -524,6 +536,7 @@ impl Editor {
             | Setting::FavoriteFolder
             | Setting::RecordSent
             | Setting::WatchSync
+            | Setting::More(Detail::Cloud)
             | Setting::ManageAccounts => self.shell.secure_storage,
             _ => true,
         }
@@ -619,6 +632,9 @@ impl Editor {
                 self.shell.preferences.with(|prefs| match setting {
                     Setting::ManageAccounts => self.accounts.name(),
                     Setting::CacheUsage => self.network.summary(),
+                    Setting::CloudRefresh | Setting::More(Detail::Cloud) => {
+                        self.shell.cloud.summary()
+                    }
                     Setting::WebAddress | Setting::WebUser | Setting::WebPassword => {
                         self.backup.summary(setting)
                     }
@@ -694,6 +710,7 @@ impl Editor {
             && self.focus.get() == area
             && self.picker.get().is_none()
             && !self.accounts.open.get()
+            && !self.cloud.open.get()
             && self.confirm.get().is_none()
             && !self.shortcuts_open.get()
             && !self.search.open.get()
@@ -706,6 +723,9 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.cloud.open.get_untracked() {
+            return self.cloud_back();
+        }
         if self.confirm.get_untracked().is_some() {
             self.confirm_action(false);
             return;
@@ -793,6 +813,10 @@ impl Editor {
                     .network
                     .enter(self.shell, Category::Detail(Detail::Cache));
             }
+            Setting::CloudRefresh
+            | Setting::CloudCopy
+            | Setting::CloudRemove
+            | Setting::CloudUpload => return self.open_cloud(setting),
             Setting::SponsorCheck => return self.check_sponsor(),
             Setting::SponsorMinimum | Setting::SponsorServer => return self.edit_text(setting),
             Setting::ClearCache => return self.ask(Confirm::Cache),
@@ -897,6 +921,9 @@ impl Editor {
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
+        if self.cloud.open.get_untracked() {
+            return self.cloud_key(key);
+        }
         if self.confirm.get_untracked().is_some() {
             return crate::kit::sheet::confirmation_key(key, self.yes, move |yes| {
                 self.confirm_action(yes)

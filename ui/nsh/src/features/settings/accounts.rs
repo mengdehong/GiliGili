@@ -80,6 +80,7 @@ impl Editor {
         let request = Task::new();
         effect(move || {
             let epoch = self.shell.identity_epoch.get();
+            self.cloud.close();
             self.accounts.profile.set(None);
             self.accounts.choices.set(vec![]);
             self.accounts.folders.cancel();

@@ -1,3 +1,4 @@
+mod cloud;
 mod features;
 pub mod kit;
 mod layouts;
@@ -118,6 +119,7 @@ struct Shell {
     sleep: sleep_timer::Clock,
     secure_storage: bool,
     identity_epoch: Signal<u64>,
+    cloud: cloud::Cloud,
     creator_change: Signal<Option<library::CreatorChange>>,
     saved: Signal<Option<(app_core::links::Bvid, mobile_client::saved::State)>>,
     preferences: Signal<mobile_client::preferences::Preferences>,
@@ -526,6 +528,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     session: stored(0),
                     secure_storage,
                     identity_epoch: signal(0),
+                    cloud: cloud::Cloud::new(),
                     creator_change: signal_with(None, SignalEquals::Never),
                     saved: signal_with(None, SignalEquals::Never),
                 };
@@ -536,6 +539,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                         shell.codecs.replace(codec_order(&available));
                     }
                 });
+                shell.observe_cloud();
                 page(shell).into_element()
             }),
             Some(Err(reason)) => startup_error(startup(), reason, start).into_element(),

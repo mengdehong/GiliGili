@@ -193,6 +193,13 @@ impl Player {
                 p.drawer.set(None);
             }
         });
+        p.shell.refresh_cloud(false);
+        effect(move || {
+            p.shell.cloud.rules.get();
+            if p.id.get() != 0 {
+                untracked(|| p.comments_changed());
+            }
+        });
         if detail.get().video.interactive {
             p.listen_for_story();
         }

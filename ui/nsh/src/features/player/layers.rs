@@ -129,6 +129,7 @@ impl Player {
     pub(super) fn comments_changed(self) {
         let layers = self.layers;
         layers.read.cancel();
+        layers.draw.cancel();
         layers.requested.replace(None);
         layers.drawn.replace(None);
         layers.browsing.replace(None);
@@ -221,6 +222,7 @@ impl Player {
         let captions = self.captions.content.get_untracked();
         let display = Display {
             settings: self.danmaku.get_untracked(),
+            cloud: self.shell.cloud.rules.get_untracked(),
             fullscreen: self.full.get_untracked(),
             offset_ms: self.captions.delay.get_untracked(),
             caption_scale: self.captions.scale(),
