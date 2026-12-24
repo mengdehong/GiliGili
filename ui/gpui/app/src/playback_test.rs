@@ -1,10 +1,12 @@
 mod home;
 mod journey;
+mod mine;
 mod related;
 mod search;
 mod snapshot;
 mod space;
 pub(crate) use journey::track_cover;
+pub(crate) use mine::track_activity;
 pub(crate) use space::track_pager;
 use std::{
     io,
@@ -25,6 +27,7 @@ pub enum Input {
     Journey(PathBuf, PathBuf),
     Online(Bvid),
     Home(Option<Bvid>),
+    Mine,
     Search,
     Space(Bvid),
     Related(Bvid),
@@ -39,6 +42,7 @@ async fn measure(
     report: impl Fn(Sample) -> bool,
 ) -> gpui_kit::Result<()> {
     match input {
+        Input::Mine => return mine::run(main, cx).await,
         Input::Space(id) => return space::run(main, id, cx).await,
         Input::Search => return search::run(main, cx).await,
         Input::Home(None) => return home::run(main, cx).await,
@@ -110,7 +114,8 @@ pub fn run(
         Input::Home(Some(_)) => false,
         Input::Journey(..) => !cfg!(target_os = "macos"),
         #[cfg(target_os = "linux")]
-        Input::Search
+        Input::Mine
+        | Input::Search
         | Input::Space(_)
         | Input::Home(None)
         | Input::Related(_)

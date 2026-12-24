@@ -49,11 +49,19 @@ pub(super) async fn open_and_return(
     item: &Item<LinkTarget>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    click(cover(item)?.center(), cx)?;
+    visit_video(main, &item.target, cover(item)?.center(), cx).await
+}
+
+pub(super) async fn visit_video(
+    main: &WeakEntity<MainView>,
+    target: &LinkTarget,
+    position: gpui::Point<Pixels>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    click(position, cx)?;
     frame(cx).await?;
     let opened = main.update_in(cx, |main, window, cx| {
-        let (LinkTarget::Video(link), Route::Detail { view, .. }) =
-            (&item.target, main.history.current())
+        let (LinkTarget::Video(link), Route::Detail { view, .. }) = (target, main.history.current())
         else {
             return false;
         };

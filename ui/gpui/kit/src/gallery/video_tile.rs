@@ -35,11 +35,29 @@ impl<T> std::ops::Deref for GridItem<T> {
 }
 
 impl<T> GridItem<T> {
-    pub fn prepare(cards: Vec<T>, _labels: impl Fn(&T) -> Option<(&str, &str)>) -> Vec<Self> {
+    pub fn prepare(cards: Vec<T>, labels: impl Fn(&T) -> Option<(&str, &str)>) -> Vec<Self> {
+        Self::prepare_cards(cards, labels, false)
+    }
+
+    pub fn rail(cards: Vec<T>, labels: impl Fn(&T) -> (&str, &str)) -> Vec<Self> {
+        Self::prepare_cards(cards, |item| Some(labels(item)), true)
+    }
+
+    fn prepare_cards(
+        cards: Vec<T>,
+        _labels: impl Fn(&T) -> Option<(&str, &str)>,
+        _rail: bool,
+    ) -> Vec<Self> {
         #[cfg(feature = "nsh")]
-        let mut tiles = ui::nsh::video_grid(cards.iter().filter_map(&_labels))
-            .into_iter()
-            .flatten();
+        let labels = cards.iter().filter_map(&_labels);
+        #[cfg(feature = "nsh")]
+        let mut tiles = if _rail {
+            ui::nsh::media_rail(labels)
+        } else {
+            ui::nsh::video_grid(labels)
+        }
+        .into_iter()
+        .flatten();
         cards
             .into_iter()
             .map(|card| Self {

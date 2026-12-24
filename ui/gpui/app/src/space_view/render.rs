@@ -682,6 +682,9 @@ impl SpaceView {
         let prefetch = !self.refreshing()
             && matches!(activity.request, Read::Idle)
             && selected.is_some_and(|(_, page)| page.next.is_some());
+        let heading = rail.heading(tabs, actions, all);
+        #[cfg(feature = "playback-test")]
+        let heading = crate::playback_test::track_activity(heading, kind, activity.scroll.clone());
         let section = div()
             .when(prefetch, |section| {
                 rail.on_near_end(section, cx, move |view, cx| view.append_reaction(index, cx))
@@ -690,7 +693,7 @@ impl SpaceView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(rail.heading(tabs, actions, all));
+            .child(heading);
         let Some((_, page)) = selected else {
             return (header, Some(div().child(section.child(rail.placeholder(cx)))));
         };
@@ -703,6 +706,8 @@ impl SpaceView {
             };
             let (_, page) = profile.previews.iter().find(|(key, _)| *key == kind)?;
             let item = page.items.get(index)?;
+            #[cfg(feature = "nsh")]
+            let tile = item.grid_card(cx);
             let metadata = item.video_metadata.as_ref();
             let cover = thumbnail(
                 ui::cover(item.image.as_ref(), ObjectFit::Cover),
@@ -710,15 +715,34 @@ impl SpaceView {
                 None,
                 view.palette,
             );
-            let creator = metadata.and_then(|video| video.creator.clone()).unwrap_or_default();
-            let card = ui::page::media_card(
-                ("recent", index),
-                &item.title,
-                creator,
-                cover,
-                width,
-                view.palette,
-            );
+            #[cfg(feature = "playback-test")]
+            let cover = match &item.target {
+                ItemTarget::Link(link @ LinkTarget::Video(_)) => ui_kit::gallery::probe::Grid::track(
+                    cover,
+                    link,
+                    Some(profile.uid),
+                    view.palette.has_wallpaper(),
+                    false,
+                    #[cfg(feature = "nsh")]
+                    tile.is_some(),
+                    #[cfg(not(feature = "nsh"))]
+                    false,
+                    cx,
+                ),
+                _ => cover,
+            };
+            let id = ("recent", index);
+            let original = |cover| {
+                let creator = grid::creator(item, true).to_owned();
+                ui::page::media_card(id, &item.title, creator, cover, width, view.palette)
+            };
+            #[cfg(feature = "nsh")]
+            let card = match tile {
+                Some(tile) => MediaRail::mounted_card(id, tile, cover, width, view.palette),
+                None => original(cover),
+            };
+            #[cfg(not(feature = "nsh"))]
+            let card = original(cover);
             let ItemTarget::Link(link) = &item.target else {
                 return Some(card.into_any_element());
             };

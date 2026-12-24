@@ -193,21 +193,8 @@ pub fn media_card(
     width: f32,
     palette: super::Palette,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(px(width))
-        .flex_none()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
+    media_frame(id, cover, width)
         .gap_1()
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .aspect_ratio(16. / 9.)
-                .child(div().absolute().inset_0().child(cover)),
-        )
         .child(
             div()
                 .text_sm()
@@ -221,6 +208,57 @@ pub fn media_card(
                 .pr(crate::ui::rem(22.))
                 .truncate()
                 .child(subtitle),
+        )
+}
+
+#[cfg(feature = "nsh")]
+impl MediaRail<'_> {
+    pub fn mounted_card(
+        id: impl Into<gpui_kit::ElementId>,
+        tile: &crate::ui::nsh::GridCard,
+        cover: Div,
+        width: f32,
+        palette: super::Palette,
+    ) -> Stateful<Div> {
+        use crate::ui::rem;
+        let weight = if palette.has_wallpaper() {
+            palette.title_weight()
+        } else {
+            FontWeight(f32::from(tile.title.weight))
+        };
+        media_frame(id, cover, width)
+            .gap(rem(tile.title_gap))
+            .child(
+                div()
+                    .text_size(rem(tile.title.size))
+                    .font_weight(weight)
+                    .truncate()
+                    .child(tile.title.text.clone()),
+            )
+            .child(
+                crate::ui::caption(palette)
+                    .text_size(rem(tile.owner.size))
+                    .pr(rem(22.))
+                    .truncate()
+                    .child(tile.owner.text.clone()),
+            )
+    }
+}
+
+fn media_frame(id: impl Into<gpui_kit::ElementId>, cover: Div, width: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(width))
+        .flex_none()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .aspect_ratio(16. / 9.)
+                .child(div().absolute().inset_0().child(cover)),
         )
 }
 

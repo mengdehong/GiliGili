@@ -26,6 +26,11 @@ pub(super) fn creator(item: &ContentItem, recent: bool) -> &str {
 }
 
 impl GridPage {
+    pub fn rail(page: ContentPage) -> Self {
+        let items = Item::rail(page.items, |item| (&item.title, creator(item, true)));
+        Self { items, next: page.next }
+    }
+
     pub fn new(tab: SpaceTab, kind: ContentKind, recent: bool, page: ContentPage) -> Self {
         let items = Item::prepare(page.items, |item| {
             (recent || upload_video(tab, kind, item))
@@ -57,9 +62,12 @@ impl DisplayProfile {
         let previews = std::mem::take(&mut info.previews)
             .into_iter()
             .map(|(kind, page)| {
-                let tab = preview_tab(&info, kind);
-                let recent = mode == Mode::Mine && REACTIONS.contains(&kind);
-                (kind, GridPage::new(tab, kind, recent, page))
+                let page = if mode == Mode::Mine && REACTIONS.contains(&kind) {
+                    GridPage::rail(page)
+                } else {
+                    GridPage::new(preview_tab(&info, kind), kind, false, page)
+                };
+                (kind, page)
             })
             .collect();
         Self { info, previews }

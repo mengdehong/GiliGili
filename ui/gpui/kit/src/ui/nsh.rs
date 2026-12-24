@@ -1,9 +1,11 @@
 use app_core::{VideoCard, pgc::RelatedSeason};
 use gpui_kit::{Div, FontWeight, Pixels, Stateful, Window, div, prelude::*, rgb, white};
 use ui_core::design;
-use ui_nsh_widgets::GridStyle;
+use ui_nsh_widgets::{GridStyle, RailStyle};
 pub use ui_nsh_widgets::{FinishedStyle, inline::GridCard};
-use ui_nsh_widgets::inline::{Card, Row, finished_cards, grid_cards, related_rows, related_seasons};
+use ui_nsh_widgets::inline::{
+    Card, Row, finished_cards, grid_cards, rail_cards, related_rows, related_seasons,
+};
 
 use super::{Palette, caption, rem, tabular_numbers};
 
@@ -20,6 +22,21 @@ pub(crate) fn video_grid<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -
         eprintln!("NSH 视频网格的布局或内容不匹配，已使用原生 GPUI 卡片。");
     }
     grid
+}
+
+pub(crate) fn media_rail<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Vec<GridCard>> {
+    let style = RailStyle {
+        title_size: 12.25,
+        title_weight: Some(design::TITLE_WEIGHT),
+        subtitle_size: 10.5,
+        gap: 3.5,
+    };
+    let rail =
+        rail_cards(style, labels.map(|(title, subtitle)| (title.to_owned(), subtitle.to_owned())));
+    if rail.is_none() {
+        eprintln!("NSH 横向卡片布局或内容不匹配，已使用原生 GPUI 卡片。");
+    }
+    rail
 }
 
 pub struct RelatedRows(Vec<Row>);

@@ -702,7 +702,7 @@ impl SpaceView {
                 .spawn_read(Priority::Background, async move {
                     current_client(api, Some(uid))?
                         .content(uid, kind, "", cursor.as_ref())
-                        .map(|page| GridPage::new(SpaceTab::Home, kind, true, page))
+                        .map(GridPage::rail)
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -1411,12 +1411,7 @@ mod tests {
     fn reactions_keep_each_video_once_and_stop_on_a_repeated_page() {
         let mut rail = ReactionRail::default();
         let batch = |ids: std::ops::RangeInclusive<u64>, number| {
-            GridPage::new(
-                SpaceTab::Home,
-                ContentKind::RecentLikes,
-                true,
-                ContentPage::numbered(ids.map(reaction_item).collect(), number, true),
-            )
+            GridPage::rail(ContentPage::numbered(ids.map(reaction_item).collect(), number, true))
         };
         let mut page = batch(1..=20, 1);
         let more = |number| batch(20..=39, number);
@@ -1460,6 +1455,18 @@ mod tests {
             let cached = cached.unwrap();
             assert_eq!(cached.previews[0].1.next, Some(Cursor::next(1, None)));
             assert_eq!(video_link(&cached.previews[0].1.items[0]), Some(&link));
+            #[cfg(feature = "nsh")]
+            {
+                let display = DisplayProfile::new(cached, Mode::Mine);
+                let preview = &display.previews[0].1.items[0];
+                let tile = preview.tile.as_ref().unwrap();
+                assert_eq!(tile.title.text, preview.title);
+                assert_eq!(tile.title.max_lines, 1);
+                assert_eq!(tile.title.size, 12.25);
+                assert_eq!(tile.owner.size, 10.5);
+                assert_eq!(tile.title_gap, 3.5);
+                assert_eq!(video_link(preview), Some(&link));
+            }
             assert_eq!(snapshots::mine_dynamic_count(uid).read(&store).into_value(), Some(1));
             assert!(snapshots::mine_dynamic_count(other).read(&store).into_value().is_none());
             assert!(matches!(mine_profile_plan(&store, uid, LoadMode::Refresh), (None, true)));
