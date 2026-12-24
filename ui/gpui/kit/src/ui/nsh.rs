@@ -24,15 +24,14 @@ pub(crate) fn video_grid<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -
     grid
 }
 
-pub(crate) fn media_rail<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Vec<GridCard>> {
+pub(crate) fn media_rail(labels: impl Iterator<Item = (String, String)>) -> Option<Vec<GridCard>> {
     let style = RailStyle {
         title_size: 12.25,
         title_weight: Some(design::TITLE_WEIGHT),
         subtitle_size: 10.5,
         gap: 3.5,
     };
-    let rail =
-        rail_cards(style, labels.map(|(title, subtitle)| (title.to_owned(), subtitle.to_owned())));
+    let rail = rail_cards(style, labels);
     if rail.is_none() {
         eprintln!("NSH 横向卡片布局或内容不匹配，已使用原生 GPUI 卡片。");
     }

@@ -35,29 +35,32 @@ impl<T> std::ops::Deref for GridItem<T> {
 }
 
 impl<T> GridItem<T> {
-    pub fn prepare(cards: Vec<T>, labels: impl Fn(&T) -> Option<(&str, &str)>) -> Vec<Self> {
-        Self::prepare_cards(cards, labels, false)
-    }
-
-    pub fn rail(cards: Vec<T>, labels: impl Fn(&T) -> (&str, &str)) -> Vec<Self> {
-        Self::prepare_cards(cards, |item| Some(labels(item)), true)
-    }
-
-    fn prepare_cards(
-        cards: Vec<T>,
-        _labels: impl Fn(&T) -> Option<(&str, &str)>,
-        _rail: bool,
-    ) -> Vec<Self> {
-        #[cfg(feature = "nsh")]
-        let labels = cards.iter().filter_map(&_labels);
-        #[cfg(feature = "nsh")]
-        let mut tiles = if _rail {
-            ui::nsh::media_rail(labels)
-        } else {
-            ui::nsh::video_grid(labels)
+    pub fn plain(card: T) -> Self {
+        Self {
+            card,
+            #[cfg(feature = "nsh")]
+            tile: None,
         }
-        .into_iter()
-        .flatten();
+    }
+
+    pub fn rail(cards: Vec<T>, _labels: impl Fn(&T) -> (String, String)) -> Vec<Self> {
+        #[cfg(feature = "nsh")]
+        let mut tiles = ui::nsh::media_rail(cards.iter().map(_labels)).into_iter().flatten();
+        cards
+            .into_iter()
+            .map(|card| Self {
+                #[cfg(feature = "nsh")]
+                tile: tiles.next().map(std::sync::Arc::new),
+                card,
+            })
+            .collect()
+    }
+
+    pub fn prepare(cards: Vec<T>, _labels: impl Fn(&T) -> Option<(&str, &str)>) -> Vec<Self> {
+        #[cfg(feature = "nsh")]
+        let mut tiles = ui::nsh::video_grid(cards.iter().filter_map(&_labels))
+            .into_iter()
+            .flatten();
         cards
             .into_iter()
             .map(|card| Self {
@@ -66,6 +69,14 @@ impl<T> GridItem<T> {
                 card,
             })
             .collect()
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn mounted(&self, _cx: &gpui_kit::App) -> bool {
+        #[cfg(feature = "nsh")]
+        return self.grid_card(_cx).is_some();
+        #[cfg(not(feature = "nsh"))]
+        false
     }
 
     #[cfg(feature = "nsh")]

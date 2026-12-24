@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+nsh = ["ui-kit/nsh"]
+playback-test = ["ui-kit/playback-test"]
+
 [dependencies]
 app-core.workspace = true
 chrono.workspace = true

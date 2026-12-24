@@ -25,9 +25,13 @@ pub(super) fn creator(item: &ContentItem, recent: bool) -> &str {
         .unwrap_or_default()
 }
 
+pub(super) fn rail_labels(item: &ContentItem) -> (String, String) {
+    (item.title.clone(), creator(item, true).to_owned())
+}
+
 impl GridPage {
     pub fn rail(page: ContentPage) -> Self {
-        let items = Item::rail(page.items, |item| (&item.title, creator(item, true)));
+        let items = Item::rail(page.items, rail_labels);
         Self { items, next: page.next }
     }
 

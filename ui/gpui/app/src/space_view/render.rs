@@ -706,8 +706,6 @@ impl SpaceView {
             };
             let (_, page) = profile.previews.iter().find(|(key, _)| *key == kind)?;
             let item = page.items.get(index)?;
-            #[cfg(feature = "nsh")]
-            let tile = item.grid_card(cx);
             let metadata = item.video_metadata.as_ref();
             let cover = thumbnail(
                 ui::cover(item.image.as_ref(), ObjectFit::Cover),
@@ -723,26 +721,13 @@ impl SpaceView {
                     Some(profile.uid),
                     view.palette.has_wallpaper(),
                     false,
-                    #[cfg(feature = "nsh")]
-                    tile.is_some(),
-                    #[cfg(not(feature = "nsh"))]
-                    false,
+                    item.mounted(cx),
                     cx,
                 ),
                 _ => cover,
             };
-            let id = ("recent", index);
-            let original = |cover| {
-                let creator = grid::creator(item, true).to_owned();
-                ui::page::media_card(id, &item.title, creator, cover, width, view.palette)
-            };
-            #[cfg(feature = "nsh")]
-            let card = match tile {
-                Some(tile) => MediaRail::mounted_card(id, tile, cover, width, view.palette),
-                None => original(cover),
-            };
-            #[cfg(not(feature = "nsh"))]
-            let card = original(cover);
+            let card =
+                item.rail_card(("recent", index), grid::rail_labels, cover, width, view.palette, cx);
             let ItemTarget::Link(link) = &item.target else {
                 return Some(card.into_any_element());
             };

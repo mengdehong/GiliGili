@@ -30,7 +30,7 @@ use ui_kit::{
     },
 };
 
-use super::{Append, Contents, LibraryEvent, LibraryList, LibraryView, actions::Change};
+use super::{Append, Contents, Entry, LibraryEvent, LibraryList, LibraryView, actions::Change};
 
 #[derive(Default)]
 pub(super) struct HistoryGroups {
@@ -49,8 +49,19 @@ fn entry_title(item: &ListItem) -> std::borrow::Cow<'_, str> {
     }
 }
 
+pub(super) fn preview_labels(item: &ListItem) -> (String, String) {
+    let mut subtitle = item.subtitle.clone();
+    if let Some(progress) = progress_label(item.progress) {
+        if !subtitle.is_empty() {
+            subtitle.push_str(" · ");
+        }
+        subtitle.push_str(&progress);
+    }
+    (entry_title(item).into_owned(), subtitle)
+}
+
 impl HistoryGroups {
-    fn update(&mut self, items: &[ListItem], today: chrono::NaiveDate) {
+    fn update(&mut self, items: &[Entry], today: chrono::NaiveDate) {
         if self.day != Some(today) {
             *self = Self { day: Some(today), ..Default::default() };
         }
@@ -456,22 +467,18 @@ impl LibraryView {
                 item.progress,
                 view.palette,
             );
-            let subtitle = [
-                Some(item.subtitle.clone()).filter(|s| !s.is_empty()),
-                progress_label(item.progress),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            let content = ui::page::media_card(
-                ("preview", index),
-                &entry_title(item),
-                subtitle,
+            #[cfg(feature = "playback-test")]
+            let cover = ui_kit::gallery::probe::Grid::track(
                 cover,
-                width,
-                view.palette,
+                &(view.list, item.target.clone()?, item.progress),
+                item.owner_id,
+                view.palette.has_wallpaper(),
+                false,
+                item.mounted(cx),
+                cx,
             );
+            let content =
+                item.rail_card(("preview", index), preview_labels, cover, width, view.palette, cx);
             let content = view.entry_link(content, item, cx);
             let (menu, actions) = view.entry_controls(item, cx);
             let content = content.when_some(actions, |card, actions| actions.attach(card, view.palette));
@@ -998,7 +1005,8 @@ mod tests {
             }),
             queueable: false,
         };
-        let items = [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))];
+        let items =
+            [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))].map(Entry::plain);
         let mut history = HistoryGroups::default();
         history.update(&items[..2], today);
         history.update(&items, today);

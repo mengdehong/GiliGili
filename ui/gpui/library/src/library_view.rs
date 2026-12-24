@@ -22,11 +22,14 @@ use ui_core::{accounts::AccountChanges, watch_sync};
 use ui_core::navigation::Library;
 use ui_kit::ui::{Palette, page::MediaLayout};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LibraryList {
     History,
     WatchLater,
 }
+
+#[cfg(feature = "playback-test")]
+pub type PreviewKey = (LibraryList, LinkTarget, Option<Progress>);
 
 #[derive(Clone)]
 pub struct LibraryVisit {
@@ -120,10 +123,34 @@ enum Append {
     Finished,
 }
 
-struct Entries {
+type Entry = ui_kit::gallery::GridItem<ListItem>;
+
+struct DisplayPage {
     preview: Option<LibraryList>,
+    items: Vec<Entry>,
+    next: Option<Cursor>,
+    categories: Option<Vec<HistoryCategory>>,
+}
+
+impl DisplayPage {
+    fn new(page: ListPage, preview: Option<LibraryList>) -> Self {
+        let items = if preview.is_some() {
+            Entry::rail(page.items, render::preview_labels)
+        } else {
+            page.items.into_iter().map(Entry::plain).collect()
+        };
+        Self {
+            preview,
+            items,
+            next: page.next,
+            categories: page.categories,
+        }
+    }
+}
+
+struct Entries {
     empty_pages: usize,
-    items: Vec<ListItem>,
+    items: Vec<Entry>,
     keys: BTreeSet<ListKey>,
     has_completed: bool,
     history: Box<render::HistoryGroups>,
@@ -135,9 +162,8 @@ struct Entries {
 impl Entries {
     const MAX_EMPTY_PREVIEW_PAGES: usize = 3;
 
-    fn new(page: ListPage, removed: Vec<NonZeroU64>, preview: Option<LibraryList>) -> Self {
+    fn new(page: DisplayPage, removed: Vec<NonZeroU64>) -> Self {
         let mut entries = Self {
-            preview,
             empty_pages: 0,
             items: Vec::new(),
             keys: BTreeSet::new(),
@@ -155,7 +181,7 @@ impl Entries {
         matches!(self.next, Append::Ready(_)) && self.empty_pages < Self::MAX_EMPTY_PREVIEW_PAGES
     }
 
-    fn append(&mut self, page: ListPage) {
+    fn append(&mut self, page: DisplayPage) {
         let start = self.items.len();
         self.items.extend(page.items.into_iter().filter(|item| {
             let fresh = match &item.key {
@@ -163,9 +189,9 @@ impl Entries {
                 Some(key) => self.keys.insert(key.clone()),
                 None => true,
             };
-            fresh && self.preview.is_none_or(|list| list.preview_item(item))
+            fresh && page.preview.is_none_or(|list| list.preview_item(item))
         }));
-        if self.preview.is_some() && start == self.items.len() {
+        if page.preview.is_some() && start == self.items.len() {
             self.empty_pages += 1;
         } else {
             self.empty_pages = 0;
@@ -428,6 +454,7 @@ impl LibraryView {
         let keyword = self.keyword.clone();
         let removed = removed.to_vec();
         let cacheable = removed.is_empty();
+        let preview = self.preview.then_some(list);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -436,7 +463,8 @@ impl LibraryView {
                         if account.is_none() && matches!(list, LibraryList::History) {
                             return Some((
                                 None,
-                                local_page(&api, &keyword, None).map(|page| (page, false)),
+                                local_page(&api, &keyword, None)
+                                    .map(|page| (DisplayPage::new(page, preview), false)),
                             ));
                         }
                         account.map(|account| {
@@ -457,6 +485,8 @@ impl LibraryView {
                                     .content_list(source, &keyword, None, &account.cookie)
                                     .map(|page| (page, false))
                             };
+                            let page =
+                                page.map(|(page, stale)| (DisplayPage::new(page, preview), stale));
                             (Some(account), page)
                         })
                     })
@@ -513,7 +543,7 @@ impl LibraryView {
                                 view.history_categories = categories;
                             }
                             let removed = if current == previous { removed } else { Vec::new() };
-                            Contents::Entries(Entries::new(page, removed, view.preview.then_some(list)))
+                            Contents::Entries(Entries::new(page, removed))
                         })
                         .into()
                     }
@@ -577,22 +607,25 @@ impl LibraryView {
         let category = self.history_category.clone();
         let keyword = self.keyword.clone();
         let cookie = self.account.as_ref().map(|a| a.cookie.clone());
+        let preview = self.preview.then_some(list);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Background, async move {
-                    let Some(cookie) = cookie else {
+                    let page = if let Some(cookie) = cookie {
+                        api.library().content_list(
+                            list.source(category.as_ref(), watch_later),
+                            &keyword,
+                            Some(&request_cursor),
+                            &cookie,
+                        )
+                    } else {
                         let Cursor::Local(before) = request_cursor else {
                             return Err(RequestError::Unavailable("本机分页位置无效".into()));
                         };
-                        return local_page(&api, &keyword, Some(before));
+                        local_page(&api, &keyword, Some(before))
                     };
-                    api.library().content_list(
-                        list.source(category.as_ref(), watch_later),
-                        &keyword,
-                        Some(&request_cursor),
-                        &cookie,
-                    )
+                    page.map(|page| DisplayPage::new(page, preview))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -695,6 +728,8 @@ mod tests {
     fn history_preview_scrolls_over_video_cards() {
         use gpui_kit::{ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, point, px};
         let mut app = library_app(Incognito::Off);
+        #[cfg(feature = "playback-test")]
+        app.update(|cx| ui_kit::gallery::probe::Grid::<PreviewKey>::begin(!cfg!(feature = "nsh"), cx));
         let scroll = ScrollHandle::new();
         let (_, cx) = app.add_window_view(|window, cx| {
             window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
@@ -709,7 +744,10 @@ mod tests {
                         kid: NonZeroU64::new(index as u64 + 1).unwrap(),
                     }));
                 }
-                view.contents = Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
+                view.contents = Read::Ready(Contents::Entries(Entries::new(
+                    DisplayPage::new(page, Some(list)),
+                    vec![],
+                )));
                 view
             });
             Root::new(view, window, cx)
@@ -734,6 +772,13 @@ mod tests {
             });
             cx.run_until_parked();
             assert!(scroll.offset().x < before, "{source:?} {delta:?}");
+        }
+        #[cfg(feature = "playback-test")]
+        {
+            let (items, wrong) = app.update(ui_kit::gallery::probe::Grid::<PreviewKey>::take).unwrap();
+            assert!(!wrong, "history preview used the wrong renderer");
+            assert!(items.iter().all(|item| item.target.0 == LibraryList::History
+                && item.target.2 == Some(Progress::Elapsed(Duration::from_secs(1)))));
         }
     }
 
@@ -763,9 +808,8 @@ mod tests {
                     item.target = Some(target.clone());
                     item.progress = progress;
                     view.contents = Read::Ready(Contents::Entries(Entries::new(
-                        page,
+                        DisplayPage::new(page, view.preview.then_some(list)),
                         vec![],
-                        view.preview.then_some(list),
                     )));
                     view
                 });
@@ -815,8 +859,10 @@ mod tests {
                             kid: NonZeroU64::MIN,
                         }));
                     }
-                    view.contents =
-                        Read::Ready(Contents::Entries(Entries::new(page, vec![], Some(list))));
+                    view.contents = Read::Ready(Contents::Entries(Entries::new(
+                        DisplayPage::new(page, Some(list)),
+                        vec![],
+                    )));
                     view
                 });
                 cx.subscribe(&view, |_, _, event, _| {
@@ -874,14 +920,53 @@ mod tests {
 
     #[test]
     fn watch_later_preview_keeps_full_pages_and_skips_overlap_and_unavailable_items() {
-        let mut entries = Entries::new(page(1..=20, 2), vec![], Some(LibraryList::WatchLater));
+        let preview = |page| DisplayPage::new(page, Some(LibraryList::WatchLater));
+        let mut entries = Entries::new(preview(page(1..=20, 2)), vec![]);
         let mut more = page(20..=40, 0);
         more.items[1].target = None;
-        entries.append(more);
+        more.items[2].subtitle = "作者".into();
+        more.items[2].progress = Some(Progress::Completed);
+        entries.append(preview(more));
         assert_eq!(entries.items.len(), 39);
         assert_eq!(entries.items[19].title, "20");
         assert_eq!(entries.items[20].title, "22");
+        #[cfg(feature = "nsh")]
+        {
+            let mounted = entries.items[20].tile.as_ref().unwrap();
+            assert_eq!(mounted.title.text, "22");
+            assert_eq!(mounted.owner.text, "作者 · 已看完");
+            assert_eq!(mounted.title.max_lines, 1);
+            assert_eq!(entries.items[19].tile.as_ref().unwrap().owner.text, "已观看 00:01");
+        }
         assert!(matches!(entries.next, Append::Finished));
+    }
+
+    #[cfg(feature = "nsh")]
+    #[test]
+    fn history_rail_keeps_the_part_and_position_without_changing_full_list_titles() {
+        let history = |preview| {
+            let mut page = page(1..=1, 0);
+            let item = &mut page.items[0];
+            item.title = "视频标题".into();
+            item.subtitle = "作者".into();
+            item.key = Some(ListKey::History(app_core::list::HistoryKey {
+                business: "archive".into(),
+                kid: NonZeroU64::MIN,
+            }));
+            item.target = LinkTarget::parse("https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=70");
+            item.progress = Some(Progress::Elapsed(Duration::from_secs(70)));
+            Entries::new(DisplayPage::new(page, preview), vec![])
+        };
+        let entries = history(Some(LibraryList::History));
+        let item = &entries.items[0];
+        let tile = item.tile.as_ref().unwrap();
+        assert_eq!(tile.title.text, "P2 · 视频标题");
+        assert_eq!(tile.owner.text, "作者 · 已观看 01:10");
+        assert_eq!(item.title, "视频标题");
+        let full = history(None);
+        assert!(full.items[0].tile.is_none());
+        assert_eq!(full.items[0].target, item.target);
+        assert_eq!(full.items[0].progress, item.progress);
     }
 
     #[test]
@@ -899,10 +984,9 @@ mod tests {
                 viewed_at: kid,
                 business: Some(app_core::list::HistoryBusiness::Video),
             }));
-            page
+            DisplayPage::new(page, Some(LibraryList::History))
         };
-        let mut entries =
-            Entries::new(history(1, Progress::Completed), vec![], Some(LibraryList::History));
+        let mut entries = Entries::new(history(1, Progress::Completed), vec![]);
         assert!(entries.prefetch());
         entries.append(history(2, Progress::Completed));
         assert!(entries.prefetch());

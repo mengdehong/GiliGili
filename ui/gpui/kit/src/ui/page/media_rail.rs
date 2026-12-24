@@ -187,7 +187,7 @@ impl<'a> MediaRail<'a> {
 
 pub fn media_card(
     id: impl Into<gpui_kit::ElementId>,
-    title: &str,
+    title: impl Into<String>,
     subtitle: String,
     cover: Div,
     width: f32,
@@ -200,7 +200,7 @@ pub fn media_card(
                 .text_sm()
                 .font_weight(palette.title_weight())
                 .truncate()
-                .child(title.to_owned()),
+                .child(title.into()),
         )
         .child(
             crate::ui::caption(palette)
@@ -211,9 +211,26 @@ pub fn media_card(
         )
 }
 
-#[cfg(feature = "nsh")]
-impl MediaRail<'_> {
-    pub fn mounted_card(
+impl<T> crate::gallery::GridItem<T> {
+    pub fn rail_card(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        labels: impl FnOnce(&T) -> (String, String),
+        cover: Div,
+        width: f32,
+        palette: super::Palette,
+        _cx: &gpui_kit::App,
+    ) -> Stateful<Div> {
+        #[cfg(feature = "nsh")]
+        if let Some(tile) = self.grid_card(_cx) {
+            return Self::mounted_card(id, tile, cover, width, palette);
+        }
+        let (title, subtitle) = labels(&self.card);
+        media_card(id, title, subtitle, cover, width, palette)
+    }
+
+    #[cfg(feature = "nsh")]
+    fn mounted_card(
         id: impl Into<gpui_kit::ElementId>,
         tile: &crate::ui::nsh::GridCard,
         cover: Div,
