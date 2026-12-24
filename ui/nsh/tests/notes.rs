@@ -77,5 +77,8 @@ fn second_page_returns_to_the_note_and_a_paused_player() -> Result<(), &'static 
     );
     assert_eq!(source["playing"].as_bool(), Some(false));
     key(&mut ui, "back")?;
+    expect(&mut ui, "id:find-episode")?;
+    assert_eq!(media_id(ui.screen()), Some(second));
+    key(&mut ui, "back")?;
     expect(&mut ui, "id:video-card-0")
 }

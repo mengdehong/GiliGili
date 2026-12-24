@@ -41,6 +41,8 @@ impl Details {
         let count = collection.map_or(0, |c| c.episodes.len());
         let action = if count > LIMIT {
             format!("连播前 {LIMIT} 个视频")
+        } else if large {
+            "连播".to_owned()
         } else {
             format!("顺序连播  ·  {count} 个视频")
         };
@@ -58,7 +60,7 @@ impl Details {
                 .accessibility_state(move || selection(active()))
                 .h(move || {
                     px(if large && at.index() == 0 {
-                        if tv { 70. } else { 60. }
+                        if tv { 44. } else { 38. }
                     } else {
                         height
                     })
@@ -71,6 +73,23 @@ impl Details {
                     when(
                         move || at.index() == 0,
                         move || {
+                            if large {
+                                return view()
+                                    .flex_1()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .test_id("play-collection")
+                                    .child(
+                                        label(title.clone(), if tv { 16. } else { 13. }, PRIMARY)
+                                            .flex_1(),
+                                    )
+                                    .child(label(
+                                        action.clone(),
+                                        if tv { 16. } else { 13. },
+                                        ACCENT,
+                                    ));
+                            }
                             view()
                                 .flex_1()
                                 .flex_row()

@@ -37,6 +37,7 @@ pub(super) struct Panel {
     sent: Signal<app_core::history::SentComments>,
     topic: Topic,
     root_id: NonZeroU64,
+    editor: Stored<Option<super::Discussion>>,
     root: Signal<Comment>,
     thread: Stored<Option<Thread>>,
     rows: Signal<Vec<Comment>>,
@@ -75,6 +76,7 @@ impl Panel {
             sent: discussion.sent,
             topic,
             root_id: parent.root.unwrap_or(parent.id),
+            editor: stored(None),
             root: signal((*parent).clone()),
             thread: stored(None),
             rows: signal(Vec::new()),
@@ -273,6 +275,9 @@ impl Panel {
     }
 
     fn reveal(self) {
+        if self.focus.get_untracked() == Focus::Root && self.editor.get().is_some() {
+            self.list.scroll_to_offset(px(0.), false);
+        }
         if let Focus::Row(id) = self.focus.get_untracked()
             && let Some(index) = self
                 .rows
@@ -381,6 +386,10 @@ impl Panel {
                 rows.last().map_or(Focus::Root, |row| Focus::Row(row.id))
             }
             (Focus::Tool(tool), "down") if tool < 2 => Focus::Root,
+            (Focus::Tool(_), "down") if let Some(discussion) = self.editor.get() => {
+                discussion.focus_editor(true);
+                return;
+            }
             (Focus::Root, "up") => Focus::Tool(0),
             (Focus::Root, "down" | "pageDown") => rows
                 .first()
@@ -513,8 +522,72 @@ impl Panel {
         )
     }
 
+    pub(super) fn editor(
+        self,
+        discussion: super::Discussion,
+        login: impl Fn() + Copy + 'static,
+    ) -> impl IntoElement {
+        self.editor.replace(Some(discussion));
+        when(
+            move || self.expanded.get().is_none(),
+            move || discussion.composer(Some(self.root_id), login),
+        )
+    }
+
     pub(super) fn view(self, close: impl Fn() + Copy + 'static) -> View {
         let empty = computed(move || self.rows.with(Vec::is_empty));
+        let workspace = self.editor.get().is_some();
+        let root = move || {
+            view()
+                .flex_col()
+                .p(px(tokens::space::MD))
+                .mx(px(tokens::space::XS))
+                .mt(px(tokens::space::XS))
+                .gap(px(tokens::space::SM - 2.))
+                .flex_none()
+                .rounded(px(tokens::radius::MD))
+                .bg(move || {
+                    if self.focused(Focus::Root) {
+                        rgb(tokens::FOCUS_FILL)
+                    } else {
+                        rgb(tokens::SURFACE)
+                    }
+                })
+                .border(move || px(kit::focus::focus_border_width(self.shell.policy())))
+                .border_color(move || {
+                    if self.focused(Focus::Root) {
+                        rgb(tokens::FOCUS_RING)
+                    } else {
+                        transparent()
+                    }
+                })
+                .role(AccessibilityRole::Button)
+                .label("展开原评论")
+                .on_press(move || {
+                    self.shell.note_touch_input();
+                    self.focus.set(Focus::Root);
+                    self.expand(self.root.get_untracked());
+                })
+                .child(label(
+                    move || self.root.get().author.name,
+                    if self.shell.tv { 17. } else { 14. },
+                    ACCENT,
+                ))
+                .child(
+                    text(move || {
+                        let row = self.root.get();
+                        if row.pictures.is_empty() {
+                            row.message
+                        } else {
+                            format!("{}  ·  {} 张图片", row.message, row.pictures.len())
+                        }
+                    })
+                    .text_color(rgb(PRIMARY))
+                    .text_size(px(if self.shell.tv { 18. } else { 15. }))
+                    .number_of_lines(3),
+                )
+        };
+
         view()
             .size_full()
             .bg(rgb(BG))
@@ -549,67 +622,20 @@ impl Panel {
                                 close,
                             )),
                     )
-                    .child(
-                        view()
-                            .flex_col()
-                            .p(px(tokens::space::MD))
-                            .mx(px(tokens::space::XS))
-                            .mt(px(tokens::space::XS))
-                            .gap(px(tokens::space::SM - 2.))
-                            .flex_none()
-                            .rounded(px(tokens::radius::MD))
-                            .bg(move || {
-                                if self.focused(Focus::Root) {
-                                    rgb(tokens::FOCUS_FILL)
+                    .child((!workspace).then(root))
+                    .child((!workspace).then(|| {
+                        view().px(px(12.)).py(px(6.)).flex_none().child(label(
+                            move || {
+                                if self.sort.get() == Sort::Hot {
+                                    "按当前已加载回复的热度排序"
                                 } else {
-                                    rgb(tokens::SURFACE)
+                                    "按当前已加载回复的时间排序"
                                 }
-                            })
-                            .border(move || px(kit::focus::focus_border_width(self.shell.policy())))
-                            .border_color(move || {
-                                if self.focused(Focus::Root) {
-                                    rgb(tokens::FOCUS_RING)
-                                } else {
-                                    transparent()
-                                }
-                            })
-                            .role(AccessibilityRole::Button)
-                            .label("展开原评论")
-                            .on_press(move || {
-                                self.shell.note_touch_input();
-                                self.focus.set(Focus::Root);
-                                self.expand(self.root.get_untracked());
-                            })
-                            .child(label(
-                                move || self.root.get().author.name,
-                                if self.shell.tv { 17. } else { 14. },
-                                ACCENT,
-                            ))
-                            .child(
-                                text(move || {
-                                    let row = self.root.get();
-                                    if row.pictures.is_empty() {
-                                        row.message
-                                    } else {
-                                        format!("{}  ·  {} 张图片", row.message, row.pictures.len())
-                                    }
-                                })
-                                .text_color(rgb(PRIMARY))
-                                .text_size(px(if self.shell.tv { 18. } else { 15. }))
-                                .number_of_lines(3),
-                            ),
-                    )
-                    .child(view().px(px(12.)).py(px(6.)).flex_none().child(label(
-                        move || {
-                            if self.sort.get() == Sort::Hot {
-                                "按当前已加载回复的热度排序"
-                            } else {
-                                "按当前已加载回复的时间排序"
-                            }
-                        },
-                        12.,
-                        MUTED,
-                    )))
+                            },
+                            12.,
+                            MUTED,
+                        ))
+                    }))
                     .child(
                         list(
                             move || self.rows.with(Vec::len),
@@ -714,6 +740,7 @@ impl Panel {
                                     ))
                             },
                         )
+                        .when(workspace, |l| l.header(root()))
                         .element_ref(&self.list)
                         .flex_1()
                         .estimated_item_size(px(150.))
@@ -723,25 +750,40 @@ impl Panel {
                         })
                         .on_scroll_drag_start(move |_: &Point<Points>| self.shell.keys.set(false)),
                     )
-                    .child(view().flex_none().px(px(12.)).py(px(8.)).child(label(
+                    .child(when(
                         move || {
-                            if self.loading.get() {
-                                "正在加载回复…".into()
-                            } else if let Some(error) = self.error.get() {
-                                error
-                            } else if self.location.get() == Location::More {
-                                "本批次未找到，可继续定位".into()
-                            } else if self.location.get() == Location::Missing {
-                                "无法找到指定回复".into()
-                            } else if empty.get() {
-                                "暂无子回复".into()
-                            } else {
-                                format!("已加载 {} 条", self.rows.with(Vec::len))
-                            }
+                            !workspace
+                                || self.loading.get()
+                                || self.error.get().is_some()
+                                || empty.get()
+                                || self.location.get() != Location::Ordinary
                         },
-                        13.,
-                        MUTED,
-                    )))
+                        move || {
+                            view()
+                                .flex_none()
+                                .px(px(12.))
+                                .py(px(if workspace { 6. } else { 8. }))
+                                .child(label(
+                                    move || {
+                                        if self.loading.get() {
+                                            "正在加载回复…".into()
+                                        } else if let Some(error) = self.error.get() {
+                                            error
+                                        } else if self.location.get() == Location::More {
+                                            "本批次未找到，可继续定位".into()
+                                        } else if self.location.get() == Location::Missing {
+                                            "无法找到指定回复".into()
+                                        } else if empty.get() {
+                                            "暂无子回复".into()
+                                        } else {
+                                            format!("已加载 {} 条", self.rows.with(Vec::len))
+                                        }
+                                    },
+                                    13.,
+                                    MUTED,
+                                ))
+                        },
+                    ))
                     .child(
                         view()
                             .flex_row()

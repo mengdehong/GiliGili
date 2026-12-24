@@ -88,23 +88,23 @@ impl Layout {
         self.two_pane = ctx.detail_two_pane();
         let (w, h) = (self.w, self.h);
         if self.two_pane {
-            let header = if ctx.is_tv() { 40. } else { 42. };
+            let header = ctx.top_bar_height() + 1.;
             let inset = if ctx.is_tv() {
                 0.
             } else {
                 ui_model::design::PAGE_INSET
             };
-            self.x += inset;
+            self.x += inset + ctx.rail_width();
             self.y += header + inset;
-            self.w -= inset * 2.;
+            self.w -= inset * 2. + ctx.rail_width();
             self.h -= header + inset;
             let sidebar = if ctx.is_tv() {
-                (w * 0.38).clamp(338., 464.)
+                (w * 0.35).clamp(312., 464.)
             } else {
                 (w * 0.25).clamp(300., 400.)
             };
             self.player_w = self.w - sidebar - if ctx.is_tv() { 12. } else { 24. };
-            let min_summary = if ctx.is_tv() { 202. } else { 184. };
+            let min_summary = if ctx.is_tv() { 138. } else { 164. };
             let ceiling = (self.h - min_summary).max(self.h * 0.45);
             self.player_h = (self.player_w * 9. / 16.).min(ceiling);
             self.summary_h = self.h - self.player_h;

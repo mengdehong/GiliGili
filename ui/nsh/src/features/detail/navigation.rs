@@ -14,6 +14,7 @@ pub(super) struct Bookmark {
     pub player: player::Checkpoint,
     pub queue: Option<Queue>,
     pub tab: Tab,
+    pub before_notes: Tab,
     pub focus: Focus,
     pub drawer: Option<player::DrawerBookmark>,
     pub related: Vec<Card>,
@@ -21,6 +22,8 @@ pub(super) struct Bookmark {
     pub notes: Option<notes::Saved>,
     pub offset: f32,
     pub related_offset: f32,
+    pub main_offset: f32,
+    pub reading: bool,
     pub expanded: bool,
     pub anchor: Option<app_core::links::CommentAnchor>,
 }
@@ -90,6 +93,22 @@ impl Navigation {
         target: Target,
         grid: impl FnOnce(catalog::Browse, Option<ReturnPath>),
     ) {
+        if let Some(route) = target.grid() {
+            grid(route, self.depart());
+        } else {
+            self.capture();
+            self.replace(target);
+        }
+    }
+
+    pub(in crate::features) fn depart(self) -> Option<ReturnPath> {
+        self.capture();
+        let path = self.path.replace(ReturnPath::default());
+        self.current.set(None);
+        (!path.parents.is_empty()).then_some(path)
+    }
+
+    fn capture(self) {
         self.path.with(|p| p.start_audio = false);
         if let Some(hook) = self.departure.replace(None)
             && let Some(Some(previous)) = hook.try_with(|f| f())
@@ -101,13 +120,6 @@ impl Navigation {
         }
         self.playlist.queue.replace(None);
         self.restoring.replace(None);
-        if let Some(route) = target.grid() {
-            let path = self.path.replace(ReturnPath::default());
-            self.current.set(None);
-            grid(route, (!path.parents.is_empty()).then_some(path));
-        } else {
-            self.replace(target);
-        }
     }
 
     pub fn start(self, target: Target) {
@@ -275,6 +287,7 @@ impl Details {
             player: self.player.checkpoint(),
             queue: self.nav.playlist.queue.replace(None),
             tab: self.tab.get_untracked(),
+            before_notes: self.before_notes.get(),
             focus: if drawer.is_some() {
                 self.focus.get_untracked()
             } else {
@@ -288,6 +301,8 @@ impl Details {
             notes: self.workspace.notes().and_then(notes::Panel::save),
             offset: self.scroll.get().offset.y.0,
             related_offset: self.recommendation_offset.get(),
+            main_offset: self.main_offset.get(),
+            reading: self.read_comments.get_untracked(),
             expanded: self.about_expanded.get_untracked(),
             anchor: self.discussion.current_anchor().or_else(|| {
                 if !self.inline.get_untracked().two_pane {
@@ -383,10 +398,30 @@ impl Details {
             self.related_state.set(RelatedState::Ready);
             self.related.set(resume.related);
         }
+        if self.inline.get_untracked().two_pane {
+            self.read_comments.set(resume.reading);
+            if resume.main_offset > 0. {
+                spawn(async move {
+                    next_frame().await;
+                    if resume.anchor.is_some() {
+                        self.main_comments
+                            .scroll_to_index(0, Percentage(0.), px(0.), false);
+                    } else {
+                        self.main_comments
+                            .scroll_to_offset(px(resume.main_offset), false);
+                    }
+                });
+            }
+        }
+        self.before_notes.replace(resume.before_notes);
         self.tab.set(resume.tab);
         self.about_expanded.set(resume.expanded);
         self.discussion.sort.set(resume.sort);
-        self.focus.set(resume.focus);
+        self.focus.set(if resume.focus == Focus::Rail {
+            Focus::Player
+        } else {
+            resume.focus
+        });
         if let Some(drawer) = resume.drawer {
             self.drawer_row(drawer.tab).set(drawer.row);
         }

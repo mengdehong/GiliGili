@@ -38,7 +38,7 @@ impl Draft {
 #[derive(Clone, Copy)]
 pub(in crate::features::comments) struct Controls {
     owner: Owner,
-    pub(super) panel: Stored<ElementRef>,
+    pub(in crate::features::comments) panel: Stored<ElementRef>,
     pub(in crate::features::comments) busy: Signal<bool>,
     message: Signal<String>,
     main: Draft,
@@ -95,7 +95,7 @@ impl Discussion {
             }
         }
     }
-    pub(super) fn reply(
+    pub(in crate::features::comments) fn reply(
         self,
         root: Option<NonZeroU64>,
         id: NonZeroU64,
@@ -109,7 +109,12 @@ impl Discussion {
         draft.target.set(Some((root.unwrap_or(id), id, author)));
         draft.input.focus();
     }
-    pub(super) fn write(self, edit: Edit, draft: Option<Draft>, login: impl Fn() + Copy + 'static) {
+    pub(in crate::features::comments) fn write(
+        self,
+        edit: Edit,
+        draft: Option<Draft>,
+        login: impl Fn() + Copy + 'static,
+    ) {
         let Some(topic) = self.topic else { return };
         let Some(reader) = self.can_write(login) else {
             return;
@@ -197,11 +202,15 @@ impl Discussion {
             panel.apply(change);
         }
     }
+    pub(in crate::features) fn focus_editor(self, sheet: bool) {
+        self.phone.draft(sheet).input.focus();
+    }
     pub(in crate::features::comments) fn composer(
         self,
         root: Option<NonZeroU64>,
         login: impl Fn() + Copy + 'static,
     ) -> View {
+        let desktop = self.shell.family == crate::policy::UiFamily::LargeScreen;
         let draft = self.phone.draft(root.is_some());
         let send = move |s: &str| {
             if s.trim().is_empty() {
@@ -226,9 +235,9 @@ impl Discussion {
         let ready = move || !busy.get() && draft.text.with(|s| !s.trim().is_empty());
         view()
             .flex_none()
-            .bg(rgb(BAR))
-            .px(px(12.))
-            .py(px(7.))
+            .bg(rgb(if desktop { BG } else { BAR }))
+            .px(px(if desktop { 4. } else { 12. }))
+            .py(px(if desktop { 3. } else { 7. }))
             .gap(px(4.))
             .child(when(
                 move || feedback.with(|s| !s.is_empty()),
@@ -283,13 +292,24 @@ impl Discussion {
                             .flex_1()
                             .h(px(38.))
                             .px(px(12.))
-                            .rounded(px(12.))
-                            .bg(rgb(RAISED))
+                            .rounded(px(if desktop { 5. } else { 12. }))
+                            .when(desktop, |field| {
+                                field.border_1().border_color(move || {
+                                    if draft.focused.get() {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgb(tokens::BORDER)
+                                    }
+                                })
+                            })
+                            .bg(rgb(if desktop { BG } else { RAISED }))
                             .text_color(rgb(PRIMARY))
-                            .text_size(px(14.))
+                            .text_size(px(if self.shell.tv { 17. } else { 14. }))
                             .max_length(1000)
                             .placeholder(if root.is_some() {
                                 "回复评论…"
+                            } else if desktop {
+                                "写评论…"
                             } else {
                                 "发一条友善的评论…"
                             })

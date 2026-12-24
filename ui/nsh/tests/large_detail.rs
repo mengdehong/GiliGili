@@ -8,7 +8,7 @@ fn tablet_keeps_the_active_episode_list_and_comments_sort_across_layouts() -> Re
     let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
     let media = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
     expect(&mut ui, "id:large-detail")?;
-    ui.press("id:detail-tab-1")?;
+    ui.press("text:选集")?;
     for (width, height, beside) in [
         (1280., 800., true),
         (390., 780., false),

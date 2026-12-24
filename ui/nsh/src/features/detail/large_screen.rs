@@ -19,7 +19,31 @@ impl Details {
             ))
             .child(
                 self.inspector(
-                    self.detail_tabs(),
+                    view().flex_none().child(
+                        when(
+                            move || frame.get().two_pane && self.tab.get() == Tab::Notes,
+                            move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(icon_button(
+                                        self.shell.ui_ctx,
+                                        BACK,
+                                        "关闭笔记",
+                                        move || matches!(self.focus.get(), Focus::Tab(_)),
+                                        || false,
+                                        move || self.toggle_notes(),
+                                    ))
+                                    .child(label(
+                                        "视频笔记",
+                                        if self.shell.tv { 18. } else { 14. },
+                                        tokens::INK,
+                                    ))
+                            },
+                        )
+                        .otherwise(move || self.detail_tabs()),
+                    ),
                     self.browser_body(std::convert::identity, move |tab| self.section(tab)),
                     when(
                         move || !self.player.fills_window() && !frame.get().two_pane,
@@ -42,7 +66,12 @@ impl Details {
                         .w(move || px(frame.get().player_w))
                         .h(move || px(frame.get().summary_h))
                         .bg(rgb(tokens::BG))
-                        .child(self.discussion.replies())
+                        .child(
+                            self.discussion
+                                .workspace_replies(self.workspace.actions().is_some(), move || {
+                                    self.action_login()
+                                }),
+                        )
                 },
             ))
     }
@@ -227,55 +256,72 @@ impl Details {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("  ·  ");
-        let titlebar = view()
-            .absolute()
-            .left(move || px(ctx.get().overscan_padding().left))
-            .right(move || px(ctx.get().overscan_padding().right))
-            .top(move || px(ctx.get().overscan_padding().top))
-            .h(px(if self.shell.tv { 40. } else { 42. }))
-            .bg(rgb(tokens::CHROME))
-            .border_b_1()
-            .border_color(tokens::hairline())
-            .px(px(4.))
-            .gap(px(8.))
-            .flex_row()
-            .items_center()
-            .child(
-                icon_button(ctx, BACK, "返回", || false, || false, move || self.back())
-                    .test_id("detail-back"),
-            )
-            .child(
-                view().flex_1().min_w_0().items_center().child(
-                    label(
-                        move || self.player.display_title(),
-                        scale.label,
-                        tokens::INK,
+        use kit::navigation as chrome;
+        let titlebar = chrome::toolbar(
+            ctx,
+            chrome::actions()
+                .child(
+                    chrome::history_button(
+                        ctx,
+                        false,
+                        || true,
+                        move || self.focus.get() == Focus::Back,
+                        move || self.back(),
                     )
-                    .font_weight(FontWeight::MEDIUM),
-                ),
-            )
-            .child(
-                icon_button(
-                    ctx,
-                    BIG,
-                    "全屏播放",
-                    move || self.focus.get() == Focus::Fullscreen,
-                    || false,
-                    move || self.player.set_full(true),
+                    .test_id("detail-back"),
                 )
-                .test_id("detail-play-fullscreen"),
-            );
-        let summary =
+                .child(self.browser.map(|b| {
+                    chrome::history_button(
+                        ctx,
+                        true,
+                        move || b.detail_can_forward(),
+                        move || self.focus.get() == Focus::Forward,
+                        move || {
+                            b.detail_forward();
+                        },
+                    )
+                    .test_id("detail-forward")
+                })),
+            view().items_center().child(
+                label(
+                    move || self.player.display_title(),
+                    scale.label,
+                    tokens::INK,
+                )
+                .font_weight(FontWeight::MEDIUM),
+            ),
+            chrome::actions()
+                .child(self.browser.map(|b| {
+                    chrome::toolbar_button(
+                        ctx,
+                        SEARCH,
+                        "搜索",
+                        move || self.focus.get() == Focus::Search,
+                        || false,
+                        move || b.detail_search(),
+                    )
+                    .test_id("detail-search")
+                }))
+                .child(
+                    chrome::toolbar_button(
+                        ctx,
+                        REFRESH,
+                        "刷新",
+                        move || self.focus.get() == Focus::Refresh,
+                        || false,
+                        move || self.refresh_workspace(),
+                    )
+                    .test_id("detail-refresh"),
+                ),
+        );
+        let byline =
             view()
-                .test_id("detail-left-info")
-                .absolute()
-                .left(move || px(g.get().x))
-                .top(move || px(g.get().y + g.get().player_h))
-                .w(move || px(g.get().player_w))
-                .h(move || px(g.get().summary_h))
-                .overflow_hidden()
-                .pt(px(5.))
+                .w_full()
+                .flex_none()
                 .gap(px(3.))
+                .on_layout(move |b: &Bounds<Points>| {
+                    self.byline_height.replace(b.size.height.0);
+                })
                 .child(dynamic(move || {
                     if self.data.get().local().is_some() {
                         return view()
@@ -300,12 +346,54 @@ impl Details {
                 .child((!metadata.is_empty()).then(|| {
                     label(metadata, scale.meta, tokens::MUTED).test_id("detail-stats-line")
                 }))
-                .child(data.local().is_none().then(|| self.main_conversation()));
+                .child(when(
+                    move || self.about_expanded.get(),
+                    move || {
+                        let current = self.data.get();
+                        view()
+                            .test_id("detail-inline-description")
+                            .w_full()
+                            .gap(px(6.))
+                            .py(px(8.))
+                            .child(
+                                text(move || self.player.display_title())
+                                    .text_size(px(scale.section))
+                                    .text_color(rgb(tokens::INK)),
+                            )
+                            .child(label(
+                                current.video.bvid.to_string(),
+                                scale.meta,
+                                tokens::MUTED,
+                            ))
+                            .child(self.links.prose(&current.description, scale.body))
+                    },
+                ));
+        let summary = view()
+            .test_id("detail-left-info")
+            .absolute()
+            .left(move || px(g.get().x))
+            .top(move || px(g.get().y + g.get().player_h))
+            .w(move || px(g.get().player_w))
+            .h(move || px(g.get().summary_h))
+            .overflow_hidden()
+            .child(if data.local().is_none() {
+                self.main_conversation(byline)
+            } else {
+                byline
+            });
         view()
             .absolute()
             .inset_0()
             .pointer_events(PointerEvents::BoxNone)
             .child(titlebar)
+            .child(self.browser.map(|b| {
+                view()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(dynamic(move || b.detail_rail()))
+            }))
             .child(summary)
     }
     fn action_control(self, item: Focus, width: f32) -> View {
@@ -352,13 +440,15 @@ impl Details {
         let (id, name, glyph) = match item {
             Focus::Action(b) => b.info(),
             Focus::Download => Button::Download.info(),
+            Focus::Notes => ("detail-notes", "笔记", EDIT),
             _ => ("detail-description", "详情", CHEVRON_DOWN),
         };
         let panel = self.workspace.actions();
         let active = move || match (panel, item) {
             (Some(p), Focus::Action(Button::Follow)) => p.following() == Some(true),
             (Some(p), Focus::Action(button)) => p.active(button),
-            (_, Focus::Description) => self.tab.get() == Tab::About,
+            (_, Focus::Description) => self.about_expanded.get(),
+            (_, Focus::Notes) => self.tab.get() == Tab::Notes,
             _ => false,
         };
         let is_follow = item == Focus::Action(Button::Follow);
@@ -398,7 +488,16 @@ impl Details {
             .h(px(size))
             .min_w(px(size))
             .px(px(if compact { 2. } else { 5. }))
-            .child((!is_follow).then(|| icon(glyph, if tv { 20. } else { 16. }, tint)))
+            .child((!is_follow).then(|| {
+                dynamic(move || {
+                    let source = if item == Focus::Description && active() {
+                        CHEVRON_UP
+                    } else {
+                        glyph
+                    };
+                    icon(source, if tv { 20. } else { 16. }, tint)
+                })
+            }))
             .child(is_follow.then(|| {
                 text(move || if active() { "已关注" } else { "关注" })
                     .text_size(px(scale.meta))
@@ -419,7 +518,7 @@ impl Details {
             tokens::radius::SM,
         )
     }
-    fn main_conversation(self) -> View {
+    fn main_conversation(self, byline: View) -> View {
         let ctx = self.shell.ui_ctx;
         let size = TypeScale::for_distance(ctx.get_untracked().distance).label;
         let selected = move || self.focus.get() == Focus::CommentHeading;
@@ -429,7 +528,9 @@ impl Details {
             .label(move || self.comment_title())
             .px(px(6.))
             .h(px(if self.shell.tv { 42. } else { 36. }))
-            .justify_center()
+            .flex_row()
+            .gap(px(5.))
+            .items_center()
             .on_press(move || {
                 self.shell.note_touch_input();
                 self.focus.set(Focus::CommentHeading);
@@ -438,10 +539,17 @@ impl Details {
             .child(
                 label(move || self.comment_title(), size, tokens::INK)
                     .font_weight(FontWeight::MEDIUM),
-            );
-        view()
-            .flex_1()
-            .min_h_0()
+            )
+            .child(dynamic(move || {
+                icon(
+                    if self.read_comments.get() { SMALL } else { BIG },
+                    14.,
+                    || rgb(tokens::META),
+                )
+            }));
+        let heading = view()
+            .w_full()
+            .child(byline)
             .child(
                 view()
                     .flex_row()
@@ -462,29 +570,53 @@ impl Details {
                         move |t| self.comment_tool(t, false),
                     )),
             )
-            .child(self.discussion.view(
-                |list| {
-                    list.element_ref(&self.main_comments)
-                        .on_viewable_items_change(move |event: &ViewableItems| {
-                            if let Some((first, _)) = event.viewable {
-                                self.main_comment_start.replace(first);
+            .child(self.workspace.actions().map(|_| {
+                self.discussion.workspace_editor(
+                    self.main_comments,
+                    move || self.focus.get() == Focus::Editor,
+                    move || self.action_login(),
+                )
+            }));
+        self.discussion.workspace_conversation(
+            |list| {
+                list.header(heading)
+                    .element_ref(&self.main_comments)
+                    .on_scroll(move |event: &ScrollEvent| {
+                        self.main_offset.replace(event.offset.y.0);
+                        if !self.shell.keys.get_untracked()
+                            && !self.discussion.in_replies()
+                            && keyboard_height().0 == 0.
+                        {
+                            if event.offset.y.0 > 48. {
+                                self.read_comments.set(true);
+                            } else if event.offset.y.0 <= 0.
+                                && !matches!(self.focus.get_untracked(), Focus::CommentHeading)
+                            {
+                                self.read_comments.set(false);
                             }
-                        })
-                        .on_scroll_drag_start(move |_: &Point<Points>| {
-                            self.shell.note_touch_input()
-                        })
-                },
-                move |i| self.focus.get() == Focus::MainComment(i),
-                move |i| {
-                    self.focus.set(Focus::MainComment(i));
-                    self.discussion.open(i)
-                },
-            ))
+                        }
+                    })
+                    .on_viewable_items_change(move |event: &ViewableItems| {
+                        if let Some((first, _)) = event.viewable {
+                            self.main_comment_start.replace(first);
+                        }
+                    })
+                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+            },
+            move |i| self.focus.get() == Focus::MainComment(i),
+            move |i| {
+                self.focus.set(Focus::MainComment(i));
+                self.discussion.open(i)
+            },
+            move |i, action| self.focus.get() == Focus::CommentAction(i, action),
+            move || self.action_login(),
+        )
     }
     pub(super) fn sidebar_recommendations(self) -> View {
         let scale = TypeScale::for_distance(self.shell.policy_untracked().distance);
         view()
-            .flex_1()
+            .flex_grow(1.6)
+            .basis(px(0.))
             .min_h_0()
             .border_t_1()
             .border_color(tokens::hairline())

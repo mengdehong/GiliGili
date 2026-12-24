@@ -9,6 +9,7 @@ mod notes;
 mod phone;
 mod queue;
 mod saved;
+mod timeline;
 mod workflow;
 
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use nsh_core::element::ImageSrc;
 
 use super::*;
 use crate::{layouts::detail::Layout, policy::UiFamily};
-use comments::{Discussion, Tool as CommentTool};
+use comments::{Discussion, Interaction, Tool as CommentTool};
 use kit::{
     controls::{action_pill, icon_button},
     focus::{focus_border_width, focus_ring_only, shows_focus},
@@ -36,6 +37,7 @@ use tokens::{ControlScale, TypeScale};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Queue,
+    Danmaku,
     Related,
     Parts,
     Comments,
@@ -50,6 +52,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Self::Queue => "队列",
+            Self::Danmaku => "弹幕列表",
             Self::Related => "推荐",
             Self::Parts => "选集",
             Self::Comments => "评论",
@@ -65,6 +68,11 @@ impl Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Player,
+    Rail,
+    Back,
+    Forward,
+    Search,
+    Refresh,
     Fullscreen,
     Save,
     Download,
@@ -73,8 +81,11 @@ enum Focus {
     Phone(phone::Item),
     Action(actions::Button),
     Description,
+    Notes,
     CommentHeading,
+    Editor,
     MainComment(usize),
+    CommentAction(usize, Interaction),
     Recommendation(usize),
     CommentTool(CommentTool),
     Row(usize),
@@ -90,6 +101,7 @@ enum RelatedState {
 
 #[derive(Clone, Copy)]
 struct Details {
+    browser: Option<feed::Browser>,
     shell: Shell,
     data: Stored<Arc<Detail>>,
     nav: Navigation,
@@ -102,13 +114,16 @@ struct Details {
     tab_strip: ScrollableTabs,
     drawer_strip: ScrollableTabs,
     tab: Signal<Tab>,
+    before_notes: Stored<Tab>,
     about_expanded: Signal<bool>,
     focus: Signal<Focus>,
-    drawer_focus: [Signal<usize>; 3],
+    drawer_focus: [Signal<usize>; 4],
     drawer_panel: ElementRef,
     drawer_tool: Signal<Option<CommentTool>>,
     panel: ElementRef,
     main_comments: ElementRef,
+    main_offset: Stored<f32>,
+    byline_height: Stored<f32>,
     recommendations: ElementRef,
     recommendation_offset: Stored<f32>,
     main_comment_start: Stored<usize>,
@@ -156,6 +171,7 @@ pub(super) fn page(
     link: Target,
     nav: Navigation,
     grid_link: impl Fn(catalog::Browse, ReturnPath) + 'static,
+    browser: Option<feed::Browser>,
 ) -> View {
     let grid_link: GridLink = stored(std::rc::Rc::new(grid_link));
     let previous = nav.take();
@@ -174,7 +190,15 @@ pub(super) fn page(
             .bg(rgb(tokens::BG))
             .test_id("detail")
             .child(
-                Details::new(shell, resume.data.clone(), nav, grid_link, Some(resume)).render(),
+                Details::new(
+                    shell,
+                    resume.data.clone(),
+                    nav,
+                    grid_link,
+                    browser,
+                    Some(resume),
+                )
+                .render(),
             );
     }
     let request = Task::new();
@@ -242,7 +266,7 @@ pub(super) fn page(
         .test_id("detail")
         .child(dynamic(move || match loading.get() {
             Some(Ok(data)) => untracked(|| {
-                Details::new(shell, data, nav, grid_link, None)
+                Details::new(shell, data, nav, grid_link, browser, None)
                     .render()
                     .into_element()
             }),
@@ -294,6 +318,12 @@ impl Details {
                         true
                     }
                     Shortcut::VideoDetails => {
+                        if self.inline.get_untracked().two_pane && self.data.get().local().is_none()
+                        {
+                            self.player.set_full(false);
+                            self.submit_workspace(Focus::Description);
+                            return true;
+                        }
                         if let Some(index) = self
                             .tabs
                             .get_untracked()
@@ -319,6 +349,7 @@ impl Details {
         detail: Arc<Detail>,
         nav: Navigation,
         grid_link: GridLink,
+        browser: Option<feed::Browser>,
         resume: Option<Bookmark>,
     ) -> Self {
         let data = stored(detail);
@@ -357,7 +388,7 @@ impl Details {
         });
         let discussion = Discussion::new(
             shell,
-            if phone.is_some() {
+            if workspace.actions().is_some() {
                 mobile_client::replies::Topic::phone_video(&data.get().video)
             } else {
                 mobile_client::replies::Topic::video(&data.get().video)
@@ -365,18 +396,22 @@ impl Details {
             links,
         );
         let read_comments = signal(false);
+        let about_expanded = signal(false);
         let inline = computed(move || {
             let mut policy = shell.policy();
-            let ime = phone.is_some() && keyboard_height().0 > policy.safe_area.bottom;
+            let ime = (phone.is_some() || policy.detail_two_pane())
+                && keyboard_height().0 > policy.safe_area.bottom;
             if ime {
                 policy.safe_area.bottom = keyboard_height().0;
             }
             let mut layout = Layout::read(policy, false, player.inline_aspect());
-            if layout.two_pane && (read_comments.get() || discussion.in_replies()) {
+            if layout.two_pane
+                && (read_comments.get() || about_expanded.get() || discussion.in_replies() || ime)
+            {
                 layout.player_h = layout.player_h.min(layout.h * 0.35);
                 layout.summary_h = layout.h - layout.player_h;
             }
-            if ime {
+            if ime && !layout.two_pane {
                 layout.player_h = layout.player_h.min((layout.h - 164.).max(1.));
             }
             layout
@@ -409,7 +444,10 @@ impl Details {
             if inline.get().two_pane && tabs.contains(&Tab::Comments) {
                 tabs.iter()
                     .copied()
-                    .filter(|t| *t != Tab::Comments)
+                    .filter(|t| {
+                        !matches!(t, Tab::Comments | Tab::About | Tab::Related | Tab::Notes)
+                    })
+                    .chain([Tab::Danmaku])
                     .collect()
             } else {
                 tabs
@@ -425,6 +463,7 @@ impl Details {
             tabs.get_untracked()[0]
         };
         let this = Self {
+            browser,
             shell,
             data,
             nav,
@@ -437,13 +476,16 @@ impl Details {
             tab_strip: ScrollableTabs::new(),
             drawer_strip: ScrollableTabs::new(),
             tab: signal(initial_tab),
-            about_expanded: signal(false),
+            before_notes: stored(initial_tab),
+            about_expanded,
             focus: signal(Focus::Player),
             drawer_focus: std::array::from_fn(|_| signal(0)),
             drawer_panel: element_ref(),
             drawer_tool: signal(None),
             panel: element_ref(),
             main_comments: element_ref(),
+            main_offset: stored(0.),
+            byline_height: stored(0.),
             recommendations: element_ref(),
             recommendation_offset: stored(0.),
             main_comment_start: stored(0),
@@ -521,6 +563,12 @@ impl Details {
                     current,
                     Tab::Queue | Tab::Parts | Tab::Collection | Tab::Chapters | Tab::Seasons
                 )
+            {
+                return;
+            }
+            if current == Tab::Notes
+                && this.inline.get_untracked().two_pane
+                && this.workspace.notes().is_some()
             {
                 return;
             }
@@ -606,7 +654,10 @@ impl Details {
         if family == UiFamily::Phone {
             tabs.insert(0, Tab::About)
         } else {
-            tabs.push(Tab::About)
+            tabs.push(Tab::About);
+            if is_video {
+                tabs.push(Tab::Danmaku);
+            }
         }
         tabs.into()
     }
@@ -692,6 +743,9 @@ impl Details {
     }
 
     fn back(self) {
+        if self.workspace_nav_key("back") {
+            return;
+        }
         if self
             .workspace
             .actions()
@@ -708,8 +762,31 @@ impl Details {
         if self.discussion.key("back") {
             return;
         }
+        if let Focus::CommentAction(index, _) = self.focus.get_untracked()
+            && !self.player.fills_window()
+        {
+            self.focus.set(Focus::MainComment(index));
+            return;
+        }
+        if self.tab.get_untracked() == Tab::Notes
+            && self.inline.get_untracked().two_pane
+            && !self.player.fills_window()
+        {
+            self.toggle_notes();
+            return;
+        }
+        if self.about_expanded.get_untracked()
+            && self.inline.get_untracked().two_pane
+            && !self.player.fills_window()
+        {
+            self.about_expanded.set(false);
+            self.main_comments.scroll_to_offset(px(0.), false);
+            self.focus.set(Focus::Description);
+            return;
+        }
         if self.read_comments.get_untracked() && !self.player.fills_window() {
             self.read_comments.set(false);
+            self.main_comments.scroll_to_offset(px(0.), false);
             self.focus.set(Focus::CommentHeading);
             return;
         }
@@ -738,6 +815,7 @@ impl Details {
                 .queue_position()
                 .map_or(0, |(_, total)| total),
             Tab::Related => self.related.with_untracked(Vec::len),
+            Tab::Danmaku => untracked(|| self.player.danmaku_rows().len()),
             Tab::Parts => {
                 let detail = self.data.get();
                 detail
@@ -829,6 +907,11 @@ impl Details {
                 }
             }
             Tab::Notes => self.choose_note(index),
+            Tab::Danmaku => {
+                if let Some(row) = self.player.danmaku_rows().get(index) {
+                    self.player.seek_to(row.time_ms as f64 / 1000.);
+                }
+            }
             Tab::About => self.about_links(),
         }
     }
@@ -852,6 +935,13 @@ impl Details {
         if data.local().is_none() {
             list.push(FullscreenDrawerTab::Comments);
         }
+        if self.shell.family == UiFamily::LargeScreen
+            && data
+                .local()
+                .is_none_or(|local| local.key.kind != app_core::offline::Kind::Audio)
+        {
+            list.push(FullscreenDrawerTab::Danmaku);
+        }
         list
     }
 
@@ -870,6 +960,7 @@ impl Details {
             }
             FullscreenDrawerTab::Related => Tab::Related,
             FullscreenDrawerTab::Comments => Tab::Comments,
+            FullscreenDrawerTab::Danmaku => Tab::Danmaku,
         }
     }
 
@@ -993,6 +1084,9 @@ impl Details {
             self.back();
             return;
         }
+        if self.workspace_nav_key(key) {
+            return;
+        }
         if self.workspace.actions().is_some_and(|p| p.key(self, key)) {
             return;
         }
@@ -1104,6 +1198,7 @@ impl Details {
             (Focus::Download, "left") if tv_action_bar => Focus::Fullscreen,
             (Focus::Download, "left" | "up") => Focus::Player,
             (Focus::Tab(_), "up") if self.workspace.phone().is_some() => Focus::Player,
+            (Focus::Tab(_), "up") if g_cur.two_pane => Focus::Player,
             (Focus::Tab(_), "up") if tv_action_bar => Focus::Fullscreen,
             (Focus::Tab(_), "up") if has_save => Focus::Save,
             (Focus::Tab(_), "up") if self.shell.offline && self.data.get().series().is_some() => {
@@ -1130,6 +1225,7 @@ impl Details {
                     return;
                 }
             }
+            (Focus::Player, "down" | "right") if g_cur.two_pane => Focus::Tab(active),
             (Focus::Player, _) => {
                 if self.player.key(key) {
                     return;
@@ -1268,7 +1364,16 @@ impl Details {
                                 }
                             })
                             .overflow_hidden()
-                            .child(self.player.stage()),
+                            .items_center()
+                            .bg(rgb(tokens::player::CANVAS))
+                            .child(self.player.stage().max_w(move || {
+                                let frame = g.get();
+                                px(if frame.two_pane && !self.player.showing_story() {
+                                    frame.player_h * 16. / 9.
+                                } else {
+                                    frame.player_w
+                                })
+                            })),
                     )
                     .child(match self.workspace {
                         Workspace::Phone(panel) => self.phone_workspace(panel),
@@ -1382,7 +1487,9 @@ impl Details {
             .px(px(tokens::space::XS))
             .border_b_1()
             .border_color(tokens::hairline())
-            .child(self.tab_strip.view(
+            .flex_row()
+            .items_center()
+            .child(view().flex_1().min_w_0().child(self.tab_strip.view(
                 ctx,
                 move || {
                     self.tabs
@@ -1416,7 +1523,14 @@ impl Details {
                     self.shell.note_touch_input();
                     self.select_tab(i);
                 },
-            ))
+            )))
+            .child(dynamic(move || {
+                (self.inline.get().two_pane && self.locatable()).then(|| self.locator_button(true))
+            }))
+    }
+
+    fn locatable(self) -> bool {
+        matches!(self.tab.get(), Tab::Parts | Tab::Collection | Tab::Seasons) && self.count() > 1
     }
 
     fn browser_body(
@@ -1447,6 +1561,7 @@ impl Details {
             Tab::Collection => self.collection_list().into_element(),
             Tab::Seasons => self.seasons().into_element(),
             Tab::Chapters => self.chapters().into_element(),
+            Tab::Danmaku => self.timeline(false).into_element(),
             Tab::Related => self.related_list(false).into_element(),
             Tab::Parts => self.parts_list().into_element(),
             Tab::Comments => self.comment_panel(false).into_element(),
@@ -1470,7 +1585,6 @@ impl Details {
                     0.
                 })
             })
-            .border_l(move || px(if g.get().two_pane { 1. } else { 0. }))
             .border_color(tokens::hairline())
             .left(move || {
                 px(if self.player.fills_window() {
@@ -1492,10 +1606,7 @@ impl Details {
                     })
                     .child(tabs)
                     .child(dynamic(move || {
-                        let tab = self.tab.get();
-                        (matches!(tab, Tab::Parts | Tab::Collection | Tab::Seasons)
-                            && self.count() > 1)
-                            .then(|| self.locator_button(false))
+                        (!g.get().two_pane && self.locatable()).then(|| self.locator_button(false))
                     }))
                     .child(body)
                     .child(when(
@@ -1617,6 +1728,7 @@ impl Details {
                 Tab::Queue | Tab::Parts | Tab::Collection => {
                     self.drawer_episodes_list(backing).into_element()
                 }
+                Tab::Danmaku => self.timeline(true).into_element(),
                 Tab::Related => self.related_list(true).into_element(),
                 Tab::Comments => self.comment_panel(true).into_element(),
                 _ => Notice::Empty
@@ -2305,7 +2417,8 @@ mod tests {
         );
         let layout = Layout::read(tv, false, 16. / 9.);
         assert!(layout.two_pane && layout.summary_h > 150.);
-        assert_eq!((layout.x, layout.y), (24., 60.));
+        assert_eq!((layout.x, layout.y), (92., 73.));
+        assert!((layout.player_w / layout.player_h - 16. / 9.).abs() < 0.01);
         for (width, height) in [(412., 915.), (915., 412.), (985., 600.)] {
             let ctx = make_ctx(
                 DeviceKind::Handheld,
@@ -2346,11 +2459,15 @@ mod tests {
         );
         assert!(
             Details::local_tabs(true, true, true, UiFamily::LargeScreen).as_ref()
-                == [Tab::Queue, Tab::Chapters, Tab::About]
+                == [Tab::Queue, Tab::Chapters, Tab::About, Tab::Danmaku]
         );
         assert!(
             Details::local_tabs(true, true, true, UiFamily::Phone).as_ref()
                 == [Tab::About, Tab::Queue, Tab::Chapters]
+        );
+        assert!(
+            Details::local_tabs(false, false, false, UiFamily::LargeScreen).as_ref()
+                == [Tab::About]
         );
         assert_eq!(intro_preview(" 第一行\n 第二行"), "第一行 第二行");
     }

@@ -5,6 +5,7 @@ mod large_screen;
 mod phone;
 mod replies;
 mod toolbar;
+pub(super) use large_screen::Interaction;
 pub(super) use toolbar::Tool;
 
 use super::rich::Links;

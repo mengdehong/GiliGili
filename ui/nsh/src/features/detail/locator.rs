@@ -324,7 +324,8 @@ impl Details {
             self.shell.keys.set(false);
             self.open_locator(false);
         };
-        if compact {
+        let tab = self.tab.get_untracked();
+        if compact && tab == Tab::Queue {
             return crate::kit::controls::sized_icon_button(
                 self.shell.ui_ctx,
                 SEARCH,
@@ -336,7 +337,6 @@ impl Details {
             )
             .test_id("find-episode");
         }
-        let tab = self.tab.get_untracked();
         let count = self
             .count()
             .saturating_sub(usize::from(tab == Tab::Collection));
@@ -349,13 +349,13 @@ impl Details {
             .flex_row()
             .items_center()
             .gap(px(8.))
-            .px(px(16.))
+            .px(px(if compact { 5. } else { 16. }))
             .role(AccessibilityRole::Button)
             .label(title.clone())
             .hover(|v| v.bg(rgb(RAISED)))
             .on_press(press)
             .child(icon(SEARCH, font + 3., || rgb(ACCENT)))
-            .child(label(title, font, ACCENT))
+            .child((!compact).then(|| label(title, font, ACCENT)))
             .child(
                 label(
                     move || {
@@ -367,13 +367,10 @@ impl Details {
                     font,
                     MUTED,
                 )
-                .flex_1(),
+                .when(!compact, |v| v.flex_1()),
             )
             .child(
-                self.shell
-                    .policy_untracked()
-                    .input
-                    .is_dpad_remote()
+                (!compact && self.shell.policy_untracked().input.is_dpad_remote())
                     .then(|| label("菜单键", 14., MUTED)),
             )
     }
