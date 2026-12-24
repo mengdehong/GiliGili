@@ -1,0 +1,38 @@
+--- a/crates/nsh-platform-ios/src/mount.rs
++++ b/crates/nsh-platform-ios/src/mount.rs
+@@ -3750,7 +3750,7 @@
+         if blend_changed {
+             crate::interaction::blend(&layer, s.style.blend_mode);
+         }
+-        if cursor_changed {
++        if cursor_changed && !cfg!(target_os = "tvos") {
+             let wanted = s.style.cursor != nsh_core::Cursor::Auto;
+             match (&s.gestures.pointer, wanted) {
+                 (None, true) => {
+@@ -4601,7 +4601,7 @@
+             press.set_own(own_press, handles_press, nsh_core::input::has_tap(events));
+             press.set_long_press_delay(slot.long_press_delay);
+         }
+-        let wants_hover = nsh_core::input::hoverable(slot.tracked, events);
++        let wants_hover = !cfg!(target_os = "tvos") && nsh_core::input::hoverable(slot.tracked, events);
+         toggle(&mut slot.gestures.hover, wants_hover, view, || {
+             // SAFETY: `handleHover:` is implemented by the target, which
+             // outlives the recognizer.
+@@ -4613,7 +4613,7 @@
+                 )
+             }
+         });
+-        let wants_context = events.contains(EventKind::ContextMenu);
++        let wants_context = !cfg!(target_os = "tvos") && events.contains(EventKind::ContextMenu);
+         toggle(&mut slot.gestures.context, wants_context, view, || {
+             // SAFETY: `handleContextMenu:` is implemented by the target,
+             // which outlives the recognizer; `buttonMaskRequired` is
+@@ -4691,7 +4691,7 @@
+         // None: off; Some(None): UIRefreshControl; Some(Some(spinner)): custom.
+         let wanted = slot.events.contains(EventKind::Refresh).then(|| {
+             let own = behavior.refresh_indicator.is_some();
+-            (mac_idiom || own).then_some(!own)
++            (mac_idiom || cfg!(target_os = "tvos") || own).then_some(!own)
+         });
+         let current = slot.gestures.refresh.as_ref().map(|r| match r {
+             Refresh::Native(_) => None,

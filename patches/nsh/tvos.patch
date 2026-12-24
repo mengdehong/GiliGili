@@ -1,0 +1,174 @@
+--- a/crates/nsh-platform-apple/Cargo.toml
++++ b/crates/nsh-platform-apple/Cargo.toml
+@@ -17,7 +17,7 @@
+ cc.workspace = true
+ 
+ # Empty off Apple platforms (like the platform crates off their targets).
+-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
++[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))'.dependencies]
+ libc.workspace = true
+ log.workspace = true
+ nsh-core.workspace = true
+@@ -38,5 +38,5 @@
+ [target.'cfg(target_os = "macos")'.dependencies]
+ objc2-app-kit.workspace = true
+ 
+-[target.'cfg(target_os = "ios")'.dependencies]
++[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+ objc2-ui-kit.workspace = true
+--- a/crates/nsh-platform-apple/src/audio.rs
++++ b/crates/nsh-platform-apple/src/audio.rs
+@@ -650,7 +650,7 @@
+ 
+ /// On iOS, prefer `ambient` for an otherwise unconfigured session.
+ fn session() {
+-    #[cfg(target_os = "ios")]
++    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+     {
+         static SET: OnceLock<()> = OnceLock::new();
+         SET.get_or_init(|| {
+@@ -674,7 +674,7 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "ios", test))]
++#[cfg(any(target_os = "ios", target_os = "tvos", test))]
+ fn should_set_ambient(category: &NSString) -> bool {
+     category.isEqualToString(&NSString::from_str("AVAudioSessionCategorySoloAmbient"))
+ }
+--- a/crates/nsh-platform-apple/src/core_text.rs
++++ b/crates/nsh-platform-apple/src/core_text.rs
+@@ -2778,7 +2778,7 @@
+                 false,
+             )
+         }
+-        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+         {
+             use objc2_ui_kit::{
+                 UIFont, UIFontWeightBlack, UIFontWeightMedium, UIFontWeightRegular,
+--- a/crates/nsh-platform-apple/src/lib.rs
++++ b/crates/nsh-platform-apple/src/lib.rs
+@@ -2,7 +2,7 @@
+ //! release runners: `unified_log`): both build on the same Apple frameworks
+ //! for these. A crate of its own so each backend builds from its published
+ //! package (a `#[path]` into a sibling crate does not ship with it).
+-#![cfg(any(target_os = "macos", target_os = "ios"))]
++#![cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+ 
+ pub mod audio;
+ // `backgroundClip: "text"` painting of the macOS and iOS text views, no API
+--- a/crates/nsh-platform-apple/src/media_session.rs
++++ b/crates/nsh-platform-apple/src/media_session.rs
+@@ -71,9 +71,9 @@
+             metadata: None,
+             playback: MediaSessionPlaybackState::None,
+             actions: MediaSessionActions::default(),
+-            #[cfg(target_os = "ios")]
++            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+             activated_playback_category: false,
+-            #[cfg(target_os = "ios")]
++            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+             receiving_remote_events: false,
+         })))
+     }
+@@ -95,9 +95,9 @@
+     metadata: Option<MediaMetadata>,
+     playback: MediaSessionPlaybackState,
+     actions: MediaSessionActions,
+-    #[cfg(target_os = "ios")]
++    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+     activated_playback_category: bool,
+-    #[cfg(target_os = "ios")]
++    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+     receiving_remote_events: bool,
+ }
+ 
+@@ -110,7 +110,7 @@
+             state.metadata = None;
+             state.playback = MediaSessionPlaybackState::None;
+             state.actions = MediaSessionActions::default();
+-            #[cfg(target_os = "ios")]
++            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+             deactivate_ios_session(&mut state);
+             state.id
+         };
+@@ -158,14 +158,14 @@
+ 
+ fn sync(session: &Session, control: &EngineControl) {
+     let (id, active, metadata, playback, actions) = {
+-        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+         let mut state = session.0.borrow_mut();
+-        #[cfg(not(target_os = "ios"))]
++        #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+         let state = session.0.borrow();
+         let active = state.metadata.is_some()
+             || state.playback != MediaSessionPlaybackState::None
+             || state.actions.any();
+-        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+         if !active {
+             deactivate_ios_session(&mut state);
+         } else if state.playback == MediaSessionPlaybackState::Playing {
+@@ -422,7 +422,7 @@
+ 
+ /// On iOS, Control Center and lock-screen Now Playing require an active
+ /// playback `AVAudioSession` and remote-control event reception while playing.
+-#[cfg(target_os = "ios")]
++#[cfg(any(target_os = "ios", target_os = "tvos"))]
+ fn activate_ios_session(state: &mut State) {
+     let _ = load(c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+     if !state.activated_playback_category
+@@ -459,7 +459,7 @@
+     }
+ }
+ 
+-#[cfg(target_os = "ios")]
++#[cfg(any(target_os = "ios", target_os = "tvos"))]
+ fn deactivate_ios_session(state: &mut State) {
+     if state.receiving_remote_events {
+         state.receiving_remote_events = false;
+--- a/crates/nsh-platform-apple/build.rs
++++ b/crates/nsh-platform-apple/build.rs
+@@ -10,7 +10,7 @@
+     println!("cargo:rerun-if-changed=src/os_log.c");
+     println!("cargo:rerun-if-env-changed=SDKROOT");
+     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+-    if os != "macos" && os != "ios" {
++    if os != "macos" && os != "ios" && os != "tvos" {
+         return;
+     }
+     let host_is_apple = std::env::var("HOST").is_ok_and(|host| host.contains("apple"));
+--- a/crates/nsh-platform-ios/Cargo.toml
++++ b/crates/nsh-platform-ios/Cargo.toml
+@@ -72,8 +72,8 @@
+ nsh-dev = { workspace = true, features = ["client"], optional = true }
+ nsh-testing = { workspace = true, features = ["agent"], optional = true }
+ 
+-# UIKit exists on iOS, the iOS simulator and Mac Catalyst (all `target_os = "ios"`).
+-[target.'cfg(target_os = "ios")'.dependencies]
++# The UIKit backend also supports a tvOS host.
++[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
+ tokio.workspace = true
+ nsh-platform-apple.workspace = true
+ dispatch2.workspace = true
+@@ -92,6 +92,6 @@
+ rustc-hash.workspace = true
+ libc.workspace = true
+ 
+-[target.'cfg(target_os = "ios")'.dev-dependencies]
++[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dev-dependencies]
+ # A renderer for the GPU views' test (`gpu.rs`).
+ nsh-gpu.workspace = true
+--- a/crates/nsh-platform-ios/src/lib.rs
++++ b/crates/nsh-platform-ios/src/lib.rs
+@@ -54,7 +54,7 @@
+ //! no auto-repeat, so `repeat` is false; an app that wants repeats starts
+ //! its own timer from the press.
+ 
+-#![cfg(target_os = "ios")]
++#![cfg(any(target_os = "ios", target_os = "tvos"))]
+ 
+ #[cfg(feature = "dev")]
+ mod agent;

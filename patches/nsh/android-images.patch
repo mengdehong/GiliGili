@@ -1,0 +1,483 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ImageTasks.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ImageTasks.java
+new file mode 100644
+index 000000000..fc651103f
+--- /dev/null
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ImageTasks.java
+@@ -0,0 +1,151 @@
++package com.longbridge.nsh;
++
++import java.util.concurrent.ArrayBlockingQueue;
++import java.util.concurrent.Future;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.RejectedExecutionException;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.concurrent.atomic.AtomicLong;
++import java.util.concurrent.atomic.AtomicReference;
++import java.util.IdentityHashMap;
++
++/** Bounded image work. A cancelled queued job releases its inputs immediately. */
++final class ImageTasks {
++    static final int QUEUED = 64;
++    static final long MAX_BYTES = 64L << 20;
++    static final int SOURCES = 128;
++    private static final Object SOURCE_LOCK = new Object();
++    private static final IdentityHashMap<byte[], Integer> SOURCE_ARRAYS = new IdentityHashMap<>();
++    private static final AtomicInteger SOURCE_COUNT = new AtomicInteger();
++    private static final AtomicLong ENCODED_BYTES = new AtomicLong();
++    private static final AtomicLong REJECTED = new AtomicLong();
++    private static final AtomicLong CANCELLED_QUEUED = new AtomicLong();
++    static final AtomicLong DECODED = new AtomicLong();
++    static final AtomicLong SKIPPED_DECODE = new AtomicLong();
++    static final AtomicLong SKIPPED_UPLOAD = new AtomicLong();
++    static final AtomicLong FAILURES = new AtomicLong();
++    static final AtomicLong LIMITED_READS = new AtomicLong();
++    static final AtomicLong PREPARE_ERRORS = new AtomicLong();
++    private static final Pool READS = new Pool(6, "nsh-image-reads");
++    private static final Pool DECODES = new Pool(4, "nsh-images");
++
++    private static final Pool DISCONNECTS = new Pool(1, "nsh-image-disconnect");
++
++    private ImageTasks() {}
++
++    static void disconnect(Runnable work) {
++        // On saturation the interrupted read still closes its own connection.
++        DISCONNECTS.submit(work, () -> {}, () -> {});
++    }
++
++    static Future<?> read(Runnable work, Runnable released, Runnable rejected) {
++        return READS.submit(work, released, rejected);
++    }
++
++    static Future<?> decode(Runnable work, Runnable released, Runnable rejected) {
++        return DECODES.submit(work, released, rejected);
++    }
++
++    /** One read's bytes, shared by all its sizes until their jobs end. */
++    static final class Encoded implements AutoCloseable {
++        final byte[] bytes;
++        private final AtomicInteger owners = new AtomicInteger(1);
++
++        private Encoded(byte[] bytes) { this.bytes = bytes; }
++
++        static Encoded hold(byte[] bytes) {
++            if (bytes == null) return null;
++            if (bytes.length > MAX_BYTES) { LIMITED_READS.incrementAndGet(); return null; }
++            synchronized (SOURCE_LOCK) {
++                Integer held = SOURCE_ARRAYS.get(bytes);
++                if (SOURCE_COUNT.get() >= SOURCES || held == null && bytes.length > MAX_BYTES - ENCODED_BYTES.get()) {
++                    REJECTED.incrementAndGet();
++                    return null;
++                }
++                Encoded source = new Encoded(bytes);
++                SOURCE_ARRAYS.put(bytes, held == null ? 1 : held + 1);
++                SOURCE_COUNT.incrementAndGet();
++                if (held == null) ENCODED_BYTES.addAndGet(bytes.length);
++                return source;
++            }
++        }
++
++        Encoded retain() { owners.incrementAndGet(); return this; }
++
++        @Override public void close() {
++            if (owners.decrementAndGet() != 0) return;
++            synchronized (SOURCE_LOCK) {
++                int held = SOURCE_ARRAYS.get(bytes);
++                if (held == 1) { SOURCE_ARRAYS.remove(bytes); ENCODED_BYTES.addAndGet(-bytes.length); }
++                else SOURCE_ARRAYS.put(bytes, held - 1);
++                SOURCE_COUNT.decrementAndGet();
++            }
++        }
++    }
++
++    private static final class Pool {
++        final AtomicLong active = new AtomicLong();
++        final ThreadPoolExecutor executor;
++
++        Pool(int workers, String name) {
++            executor = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
++                    new ArrayBlockingQueue<>(QUEUED), r -> {
++                        Thread thread = new Thread(r, name);
++                        thread.setDaemon(true);
++                        return thread;
++                    }, new ThreadPoolExecutor.AbortPolicy());
++        }
++
++        Future<?> submit(Runnable work, Runnable released, Runnable rejected) {
++            Job job = new Job(this, work, released);
++            try {
++                executor.execute(job);
++            } catch (RejectedExecutionException error) {
++                REJECTED.incrementAndGet();
++                job.cancel(false);
++                rejected.run();
++            }
++            return job;
++        }
++    }
++
++    private static final class Job extends FutureTask<Void> {
++        final Pool pool;
++        final AtomicBoolean started = new AtomicBoolean();
++        final AtomicReference<Runnable> released;
++
++        Job(Pool pool, Runnable work, Runnable released) {
++            super(work, null);
++            this.pool = pool;
++            this.released = new AtomicReference<>(released);
++        }
++
++        void releaseInput() { Runnable release = released.getAndSet(null); if (release != null) release.run(); }
++
++        @Override public void run() {
++            if (!started.compareAndSet(false, true)) return;
++            pool.active.incrementAndGet();
++            try { super.run(); }
++            finally { pool.active.decrementAndGet(); releaseInput(); }
++        }
++
++        @Override public boolean cancel(boolean interrupt) {
++            boolean cancelled = super.cancel(interrupt);
++            if (cancelled && !started.get()) {
++                if (pool.executor.remove(this)) CANCELLED_QUEUED.incrementAndGet();
++                releaseInput();
++            }
++            return cancelled;
++        }
++    }
++
++    /** Process counters only. No source names or image content are exposed. */
++    static long[] snapshot() {
++        return new long[] { READS.executor.getQueue().size(), READS.active.get(), DECODES.executor.getQueue().size(), DECODES.active.get(),
++                ENCODED_BYTES.get(), REJECTED.get(), CANCELLED_QUEUED.get(), DECODED.get(),
++                SKIPPED_DECODE.get(), SKIPPED_UPLOAD.get(), FAILURES.get(), LIMITED_READS.get(), PREPARE_ERRORS.get(), SOURCE_COUNT.get() };
++    }
++}
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java b/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java
+index 2779da677..a15abde98 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/Images.java
+@@ -13,8 +13,6 @@ import java.nio.ByteBuffer;
+ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.List;
+-import java.util.concurrent.ExecutorService;
+-import java.util.concurrent.Executors;
+ import java.util.concurrent.Future;
+ import java.util.concurrent.atomic.AtomicLong;
+ import java.util.function.Consumer;
+@@ -182,23 +180,6 @@ final class Images {
+     /** The only {@code content:} URIs an image source reads: MediaStore items, as the core grants them. */
+     private static final String MEDIA_STORE = "content://media/";
+ 
+-    /** Decodes, and reads of bytes the engine holds ({@code data:} URIs, blobs): work that never waits on I/O. */
+-    private static final ExecutorService POOL = Executors.newFixedThreadPool(4, r -> {
+-        Thread t = new Thread(r, "nsh-images");
+-        t.setDaemon(true);
+-        return t;
+-    });
+-    /**
+-     * Downloads and file and asset reads, apart from {@link #POOL} as in the shared loader
+-     * ({@code nsh_core::image::loader}, as many threads as its {@code DOWNLOADS}): a download can wait out its
+-     * timeouts, and one sharing the decodes' threads would hold back every decode queued behind it, an icon
+-     * whose bytes are in memory included.
+-     */
+-    private static final ExecutorService READS = Executors.newFixedThreadPool(6, r -> {
+-        Thread t = new Thread(r, "nsh-image-reads");
+-        t.setDaemon(true);
+-        return t;
+-    });
+     /** Encoded images kept for `Image.prefetch` / `getSize` until a view decodes them. */
+     private static final LruCache<String, byte[]> DATA = new LruCache<String, byte[]>(32 << 20) {
+         @Override
+@@ -230,6 +211,7 @@ final class Images {
+         final List<Callback> waiters = new ArrayList<>();
+         /** A pixel buffer's copy into a bitmap ({@link #copyPixels}); null for other images, which download. */
+         Future<?> task;
++        volatile boolean cancelled;
+         /** The copy's own native handle, released once: by the copy, or by a cancel that comes first. */
+         final AtomicLong handle = new AtomicLong();
+ 
+@@ -273,7 +255,7 @@ final class Images {
+         }
+ 
+         /**
+-         * Ends it. An interrupt does not wake a thread waiting for a server, which would keep one of {@link #READS}
++         * Ends it. An interrupt does not wake a thread waiting for a server, which would keep one of the read workers
+          * from the images that show now for as long as the server takes: closing its connection does.
+          */
+         synchronized void cancel() {
+@@ -282,7 +264,7 @@ final class Images {
+             HttpURLConnection c = connection;
+             connection = null;
+             // Off the UI thread: it closes a socket.
+-            if (c != null) POOL.execute(c::disconnect);
++            if (c != null) ImageTasks.disconnect(c::disconnect);
+         }
+     }
+ 
+@@ -297,7 +279,7 @@ final class Images {
+ 
+     /** Fits SVG documents in a square icon slot on the image threads. */
+     Future<?> loadSvgIcons(String[] documents, int size, Consumer<Bitmap[]> done) {
+-        return POOL.submit(() -> {
++        return ImageTasks.decode(() -> {
+             Bitmap[] icons = new Bitmap[documents.length];
+             int[] dimensions = new int[2 * documents.length];
+             try {
+@@ -313,7 +295,7 @@ final class Images {
+                 // An icon that cannot be decoded falls back to the platform drawable.
+             }
+             main.post(() -> done.accept(icons));
+-        });
++        }, () -> {}, () -> main.post(() -> done.accept(new Bitmap[documents.length])));
+     }
+ 
+     /**
+@@ -373,11 +355,13 @@ final class Images {
+     /** Copies the pixel buffer of {@code request} into a bitmap on the image threads, then finishes it. */
+     private void copyPixels(Inflight request) {
+         request.handle.set(retain.getAsLong());
+-        request.task = POOL.submit(() -> {
++        request.task = ImageTasks.decode(() -> {
+             long handle = request.handle.getAndSet(0);
+             Image image = null;
+             String error = null;
+             try {
++                if (request.cancelled) { ImageTasks.SKIPPED_DECODE.incrementAndGet(); return; }
++                ImageTasks.DECODED.incrementAndGet();
+                 image = pixelImage(pixels, handle, request.uri, request.blurPx);
+                 if (image == null) error = "no pixels for " + request.uri;
+             } catch (Exception | OutOfMemoryError e) {
+@@ -385,11 +369,15 @@ final class Images {
+             } finally {
+                 if (handle != 0) Native.release(handle);
+             }
++            if (request.cancelled) { ImageTasks.SKIPPED_UPLOAD.incrementAndGet(); return; }
+             uploadSoon(image);
+             Image result = image;
+             String message = error;
+             main.post(() -> finish(request, result, message));
+-        });
++        }, () -> {
++            long handle = request.handle.getAndSet(0);
++            if (handle != 0) Native.release(handle);
++        }, () -> main.post(() -> finish(request, null, "image queue is full")));
+     }
+ 
+     /** The bitmap of pixel buffer {@code uri}, blurred by {@code blurPx}; null when no source holds it any more. */
+@@ -438,7 +426,9 @@ final class Images {
+     private void fetch(String uri, Inflight request, InfoCallback info) {
+         byte[] data = DATA.get(uri);
+         if (data != null) {
+-            serve(uri, data, request, info);
++            ImageTasks.Encoded encoded = ImageTasks.Encoded.hold(data);
++            if (encoded == null) { fail(request, info, "image bytes budget is full"); return; }
++            try { serve(uri, encoded, request, info); } finally { encoded.close(); }
+             return;
+         }
+         Download download = downloads.get(uri);
+@@ -447,21 +437,29 @@ final class Images {
+             download.handle.set(retain.getAsLong());
+             downloads.put(uri, download);
+             Download started = download;
+-            download.task = (inMemory(uri) ? POOL : READS).submit(() -> {
++            Runnable load = () -> {
+                 long handle = started.handle.getAndSet(0);
+                 byte[] bytes = null;
+                 String error = null;
+                 try {
+                     bytes = read(uri, started, handle);
+-                } catch (Exception e) {
++                } catch (Exception | OutOfMemoryError e) {
+                     error = String.valueOf(e);
+                 } finally {
+                     if (handle != 0) Native.release(handle);
+                 }
+-                byte[] result = bytes;
++                if (started.cancelled()) return;
++                ImageTasks.Encoded result = ImageTasks.Encoded.hold(bytes);
++                if (bytes != null && result == null) error = "image bytes budget is full";
+                 String message = error;
+                 main.post(() -> bytesReady(uri, started, result, message));
+-            });
++            };
++            Runnable rejected = () -> main.post(() -> bytesReady(uri, started, null, "image queue is full"));
++            Runnable released = () -> {
++                long handle = started.handle.getAndSet(0);
++                if (handle != 0) Native.release(handle);
++            };
++            download.task = inMemory(uri) ? ImageTasks.decode(load, released, rejected) : ImageTasks.read(load, released, rejected);
+         }
+         if (request != null) download.requests.add(request);
+         if (info != null) download.infos.add(info);
+@@ -472,25 +470,36 @@ final class Images {
+         return uri.startsWith("data:") || uri.startsWith("blob:");
+     }
+ 
+-    private void bytesReady(String uri, Download download, byte[] bytes, String error) {
+-        if (downloads.get(uri) != download) return;
+-        downloads.remove(uri);
+-        if (bytes != null && !download.infos.isEmpty()) DATA.put(uri, bytes);
+-        for (Inflight request : download.requests) {
+-            if (bytes != null) serve(uri, bytes, request, null);
+-            else finish(request, null, error);
+-        }
+-        for (InfoCallback info : download.infos) {
+-            if (bytes != null) serve(uri, bytes, null, info);
+-            else info.done(0, 0, error);
+-        }
++    private void bytesReady(String uri, Download download, ImageTasks.Encoded encoded, String error) {
++        try {
++            if (downloads.get(uri) != download) return;
++            downloads.remove(uri);
++            if (encoded != null && !download.infos.isEmpty()) DATA.put(uri, encoded.bytes);
++            for (Inflight request : download.requests) {
++                if (encoded != null) serve(uri, encoded, request, null);
++                else finish(request, null, error);
++            }
++            for (InfoCallback info : download.infos) {
++                if (encoded != null) serve(uri, encoded, null, info);
++                else info.done(0, 0, error);
++            }
++        } finally { if (encoded != null) encoded.close(); }
++    }
++
++    private void fail(Inflight request, InfoCallback info, String error) {
++        main.post(() -> {
++            if (request != null) finish(request, null, error);
++            if (info != null) info.done(0, 0, error);
++        });
+     }
+ 
+     /** Decodes `bytes` for `request` (off the UI thread), or reads their size for `info`. */
+-    private void serve(String uri, byte[] bytes, Inflight request, InfoCallback info) {
++    private void serve(String uri, ImageTasks.Encoded encoded, Inflight request, InfoCallback info) {
++        byte[] bytes = encoded.bytes;
+         if (info != null) {
+             // An SVG's size takes parsing it, a photo's reading its EXIF orientation: measured on the image threads.
+-            POOL.submit(() -> {
++            encoded.retain();
++            ImageTasks.read(() -> {
+                 int[] size = new int[4];
+                 try {
+                     if (maybeSvg(bytes) && Native.svg(bytes, -1, 0, size, new float[2]) != null) {
+@@ -507,7 +516,7 @@ final class Images {
+                     if (pixels != null) info.done(pixels[0], pixels[1], null);
+                     else info.done(0, 0, "cannot read the size of " + uri);
+                 });
+-            });
++            }, encoded::close, () -> fail(null, info, "image queue is full"));
+             return;
+         }
+         if (request == null || inflight.get(request.key) != request) return;
+@@ -515,7 +524,10 @@ final class Images {
+         int svgPx = Math.max(request.maxPx, 0), blurPx = request.blurPx;
+         int maxPx = unsized ? displayPx() : request.maxPx;
+         int coverWidth = unsized ? 0 : request.coverWidth, coverHeight = unsized ? 0 : request.coverHeight;
+-        POOL.submit(() -> {
++        encoded.retain();
++        request.task = ImageTasks.decode(() -> {
++            if (request.cancelled) { ImageTasks.SKIPPED_DECODE.incrementAndGet(); return; }
++            ImageTasks.DECODED.incrementAndGet();
+             Image image = null;
+             String error = null;
+             try {
+@@ -526,11 +538,12 @@ final class Images {
+             } catch (Exception | OutOfMemoryError e) {
+                 error = String.valueOf(e);
+             }
++            if (request.cancelled) { ImageTasks.SKIPPED_UPLOAD.incrementAndGet(); return; }
+             uploadSoon(image);
+             Image result = image;
+             String message = error;
+             main.post(() -> finish(request, result, message));
+-        });
++        }, encoded::close, () -> fail(request, null, "image queue is full"));
+     }
+ 
+     /**
+@@ -538,7 +551,10 @@ final class Images {
+      * frame that shows it, instead of in that frame.
+      */
+     private static void uploadSoon(Image image) {
+-        if (image != null && image.content instanceof Bitmap) ((Bitmap) image.content).prepareToDraw();
++        if (image != null && image.content instanceof Bitmap) {
++            try { ((Bitmap) image.content).prepareToDraw(); }
++            catch (RuntimeException | OutOfMemoryError error) { ImageTasks.PREPARE_ERRORS.incrementAndGet(); }
++        }
+     }
+ 
+     /** The pixel size in a bitmap's header, as the image is shown ({@link #decode}); null when it has none. */
+@@ -773,6 +789,7 @@ final class Images {
+         request.waiters.remove(callback);
+         if (!request.waiters.isEmpty()) return;
+         inflight.remove(key);
++        request.cancelled = true;
+         if (request.task != null) {
+             request.task.cancel(false);
+             // A copy cancelled before it started never takes its handle.
+@@ -795,6 +812,7 @@ final class Images {
+     private void finish(Inflight request, Image image, String error) {
+         if (inflight.get(request.key) != request) return;
+         inflight.remove(request.key);
++        if (image == null) ImageTasks.FAILURES.incrementAndGet();
+         if (image != null && image.content instanceof Bitmap) {
+             // Another surface may have finished the same variant while this one decoded.
+             Image cached = Native.cachedImage(request.key);
+@@ -895,11 +913,14 @@ final class Images {
+                     throw new java.io.IOException("HTTP " + status);
+                 }
+                 long total = Math.max(0, c.getContentLengthLong());
++                checkBytes(total);
+                 InputStream in = c.getInputStream();
+-                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(total > 0 ? (int) Math.min(total, 1 << 26) : 1 << 16);
++                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(total > 0 ? (int) Math.min(total, 1 << 16) : 1 << 16);
+                 byte[] buffer = new byte[1 << 15];
+                 long last = 0;
+                 for (int n; (n = in.read(buffer)) > 0; ) {
++                    if (download.cancelled() || Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("image cancelled");
++                    checkBytes((long) out.size() + n);
+                     out.write(buffer, 0, n);
+                     long now = android.os.SystemClock.uptimeMillis();
+                     long loaded = out.size();
+@@ -928,7 +949,7 @@ final class Images {
+             android.net.Uri item = android.net.Uri.parse(uri).buildUpon().scheme("content").authority("media").build();
+             try (InputStream in = resolver.openInputStream(item)) {
+                 if (in == null) throw new java.io.FileNotFoundException(uri);
+-                return Net.readAll(in);
++                return readBounded(in);
+             }
+         }
+         String path = uri;
+@@ -948,7 +969,27 @@ final class Images {
+             if (path == null) throw new java.io.FileNotFoundException(uri);
+         }
+         try (InputStream in = new FileInputStream(path)) {
+-            return Net.readAll(in);
++            return readBounded(in);
++        }
++    }
++
++    private static void checkBytes(long bytes) throws java.io.IOException {
++        if (bytes > ImageTasks.MAX_BYTES) {
++            ImageTasks.LIMITED_READS.incrementAndGet();
++            throw new java.io.IOException("image exceeds byte limit");
++        }
++    }
++
++    private static byte[] readBounded(InputStream input) throws java.io.IOException {
++        try (InputStream in = input) {
++            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
++            byte[] buffer = new byte[1 << 15];
++            for (int n; (n = in.read(buffer)) > 0; ) {
++                if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("image cancelled");
++                checkBytes((long) out.size() + n);
++                out.write(buffer, 0, n);
++            }
++            return out.toByteArray();
+         }
+     }
+ 
