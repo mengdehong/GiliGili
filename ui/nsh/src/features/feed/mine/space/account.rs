@@ -181,7 +181,9 @@ impl Form {
                 view()
                     .flex_1()
                     .min_w_0()
-                    .bg(tokens::INPUT)
+                    .bg(tokens::POPOVER)
+                    .border_1()
+                    .border_color(tokens::hairline_strong)
                     .px(px(10.))
                     .rounded(px(tokens::radius::SM))
                     .child(

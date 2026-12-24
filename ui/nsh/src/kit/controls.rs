@@ -283,9 +283,11 @@ pub(crate) fn segmented(
     view()
         .flex_none()
         .flex_row()
-        .bg(tokens::INPUT)
+        .bg(tokens::POPOVER)
         .rounded(px(tokens::radius::MD))
-        .p(px(2.))
+        .border_1()
+        .border_color(tokens::hairline_strong)
+        .p(px(1.))
         .children(labels.into_iter().enumerate().map(move |(index, label)| {
             button(
                 ctx,
