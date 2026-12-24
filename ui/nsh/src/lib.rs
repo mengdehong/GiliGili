@@ -142,6 +142,7 @@ impl From<Shell> for kit::InputContext {
         Self {
             ui_ctx: shell.ui_ctx,
             keys: shell.keys,
+            fullscreen_input: shell.fullscreen_input,
         }
     }
 }

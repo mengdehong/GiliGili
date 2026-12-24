@@ -10,6 +10,7 @@ use nsh_core::prelude::{Memo, Signal};
 pub struct InputContext {
     pub ui_ctx: Memo<UiContext>,
     pub keys: Signal<bool>,
+    pub fullscreen_input: bool,
 }
 
 impl InputContext {
