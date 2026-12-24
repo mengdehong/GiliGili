@@ -130,14 +130,7 @@ impl Source {
 }
 
 fn matching(rules: &Source, kind: Option<RuleKind>, query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    (0..rules.len())
-        .filter(|&index| {
-            let (category, text) = rules.parts(index);
-            kind.is_none_or(|selected| selected == category)
-                && (query.is_empty() || text.to_lowercase().contains(&query))
-        })
-        .collect()
+    crate::preferences::danmaku::matching_rules((0..rules.len()).map(|i| rules.parts(i)), kind, query)
 }
 
 const ROW_HEIGHT: f32 = 31.;

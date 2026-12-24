@@ -4,7 +4,7 @@ pub mod cloud;
 mod controls;
 
 pub use controls::Control;
-pub use danmaku_core::preferences::{Rule, RuleKind};
+pub use danmaku_core::preferences::{Rule, RuleKind, matching_rules};
 use danmaku_core::{Filter, RuleError, preferences::Prefs};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, sync::Arc};

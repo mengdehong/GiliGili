@@ -22,6 +22,14 @@ pub fn key(ui: &mut Headless, key: &'static str) -> Result<(), &'static str> {
 #[allow(dead_code)]
 pub fn open_setting(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
     expect(ui, "id:settings")?;
+    if ui
+        .screen()
+        .accessibility_state("id:settings-account")
+        .is_ok_and(|s| s.selected)
+    {
+        ui.press("id:settings-viewing")
+            .map_err(|_| "viewing settings")?;
+    }
     if ui.screen().id("id:settings-viewing").is_ok() && ui.screen().id(id).is_err() {
         let route: &[&str] = match id {
             "id:settings-navigation" | "id:settings-density" => &["left", "left", "ok"],

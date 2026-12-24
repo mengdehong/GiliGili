@@ -37,6 +37,23 @@ pub enum Rule {
     User(NonZeroU64),
 }
 
+pub fn matching_rules<'a>(
+    rules: impl IntoIterator<Item = (RuleKind, std::borrow::Cow<'a, str>)>,
+    kind: Option<RuleKind>,
+    query: &str,
+) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    rules
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (category, text))| {
+            (kind.is_none_or(|selected| selected == category)
+                && (query.is_empty() || text.to_lowercase().contains(&query)))
+            .then_some(index)
+        })
+        .collect()
+}
+
 impl RuleKind {
     pub const ALL: [Self; 3] = [Self::Keyword, Self::Regex, Self::User];
 
@@ -289,7 +306,21 @@ fn cloud_level(value: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Prefs, Rule, Style};
+    use super::{Prefs, Rule, RuleKind, Style, matching_rules};
+
+    #[test]
+    fn searching_rules_preserves_source_indices_and_treats_patterns_as_text() {
+        let rules = [
+            Rule::Keyword("ABC".into()),
+            Rule::Regex("aBc[12]".into()),
+            Rule::Keyword("abc1".into()),
+        ];
+        let matching = |kind, query: &str| matching_rules(rules.iter().map(Rule::parts), kind, query);
+        assert_eq!(matching(None, "  aBc "), [0, 1, 2]);
+        assert_eq!(matching(Some(RuleKind::Keyword), "BC"), [0, 2]);
+        assert_eq!(matching(None, "[1"), [1]);
+        assert!(matching(Some(RuleKind::Regex), "abc1").is_empty());
+    }
 
     #[test]
     fn outline_strength_is_relative_to_the_standard_preset() {
