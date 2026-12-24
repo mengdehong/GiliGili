@@ -32,7 +32,7 @@ use app_core::streams::{
 };
 use mobile_client::comments::Control;
 use mobile_client::preferences::{
-    CAPTION_SCALES, CaptionPosition, CardDensity, HistoryMode, Preferences, SKIP_SECONDS,
+    CAPTION_SCALES, CaptionPosition, CardDensity, CardList, HistoryMode, Preferences, SKIP_SECONDS,
 };
 
 use super::feed::{Browser, PageRail};
@@ -122,7 +122,13 @@ impl Category {
             Self::Appearance => &[
                 (
                     "排版与布局",
-                    &[More(details::Detail::Navigation), Density, FontSize],
+                    &[
+                        More(details::Detail::Navigation),
+                        Density,
+                        CardWidth(CardList::Browse),
+                        CardWidth(CardList::Search),
+                        FontSize,
+                    ],
                 ),
                 (
                     "主题与颜色",
@@ -603,6 +609,7 @@ impl Editor {
             | Setting::ManageAccounts => self.shell.secure_storage,
             Setting::Feedback | Setting::Repository => !self.shell.tv,
             Setting::CopyInfo => self.shell.clipboard,
+            Setting::CardWidth(_) => self.shell.policy_untracked().is_tablet(),
             Setting::PauseDisconnect => self.shell.audio_disconnect,
             Setting::SystemControls => self.shell.system_media,
             Setting::PrivateTitle | Setting::TrackButtons => {
@@ -1003,7 +1010,11 @@ impl Editor {
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
             Setting::Width(side) => return self.open_width(side),
-            Setting::Filter(_) | Setting::CommentWords | Setting::PostWords | Setting::Rates => {
+            Setting::CardWidth(_)
+            | Setting::Filter(_)
+            | Setting::CommentWords
+            | Setting::PostWords
+            | Setting::Rates => {
                 return self.edit_text(setting);
             }
             Setting::Blocked(kind) => return self.block_item(kind, false),

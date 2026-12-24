@@ -57,6 +57,7 @@ impl Hit {
             Setting::DayTheme => "薄荷 暖白 冰川蓝",
             Setting::AccentColor => "主题色 颜色 配色",
             Setting::FontSize => "字号 缩放 字体",
+            Setting::CardWidth(_) => "自定义 密度 列数 布局 网格",
             _ => "",
         };
         let keys = format!(

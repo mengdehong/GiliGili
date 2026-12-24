@@ -356,6 +356,7 @@ impl Editor {
             .with_untracked(|prefs| match setting {
                 Setting::SponsorServer => sponsor::address(prefs).into(),
                 Setting::SponsorMinimum => prefs.sponsor.minimum().to_string(),
+                Setting::CardWidth(list) => prefs.card_width(list).to_string(),
                 Setting::WebAddress => self.backup.address.get_untracked(),
                 Setting::WebUser => self.backup.user.get_untracked(),
                 Setting::CdnVideo => self.cdn.draft(),
@@ -443,6 +444,13 @@ impl Editor {
                     self.persist_then(prefs, move || self.close_text());
                 }
                 Err(error) => self.text.error.set(String::from(error)),
+            }
+            return;
+        }
+        if let Setting::CardWidth(list) = setting {
+            match prefs.card_widths.set(list, value) {
+                Ok(()) => self.persist_then(prefs, move || self.close_text()),
+                Err(error) => self.text.error.set(error.into()),
             }
             return;
         }
@@ -545,6 +553,11 @@ impl Editor {
                 "settings-color-input",
                 "输入六位十六进制颜色，如 #4385D9。",
                 7,
+            ),
+            Setting::CardWidth(_) => (
+                "settings-width-input",
+                "输入 160–520 dp 的整数，留空跟随密度。选择密度预设会重置两项宽度。",
+                8,
             ),
             Setting::Rates => (
                 "settings-rates-input",

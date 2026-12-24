@@ -77,6 +77,7 @@ pub(super) enum Setting {
     Feed,
     Navigation,
     Density,
+    CardWidth(CardList),
     ThemeMode,
     DayTheme,
     NightTheme,
@@ -280,6 +281,8 @@ impl Setting {
             Self::Visual(item) => item.info(),
             Self::FontSize => ("settings-text-size", "文字大小"),
             Self::Density => ("settings-density", "卡片密度"),
+            Self::CardWidth(CardList::Browse) => ("settings-browse-width", "浏览卡片最小宽度"),
+            Self::CardWidth(CardList::Search) => ("settings-search-width", "搜索卡片最小宽度"),
         }
     }
 
@@ -541,11 +544,23 @@ impl Setting {
                     .chain(FONT_SCALES.iter().map(|&v| (Some(v), format!("{v}%")))),
                 |p, v| p.appearance.font_scale = v,
             ),
-            Self::Density => choices(
-                p.card_density,
-                CardDensity::ALL.map(|v| (v, v.label())),
-                |p, v| p.card_density = v,
-            ),
+            Self::Density => {
+                let custom = p.card_widths.custom();
+                choices(
+                    (!custom).then_some(p.card_density),
+                    CardDensity::ALL
+                        .into_iter()
+                        .map(|v| (Some(v), v.label()))
+                        .chain(custom.then_some((None, "自定义"))),
+                    |p, preset| {
+                        if let Some(density) = preset {
+                            p.card_density = density;
+                            p.card_widths = Default::default();
+                        }
+                    },
+                )
+            }
+            Self::CardWidth(list) => Link(format!("{} dp", p.card_width(list))),
             Self::WatchSync => toggle(p.watch_sync, |p, b| p.watch_sync = b),
             Self::Proxy => {
                 use app_core::network::ProxyMode;

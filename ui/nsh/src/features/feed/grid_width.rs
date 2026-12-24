@@ -1,12 +1,13 @@
 use super::*;
 use crate::sidebar::{Resize, width_handle};
-use mobile_client::preferences::GridKind;
+use mobile_client::preferences::{CardList, GridKind};
 use ui_model::design;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Pane {
     kind: GridKind,
     minimum: f32,
+    custom: bool,
     maximum: f32,
     viewport: f32,
 }
@@ -36,12 +37,19 @@ impl GridResize {
             })?;
             let viewport = ctx.content_width() - ctx.rail_width();
             let maximum = (viewport - 2. * ctx.grid_margin()).max(1.);
-            let minimum = kind
-                .minimum_width(shell.preferences.with(|p| p.card_density.widths().0))
-                .min(maximum);
+            let list = if kind == GridKind::Shared {
+                CardList::Search
+            } else {
+                CardList::Browse
+            };
+            let (base, custom) = shell
+                .preferences
+                .with(|p| (p.card_width(list), p.card_widths.get(list).is_some()));
+            let minimum = kind.minimum_width(base).min(maximum);
             Some(Pane {
                 kind,
                 minimum,
+                custom,
                 maximum,
                 viewport,
             })
@@ -59,7 +67,8 @@ impl GridResize {
             None => shell
                 .sidebars
                 .grid(shell, p.kind)
-                .resolve(p.kind, p.maximum)?,
+                .resolve(p.kind, p.maximum)
+                .or_else(|| p.custom.then_some(p.maximum))?,
         };
         Some((width.clamp(p.minimum, p.maximum), p.minimum))
     }

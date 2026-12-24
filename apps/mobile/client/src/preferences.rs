@@ -84,6 +84,55 @@ impl From<HistoryMode> for bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardList {
+    Browse,
+    Search,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardWidths {
+    browse: Option<u16>,
+    search: Option<u16>,
+}
+
+impl CardWidths {
+    pub fn get(self, list: CardList) -> Option<u16> {
+        match list {
+            CardList::Browse => self.browse,
+            CardList::Search => self.search,
+        }
+    }
+
+    pub fn set(&mut self, list: CardList, value: &str) -> Result<(), &'static str> {
+        let value = value.trim();
+        let width = if value.is_empty() {
+            None
+        } else {
+            let parsed = value
+                .parse::<u16>()
+                .ok()
+                .filter(|w| CardDensity::WIDTH_RANGE.contains(w));
+            Some(parsed.ok_or("请输入 160 到 520 之间的整数。")?)
+        };
+        match list {
+            CardList::Browse => self.browse = width,
+            CardList::Search => self.search = width,
+        }
+        Ok(())
+    }
+
+    pub fn custom(self) -> bool {
+        self.browse.is_some() || self.search.is_some()
+    }
+
+    fn normalize(&mut self) {
+        self.browse = self.browse.filter(|w| CardDensity::WIDTH_RANGE.contains(w));
+        self.search = self.search.filter(|w| CardDensity::WIDTH_RANGE.contains(w));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarWidths {
@@ -185,6 +234,7 @@ pub struct Preferences {
     pub appearance: appearance::Appearance,
     pub visuals: appearance::Local,
     pub card_density: CardDensity,
+    pub card_widths: CardWidths,
     pub sidebars: SidebarWidths,
     pub grid_widths: GridWidths,
     pub autoplay: bool,
@@ -230,6 +280,7 @@ impl Default for Preferences {
             appearance: Default::default(),
             visuals: Default::default(),
             card_density: CardDensity::default(),
+            card_widths: CardWidths::default(),
             sidebars: SidebarWidths::default(),
             grid_widths: GridWidths::default(),
             autoplay: true,
@@ -379,7 +430,18 @@ impl Preferences {
         self.hold_rate.resolve(selected).clamp(25, 400)
     }
 
+    pub fn card_width(&self, list: CardList) -> u16 {
+        self.card_widths.get(list).unwrap_or_else(|| {
+            let (browse, search) = self.card_density.widths();
+            match list {
+                CardList::Browse => browse,
+                CardList::Search => search,
+            }
+        })
+    }
+
     pub fn normalized(mut self) -> Self {
+        self.card_widths.normalize();
         self.network.retry_count = self
             .network
             .retry_count
@@ -472,6 +534,7 @@ impl Preferences {
             appearance: field(&map, "appearance", default.appearance),
             visuals: field(&map, "visuals", default.visuals),
             card_density: field(&map, "card_density", default.card_density),
+            card_widths: field(&map, "card_widths", default.card_widths),
             sidebars: field(&map, "sidebars", default.sidebars),
             grid_widths: field(&map, "grid_widths", default.grid_widths),
             autoplay: field(&map, "autoplay", default.autoplay),
@@ -597,6 +660,27 @@ mod tests {
                 .unwrap()
                 .remember()
         );
+    }
+
+    #[test]
+    fn card_widths_are_independent_and_ignore_invalid_or_absent_overrides() {
+        let mut p = Preferences::decode(json!({
+            "card_density": "compact",
+            "card_widths": { "search": 520, "browse": 159 }
+        }))
+        .unwrap();
+        let (browse, search) = CardDensity::Compact.widths();
+        assert_eq!(p.card_width(CardList::Browse), browse);
+        assert_eq!(p.card_width(CardList::Search), 520);
+        for value in ["159", "521", "-200", "4.5", "99999999"] {
+            assert!(p.card_widths.set(CardList::Search, value).is_err());
+        }
+        assert_eq!(p.card_width(CardList::Search), 520);
+        p.card_widths.set(CardList::Search, "").unwrap();
+        p.card_widths.set(CardList::Browse, "160").unwrap();
+        let saved = Preferences::decode(p.encode(Value::Null).unwrap()).unwrap();
+        assert_eq!(saved.card_width(CardList::Browse), 160);
+        assert_eq!(saved.card_width(CardList::Search), search);
     }
 
     #[test]

@@ -10,6 +10,7 @@ const PORTABLE: &[&str] = &[
     "navigation",
     "shortcuts",
     "card_density",
+    "card_widths",
     "sidebars",
     "grid_widths",
     "feed",
