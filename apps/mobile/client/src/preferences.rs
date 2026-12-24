@@ -189,6 +189,7 @@ pub struct Preferences {
     pub grid_widths: GridWidths,
     pub autoplay: bool,
     pub muted: bool,
+    pub system_media: app_core::system_media::SystemMedia,
     pub danmaku: crate::comments::Comments,
     pub subtitle_policy: SubtitlePolicy,
     pub caption_position: CaptionPosition,
@@ -233,6 +234,7 @@ impl Default for Preferences {
             grid_widths: GridWidths::default(),
             autoplay: true,
             muted: false,
+            system_media: Default::default(),
             danmaku: crate::comments::Comments::default(),
             subtitle_policy: SubtitlePolicy::default(),
             caption_position: CaptionPosition::default(),
@@ -303,6 +305,13 @@ impl Preferences {
         } else {
             self.comments.show_video
         }
+    }
+
+    pub fn publish_media_title(&self, records_progress: bool) -> bool {
+        self.remember()
+            && records_progress
+            && self.system_media.enabled
+            && !self.system_media.hide_metadata
     }
 
     pub fn remember(&self) -> bool {
@@ -467,6 +476,7 @@ impl Preferences {
             grid_widths: field(&map, "grid_widths", default.grid_widths),
             autoplay: field(&map, "autoplay", default.autoplay),
             muted: field(&map, "muted", default.muted),
+            system_media: field(&map, "system_media", default.system_media),
             danmaku: field(&map, "danmaku", default.danmaku),
             subtitle_policy: field(&map, "subtitle_policy", default.subtitle_policy),
             caption_position: field(&map, "caption_position", default.caption_position),
@@ -538,6 +548,31 @@ mod tests {
     use super::*;
     use app_core::streams::VideoQuality;
     use serde_json::json;
+
+    #[test]
+    fn system_media_controls_preserve_privacy_for_unrecorded_playback() {
+        let mut prefs =
+            Preferences::decode(json!({"system_media":{"track_buttons":"seek"}})).unwrap();
+        assert!(prefs.system_media.enabled);
+        assert!(prefs.system_media.pause_on_disconnect);
+        assert!(prefs.publish_media_title(true));
+        assert!(!prefs.publish_media_title(false));
+        prefs.history_mode = HistoryMode::Paused;
+        assert!(!prefs.publish_media_title(true));
+        prefs.history_mode = HistoryMode::Remember;
+        prefs.system_media.enabled = false;
+        assert!(!prefs.publish_media_title(true));
+        prefs.system_media.enabled = true;
+        prefs.system_media.hide_metadata = true;
+        prefs.system_media.pause_on_disconnect = false;
+        let saved = Preferences::decode(prefs.encode(Value::Null).unwrap()).unwrap();
+        assert!(!saved.publish_media_title(true));
+        assert!(!saved.system_media.pause_on_disconnect);
+        assert_eq!(
+            saved.system_media.track_buttons,
+            app_core::system_media::MediaTrackButtons::Seek
+        );
+    }
 
     #[test]
     fn temporary_history_pause_is_never_saved_as_a_permanent_choice() {

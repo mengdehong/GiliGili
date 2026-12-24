@@ -136,6 +136,7 @@ pub fn reset(current: &Preferences) -> Preferences {
         search: current.search,
         history_mode: current.history_mode,
         watch_sync: current.watch_sync,
+        system_media: current.system_media,
         video: current.video.clone(),
         comments: app_core::comments::Preferences {
             record_sent: current.comments.record_sent,
@@ -227,6 +228,7 @@ mod tests {
             .default_folders
             .insert(123.try_into().unwrap(), 456.try_into().unwrap());
         p.network.http2 = false;
+        p.system_media.hide_metadata = true;
         p
     }
 
@@ -269,6 +271,7 @@ mod tests {
         doc["settings"]["comments"]["record_sent"] = true.into();
         doc["settings"]["remember"] = true.into();
         doc["settings"]["watch_sync"] = false.into();
+        doc["settings"]["system_media"] = serde_json::json!({"hide_metadata": false});
         doc["settings"]["video"] = serde_json::json!({});
         let next = restore(doc.to_string().as_bytes(), &current).unwrap();
         assert_eq!(next.network, current.network);
@@ -277,6 +280,7 @@ mod tests {
             assert_eq!(p.video, current.video);
             assert_eq!(p.history_mode, HistoryMode::Paused);
             assert!(p.watch_sync);
+            assert!(p.system_media.hide_metadata);
             assert!(p.danmaku.sync_rules());
             assert!(!p.comments.record_sent);
         }
