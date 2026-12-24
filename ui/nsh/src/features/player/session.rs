@@ -239,6 +239,19 @@ impl Player {
         self.open_clip(Clip::from(part), position, autoplay);
     }
 
+    pub(in crate::features) fn reload_video(self) {
+        if self.error.with_untracked(Option::is_some) {
+            self.command("play", Value::Null);
+            return;
+        }
+        self.open_clip(
+            self.active_clip(),
+            Duration::from_millis(self.position()),
+            self.status
+                .with_untracked(|status| status.requested || status.playing),
+        );
+    }
+
     pub(super) fn active_clip(self) -> Clip {
         self.catalog
             .with(|playback| playback.as_ref().map(|p| p.clip().clone()))
@@ -399,8 +412,8 @@ impl Player {
             "muted": self.levels.muted.get_untracked(),
             "limitMs": source.access.preview_limit().map_or(0, |d| d.as_millis() as u64)
         });
-        props["hasPrevious"] = json!(self.has_neighbor(false));
-        props["hasNext"] = json!(self.has_neighbor(true));
+        props["hasPrevious"] = json!(self.can_step(false));
+        props["hasNext"] = json!(self.can_step(true));
         if let Some(kind) = self.offline {
             props["segments"] = json!(source.segments);
             log::info!(
@@ -994,7 +1007,7 @@ impl Player {
             pip: self.shell.pip,
             rotate: self.shell.can_rotate.get_untracked(),
             full: self.full.get_untracked(),
-            has_next: self.shell.family == UiFamily::LargeScreen && self.has_neighbor(true),
+            has_next: self.shell.family == UiFamily::LargeScreen && self.can_step(true),
             wide: stage_w >= if policy.is_tv() { 920. } else { 740. },
             has_episodes: self.has_episodes(),
             has_related: detail.local().is_none() && detail.series().is_none(),
@@ -1313,11 +1326,11 @@ impl Player {
                     self.command(key, Value::Null);
                     return true;
                 }
-                "pageUp" | "previous" if self.playlist.queued() || self.has_neighbor(false) => {
+                "pageUp" | "previous" if self.playlist.queued() || self.can_step(false) => {
                     self.step(Move::Previous);
                     return true;
                 }
-                "pageDown" | "next" if self.playlist.queued() || self.has_neighbor(true) => {
+                "pageDown" | "next" if self.playlist.queued() || self.can_step(true) => {
                     self.step(Move::Next);
                     return true;
                 }
@@ -1329,10 +1342,10 @@ impl Player {
             }
         }
         match key {
-            "pageUp" | "previous" if self.playlist.queued() || self.has_neighbor(false) => {
+            "pageUp" | "previous" if self.playlist.queued() || self.can_step(false) => {
                 self.step(Move::Previous)
             }
-            "pageDown" | "next" if self.playlist.queued() || self.has_neighbor(true) => {
+            "pageDown" | "next" if self.playlist.queued() || self.can_step(true) => {
                 self.step(Move::Next)
             }
             "tab" | "shiftTab" => {
@@ -1643,14 +1656,12 @@ impl Player {
         if self.menu.get_untracked() != Some(menu) {
             return;
         }
-        if self.popover_tool(menu).is_some() {
-            if menu == Menu::Speed {
-                if let Some(rate) = RATES.get(index) {
-                    self.item.set(index);
-                    self.apply_rate(*rate);
-                }
-                return;
+        if menu == Menu::Speed && self.popover_tool(menu).is_some() {
+            if let Some(rate) = RATES.get(index) {
+                self.item.set(index);
+                self.apply_rate(*rate);
             }
+            return;
         }
         if self.shell.family == UiFamily::LargeScreen
             && matches!(menu, Menu::Video | Menu::Caption(captions::Panel::Tracks))

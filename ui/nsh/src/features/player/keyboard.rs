@@ -78,8 +78,8 @@ impl Player {
             Shortcut::SkipSegment => {
                 self.skip_credits();
             }
-            Shortcut::NextEpisode if self.has_neighbor(true) => self.step(Move::Next),
-            Shortcut::PreviousEpisode if self.has_neighbor(false) => self.step(Move::Previous),
+            Shortcut::NextEpisode if self.can_step(true) => self.step(Move::Next),
+            Shortcut::PreviousEpisode if self.can_step(false) => self.step(Move::Previous),
             Shortcut::RateNormal => self.apply_rate(NORMAL_RATE),
             Shortcut::RateDown | Shortcut::RateUp => {
                 let current = (100. * self.speed.get_untracked()).round() as u16;

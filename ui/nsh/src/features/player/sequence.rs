@@ -64,6 +64,24 @@ impl Intent {
 }
 
 impl Player {
+    fn collection_neighbor(self, forward: bool) -> Option<Target> {
+        if self.shell.family != UiFamily::LargeScreen || self.playlist.queued() {
+            return None;
+        }
+        let data = self.detail.get();
+        if !data.is_upload() || data.video.interactive || data.video.parts.len() > 1 {
+            return None;
+        }
+        let at = data.collection_index(self.part.get_untracked())?;
+        let index = at.checked_add_signed(if forward { 1 } else { -1 })?;
+        let episode = data.video.collection.as_ref()?.episodes.get(index)?;
+        Some(Target::Online(episode.playback_link(false)))
+    }
+
+    pub(super) fn can_step(self, forward: bool) -> bool {
+        self.has_neighbor(forward) || self.collection_neighbor(forward).is_some()
+    }
+
     pub(super) fn has_neighbor(self, forward: bool) -> bool {
         if self.playlist.queued() {
             self.playlist.queue.with(|queue| {
@@ -137,6 +155,11 @@ impl Player {
             )
         {
             self.go_to(next, intent);
+            return;
+        } else if !matches!(action, Move::Select(_))
+            && let Some(next) = self.collection_neighbor(matches!(action, Move::Next))
+        {
+            self.transfer_to(next, intent);
             return;
         }
         self.message("已到列表边界");
