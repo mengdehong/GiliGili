@@ -9,6 +9,7 @@ use crate::{
     tokens::{self, ControlScale},
 };
 use nsh_core::prelude::*;
+use ui_model::design;
 
 #[derive(Clone, Copy)]
 pub struct RailItem<T> {
@@ -107,9 +108,16 @@ pub fn destinations<T: Copy + 'static>(
     let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
     let count = (browse_items.len() + utility_items.len()) as f32;
     let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
-    let natural = ui_model::design::RAIL_BUTTON * if policy.is_tv() { 1.2 } else { 1. };
+    let scale = if policy.is_tv() { 1.2 } else { 1. };
+    let natural = design::RAIL_BUTTON * scale;
     let measured = signal(policy.content_height() - policy.top_bar_height());
-    let ideal = 32. + 12. * gaps as f32 + if has_groups { 20. } else { 0. };
+    let ideal = 2. * design::GUTTER
+        + design::ITEM_GAP * gaps as f32
+        + if has_groups {
+            2. * design::RAIL_SEPARATOR
+        } else {
+            0.
+        };
     let button = computed(move || {
         ((measured.get() - 2. - ideal * 0.25) / count.max(1.))
             .floor()
@@ -119,7 +127,7 @@ pub fn destinations<T: Copy + 'static>(
     let spacing = computed(move || {
         let button = button.get();
         let room = measured.get() - button * count - 1.;
-        (room / ideal).clamp(0.25, button / 40.)
+        (room / ideal).clamp(0.25, button / design::RAIL_BUTTON)
     });
     let render_item = move |RailItem {
                                 value,
@@ -144,7 +152,7 @@ pub fn destinations<T: Copy + 'static>(
                 input.note_touch();
                 press(value);
             })
-            .child(icon(glyph, natural * 0.5, move || {
+            .child(icon(glyph, design::RAIL_ICON * scale, move || {
                 rgb(if shows_focus(ctx.get(), focused()) || active() {
                     tokens::ACCENT
                 } else {
@@ -185,19 +193,19 @@ pub fn destinations<T: Copy + 'static>(
                         .min_h(move || px(measured.get()))
                         .flex_col()
                         .items_center()
-                        .py(move || px(16. * spacing.get()))
+                        .py(move || px(design::GUTTER * spacing.get()))
                         .child(
                             view()
                                 .flex_none()
                                 .flex_col()
-                                .gap(move || px(12. * spacing.get()))
+                                .gap(move || px(design::ITEM_GAP * spacing.get()))
                                 .children(browse_items.into_iter().map(render_item)),
                         )
                         .children(has_groups.then(|| {
                             view()
                                 .flex_grow(1.)
                                 .justify_end()
-                                .py(move || px(10. * spacing.get()))
+                                .py(move || px(design::RAIL_SEPARATOR * spacing.get()))
                                 .child(
                                     view()
                                         .w(move || px(button.get()))
@@ -209,7 +217,7 @@ pub fn destinations<T: Copy + 'static>(
                             view()
                                 .flex_none()
                                 .flex_col()
-                                .gap(move || px(12. * spacing.get()))
+                                .gap(move || px(design::ITEM_GAP * spacing.get()))
                                 .children(utility_items.into_iter().map(render_item)),
                         ),
                 ),

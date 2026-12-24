@@ -19,6 +19,7 @@ pub const TITLE_WEIGHT: u16 = 500;
 pub const RAIL_WIDTH: f32 = 56.;
 pub const RAIL_BUTTON: f32 = 40.;
 pub const RAIL_ICON: f32 = 20.;
+pub const RAIL_SEPARATOR: f32 = 10.;
 pub const TOOLBAR_BUTTON: f32 = 32.;
 pub const TAB_HEIGHT: f32 = 28.;
 pub const TAB_RADIUS: f32 = 6.;

@@ -803,9 +803,9 @@ fn sidebar_button_height(reveal: f32) -> f32 {
 }
 
 fn sidebar_spacing(height: f32, scale: f32, reveal: f32, count: usize) -> [f32; 3] {
-    let gap = 12. - 4. * reveal;
-    let inset = 16. - 4. * reveal;
-    let separator = 10.;
+    let gap = ui_core::design::ITEM_GAP - 4. * reveal;
+    let inset = ui_core::design::GUTTER - 4. * reveal;
+    let separator = ui_core::design::RAIL_SEPARATOR;
     let spacing = gap * count.saturating_sub(2) as f32 + 2. * (inset + separator);
     let remaining = height - 1. - sidebar_button_height(reveal) * count as f32 * scale;
     let factor = (remaining / spacing).clamp(0.25 * scale, scale);
