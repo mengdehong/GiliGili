@@ -895,31 +895,15 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn login_header(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let tall = move || ctx.get().content_height() >= 630. && !ctx.get().is_tv();
-        view()
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .style_when(move || !tall(), |s| s.flex_row())
-            .child(dynamic(move || {
-                icon(BRAND_MARK, if tall() { 84. } else { 40. }, || {
-                    rgb(tokens::INK)
-                })
-            }))
-            .child(
-                text("登录哔哩哔哩")
-                    .text_size(move || {
-                        px(if ctx.get().is_tv() {
-                            28.
-                        } else if tall() {
-                            24.
-                        } else {
-                            20.
-                        })
-                    })
-                    .text_color(rgb(tokens::INK))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+        view().items_center().child(dynamic(move || {
+            let ctx = ctx.get();
+            let size = if ctx.content_height() >= 630. && !ctx.is_tv() {
+                84.
+            } else {
+                40.
+            };
+            icon(BRAND_MARK, size, || rgb(tokens::INK))
+        }))
     }
 
     fn login_qr(self) -> View {
