@@ -23,6 +23,6 @@ fn system_media_children_follow_the_switch_without_resetting_choices() -> Result
     assert!(saved.system_media.hide_metadata);
     assert_eq!(saved.system_media.track_buttons, MediaTrackButtons::Seek);
     ui.press("id:settings-system-media")?;
-    ui.wait_for("id:settings-track-buttons >> text:快进快退")?;
+    wait_selected(&mut ui, "id:settings-track-buttons-option-1")?;
     Ok(())
 }

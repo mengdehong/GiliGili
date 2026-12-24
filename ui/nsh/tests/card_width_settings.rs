@@ -29,7 +29,7 @@ fn tablet_widths_have_separate_values_and_reset_to_the_selected_preset() -> Resu
     ui.wait_for("id:settings-search-width >> text:160 dp")?;
     ui.press("id:settings-density")?;
     ui.press("id:setting-choice-0")?;
-    ui.wait_for("id:settings-density >> text:紧凑")?;
+    wait_selected(&mut ui, "id:settings-density-option-0")?;
     let saved = Preferences::load().map_err(|_| "preset widths")?;
     assert!(!saved.card_widths.custom());
     assert_eq!(saved.card_density, CardDensity::Compact);

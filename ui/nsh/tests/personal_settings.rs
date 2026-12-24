@@ -38,7 +38,7 @@ fn tablet_personalization_applies_immediately_and_restores_presets() -> Result<(
     ui.clear(field)?;
     ui.type_text(field, "#42AF8C")?;
     ui.submit(field)?;
-    ui.wait_for("id:settings-color-source >> text:主色生成")?;
+    wait_selected(&mut ui, "id:settings-color-source-option-1")?;
     let seed = [0x42, 0xaf, 0x8c];
     let expected = ui_model::design::theme::Palette::generated(seed, true);
     ui.wait_until(
@@ -69,7 +69,7 @@ fn tablet_personalization_applies_immediately_and_restores_presets() -> Result<(
     ui.wait_for("id:settings >> id:wallpaper-image")?;
     ui.press("id:settings-color-source")?;
     ui.press("id:setting-choice-2")?;
-    ui.wait_for("id:settings-color-source >> text:跟随壁纸")?;
+    wait_selected(&mut ui, "id:settings-color-source-option-2")?;
     assert_eq!(saved()?.appearance.source, Source::Wallpaper);
     for width in [320., 390., 840.] {
         ui.set_viewport(Size {
@@ -110,7 +110,7 @@ fn tablet_personalization_applies_immediately_and_restores_presets() -> Result<(
     ui.press("id:settings-clear-wallpaper")?;
     key(&mut ui, "right")?;
     key(&mut ui, "ok")?;
-    ui.wait_for("id:settings-color-source >> text:预设")?;
+    wait_selected(&mut ui, "id:settings-color-source-option-0")?;
     assert!(ui.screen().id("id:wallpaper-image").is_err());
     assert!(ui.screen().id("id:settings-wallpaper-blur").is_err());
     assert!(saved()?.visuals.wallpaper().is_none());

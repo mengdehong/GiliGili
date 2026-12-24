@@ -260,6 +260,50 @@ fn control_row(
         .child(view().flex_none().flex_row().items_center().child(trailing))
 }
 
+pub(crate) fn segments_fit(ctx: UiContext, labels: &[String], available: f32) -> bool {
+    if !(2..=4).contains(&labels.len()) {
+        return false;
+    }
+    let size = TypeScale::for_distance(ctx.distance).label * font_scale();
+    let font = format!("500 {size}px sans-serif");
+    let width = labels.iter().fold(4., |total, label| {
+        total + (measure_text(&font, label).0.ceil() + 2. * tokens::space::MD + 4.).max(48.)
+    });
+    width <= available
+}
+
+pub(crate) fn segmented(
+    ctx: Memo<UiContext>,
+    id: &'static str,
+    labels: Vec<String>,
+    selected: Memo<usize>,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    choose: impl Fn(usize) + Copy + 'static,
+) -> View {
+    view()
+        .flex_none()
+        .flex_row()
+        .bg(tokens::INPUT)
+        .rounded(px(tokens::radius::MD))
+        .p(px(2.))
+        .children(labels.into_iter().enumerate().map(move |(index, label)| {
+            button(
+                ctx,
+                None,
+                label,
+                ButtonVariant::Subtle,
+                || false,
+                move || selected.get() == index,
+                enabled,
+                move || choose(index),
+            )
+            .min_w(px(48.))
+            .min_h(px(32.))
+            .rounded(px(tokens::radius::SM))
+            .test_id(&format!("{id}-option-{index}"))
+        }))
+}
+
 pub fn value_indicator(
     ctx: Memo<UiContext>,
     value: impl IntoReactive<SharedString>,

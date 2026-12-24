@@ -8,6 +8,7 @@ fn tablet_uses_the_edited_rates_and_remembers_stream_defaults() -> Result<(), St
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-viewing")?;
+    ui.press("id:settings-viewing")?;
     open_setting(&mut ui, "id:settings-rates")?;
     let input = "id:settings-rates-input";
     ui.wait_for(input)?;
@@ -33,7 +34,7 @@ fn tablet_uses_the_edited_rates_and_remembers_stream_defaults() -> Result<(), St
     key(&mut ui, "ok")?;
     ui.wait_for("id:setting-choice-2 >> text:HEVC")?;
     ui.press("id:setting-choice-2")?;
-    ui.wait_for("id:settings-codec >> text:HEVC")?;
+    wait_selected(&mut ui, "id:settings-codec-option-2")?;
     assert_eq!(
         Preferences::load()
             .map_err(|_| "load codec")?

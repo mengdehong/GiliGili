@@ -779,7 +779,43 @@ impl Editor {
                 })
             };
             let selector = matches!(field, Field::Menu { .. });
-            let mut trailing = value_indicator(ctx, value, selector);
+            let mut trailing = if selector && self.inline_choices(setting) {
+                let labels = computed(move || {
+                    self.shell.preferences.with(|p| match setting.field(p) {
+                        Field::Menu { labels, .. } => labels,
+                        _ => Vec::new(),
+                    })
+                });
+                let selected =
+                    computed(move || self.shell.preferences.with(|p| setting.field(p).selected()));
+                view().child(dynamic(move || {
+                    let labels = labels.get();
+                    let window = self.rail.content_width(ctx.get());
+                    let width =
+                        (window - 2. * tokens::space::XXL).min(tokens::space::SETTINGS_MAX_WIDTH);
+                    if window < 540.
+                        || !kit::controls::segments_fit(ctx.get(), &labels, width * 0.58)
+                    {
+                        return value_indicator(ctx, value, true);
+                    }
+                    kit::controls::segmented(
+                        ctx,
+                        setting.id(),
+                        labels,
+                        selected,
+                        move || !self.busy.get(),
+                        move |i| {
+                            self.shell.note_touch_input();
+                            self.focus_item(setting);
+                            if selected.get_untracked() != i {
+                                self.choose_option(setting, i);
+                            }
+                        },
+                    )
+                }))
+            } else {
+                value_indicator(ctx, value, selector)
+            };
             if selector && self.shell.family == UiFamily::LargeScreen {
                 trailing = trailing.element_ref(&anchor);
             }
@@ -863,6 +899,21 @@ impl Editor {
             && !self.shortcuts_open.get()
             && !self.search.open.get()
             && self.text.setting.get().is_none()
+    }
+
+    fn inline_choices(self, setting: Setting) -> bool {
+        self.shell.policy_untracked().is_tablet()
+            && matches!(
+                setting,
+                Setting::ThemeMode
+                    | Setting::Density
+                    | Setting::Visual(Visual::Colors)
+                    | Setting::Source
+                    | Setting::CaptionPosition
+                    | Setting::Skip
+                    | Setting::TrackButtons
+                    | Setting::PreferredCodec
+            )
     }
 
     fn focus_item(self, setting: Setting) {

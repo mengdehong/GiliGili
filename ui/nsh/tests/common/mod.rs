@@ -48,6 +48,13 @@ pub fn open_setting(ui: &mut Headless, id: &'static str) -> Result<(), &'static 
     Err(id)
 }
 
+#[allow(dead_code)]
+pub fn wait_selected(ui: &mut Headless, id: &'static str) -> Result<(), String> {
+    ui.wait_until(id, Duration::from_secs(4), |s| {
+        s.accessibility_state(id).is_ok_and(|a| a.selected)
+    })
+}
+
 #[track_caller]
 pub fn expect(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
     let line = std::panic::Location::caller().line();
