@@ -61,7 +61,7 @@ jobs:
     if: >-
       inputs.target == 'ios' || inputs.target == 'tvos' || inputs.target == 'mobile' || inputs.target == 'all' ||
       (inputs.target == 'auto' && github.ref_name == 'feat/nsh-mobile')
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     strategy:
       fail-fast: false

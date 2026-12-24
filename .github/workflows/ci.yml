@@ -117,7 +117,7 @@ jobs:
   apple-media:
     needs: scope
     if: *mobile
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 10
     steps:
       - *checkout
@@ -196,7 +196,7 @@ jobs:
   macos-arm64:
     needs: scope
     if: *desktop
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - *checkout
@@ -210,7 +210,7 @@ jobs:
 
       - uses: ./.github/actions/build-libmpv
         env:
-          BUILD_SYSTEM: macos-15
+          BUILD_SYSTEM: macos-26
           RUST_TARGET: aarch64-apple-darwin
 
       - name: Build desktop client and playback tests
