@@ -1,0 +1,25 @@
+[package]
+workspace = "../mobile"
+name = "giligili-tvos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "gili_tv"
+crate-type = ["staticlib"]
+
+[target.'cfg(target_os = "tvos")'.dependencies]
+ui-nsh.workspace = true
+native-overlay.workspace = true
+log.workspace = true
+nsh-core.workspace = true
+nsh-platform-ios = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-platform-ios", default-features = false, features = ["svg"] }
+nsh-engine = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-engine", default-features = false }
+objc2 = "0.6.5"
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["UIView"] }
+serde_json.workspace = true

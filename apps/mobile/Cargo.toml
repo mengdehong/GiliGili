@@ -1,5 +1,5 @@
 [workspace]
-members = ["../android", "client", "overlay", "../../ui/nsh"]
+members = ["../android", "../tvos", "client", "overlay", "../../ui/nsh"]
 exclude = ["../../.lab"]
 resolver = "3"
 
