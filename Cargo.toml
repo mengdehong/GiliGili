@@ -134,6 +134,9 @@ gpui_util = { git = "https://github.com/mengdehong/gpui.git", rev = "0a5d28df143
 khronos-egl = { path = "vendor/khronos-egl" }
 png = { git = "https://github.com/image-rs/image-png.git", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
 
+[patch."https://github.com/mengdehong/gpui.git"]
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+
 [patch."https://github.com/longbridge/gpui-kit.git"]
 gpui-component = { path = "vendor/gpui-component" }
 

@@ -46,6 +46,29 @@ struct ReclaimPollState {
     running: bool,
     pending: Option<Arc<AtomicBool>>,
     stopped: bool,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl ReclaimPollState {
+    fn stop(poll: &Mutex<Self>) {
+        let worker = {
+            let mut state = poll.lock();
+            state.stopped = true;
+            state.pending = None;
+            state.worker.take()
+        };
+        if let Some(worker) = worker {
+            worker.thread().unpark();
+            Self::join(worker);
+        }
+    }
+
+    fn join(worker: std::thread::JoinHandle<()>) {
+        if worker.thread().id() != std::thread::current().id() && worker.join().is_err() {
+            log::warn!("wgpu atlas reclaim thread panicked");
+        }
+    }
 }
 
 pub struct WgpuAtlas {
@@ -56,7 +79,7 @@ pub struct WgpuAtlas {
 #[cfg(not(target_family = "wasm"))]
 impl Drop for WgpuAtlas {
     fn drop(&mut self) {
-        self.state.lock().backend.reclaim_poll.lock().stopped = true;
+        ReclaimPollState::stop(&self.state.get_mut().backend.reclaim_poll);
     }
 }
 
@@ -181,9 +204,8 @@ impl WgpuAtlas {
             return;
         }
         state.running = true;
-        drop(state);
-
-        if let Err(error) = std::thread::Builder::new()
+        let previous = state.worker.take();
+        match std::thread::Builder::new()
             .name("wgpu-atlas-reclaim".to_owned())
             .spawn({
                 let reclaim_poll = Arc::clone(&reclaim_poll);
@@ -206,7 +228,7 @@ impl WgpuAtlas {
                             if target_done.load(Ordering::Acquire) {
                                 break;
                             }
-                            std::thread::sleep(Duration::from_millis(delay_ms));
+                            std::thread::park_timeout(Duration::from_millis(delay_ms));
                             {
                                 let mut state = reclaim_poll.lock();
                                 if state.stopped {
@@ -241,10 +263,16 @@ impl WgpuAtlas {
                         }
                     }
                 }
-            })
-        {
-            log::warn!("failed to spawn wgpu atlas reclaim thread: {error}");
-            reclaim_poll.lock().running = false;
+            }) {
+            Ok(worker) => state.worker = Some(worker),
+            Err(error) => {
+                log::warn!("failed to spawn wgpu atlas reclaim thread: {error}");
+                state.running = false;
+            }
+        }
+        drop(state);
+        if let Some(worker) = previous {
+            ReclaimPollState::join(worker);
         }
     }
 
@@ -304,7 +332,10 @@ impl WgpuAtlas {
     /// Handles device lost by clearing all textures and cached tiles.
     /// The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
-        self.state.lock().clear(|textures| {
+        let mut state = self.state.lock();
+        #[cfg(not(target_family = "wasm"))]
+        let previous = std::mem::take(&mut state.backend.reclaim_poll);
+        state.clear(|textures| {
             textures.device = context.device.clone();
             textures.queue = context.queue.clone();
             textures.color_texture_format = context.color_texture_format();
@@ -315,12 +346,10 @@ impl WgpuAtlas {
                 textures.video = VideoAtlas::new(&context.adapter, context.device.clone());
             }
             textures.dropped_textures = false;
-            #[cfg(not(target_family = "wasm"))]
-            {
-                textures.reclaim_poll.lock().stopped = true;
-                textures.reclaim_poll = Arc::new(Mutex::new(ReclaimPollState::default()));
-            }
         });
+        drop(state);
+        #[cfg(not(target_family = "wasm"))]
+        ReclaimPollState::stop(&previous);
     }
 }
 
@@ -809,6 +838,25 @@ mod tests {
                 .map_err(|error| anyhow::anyhow!("failed to request device: {error}"))?;
             Ok((Arc::new(device), Arc::new(queue)))
         })
+    }
+
+    #[test]
+    fn replacing_the_device_joins_pending_reclaim_work() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let (replacement, _) = WgpuContext::new_headless()?;
+        let atlas = WgpuAtlas::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Bgra8Unorm,
+        );
+        atlas.schedule_reclaim_poll();
+        atlas.handle_device_lost(&replacement);
+        assert_eq!(Arc::strong_count(&device), 1);
+        assert_eq!(Arc::strong_count(&queue), 1);
+        atlas.schedule_reclaim_poll();
+        let state = atlas.state.lock();
+        assert!(state.backend.reclaim_poll.lock().worker.is_some());
+        Ok(())
     }
 
     #[test]

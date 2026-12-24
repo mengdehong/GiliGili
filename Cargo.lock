@@ -3693,7 +3693,6 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
 dependencies = [
  "anyhow",
  "ash",
@@ -9198,6 +9197,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "gpui_platform_macos",
+ "gpui_renderer_wgpu",
  "image",
  "jpeg-decoder",
  "libwebp-sys",

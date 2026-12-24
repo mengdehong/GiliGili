@@ -13,7 +13,7 @@
  # Tests check the accessibility tree as the platforms' adapters do (the
  # version GPUI's adapters use).
  accesskit_consumer = "0.39"
-@@ -132,3 +130,8 @@
+@@ -132,3 +130,11 @@
  # The Editor's search (`regex`'s engine reading its rope).
  [profile.dev.package.regex-cursor]
  opt-level = 3
@@ -22,6 +22,9 @@
 +cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
 +khronos-egl = { path = "../../vendor/khronos-egl" }
 +png = { git = "https://github.com/image-rs/image-png.git", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
++
++[patch."https://github.com/mengdehong/gpui.git"]
++gpui_renderer_wgpu = { path = "../../vendor/gpui_renderer_wgpu" }
 --- a/crates/gpui/nsh-platform-gpui/src/chrome.rs
 +++ b/crates/gpui/nsh-platform-gpui/src/chrome.rs
 @@ -1727,6 +1727,7 @@
@@ -1088,7 +1091,7 @@
   "uuid",
   "windows 0.62.2",
   "windows-core 0.62.2",
-@@ -3524,61 +3322,82 @@
+@@ -3524,61 +3322,81 @@
  ]
  
  [[package]]
@@ -1162,7 +1165,6 @@
 -checksum = "924741e3deba138f55e8801224f068d6a9c9c5241f05b641d29e1a5589f9c40f"
 -dependencies = [
 - "gpui_derive_refineable",
-+source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
 +dependencies = [
 + "anyhow",
 + "ash",
@@ -1215,7 +1217,7 @@
  dependencies = [
   "schemars",
   "serde",
-@@ -3588,8 +3407,7 @@
+@@ -3588,8 +3406,7 @@
  [[package]]
  name = "gpui_sum_tree"
  version = "0.3.0"
@@ -1225,7 +1227,7 @@
  dependencies = [
   "heapless",
   "rayon",
-@@ -3598,13 +3416,24 @@
+@@ -3598,13 +3415,24 @@
  [[package]]
  name = "gpui_util"
  version = "0.3.0"
@@ -1252,7 +1254,7 @@
  ]
  
  [[package]]
-@@ -3647,7 +3476,7 @@
+@@ -3647,7 +3475,7 @@
   "num-integer",
   "num-rational",
   "option-operations",
@@ -1261,7 +1263,7 @@
   "pin-project-lite",
   "smallvec",
   "thiserror 2.0.21",
-@@ -3826,26 +3655,13 @@
+@@ -3826,26 +3654,13 @@
  
  [[package]]
  name = "harfrust"
@@ -1292,7 +1294,7 @@
   "smallvec",
  ]
  
-@@ -4231,15 +4047,11 @@
+@@ -4231,15 +4046,11 @@
   "bytemuck",
   "byteorder-lite",
   "color_quant",
@@ -1308,7 +1310,7 @@
   "tiff",
   "zune-core",
   "zune-jpeg",
-@@ -4272,12 +4084,6 @@
+@@ -4272,12 +4083,6 @@
  ]
  
  [[package]]
@@ -1321,7 +1323,7 @@
  name = "indexmap"
  version = "2.14.2"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -4295,17 +4101,6 @@
+@@ -4295,17 +4100,6 @@
  dependencies = [
   "block-padding",
   "hybrid-array",
@@ -1339,7 +1341,7 @@
  ]
  
  [[package]]
-@@ -4606,8 +4401,6 @@
+@@ -4606,8 +4400,6 @@
  [[package]]
  name = "khronos-egl"
  version = "6.0.0"
@@ -1348,7 +1350,7 @@
  dependencies = [
   "libc",
   "libloading",
-@@ -4669,7 +4462,7 @@
+@@ -4669,7 +4461,7 @@
   "block2 0.6.2",
   "cookie",
   "crossbeam-channel",
@@ -1357,7 +1359,7 @@
   "dpi",
   "dunce",
   "flume 0.11.1",
-@@ -4706,28 +4499,12 @@
+@@ -4706,28 +4498,12 @@
  ]
  
  [[package]]
@@ -1386,7 +1388,7 @@
  name = "libloading"
  version = "0.8.9"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -4804,15 +4581,6 @@
+@@ -4804,15 +4580,6 @@
  checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
  dependencies = [
   "serde_core",
@@ -1402,7 +1404,7 @@
  ]
  
  [[package]]
-@@ -4869,7 +4637,7 @@
+@@ -4869,7 +4636,7 @@
  checksum = "b3ae8f6d608c795738406608304d30a2dfbdc8e58e44f7ba43236da5208ded3c"
  dependencies = [
   "macro_rules_attribute-proc_macro",
@@ -1411,7 +1413,7 @@
  ]
  
  [[package]]
-@@ -4951,16 +4719,6 @@
+@@ -4951,16 +4718,6 @@
  checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
  
  [[package]]
@@ -1428,7 +1430,7 @@
  name = "md-5"
  version = "0.11.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -5007,7 +4765,6 @@
+@@ -5007,7 +4764,6 @@
  checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
  dependencies = [
   "adler2",
@@ -1436,7 +1438,7 @@
  ]
  
  [[package]]
-@@ -5181,15 +4938,6 @@
+@@ -5181,15 +4937,6 @@
  ]
  
  [[package]]
@@ -1452,7 +1454,7 @@
  name = "nodrop"
  version = "0.1.14"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -5212,25 +4960,10 @@
+@@ -5212,25 +4959,10 @@
  ]
  
  [[package]]
@@ -1478,7 +1480,7 @@
  
  [[package]]
  name = "normpath"
-@@ -5277,7 +5010,7 @@
+@@ -5277,7 +5009,7 @@
   "rustc-hash 2.1.3",
   "serde",
   "serde_json",
@@ -1487,7 +1489,7 @@
   "syntect",
   "two-face",
   "unicode-linebreak",
-@@ -5328,7 +5061,7 @@
+@@ -5328,7 +5060,7 @@
   "serde_json",
   "sha2 0.11.1",
   "simplecss",
@@ -1496,7 +1498,7 @@
   "taffy 0.17.0",
   "tokio",
   "tokio-tungstenite",
-@@ -5442,7 +5175,7 @@
+@@ -5442,7 +5174,7 @@
   "imagesize",
   "proc-macro2",
   "quote",
@@ -1505,7 +1507,7 @@
   "syn 2.0.119",
   "wuff",
  ]
-@@ -5498,8 +5231,8 @@
+@@ -5498,8 +5230,8 @@
   "fontdb 0.23.0",
   "futures-channel",
   "futures-util",
@@ -1516,7 +1518,7 @@
   "gstreamer",
   "gstreamer-app",
   "gstreamer-video",
-@@ -5623,7 +5356,6 @@
+@@ -5623,7 +5355,6 @@
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
  dependencies = [
@@ -1524,7 +1526,7 @@
   "num-traits",
  ]
  
-@@ -5632,17 +5364,6 @@
+@@ -5632,17 +5363,6 @@
  version = "0.2.2"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
@@ -1542,7 +1544,7 @@
  
  [[package]]
  name = "num-integer"
-@@ -6134,7 +5855,7 @@
+@@ -6134,7 +5854,7 @@
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "aca39cf52b03268400c16eeb9b56382ea3c3353409309b63f5c8f0b1faf42754"
  dependencies = [
@@ -1551,7 +1553,7 @@
  ]
  
  [[package]]
-@@ -6646,18 +6367,6 @@
+@@ -6646,18 +6366,6 @@
  ]
  
  [[package]]
@@ -1570,7 +1572,7 @@
  name = "pastey"
  version = "0.2.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -7019,14 +6728,12 @@
+@@ -7019,14 +6727,12 @@
  [[package]]
  name = "png"
  version = "0.18.1"
@@ -1586,7 +1588,7 @@
  ]
  
  [[package]]
-@@ -7327,42 +7034,10 @@
+@@ -7327,42 +7033,10 @@
  ]
  
  [[package]]
@@ -1629,7 +1631,7 @@
  
  [[package]]
  name = "quick-error"
-@@ -7722,65 +7397,6 @@
+@@ -7722,65 +7396,6 @@
  ]
  
  [[package]]
@@ -1695,7 +1697,7 @@
  name = "raw-window-handle"
  version = "0.6.2"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -7820,31 +7436,14 @@
+@@ -7820,31 +7435,14 @@
  
  [[package]]
  name = "read-fonts"
@@ -1731,7 +1733,7 @@
  
  [[package]]
  name = "redox_syscall"
-@@ -7853,17 +7452,6 @@
+@@ -7853,17 +7451,6 @@
  checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
  dependencies = [
   "bitflags 2.13.2",
@@ -1749,7 +1751,7 @@
  ]
  
  [[package]]
-@@ -8684,15 +8272,6 @@
+@@ -8684,15 +8271,6 @@
  ]
  
  [[package]]
@@ -1765,7 +1767,7 @@
  name = "simdutf8"
  version = "0.1.5"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -8721,22 +8300,12 @@
+@@ -8721,22 +8299,12 @@
  
  [[package]]
  name = "skrifa"
@@ -1792,7 +1794,7 @@
  ]
  
  [[package]]
-@@ -8952,7 +8521,7 @@
+@@ -8952,7 +8520,7 @@
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
  dependencies = [
@@ -1801,7 +1803,7 @@
   "yazi",
   "zeno",
  ]
-@@ -9792,7 +9361,7 @@
+@@ -9792,7 +9360,7 @@
   "base64 0.23.1",
   "data-url",
   "fontdb 0.24.0",
@@ -1810,7 +1812,7 @@
   "imagesize",
   "kurbo",
   "log",
-@@ -9800,7 +9369,7 @@
+@@ -9800,7 +9368,7 @@
   "roxmltree 0.21.1",
   "simplecss",
   "siphasher 1.0.4",
@@ -1819,7 +1821,7 @@
   "strict-num",
   "svgtypes",
   "tiny-skia-path 0.12.0",
-@@ -9820,7 +9389,7 @@
+@@ -9820,7 +9388,7 @@
   "data-url",
   "flate2",
   "fontdb 0.24.0",
@@ -1828,7 +1830,7 @@
   "imagesize",
   "kurbo",
   "log",
-@@ -9828,7 +9397,7 @@
+@@ -9828,7 +9396,7 @@
   "roxmltree 0.21.1",
   "simplecss",
   "siphasher 1.0.4",
@@ -1837,7 +1839,7 @@
   "strict-num",
   "svgtypes",
   "tiny-skia-path 0.12.0",
-@@ -9876,17 +9445,6 @@
+@@ -9876,17 +9444,6 @@
  ]
  
  [[package]]
@@ -1855,7 +1857,7 @@
  name = "value-trait"
  version = "0.12.2"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -10057,6 +9615,7 @@
+@@ -10057,6 +9614,7 @@
   "cc",
   "downcast-rs",
   "log",
@@ -1863,7 +1865,7 @@
   "rustix",
   "scoped-tls",
   "smallvec",
-@@ -11284,17 +10843,15 @@
+@@ -11284,17 +10842,15 @@
  [[package]]
  name = "xim-ctext"
  version = "0.3.0"
@@ -1884,7 +1886,7 @@
  dependencies = [
   "bitflags 2.13.2",
  ]
-@@ -11307,6 +10864,7 @@
+@@ -11307,6 +10863,7 @@
  dependencies = [
   "as-raw-xcb-connection",
   "libc",
@@ -1892,7 +1894,7 @@
   "xkeysym",
  ]
  
-@@ -11338,12 +10896,6 @@
+@@ -11338,12 +10895,6 @@
  version = "0.1.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
@@ -1905,7 +1907,7 @@
  
  [[package]]
  name = "yazi"
-@@ -11548,15 +11100,14 @@
+@@ -11548,15 +11099,14 @@
  [[package]]
  name = "zed-font-kit"
  version = "0.14.1-zed"
@@ -1923,7 +1925,7 @@
   "dwrote",
   "float-ord",
   "freetype-sys",
-@@ -11573,8 +11124,7 @@
+@@ -11573,8 +11123,7 @@
  [[package]]
  name = "zed-xim"
  version = "0.4.0-zed"
@@ -1933,7 +1935,7 @@
  dependencies = [
   "ahash",
   "hashbrown 0.14.5",
-@@ -11804,15 +11354,6 @@
+@@ -11804,15 +11353,6 @@
  checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
  
  [[package]]

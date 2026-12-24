@@ -72,9 +72,13 @@ test_gpui_backend() {
         (cd "$staged" && GIT_CEILING_DIRECTORIES="$MOBILE" git apply --no-index "$patch")
         mkdir -p "$staged/vendor"
         ln -s "$ROOT/vendor/khronos-egl" "$staged/vendor/khronos-egl"
+        ln -s "$ROOT/vendor/gpui_renderer_wgpu" "$staged/vendor/gpui_renderer_wgpu"
         mv "$staged" "$source"
     fi
     export CARGO_TARGET_DIR="$MOBILE/build/nsh-desktop-test/target" CARGO_PROFILE_DEV_DEBUG=0
+    if [[ $(uname -s) == Linux ]]; then
+        EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=true cargo test --locked -p ui-kit --test atlas_shutdown -- --ignored
+    fi
     export NSH_RENDER_OUTPUT_DIR="$MOBILE/build/nsh-desktop-test/render"
     mkdir -p "$NSH_RENDER_OUTPUT_DIR"
     local start="$NSH_RENDER_OUTPUT_DIR/start" sample
