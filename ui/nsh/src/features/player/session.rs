@@ -136,6 +136,7 @@ impl Player {
             more_entries: signal(Vec::new()),
             more_actions: stored(Vec::new()),
             more_focus: signal(0),
+            more_parent: stored(None),
             inline_focused: signal(true),
             drawer: signal(None),
             exit_detail: stored(None),
@@ -166,6 +167,9 @@ impl Player {
                 && (lifecycle() == Lifecycle::Background || p.shell.in_pip.get())
             {
                 p.menu.set(None);
+            }
+            if p.menu.get_untracked().is_none() {
+                p.more_parent.replace(None);
             }
             if p.menu.get_untracked() != Some(Menu::Time) {
                 p.time.close();
@@ -1143,9 +1147,11 @@ impl Player {
             );
         }
 
-        let first = entries
-            .iter()
-            .position(ToolEntry::is_focusable)
+        let first = self
+            .more_parent
+            .replace(None)
+            .and_then(|parent| actions.iter().position(|action| *action == Some(parent)))
+            .or_else(|| entries.iter().position(ToolEntry::is_focusable))
             .unwrap_or(0);
         let speed = self.speed.get_untracked();
         let quality_label = if audio {
@@ -1225,6 +1231,9 @@ impl Player {
             MoreToolAction::Lock => self.set_locked(true),
             MoreToolAction::ExitFullscreen => self.set_full(false),
         }
+        if self.shell.family == UiFamily::LargeScreen && self.menu.get_untracked().is_some() {
+            self.more_parent.replace(Some(action));
+        }
     }
 
     pub fn key(self, key: &str) -> bool {
@@ -1271,7 +1280,7 @@ impl Player {
                 self.choose(menu, self.item.get_untracked());
                 return true;
             }
-            if key == "right" && !matches!(menu, Menu::Comments(None)) {
+            if key == "right" && self.shell.family == UiFamily::Phone {
                 self.menu_back(menu);
                 return true;
             }
@@ -1642,9 +1651,11 @@ impl Player {
                 }
                 return;
             }
-            if matches!(menu, Menu::Video | Menu::Caption(captions::Panel::Tracks)) {
-                self.triggers.parent.replace(index);
-            }
+        }
+        if self.shell.family == UiFamily::LargeScreen
+            && matches!(menu, Menu::Video | Menu::Caption(captions::Panel::Tracks))
+        {
+            self.triggers.parent.replace(index);
         }
         if !matches!(menu, Menu::Comments(_) | Menu::Time) {
             self.menu.set(None);

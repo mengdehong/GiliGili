@@ -14,9 +14,9 @@ impl Player {
     pub(super) fn menu_back(self, menu: Menu) {
         if menu == Menu::Time && self.close_time_action() {
             self.reveal();
-        } else if self.popover_tool(menu).is_some() && menu == Menu::Audio {
+        } else if self.shell.family == UiFamily::LargeScreen && menu == Menu::Audio {
             self.show_menu_at(Menu::Video, Some(self.triggers.parent.get()));
-        } else if self.popover_tool(menu).is_some()
+        } else if self.shell.family == UiFamily::LargeScreen
             && matches!(menu,Menu::Caption(c) if c!=captions::Panel::Tracks)
         {
             self.show_menu_at(
@@ -30,6 +30,9 @@ impl Player {
                 Menu::Comments(None),
                 Control::ALL.iter().position(|other| *other == c),
             );
+        } else if self.more_parent.get().is_some() {
+            self.triggers.pin();
+            self.open_more_tools();
         } else {
             self.triggers.pin();
             self.menu.set(None);

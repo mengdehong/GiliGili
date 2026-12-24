@@ -15,7 +15,8 @@ impl Player {
             }
             _ => menu.title(),
         };
-        let is_sub = matches!(menu, Menu::Audio | Menu::Order | Menu::Comments(Some(_)));
+        let is_sub = self.more_parent.get().is_some()
+            || matches!(menu, Menu::Audio | Menu::Order | Menu::Comments(Some(_)));
         let mut config = SheetConfig::new("player-options", title).translucent();
         if is_sub {
             config = config.with_back();

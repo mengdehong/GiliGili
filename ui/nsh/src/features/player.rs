@@ -439,6 +439,7 @@ pub(super) struct Player {
     more_entries: Signal<Vec<kit::player_chrome::ToolEntry>>,
     more_actions: Stored<Vec<Option<MoreToolAction>>>,
     more_focus: Signal<usize>,
+    more_parent: Stored<Option<MoreToolAction>>,
     pub(in crate::features) inline_focused: Signal<bool>,
     pub(in crate::features) drawer: Signal<Option<FullscreenDrawerTab>>,
     exit_detail: ExitCallback,

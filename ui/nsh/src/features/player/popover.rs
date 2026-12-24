@@ -159,7 +159,8 @@ impl Player {
         } else {
             self.menu_labels.with(|rows| rows.len())
         };
-        let back = matches!(menu, Menu::Comments(Some(_)) | Menu::Audio)
+        let back = self.more_parent.get().is_some()
+            || matches!(menu, Menu::Comments(Some(_)) | Menu::Audio)
             || matches!(menu,Menu::Caption(c) if c!=captions::Panel::Tracks);
         let body = if sound {
             self.volume_controls().into_element()

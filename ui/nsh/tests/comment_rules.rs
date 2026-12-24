@@ -78,7 +78,13 @@ fn private_rule_edits_and_session_overrides() -> Result<(), &'static str> {
         overlay(s).is_some_and(|o| o["style"]["opacity"] == 85)
     })
     .map_err(|_| "session style")?;
-    expect(&mut ui, "text:弹幕不透明度  ·  85%")?;
+    for label in ["弹幕不透明度", "85%"] {
+        assert!(
+            ui.screen()
+                .matches(&format!("id:player-choice-2 >> text:{label}"))
+                .unwrap_or(false)
+        );
+    }
     for _ in 0..3 {
         key(&mut ui, "back")?;
     }

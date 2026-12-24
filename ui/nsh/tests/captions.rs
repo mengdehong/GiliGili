@@ -63,16 +63,12 @@ fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
     )
     .map_err(|_| "first frame")?;
     assert!(selecting(ui.screen(), false));
-    press(&mut ui, "id:player-more")?;
-    press(&mut ui, "id:more-sound")?;
-    press(&mut ui, "id:player-choice-0")?;
+    press(&mut ui, "id:player-mute")?;
     ui.wait_until("automatic captions", Duration::from_secs(16), |s| {
         selecting(s, true) && with_cues(s)
     })
     .map_err(|_| "AI track absent or not selected when muted")?;
-    press(&mut ui, "id:player-more")?;
-    press(&mut ui, "id:more-sound")?;
-    press(&mut ui, "id:player-choice-0")?;
+    press(&mut ui, "id:player-unmute")?;
     assert!(selecting(ui.screen(), false));
     press(&mut ui, "id:player-more")?;
     press(&mut ui, "id:more-captions")?;

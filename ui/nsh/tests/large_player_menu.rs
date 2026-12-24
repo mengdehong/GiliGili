@@ -72,6 +72,14 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
     key(&mut ui, "back")?;
     ui.press("id:player-more")?;
     ui.wait_for("id:player-more-tools")?;
+    ui.press("id:more-danmaku")?;
+    ui.wait_for("id:player-options")?;
+    ui.press("id:player-choice-1")?;
+    key(&mut ui, "back")?;
+    ui.wait_for("id:player-danmaku-settings")?;
+    assert!(ui.screen().id("id:player-options").is_ok());
+    key(&mut ui, "back")?;
+    ui.wait_for("id:player-more-tools")?;
     let tools = ui.screen().layout("id:player-more-tools")?.ok_or("tools")?;
     assert!(!tools.hidden && !tools.clipped && tools.bounds.size.height.0 < 600.);
     key(&mut ui, "back")?;

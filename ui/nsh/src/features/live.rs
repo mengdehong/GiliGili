@@ -140,6 +140,7 @@ struct Room {
     more_entries: Signal<Vec<ToolEntry>>,
     more_actions: Stored<Vec<Option<MoreAction>>>,
     more_focus: Signal<usize>,
+    more_parent: Stored<Option<MoreAction>>,
 }
 
 pub(super) fn page(
@@ -231,8 +232,14 @@ pub(super) fn page(
         more_entries: signal(Vec::new()),
         more_actions: stored(Vec::new()),
         more_focus: signal(0),
+        more_parent: stored(None),
     };
     shell.sleep.bind(move |_| r.pause_for_timer());
+    effect(move || {
+        if !r.menu.get() {
+            r.more_parent.replace(None);
+        }
+    });
     effect(move || {
         if !shell.can_rotate.get() && r.focus.get_untracked() == Tool::Rotate {
             r.focus.set(Tool::Play);
@@ -803,9 +810,11 @@ impl Room {
             Some(MoreAction::Lock),
         );
 
-        let first = entries
-            .iter()
-            .position(ToolEntry::is_focusable)
+        let first = self
+            .more_parent
+            .replace(None)
+            .and_then(|parent| actions.iter().position(|action| *action == Some(parent)))
+            .or_else(|| entries.iter().position(ToolEntry::is_focusable))
             .unwrap_or(0);
         let sleep_summary = shell.sleep.summary();
         let sleep_active = sleep_summary.is_some();
@@ -874,6 +883,9 @@ impl Room {
             MoreAction::Timer => self.activate(Tool::Timer),
             MoreAction::Picture => self.activate(Tool::Picture),
             MoreAction::Lock => self.activate(Tool::Lock),
+        }
+        if self.shell.family == UiFamily::LargeScreen && self.menu.get_untracked() {
+            self.more_parent.replace(Some(action));
         }
     }
 
@@ -964,8 +976,12 @@ impl Room {
             self.more_open.set(false);
             self.reveal();
         } else if self.menu.get_untracked() {
-            self.menu.set(false);
-            self.reveal();
+            if self.more_parent.get().is_some() {
+                self.open_more_tools();
+            } else {
+                self.menu.set(false);
+                self.reveal();
+            }
         } else {
             self.leave();
             self.on_back.with(|f| f());
@@ -1336,12 +1352,11 @@ impl Room {
         if popup {
             self.menu_popover(title, self.quality_button, rows.with(|r| r.len()) + 1, body)
         } else {
-            adaptive_sheet(
-                ctx,
-                SheetConfig::new("live-options", title).translucent(),
-                move || self.back(),
-                body,
-            )
+            let mut config = SheetConfig::new("live-options", title).translucent();
+            if self.more_parent.get().is_some() {
+                config = config.with_back();
+            }
+            adaptive_sheet(ctx, config, move || self.back(), body)
         }
     }
 

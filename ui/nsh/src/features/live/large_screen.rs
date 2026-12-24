@@ -21,7 +21,7 @@ impl Room {
             id: "live-options",
             anchor,
             title,
-            back: false,
+            back: self.more_parent.get().is_some(),
             width: if self.shell.tv { 330. } else { 270. },
             rows,
         }
