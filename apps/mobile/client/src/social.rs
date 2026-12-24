@@ -152,6 +152,19 @@ pub enum Filter {
     Series,
 }
 
+impl From<ui_model::navigation::FeedTab> for Filter {
+    fn from(tab: ui_model::navigation::FeedTab) -> Self {
+        use ui_model::navigation::FeedTab;
+        match tab {
+            FeedTab::All => Self::All,
+            FeedTab::Video => Self::Video,
+            FeedTab::TextAndImage => Self::Pictures,
+            FeedTab::Forward => Self::Forward,
+            FeedTab::Pgc => Self::Series,
+        }
+    }
+}
+
 impl Filter {
     fn source(self) -> Source {
         match self {
@@ -360,6 +373,7 @@ fn directory_card(link: Link, title: &str, owner: &str, cover: Option<String>) -
         views: None,
         document: None,
         post: None,
+        published: None,
         owner_id: None,
         danmaku: None,
         history_key: None,

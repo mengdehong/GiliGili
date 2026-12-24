@@ -6,7 +6,7 @@ use gpui_kit::{Window, WindowId, assets::IconName};
 use serde::{Deserialize, Serialize};
 
 use crate::preferences::{NavigationLayout, NavigationPrefs};
-pub use ui_model::navigation::HomeTab;
+pub use ui_model::navigation::{FeedTab, HomeTab};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,37 +110,6 @@ impl Destination {
 
     pub fn reorderable_in(self, layout: NavigationLayout) -> bool {
         self.editable_in(layout) && (layout == NavigationLayout::Bottom || self != Self::Messages)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum FeedTab {
-    #[default]
-    All,
-    Video,
-    TextAndImage,
-    Forward,
-    Pgc,
-}
-
-impl FeedTab {
-    pub const TABS: [(Self, &'static str); 5] = [
-        (Self::All, "全部"),
-        (Self::Video, "投稿"),
-        (Self::TextAndImage, "图文"),
-        (Self::Forward, "转发"),
-        (Self::Pgc, "番剧"),
-    ];
-
-    pub fn source(self) -> app_core::dynamics::Source {
-        use app_core::dynamics::Source;
-        match self {
-            Self::All => Source::All,
-            Self::Video => Source::Video,
-            Self::TextAndImage => Source::TextAndImage,
-            Self::Forward => Source::Forward,
-            Self::Pgc => Source::Pgc,
-        }
     }
 }
 

@@ -18,7 +18,7 @@ use crate::{
     shortcuts::ShortcutBindings,
 };
 use platform::desktop::{SidebarPrefs, WindowPrefs};
-pub use ui_model::grid::CardDensity;
+pub use ui_model::grid::{CardDensity, DynamicsGrid};
 pub use ui_model::navigation::{NavigationLayout, Placement};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

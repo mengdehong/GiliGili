@@ -2,6 +2,37 @@
 //! destinations exist and which slots are fixed for the active layout.
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FeedTab {
+    #[default]
+    All,
+    Video,
+    TextAndImage,
+    Forward,
+    Pgc,
+}
+
+impl FeedTab {
+    pub const TABS: [(Self, &'static str); 5] = [
+        (Self::All, "全部"),
+        (Self::Video, "投稿"),
+        (Self::TextAndImage, "图文"),
+        (Self::Forward, "转发"),
+        (Self::Pgc, "番剧"),
+    ];
+
+    pub fn source(self) -> app_core::dynamics::Source {
+        use app_core::dynamics::Source;
+        match self {
+            Self::All => Source::All,
+            Self::Video => Source::Video,
+            Self::TextAndImage => Source::TextAndImage,
+            Self::Forward => Source::Forward,
+            Self::Pgc => Source::Pgc,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavigationLayout {
