@@ -30,8 +30,10 @@ impl VideoTile {
         let editing = move || state.get().editing;
         let hovered = signal(false);
         let ctx = self.cover.ctx;
-        let has_menu =
-            move || state.get().has_menu && (!ctx.get().is_tv() || focused() || hovered.get());
+        let has_menu = move || {
+            state.get().has_menu
+                && (ctx.get().card_shows_overflow_button() || focused() || hovered.get())
+        };
         let geo = self.metrics;
 
         let large = ctx.get_untracked().family() == UiFamily::LargeScreen;

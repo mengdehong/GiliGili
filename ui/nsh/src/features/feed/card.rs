@@ -44,8 +44,7 @@ impl Browser {
             item
         });
         let has_menu = move || {
-            (ctx.get().card_shows_overflow_button() || ctx.get().is_tv())
-                && !self.route.with(|r| matches!(r, Browse::History(_)))
+            !self.route.with(|r| matches!(r, Browse::History(_)))
                 && read().is_some_and(|c| matches!(c.target, Target::Online(_)))
         };
         let single = computed(move || {

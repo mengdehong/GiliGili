@@ -64,13 +64,6 @@ impl Browser {
                         .child(
                             view()
                                 .w_full()
-                                .max_w(move || {
-                                    px(if signed() {
-                                        ctx.get().content_width()
-                                    } else {
-                                        1120.
-                                    })
-                                })
                                 .gap(px(16.))
                                 .child(self.shell.secure_storage.then(|| self.account_strip()))
                                 .child(self.shelf(Rail::History))
@@ -289,17 +282,18 @@ impl Browser {
                             view().flex_row().children(
                                 [(BACK, "上一组", false), (CHEVRON_RIGHT, "下一组", true)].map(
                                     move |(glyph, title, forward)| {
-                                        view()
-                                            .size(px(36.))
-                                            .items_center()
-                                            .justify_center()
-                                            .role(AccessibilityRole::Button)
-                                            .label(title)
-                                            .on_press(move || {
+                                        crate::kit::controls::sized_icon_button(
+                                            ctx,
+                                            glyph,
+                                            title,
+                                            34.,
+                                            || false,
+                                            || false,
+                                            move || {
                                                 self.shell.note_touch_input();
                                                 transition(forward);
-                                            })
-                                            .child(icon(glyph, 15., || rgb(tokens::MUTED)))
+                                            },
+                                        )
                                     },
                                 ),
                             )

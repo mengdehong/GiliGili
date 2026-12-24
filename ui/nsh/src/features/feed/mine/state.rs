@@ -68,7 +68,7 @@ impl State {
             }
         }
     }
-    fn update(self, rail: Rail, result: Result<Vec<Card>, RequestError>) {
+    fn update(self, b: Browser, rail: Rail, result: Result<Vec<Card>, RequestError>) {
         self.failed[rail as usize].set(result.is_err());
         let cards = match result {
             Ok(cards) => cards,
@@ -84,6 +84,20 @@ impl State {
         let rows = self.rows[rail as usize];
         if rail == Rail::History && self.offsets.get()[rail as usize] > 0. {
             rows.with_untracked(|old| preserve_parts(old, &mut cards));
+        }
+        if b.shell.family == UiFamily::LargeScreen
+            && let Focus::Mine(Video(current, index)) = b.focus.get_untracked()
+            && current == rail
+        {
+            let old = rows.with_untracked(|items| items.get(index).map(|item| item.target.key()));
+            let next = old.and_then(|id| cards.iter().position(|item| item.target.key() == id));
+            let entry = if cards.is_empty() {
+                Section(rail)
+            } else {
+                Video(rail, next.unwrap_or_else(|| index.min(cards.len() - 1)))
+            };
+            b.focus.set(Focus::Mine(entry));
+            b.mine_focus.replace(Some(Focus::Mine(entry)));
         }
         rows.set(Rc::new(cards));
     }
@@ -143,7 +157,7 @@ impl State {
                     .write(|app| catalog::history(app, "", None).map(|(_, p)| p.items))
                     .await;
                 if current() {
-                    self.update(Rail::History, result);
+                    self.update(b, Rail::History, result);
                 }
             });
             saved.start(async move {
@@ -153,7 +167,7 @@ impl State {
                     })
                     .await;
                 if current() {
-                    self.update(Rail::Saved, result);
+                    self.update(b, Rail::Saved, result);
                 }
             });
             if shell.offline
@@ -174,7 +188,7 @@ impl State {
                     },
                     move |result| {
                         if current() {
-                            self.update(Rail::Downloads, result);
+                            self.update(b, Rail::Downloads, result);
                         }
                     },
                 );
@@ -249,7 +263,7 @@ impl State {
                         },
                         move |result| {
                             if current() {
-                                self.update(Rail::Later, result);
+                                self.update(b, Rail::Later, result);
                             }
                         },
                     );
@@ -277,8 +291,8 @@ impl State {
                             if data.likes.is_empty() && !data.coins.is_empty() {
                                 self.reaction.set(Rail::Coins);
                             }
-                            self.update(Rail::Coins, Ok(data.coins));
-                            self.update(Rail::Likes, Ok(data.likes));
+                            self.update(b, Rail::Coins, Ok(data.coins));
+                            self.update(b, Rail::Likes, Ok(data.likes));
                         },
                     );
                 },

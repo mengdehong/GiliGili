@@ -27,8 +27,8 @@ impl MediaRail {
             return ((ctx.content_width() - 34.) / 2.2).clamp(96., 215.);
         }
         let width = self.width.get().max(1.);
-        let target = if ctx.is_tv() { 238. } else { 210. };
-        let visible = (width / target).round().max(1.);
+        let target = if ctx.is_tv() { 238. } else { 204. };
+        let visible = (width / target).floor().clamp(1., 7.);
         (width / (visible + 0.2)).clamp(138., 260.) - self.gap()
     }
     pub fn has_controls(self, count: usize) -> bool {
