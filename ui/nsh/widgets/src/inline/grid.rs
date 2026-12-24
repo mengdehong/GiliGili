@@ -144,6 +144,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_rail_keeps_two_title_lines_and_one_status_line() {
+        let style = RailStyle {
+            title_size: 12.25,
+            title_lines: 2,
+            title_weight: Some(500),
+            subtitle_size: 10.5,
+            gap: 3.5,
+        };
+        let labels = [("第一行\n第二行".to_owned(), "已看完".to_owned())];
+        let cards = rail_cards(style, labels.into_iter()).unwrap();
+        assert_eq!(cards[0].title.max_lines, 2);
+        assert_eq!(cards[0].owner.max_lines, 1);
+        assert_eq!(cards[0].title.text, "第一行\n第二行");
+        assert_eq!(cards[0].owner.text, "已看完");
+    }
+
+    #[test]
     fn media_rail_keeps_single_line_labels_in_cover_order() {
         let labels = [
             ("同名", "作者"),
@@ -153,6 +170,7 @@ mod tests {
         ];
         let style = crate::RailStyle {
             title_size: 12.25,
+            title_lines: 1,
             title_weight: Some(500),
             subtitle_size: 10.5,
             gap: 3.5,

@@ -62,6 +62,7 @@ pub fn tile_metadata(
 #[derive(Clone, Copy)]
 pub struct RailStyle {
     pub title_size: f32,
+    pub title_lines: u32,
     pub title_weight: Option<u16>,
     pub subtitle_size: f32,
     pub gap: f32,
@@ -79,7 +80,7 @@ impl RailStyle {
         let title = text(title)
             .text_size(px(self.title_size))
             .text_color(ink)
-            .number_of_lines(1);
+            .number_of_lines(self.title_lines);
         let title = match self.title_weight {
             Some(weight) => title.font_weight(FontWeight(weight)),
             None => title,

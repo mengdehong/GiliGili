@@ -212,7 +212,7 @@
  struct LaidOut(Mutex<Option<futures_channel::oneshot::Sender<()>>>);
  
  /// Ordinary NSH text inherits the host's foreground; the last line opts out.
-@@ -643,29 +655,110 @@
+@@ -643,29 +655,111 @@
      use nsh_core::prelude::*;
  
      let ready = nsh_core::element::engine_context::<LaidOut>().unwrap();
@@ -271,9 +271,10 @@
 -            text("An explicit muted color stays muted.")
 -                .text_sm()
 -                .text_color(rgb(0x778899)),
-+    } else if sample.0 == "rail" {
++    } else if matches!(sample.0, "rail" | "rail-compact") {
 +        let card = tile::RailStyle {
 +            title_size: 12.25,
++            title_lines: if sample.0 == "rail-compact" { 2 } else { 1 },
 +            title_weight: Some(500),
 +            subtitle_size: 10.5,
 +            gap: 3.5,
@@ -344,7 +345,7 @@
  }
  
  /// Save actual NSH embeddings in both host appearances.
-@@ -676,12 +769,20 @@
+@@ -676,12 +770,21 @@
          "light": { "background": "#f8fafc", "foreground": "#172033" },
          "dark": { "background": "#141821", "foreground": "#edf2f7" }
      } }"##;
@@ -357,6 +358,7 @@
 +        ("finished", Appearance::Dark),
 +        ("home", Appearance::Light),
 +        ("rail", Appearance::Light),
++        ("rail-compact", Appearance::Light),
 +    ] {
          let (tx, rx) = futures_channel::oneshot::channel();
 -        let options = AppOptions {
@@ -370,7 +372,7 @@
          let window = cx
              .open_window(size(px(360.0), px(180.0)), |window, cx| {
                  cx.new(|cx| AppView::new(options, window, cx))
-@@ -708,10 +809,70 @@
+@@ -708,10 +811,73 @@
          });
          draw(cx, window);
          let path = output.join(format!("embedding-{name}.png"));
@@ -399,11 +401,13 @@
 +                        && p[0] < 100
 +                }));
 +            }
-+        } else if name == "rail" {
++        } else if matches!(name, "rail" | "rail-compact") {
++            let compact = name == "rail-compact";
 +            for x in [80., 260.] {
 +                assert!(near(pixel(&shot, scale, (x, 45.)), [0x33, 0x55, 0x77]));
 +            }
 +            let mut titles = [false; 2];
++            let mut second_line = false;
 +            let mut subtitle = false;
 +            let mut trailing = false;
 +            for (x, y, p) in shot.enumerate_pixels() {
@@ -411,20 +415,21 @@
 +                let y = y as f32 / scale;
 +                if y < 90. { continue; }
 +                if p[0] < 80 && p[1] < 85 && p[2] < 100 {
-+                    assert!((92.0..112.0).contains(&y));
++                    assert!(y >= 92. && y < if compact && x < 168. { 130. } else { 112. });
++                    second_line |= y >= 112.;
 +                    assert!(x < 168. || (180.0..348.0).contains(&x));
 +                    titles[usize::from(x >= 180.)] = true;
 +                }
 +                if p[0] < 80 && p[1] > 100 && p[1] > p[2] {
-+                    assert!(x < 154. && y > 108.);
++                    assert!(x < 154. && y > if compact { 124. } else { 108. });
 +                    subtitle = true;
 +                }
 +                if near([p[0], p[1], p[2]], [0xee, 0x99, 0]) {
-+                    assert!((155.0..169.0).contains(&x) && y > 108.);
++                    assert!((155.0..169.0).contains(&x) && y > if compact { 124. } else { 108. });
 +                    trailing = true;
 +                }
 +            }
-+            assert!(titles == [true; 2] && subtitle && trailing);
++            assert!(titles == [true; 2] && second_line == compact && subtitle && trailing);
 +        } else if name == "finished" {
 +            assert!(near(pixel(&shot, scale, (100., 55.)), [0x33, 0x55, 0x77]));
 +            for (top, bottom) in [(114., 130.), (131., 147.), (148., 164.)] {

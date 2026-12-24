@@ -42,6 +42,9 @@ fn main() -> Result<()> {
             match mode.as_str() {
                 "mine" => Input::Mine,
                 "library" => Input::Library,
+                "cached" => {
+                    Input::Cached(input.to_str().and_then(Bvid::parse).ok_or("离线缓存测试需要 BV 号")?)
+                }
                 "search" => Input::Search,
                 "space" => {
                     Input::Space(input.to_str().and_then(Bvid::parse).ok_or("空间测试需要 BV 号")?)
@@ -65,12 +68,17 @@ fn main() -> Result<()> {
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
     if let Some(
-        flag @ ("--mine" | "--library" | "--search" | "--space" | "--home" | "--related" | "--finished"),
+        flag @ ("--mine" | "--library" | "--cached" | "--search" | "--space" | "--home" | "--related"
+        | "--finished"),
     ) = args.first().map(String::as_str)
     {
         let (mode, input) = match (flag, &args[1..]) {
             ("--mine", []) => (CardTest::Mine, "mine"),
             ("--library", []) => (CardTest::Library, "library"),
+            ("--cached", [id]) => {
+                Bvid::parse(id).ok_or("离线缓存测试需要 BV 号")?;
+                (CardTest::Cached, id.as_str())
+            }
             ("--space", [id]) => {
                 Bvid::parse(id).ok_or("空间测试需要 BV 号")?;
                 (CardTest::Space, id.as_str())
@@ -91,7 +99,7 @@ fn main() -> Result<()> {
             }
             _ => {
                 return Err(
-                    "用法：--mine、--library、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
+                    "用法：--mine、--library、--cached BV号、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
                         .into(),
                 );
             }
@@ -139,6 +147,7 @@ enum Mode {
 enum CardTest {
     Mine,
     Library,
+    Cached,
     Space,
     Search,
     Home,
@@ -225,6 +234,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
                 CardTest::Search => "search",
                 CardTest::Mine => "mine",
                 CardTest::Library => "library",
+                CardTest::Cached => "cached",
                 CardTest::Space => "space",
             },
         );
@@ -267,7 +277,7 @@ fn worker(input: Input) -> Result<()> {
         }
         Input::Online(id) | Input::Related(id) | Input::Finished(id) => id.to_string(),
         Input::RelatedSeason(link) => link.address(),
-        Input::Space(id) => id.to_string(),
+        Input::Space(id) | Input::Cached(id) => id.to_string(),
         Input::Mine => "mine".into(),
         Input::Library => "library".into(),
         Input::Search => "search".into(),
@@ -278,6 +288,7 @@ fn worker(input: Input) -> Result<()> {
         Input::RelatedSeason(_) => &[Purpose::Playback],
         Input::Mine | Input::Space(_) => &[Purpose::Main, Purpose::Recommendations],
         Input::Library => &[Purpose::Main, Purpose::History, Purpose::Recommendations],
+        Input::Cached(_) => &[Purpose::Main, Purpose::Playback, Purpose::Recommendations],
         Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],
     };
@@ -289,6 +300,10 @@ fn worker(input: Input) -> Result<()> {
         id.clone()
     } else {
         None
+    };
+    let cached = match &input {
+        Input::Cached(id) => Some(id.clone()),
+        _ => None,
     };
     let offline_ui = matches!(input, Input::Journey(..) | Input::Controls(_));
     playback_test::run(
@@ -309,6 +324,9 @@ fn worker(input: Input) -> Result<()> {
                         .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory());
                 if let Some(id) = preview {
                     cache_preview(&app, id)?;
+                }
+                if let Some(id) = cached {
+                    seed_cached(&app, id).map_err(|e| format!("无法准备离线缓存测试，{e}"))?;
                 }
                 return Ok(app);
             }
@@ -374,6 +392,60 @@ fn assess(source: &str, sample: Sample) -> bool {
         })
     );
     failures.is_empty()
+}
+
+fn seed_cached(app: &app_core::Application, id: Bvid) -> Result<()> {
+    use app_core::{
+        accounts::Identity,
+        download::Source,
+        links::{VideoId, VideoLink},
+        offline::{Options, State},
+    };
+    let user = app.playback_account().map_err(|e| e.diagnostic())?;
+    let account = Identity::Saved(user.uid.ok_or("缺少播放账号")?);
+    let source = Source::Video(VideoLink { id: VideoId::Bv(id), part: None, start: None });
+    let catalog = app
+        .downloads()
+        .download_catalog(&source, user.cookie.as_ref())
+        .map_err(|e| e.diagnostic())?;
+    let episodes = catalog
+        .entries()
+        .take(16)
+        .map(|(_, episode)| episode.clone())
+        .collect::<Vec<_>>();
+    if episodes.len() < 12 {
+        return Err("请选择至少有 12 个分集的视频".into());
+    }
+    let cover = episodes
+        .iter()
+        .find_map(|episode| episode.cover.as_deref())
+        .ok_or("缺少分集封面")?;
+    let image = app.catalog().cover(cover).map_err(|e| e.diagnostic())?;
+    let mut queue = app.offline().open_queue()?;
+    if !queue.entries().is_empty() {
+        return Err("需要空的临时下载队列".into());
+    }
+    let root = env::current_dir()?;
+    let clip = root.join("sample.mp4");
+    generate(&clip, "testsrc2=size=320x180:rate=30", "20")?;
+    let video = json!({"size": clip.metadata()?.len(), "identity": "local", "duration_ms": 20_000});
+    let media = serde_json::to_vec(&json!({"video": [video], "duration_ms": 20_000}))?;
+    let options = Options::Video { video: 80, audio: None, play_info: false };
+    queue.enqueue(episodes, options, account, &root.join("test-episodes"))?;
+    for (index, mut entry) in queue.entries().to_vec().into_iter().enumerate() {
+        let directory = entry.directory();
+        std::fs::create_dir_all(&directory)?;
+        std::fs::write(offline::cover_path(&entry), &image)?;
+        if index != 0 {
+            std::fs::hard_link(&clip, directory.join("video-0.mp4"))?;
+            std::fs::write(directory.join("media.json"), &media)?;
+        }
+        entry.episode.duration_ms = 20_000;
+        entry.position_ms = [0, 6_000, 20_000][index % 3];
+        entry.state = State::Complete;
+        queue.replace(entry)?;
+    }
+    Ok(())
 }
 
 fn cache_preview(app: &app_core::Application, id: Bvid) -> std::result::Result<(), String> {

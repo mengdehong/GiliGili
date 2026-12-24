@@ -250,24 +250,35 @@ impl OfflineTab {
 
 #[derive(Default)]
 pub(super) struct OfflinePreview {
-    scroll: ScrollHandle,
-    indices: RefCell<Option<Rc<[usize]>>>,
+    pub(super) scroll: ScrollHandle,
+    items: RefCell<Option<Rc<OfflineItems>>>,
+}
+
+struct OfflineItems {
+    indices: Vec<usize>,
+    #[cfg(feature = "nsh")]
+    captions: ui::nsh::RailCache,
 }
 
 impl OfflinePreview {
     pub(super) fn invalidate(&self) {
-        self.indices.borrow_mut().take();
+        self.items.borrow_mut().take();
     }
 
-    fn items(&self, entries: &[Entry]) -> Rc<[usize]> {
-        self.indices
+    fn items(&self, entries: &[Entry]) -> Rc<OfflineItems> {
+        self.items
             .borrow_mut()
             .get_or_insert_with(|| {
-                entries
+                let indices = entries
                     .iter()
                     .enumerate()
                     .filter_map(|(index, entry)| OfflineTab::Cached.includes(entry).then_some(index))
-                    .collect()
+                    .collect();
+                Rc::new(OfflineItems {
+                    indices,
+                    #[cfg(feature = "nsh")]
+                    captions: Default::default(),
+                })
             })
             .clone()
     }
@@ -314,7 +325,8 @@ impl MainView {
         let queue = downloads.read(cx);
         let entries = queue.entries();
         let items = preview.items(entries.unwrap_or_default());
-        let rail = page::MediaRail::new(width, &self.settings, &preview.scroll, items.len());
+        let count = items.indices.len();
+        let rail = page::MediaRail::new(width, &self.settings, &preview.scroll, count);
         let more = Button::new("manage-downloads").label("下载管理").on_click(cx.listener(
             |view, _, window, cx| {
                 view.open_page(Page::Mine(MineTab::Library(Library::Offline)), window, cx)
@@ -326,7 +338,7 @@ impl MainView {
             .flex_col()
             .gap_1()
             .child(rail.heading("离线缓存", div(), more));
-        if items.is_empty() {
+        if count == 0 {
             let (title, hint) = match entries {
                 Ok(_) => ("暂无已缓存媒体", Some("在详情页选择「下载视频」，即可在这里离线观看。")),
                 Err(_) if queue.opening() => ("正在读取离线缓存…", None),
@@ -343,12 +355,11 @@ impl MainView {
         }
         let app = crate::application(cx);
         let scale = self.settings.scale();
-        let compact = items.len() <= 2 && width / scale >= 640.;
+        let compact = count <= 2 && width / scale >= 640.;
         let card_width = (width - rail.gap()) / 2.;
-        let count = items.len();
         let render = move |view: &Self, index: usize, width: f32, cx: &Context<Self>| {
             let queue = downloads.read(cx);
-            let entry = queue.entries().ok()?.get(*items.get(index)?)?;
+            let entry = queue.entries().ok()?.get(*items.indices.get(index)?)?;
             let key = entry.key();
             let (duration, progress) = cache_progress(entry);
             let cover = page::thumbnail(
@@ -367,6 +378,21 @@ impl MainView {
                 "文件不可用".into()
             };
             let title = episode_title(entry);
+            let item = ui_kit::gallery::GridItem {
+                card: entry,
+                #[cfg(feature = "nsh")]
+                tile: items.captions.get(index, title, &subtitle, compact),
+            };
+            #[cfg(feature = "playback-test")]
+            let cover = ui_kit::gallery::probe::Grid::track(
+                cover,
+                &(key.clone(), progress, available),
+                None,
+                palette.has_wallpaper(),
+                false,
+                item.mounted(cx),
+                cx,
+            );
             let card = if compact {
                 let metrics = ui::MediaRow::new(card_width / scale, scale);
                 div()
@@ -381,24 +407,16 @@ impl MainView {
                     .p_2()
                     .child(metrics.thumbnail(cover))
                     .pr(ui::rem(72.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(palette.title_weight())
-                                    .line_clamp(2)
-                                    .child(title.to_owned()),
-                            )
-                            .child(ui::caption(palette).text_xs().truncate().child(subtitle)),
-                    )
+                    .child(item.compact_rail_caption(title, subtitle, palette, cx))
             } else {
-                page::media_card(("offline", index), title, subtitle, cover, width, palette)
+                item.rail_card(
+                    ("offline", index),
+                    |_| (title.to_owned(), subtitle),
+                    cover,
+                    width,
+                    palette,
+                    cx,
+                )
             };
             let (menu, actions) = view.cached_controls(entry, media, None, queue.refreshing(), cx);
             let card = actions.attach(card, palette);

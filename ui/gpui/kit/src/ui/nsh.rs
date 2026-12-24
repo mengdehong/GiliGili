@@ -1,3 +1,5 @@
+use std::{cell::RefCell, sync::Arc};
+
 use app_core::{VideoCard, pgc::RelatedSeason};
 use gpui_kit::{Div, FontWeight, Pixels, Stateful, Window, div, prelude::*, rgb, white};
 use ui_core::design;
@@ -25,8 +27,16 @@ pub(crate) fn video_grid<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -
 }
 
 pub(crate) fn media_rail(labels: impl Iterator<Item = (String, String)>) -> Option<Vec<GridCard>> {
+    mount_rail(labels, 1)
+}
+
+fn mount_rail(
+    labels: impl Iterator<Item = (String, String)>,
+    title_lines: u32,
+) -> Option<Vec<GridCard>> {
     let style = RailStyle {
         title_size: 12.25,
+        title_lines,
         title_weight: Some(design::TITLE_WEIGHT),
         subtitle_size: 10.5,
         gap: 3.5,
@@ -36,6 +46,37 @@ pub(crate) fn media_rail(labels: impl Iterator<Item = (String, String)>) -> Opti
         eprintln!("NSH 横向卡片布局或内容不匹配，已使用原生 GPUI 卡片。");
     }
     rail
+}
+
+#[derive(Default)]
+pub struct RailCache {
+    slots: RefCell<[Option<Arc<GridCard>>; 32]>,
+}
+
+impl RailCache {
+    pub fn get(
+        &self,
+        index: usize,
+        title: &str,
+        subtitle: &str,
+        compact: bool,
+    ) -> Option<Arc<GridCard>> {
+        let lines = if compact { 2 } else { 1 };
+        let mut slots = self.slots.borrow_mut();
+        let position = index % slots.len();
+        let slot = &mut slots[position];
+        if let Some(tile) = slot
+            && tile.title.text == title
+            && tile.owner.text == subtitle
+            && tile.title.max_lines == lines as usize
+        {
+            return Some(tile.clone());
+        }
+        *slot = mount_rail(std::iter::once((title.to_owned(), subtitle.to_owned())), lines)
+            .and_then(|mut cards| cards.pop())
+            .map(Arc::new);
+        slot.clone()
+    }
 }
 
 pub struct RelatedRows(Vec<Row>);
@@ -170,5 +211,31 @@ impl RelatedRows {
                     }))
                     .children(details.filter(|_| row.details)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rail_reuses_only_unchanged_visible_captions() {
+        let cache = RailCache::default();
+        let first = cache.get(0, "第一讲", "正在检查文件…", false).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.get(0, "第一讲", "正在检查文件…", false).unwrap()));
+        let ready = cache.get(0, "第一讲", "已缓存", false).unwrap();
+        assert_eq!(ready.owner.text, "已缓存");
+        assert_eq!(first.owner.text, "正在检查文件…");
+        assert_eq!(cache.get(0, "第一讲", "已缓存", true).unwrap().title.max_lines, 2);
+        assert_eq!(cache.get(0, "第一讲", "已缓存", false).unwrap().title.max_lines, 1);
+        assert_eq!(cache.get(0, "第二讲", "已缓存", false).unwrap().title.text, "第二讲");
+        let progress = cache.get(0, "第二讲", "已观看 01:10", false).unwrap();
+        assert_eq!(progress.owner.text, "已观看 01:10");
+        let old = Arc::downgrade(&progress);
+        drop(progress);
+        for index in 1..=64 {
+            assert!(cache.get(index, "同名", "文件不可用", false).is_some());
+        }
+        assert!(old.upgrade().is_none());
     }
 }

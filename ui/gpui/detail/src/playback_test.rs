@@ -154,6 +154,10 @@ impl DetailView {
         self.mode.video_link().map(|link| &link.id)
     }
 
+    pub fn sampled_cached(&self) -> Option<&app_core::offline::Key> {
+        Some(self.mode.cached()?.playlist.current())
+    }
+
     pub fn player_running(&self) -> bool {
         matches!(&self.playback,Playback::Active { player, .. } if player.is_running())
     }

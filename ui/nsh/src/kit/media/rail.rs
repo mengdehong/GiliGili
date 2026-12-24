@@ -110,6 +110,7 @@ impl MediaRail {
         };
         let style = ui_nsh_widgets::RailStyle {
             title_size: if large { scale.card_title } else { 13. },
+            title_lines: 1,
             title_weight: large.then_some(design::CARD_WEIGHT),
             subtitle_size: if large { scale.meta } else { 11. },
             gap: if large { design::TITLE_GAP } else { 4. },

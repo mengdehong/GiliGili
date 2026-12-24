@@ -223,42 +223,61 @@ impl<T> crate::gallery::GridItem<T> {
     ) -> Stateful<Div> {
         #[cfg(feature = "nsh")]
         if let Some(tile) = self.grid_card(_cx) {
-            return Self::mounted_card(id, tile, cover, width, palette);
+            let (title, subtitle) = Self::rail_labels(tile, palette);
+            return media_frame(id, cover, width)
+                .gap(crate::ui::rem(tile.title_gap))
+                .child(title.truncate())
+                .child(subtitle.pr(crate::ui::rem(22.)).truncate());
         }
         let (title, subtitle) = labels(&self.card);
         media_card(id, title, subtitle, cover, width, palette)
     }
 
-    #[cfg(feature = "nsh")]
-    fn mounted_card(
-        id: impl Into<gpui_kit::ElementId>,
-        tile: &crate::ui::nsh::GridCard,
-        cover: Div,
-        width: f32,
+    pub fn compact_rail_caption(
+        &self,
+        title: &str,
+        subtitle: String,
         palette: super::Palette,
-    ) -> Stateful<Div> {
+        _cx: &gpui_kit::App,
+    ) -> Div {
+        let column = div().flex_1().min_w_0().flex().flex_col();
+        #[cfg(feature = "nsh")]
+        if let Some(tile) = self.grid_card(_cx) {
+            let (title, subtitle) = Self::rail_labels(tile, palette);
+            return column
+                .gap(crate::ui::rem(tile.title_gap))
+                .child(title.line_clamp(tile.title.max_lines))
+                .child(subtitle.truncate());
+        }
+        column
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(palette.title_weight())
+                    .line_clamp(2)
+                    .child(title.to_owned()),
+            )
+            .child(crate::ui::caption(palette).text_xs().truncate().child(subtitle))
+    }
+
+    #[cfg(feature = "nsh")]
+    fn rail_labels(tile: &crate::ui::nsh::GridCard, palette: super::Palette) -> (Div, Div) {
         use crate::ui::rem;
         let weight = if palette.has_wallpaper() {
             palette.title_weight()
         } else {
             FontWeight(f32::from(tile.title.weight))
         };
-        media_frame(id, cover, width)
-            .gap(rem(tile.title_gap))
-            .child(
-                div()
-                    .text_size(rem(tile.title.size))
-                    .font_weight(weight)
-                    .truncate()
-                    .child(tile.title.text.clone()),
-            )
-            .child(
-                crate::ui::caption(palette)
-                    .text_size(rem(tile.owner.size))
-                    .pr(rem(22.))
-                    .truncate()
-                    .child(tile.owner.text.clone()),
-            )
+        (
+            div()
+                .text_size(rem(tile.title.size))
+                .font_weight(weight)
+                .child(tile.title.text.clone()),
+            crate::ui::caption(palette)
+                .text_size(rem(tile.owner.size))
+                .child(tile.owner.text.clone()),
+        )
     }
 }
 

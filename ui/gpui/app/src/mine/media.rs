@@ -41,6 +41,11 @@ impl PageContent {
 
 impl MediaPage {
     #[cfg(feature = "playback-test")]
+    pub(crate) fn cached_scroll(&self) -> gpui_kit::ScrollHandle {
+        self.offline.scroll.clone()
+    }
+
+    #[cfg(feature = "playback-test")]
     pub(crate) fn preview(&self, list: LibraryList) -> &Entity<LibraryView> {
         match list {
             LibraryList::History => &self.history,
