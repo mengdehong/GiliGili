@@ -16,10 +16,13 @@ use super::*;
 use crate::{
     kit::{
         controls::{
-            grouped_row, grouped_surface, icon_button, inset_divider, section_header, switch_row,
+            grouped_row, grouped_surface, inset_divider, section_header, switch_row,
+            value_indicator,
         },
         focus::{focus_chrome, reveal_focused, shows_focus},
-        picker::choice_panel,
+        navigation::{toolbar, toolbar_button},
+        picker::{choice_header, choice_panel},
+        sheet::option_row,
     },
     policy::{InputMode, UiFamily},
     tokens::{self, ControlScale, TypeScale},
@@ -563,64 +566,39 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                         || editor.feed_open.get()
                         || editor.navigation.open()
                 })
-                // Edge-to-edge CHROME top header with overscan-safe inner padding.
-                .child(
-                    view()
-                        .flex_none()
-                        .w_full()
-                        .bg(rgb(tokens::CHROME))
-                        .border_b_1()
-                        .border_color(tokens::hairline())
-                        .pt(move || px(ctx.get().overscan_padding().top))
-                        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
-                        .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(tokens::space::MD))
-                                .h(move || px(ctx.get().top_bar_height()))
-                                .child(
-                                    icon_button(
-                                        ctx,
-                                        BACK,
-                                        "返回",
-                                        move || editor.focused(FocusArea::Back),
-                                        || false,
-                                        move || {
-                                            shell.note_touch_input();
-                                            editor.back(close);
-                                        },
-                                    )
-                                    .test_id("settings-back"),
-                                )
-                                .child(
-                                    text("设置")
-                                        .text_size(move || {
-                                            px(TypeScale::for_distance(ctx.get().distance)
-                                                .page_title)
-                                        })
-                                        .text_color(rgb(tokens::INK))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .number_of_lines(1),
-                                )
-                                .child(view().flex_1())
-                                .child(
-                                    text(move || {
-                                        if editor.busy.get() {
-                                            "正在保存".to_owned()
-                                        } else {
-                                            editor.message.get()
-                                        }
-                                    })
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).meta)
-                                    })
-                                    .text_color(rgb(tokens::MUTED))
-                                    .number_of_lines(1),
-                                ),
-                        ),
-                )
+                .child(toolbar(
+                    ctx,
+                    toolbar_button(
+                        ctx,
+                        BACK,
+                        "返回",
+                        move || editor.focused(FocusArea::Back),
+                        || false,
+                        move || {
+                            shell.note_touch_input();
+                            editor.back(close);
+                        },
+                    )
+                    .test_id("settings-back"),
+                    text("设置")
+                        .text_size(move || {
+                            px(TypeScale::for_distance(ctx.get().distance).page_title)
+                        })
+                        .text_color(rgb(tokens::INK))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .number_of_lines(1),
+                    text(move || {
+                        if editor.busy.get() {
+                            "正在保存".to_owned()
+                        } else {
+                            editor.message.get()
+                        }
+                    })
+                    .max_w(move || px(ctx.get().safe_width() * 0.6))
+                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                    .text_color(rgb(tokens::MUTED))
+                    .number_of_lines(1),
+                ))
                 .child(match shell.family {
                     UiFamily::Phone => editor.phone(),
                     UiFamily::LargeScreen => editor.large_screen(),
@@ -718,48 +696,11 @@ impl Editor {
             )
         } else {
             let value = move || self.shell.preferences.with(|prefs| setting.value(prefs));
-            let selector = self.shell.family == UiFamily::LargeScreen
-                && !matches!(
-                    setting,
-                    Setting::Rules | Setting::Navigation | Setting::Feed
-                );
-            let trailing = view()
-                .when(selector, |v| {
-                    v.min_h(move || px(if ctx.get().is_tv() { 36. } else { 28. }))
-                        .px(px(7.))
-                        .rounded(px(tokens::radius::SM))
-                        .border_1()
-                        .border_color(tokens::hairline_strong())
-                        .bg(rgb(tokens::POPOVER))
-                })
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::space::XS))
-                .child(
-                    text(value)
-                        .max_w(move || {
-                            px(if selector {
-                                (ctx.get().safe_width() * 0.18).clamp(52., 180.)
-                            } else {
-                                (ctx.get().safe_width() * 0.33).min(204.)
-                            })
-                        })
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                        .text_color(rgb(if selector { tokens::INK } else { tokens::MUTED }))
-                        .number_of_lines(1),
-                )
-                .child(dynamic(move || {
-                    let size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
-                    icon(
-                        if selector {
-                            tokens::icons::CHEVRON_DOWN
-                        } else {
-                            tokens::icons::CHEVRON_RIGHT
-                        },
-                        size,
-                        || rgb(tokens::META),
-                    )
-                }));
+            let selector = !matches!(
+                setting,
+                Setting::Rules | Setting::Navigation | Setting::Feed
+            );
+            let trailing = value_indicator(ctx, value, selector);
             grouped_row(
                 ctx, None, title, subtitle, trailing, false, 0., focused, press,
             )
@@ -988,31 +929,7 @@ impl Editor {
             self.picker.set(None);
         };
 
-        let header = view()
-            .flex_row()
-            .items_center()
-            .gap(px(tokens::space::SM))
-            .min_h(move || px(if ctx.get().is_tv() { 60. } else { 48. }))
-            .px(px(tokens::space::MD))
-            .border_b_1()
-            .border_color(tokens::hairline())
-            .child(
-                text(setting.title())
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                    .text_color(rgb(tokens::INK))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .number_of_lines(1),
-            )
-            .child(icon_button(
-                ctx,
-                CLOSE,
-                "取消选择",
-                || false,
-                || false,
-                dismiss,
-            ));
+        let header = choice_header(ctx, setting.title(), dismiss);
 
         let rows = list(count, move |at| {
             let caption = move || {
@@ -1020,47 +937,24 @@ impl Editor {
                 labels.with(|labels| labels[index].clone())
             };
             let focused = move || self.choice.get() == at.index();
-            let current = move || self.choice.get() == at.index();
-            let base = view()
-                .h(move || px(ctx.get().sheet_row_height()))
-                .px(px(tokens::space::MD))
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::space::MD))
-                .role(AccessibilityRole::Button)
-                .bind_test_id(move || format!("setting-choice-{}", at.index()))
-                .label(caption)
-                .accessibility_state(move || selection(current()))
-                .on_press(move || {
+            option_row(
+                ctx,
+                None,
+                caption,
+                "",
+                focused,
+                move || self.shell.preferences.with(|prefs| setting.selected(prefs)) == at.index(),
+                false,
+                move || !self.busy.get(),
+                move || {
                     self.shell.note_touch_input();
                     let index = at.index();
                     self.choice.set(index);
                     self.persist(setting.apply(&self.shell.preferences.get_untracked(), index));
-                })
-                .child(
-                    text(caption)
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                        .text_color(move || {
-                            let is_focused = shows_focus(ctx.get(), focused());
-                            rgb(if is_focused {
-                                tokens::INK
-                            } else if current() {
-                                tokens::ACCENT
-                            } else {
-                                tokens::INK
-                            })
-                        })
-                        .number_of_lines(1),
-                )
-                .child(when(current, move || {
-                    dynamic(move || {
-                        let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
-                        icon(DONE, size, || rgb(tokens::ACCENT))
-                    })
-                }));
-            focus_chrome(base, ctx, focused, current, tokens::radius::MD)
+                },
+            )
+            .h(move || px(ctx.get().sheet_row_height()))
+            .bind_test_id(move || format!("setting-choice-{}", at.index()))
         })
         .initial_scroll_index(self.choice.get_untracked())
         .element_ref(&self.choices)

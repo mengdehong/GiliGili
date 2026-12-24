@@ -16,9 +16,9 @@ use super::*;
 use crate::features::output::{self, Levels};
 use crate::kit::{
     player_chrome::{
-        QuickActionTile, ToolEntry, bottom_scrim, floating_pill_button, hud_bar_container,
-        hud_chip, hud_icon_button, more_tools_key, more_tools_sheet_with_quick_actions,
-        status_overlay, top_scrim,
+        HudAction, QuickActionTile, ToolEntry, bottom_scrim, floating_pill_button, hud_action,
+        hud_bar_container, hud_chip, hud_icon_button, hud_switch, more_tools_key,
+        more_tools_sheet_with_quick_actions, status_overlay, top_scrim,
     },
     sheet::{SheetConfig, adaptive_sheet, sheet_key, sheet_row},
 };
@@ -1158,10 +1158,9 @@ impl Room {
             Tool::Refresh => hud_icon_button(ctx, REFRESH, "重新连接", focused, || false, press)
                 .test_id("live-refresh")
                 .into_element(),
-            Tool::Chat => hud_icon_button(
+            Tool::Chat => hud_switch(
                 ctx,
-                CHAT,
-                "直播消息",
+                || HudAction::new(CHAT, "直播消息"),
                 focused,
                 move || self.chat.enabled.get(),
                 press,
@@ -1194,35 +1193,52 @@ impl Room {
             )
             .test_id("live-more")
             .into_element(),
-            Tool::Play => when(
-                move || {
+            Tool::Play => {
+                let playing = computed(move || {
                     self.status.with(|s| s.requested && s.phase != "ended")
                         && self.error.get().is_none()
-                },
-                move || {
-                    hud_icon_button(ctx, PAUSE, "暂停直播", focused, || false, press)
-                        .test_id("live-pause")
-                },
-            )
-            .otherwise(move || {
-                hud_icon_button(ctx, PLAY, "回到直播", focused, || false, press)
-                    .test_id("live-play")
-            })
-            .into_element(),
-            Tool::Sound => when(
-                move || self.levels.silent(),
-                move || {
-                    hud_icon_button(ctx, MUTE, "取消静音", focused, || true, press)
-                        .test_id("live-unmute")
-                        .on_long_press(move || self.show_sound())
-                },
-            )
-            .otherwise(move || {
-                hud_icon_button(ctx, SOUND, "静音", focused, || false, press)
-                    .test_id("live-mute")
-                    .on_long_press(move || self.show_sound())
-            })
-            .into_element(),
+                });
+                hud_action(
+                    ctx,
+                    move || {
+                        if playing.get() {
+                            HudAction::new(PAUSE, "暂停直播")
+                        } else {
+                            HudAction::new(PLAY, "回到直播")
+                        }
+                    },
+                    focused,
+                    || false,
+                    press,
+                )
+                .bind_test_id(move || {
+                    if playing.get() {
+                        "live-pause".to_owned()
+                    } else {
+                        "live-play".to_owned()
+                    }
+                })
+                .into_element()
+            }
+            Tool::Sound => {
+                let muted = computed(move || self.levels.silent());
+                hud_switch(
+                    ctx,
+                    move || HudAction::audio(muted.get()),
+                    focused,
+                    move || muted.get(),
+                    press,
+                )
+                .bind_test_id(move || {
+                    if muted.get() {
+                        "live-unmute".to_owned()
+                    } else {
+                        "live-mute".to_owned()
+                    }
+                })
+                .on_long_press(move || self.show_sound())
+                .into_element()
+            }
             Tool::Quality => hud_chip(ctx, move || self.quality.get(), focused, || false, press)
                 .max_w(move || px(if ctx.get().is_tv() { 144. } else { 92. }))
                 .test_id("live-quality")

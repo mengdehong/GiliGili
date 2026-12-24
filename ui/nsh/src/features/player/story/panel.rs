@@ -30,6 +30,9 @@ impl Player {
         let story = self.story;
         let tv = self.shell.tv;
         let count = data.rows.len();
+        let loading = move || {
+            crate::kit::status::Notice::Loading.panel(self.shell.ui_ctx, "正在加载剧情分支…", None)
+        };
         let question = data.question.clone();
         let data = stored(data);
         let size = if tv { 19. } else { 16. };
@@ -79,106 +82,95 @@ impl Player {
                                 ACCENT,
                             )),
                     )
-                    .child(
-                        when(story.busy, move || waiting("正在加载剧情分支…")).otherwise(
-                            move || {
-                                view()
-                                    .flex_1()
-                                    .child(dynamic(move || {
-                                        story.error.get().map(|msg| {
-                                            label(msg, size - 1., MUTED)
-                                                .number_of_lines(3)
-                                                .px(px(12.))
-                                                .pb(px(10.))
+                    .child(when(story.busy, loading).otherwise(move || {
+                        view()
+                            .flex_1()
+                            .child(dynamic(move || {
+                                story.error.get().map(|msg| {
+                                    label(msg, size - 1., MUTED)
+                                        .number_of_lines(3)
+                                        .px(px(12.))
+                                        .pb(px(10.))
+                                })
+                            }))
+                            .child(
+                                list(count, move |at| {
+                                    let row = move || {
+                                        let index = at.index();
+                                        data.with(|d| d.rows.get(index).cloned())
+                                    };
+                                    let label = move || row().map(|r| r.label).unwrap_or_default();
+                                    let focused = move || {
+                                        kit::focus::shows_focus(
+                                            self.shell.policy(),
+                                            story.focus.get() == at.index(),
+                                        )
+                                    };
+                                    view()
+                                        .w_full()
+                                        .min_h(px(if tv { 62. } else { 50. }))
+                                        .bind_test_id(move || format!("story-row-{}", at.index()))
+                                        .role(AccessibilityRole::Button)
+                                        .label(label)
+                                        .accessibility_state(move || selection(focused()))
+                                        .px(px(14.))
+                                        .py(px(10.))
+                                        .mb(px(5.))
+                                        .justify_center()
+                                        .rounded(px(tokens::radius::MD))
+                                        .border(move || {
+                                            px(kit::focus::focus_border_width(self.shell.policy()))
                                         })
-                                    }))
-                                    .child(
-                                        list(count, move |at| {
-                                            let row = move || {
-                                                let index = at.index();
-                                                data.with(|d| d.rows.get(index).cloned())
-                                            };
-                                            let label =
-                                                move || row().map(|r| r.label).unwrap_or_default();
-                                            let focused = move || {
-                                                kit::focus::shows_focus(
-                                                    self.shell.policy(),
-                                                    story.focus.get() == at.index(),
-                                                )
-                                            };
-                                            view()
-                                                .w_full()
-                                                .min_h(px(if tv { 62. } else { 50. }))
-                                                .bind_test_id(move || {
-                                                    format!("story-row-{}", at.index())
-                                                })
-                                                .role(AccessibilityRole::Button)
-                                                .label(label)
-                                                .accessibility_state(move || selection(focused()))
-                                                .px(px(14.))
-                                                .py(px(10.))
-                                                .mb(px(5.))
-                                                .justify_center()
-                                                .rounded(px(tokens::radius::MD))
-                                                .border(move || {
-                                                    px(kit::focus::focus_border_width(
-                                                        self.shell.policy(),
-                                                    ))
-                                                })
-                                                .border_color(move || {
-                                                    if focused() {
-                                                        rgb(tokens::FOCUS_RING)
-                                                    } else {
-                                                        transparent()
-                                                    }
-                                                })
-                                                .bg(move || {
-                                                    if focused() {
-                                                        rgb(tokens::FOCUS_FILL)
-                                                    } else if row().is_some_and(|r| {
-                                                        matches!(r.pick, Pick::Follow(_))
-                                                    }) {
-                                                        rgb(tokens::RAISED)
-                                                    } else {
-                                                        transparent()
-                                                    }
-                                                })
-                                                .hover(|s| s.bg(rgb(tokens::HOVER)))
-                                                .on_press(move || {
-                                                    let i = at.index();
-                                                    let panel = data.get();
-                                                    if let Some(row) = panel.rows.get(i) {
-                                                        self.shell.note_touch_input();
-                                                        story.focus.set(i);
-                                                        self.choose_story(&panel, row.pick, false);
-                                                    }
-                                                })
-                                                .child(
-                                                    text(label)
-                                                        .text_size(px(size))
-                                                        .number_of_lines(4)
-                                                        .text_color(move || {
-                                                            rgb(if focused() {
-                                                                ACCENT
-                                                            } else {
-                                                                match row().map(|r| r.pick) {
-                                                                    Some(Pick::Follow(_)) => {
-                                                                        PRIMARY
-                                                                    }
-                                                                    _ => MUTED,
-                                                                }
-                                                            })
-                                                        }),
-                                                )
+                                        .border_color(move || {
+                                            if focused() {
+                                                rgb(tokens::FOCUS_RING)
+                                            } else {
+                                                transparent()
+                                            }
                                         })
-                                        .flex_1()
-                                        .element_ref(&story.list)
-                                        .key_at(Some)
-                                        .estimated_item_size(px(if tv { 68. } else { 56. })),
-                                    )
-                            },
-                        ),
-                    ),
+                                        .bg(move || {
+                                            if focused() {
+                                                rgb(tokens::FOCUS_FILL)
+                                            } else if row()
+                                                .is_some_and(|r| matches!(r.pick, Pick::Follow(_)))
+                                            {
+                                                rgb(tokens::RAISED)
+                                            } else {
+                                                transparent()
+                                            }
+                                        })
+                                        .hover(|s| s.bg(rgb(tokens::HOVER)))
+                                        .on_press(move || {
+                                            let i = at.index();
+                                            let panel = data.get();
+                                            if let Some(row) = panel.rows.get(i) {
+                                                self.shell.note_touch_input();
+                                                story.focus.set(i);
+                                                self.choose_story(&panel, row.pick, false);
+                                            }
+                                        })
+                                        .child(
+                                            text(label)
+                                                .text_size(px(size))
+                                                .number_of_lines(4)
+                                                .text_color(move || {
+                                                    rgb(if focused() {
+                                                        ACCENT
+                                                    } else {
+                                                        match row().map(|r| r.pick) {
+                                                            Some(Pick::Follow(_)) => PRIMARY,
+                                                            _ => MUTED,
+                                                        }
+                                                    })
+                                                }),
+                                        )
+                                })
+                                .flex_1()
+                                .element_ref(&story.list)
+                                .key_at(Some)
+                                .estimated_item_size(px(if tv { 68. } else { 56. })),
+                            )
+                    })),
             )
     }
 }

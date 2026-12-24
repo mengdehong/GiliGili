@@ -189,7 +189,7 @@ impl Menu {
         let menu = Self {
             shell,
             vod,
-            picker: Picker::new(shell.tv),
+            picker: Picker::for_shell(shell),
             visible: signal(Mode::Closed),
             rows: stored(vec![]),
             wait: stored(false),

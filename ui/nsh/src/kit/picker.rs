@@ -9,7 +9,7 @@ use crate::{
         controls::{icon_button, switch_row},
         sheet::{SheetPresentation, option_row, sheet_key},
     },
-    policy::{DeviceKind, UiContext, UiFamily, reactive_context},
+    policy::{UiContext, UiFamily},
     tokens::{self, ControlScale, TypeScale},
 };
 use nsh_core::prelude::*;
@@ -51,23 +51,6 @@ pub(crate) struct Picker {
 }
 
 impl Picker {
-    /// Legacy constructor preserved for callers outside the Stage 3 Home slice.
-    /// Creates an isolated reactive [`UiContext`] so touch focus rings never stick.
-    pub fn new(tv: bool) -> Self {
-        let keys = signal(tv);
-        let device = if tv {
-            DeviceKind::AndroidTv
-        } else {
-            DeviceKind::Handheld
-        };
-        Self::for_shell(InputContext {
-            ui_ctx: reactive_context(device, keys, None),
-            keys,
-            fullscreen_input: tv,
-        })
-    }
-
-    /// Preferred constructor sharing the shell's reactive [`UiContext`] and input mode.
     pub fn for_shell(input: impl Into<InputContext>) -> Self {
         Self {
             input: input.into(),
@@ -532,7 +515,16 @@ mod tests {
 
     #[component]
     fn Directory() -> impl IntoElement {
-        let picker = Picker::new(true);
+        let keys = signal(true);
+        let picker = Picker::for_shell(InputContext {
+            ui_ctx: crate::policy::reactive_context(
+                crate::policy::DeviceKind::AndroidTv,
+                keys,
+                None,
+            ),
+            keys,
+            fullscreen_input: true,
+        });
         let chosen = signal(0);
         let root = move || {
             picker.set(

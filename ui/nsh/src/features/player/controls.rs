@@ -1,5 +1,7 @@
 use super::*;
-use crate::kit::player_chrome::{bottom_scrim, hud_chip, hud_icon_button};
+use crate::kit::player_chrome::{
+    HudAction, bottom_scrim, hud_action, hud_chip, hud_icon_button, hud_switch,
+};
 use crate::tokens::TypeScale;
 
 impl Player {
@@ -158,7 +160,6 @@ impl Player {
             name,
             move || self.tool.get() == Some(tool),
             move || match tool {
-                Tool::Danmaku => self.danmaku.get().enabled(),
                 Tool::Subtitles => self.captions.active.get().is_some(),
                 _ => false,
             },
@@ -168,25 +169,31 @@ impl Player {
     }
     pub(super) fn transport_row(self) -> View {
         let playing = computed(move || self.status.with(|s| s.playing));
-        let play = move |active| {
-            let (source, name, id) = if active {
-                (PAUSE, "暂停", "player-pause")
+        let play = hud_action(
+            self.shell.ui_ctx,
+            move || HudAction::playback(playing.get()),
+            move || self.tool.get() == Some(Tool::Play),
+            || false,
+            move || self.hud_press(Tool::Play),
+        )
+        .bind_test_id(move || {
+            if playing.get() {
+                "player-pause".to_owned()
             } else {
-                (PLAY, "播放", "player-play")
-            };
-            self.action_icon(Tool::Play, source, name, id)
-                .on_long_press(move || {
-                    self.shell.note_touch_input();
-                    self.end_options();
-                })
-        };
+                "player-play".to_owned()
+            }
+        })
+        .on_long_press(move || {
+            self.shell.note_touch_input();
+            self.end_options();
+        });
 
         view()
             .w_full()
             .flex_row()
             .items_center()
             .gap(px(if self.shell.tv { 4. } else { 0. }))
-            .child(when(playing, move || play(true)).otherwise(move || play(false)))
+            .child(play)
             .child(self.playback_time())
     }
     pub(super) fn bottom_panel(self, row: View) -> View {
@@ -233,47 +240,25 @@ impl Player {
     pub(super) fn playback_actions(self, row: View, bar: Memo<Toolbar>) -> View {
         let ctx = self.shell.ui_ctx;
         let tv = self.shell.tv;
-        let sound = move |muted| {
-            let (source, name, id) = if muted {
-                (MUTE, "开启声音", "player-unmute")
-            } else {
-                (SOUND, "静音", "player-mute")
-            };
-            self.action_icon(Tool::Sound, source, name, id)
-                .on_long_press(move || {
-                    self.shell.note_touch_input();
-                    self.show_menu(Menu::Sound);
-                })
-        };
-
         row.child(when(
             move || bar.get().visible(Tool::Danmaku),
             move || {
-                let toggle = move |enabled| {
-                    self.action_icon(
-                        Tool::Danmaku,
-                        if enabled { CHAT } else { CHAT_OFF },
-                        "弹幕",
-                        "player-danmaku",
-                    )
-                    .role(AccessibilityRole::Switch)
-                    .accessibility_state(move || {
-                        crate::kit::controls::switch_state(
-                            enabled,
-                            self.tool.get() == Some(Tool::Danmaku),
-                            true,
-                        )
-                    })
-                    .on_long_press(move || {
-                        if !tv {
-                            self.shell.note_touch_input();
-                            self.tool.set(None);
-                        }
-                        self.show_menu(Menu::Comments(None));
-                    })
-                };
-                when(move || self.danmaku.get().enabled(), move || toggle(true))
-                    .otherwise(move || toggle(false))
+                let enabled = move || self.danmaku.get().enabled();
+                hud_switch(
+                    ctx,
+                    move || HudAction::new(if enabled() { CHAT } else { CHAT_OFF }, "弹幕"),
+                    move || self.tool.get() == Some(Tool::Danmaku),
+                    enabled,
+                    move || self.hud_press(Tool::Danmaku),
+                )
+                .test_id("player-danmaku")
+                .on_long_press(move || {
+                    if !tv {
+                        self.shell.note_touch_input();
+                        self.tool.set(None);
+                    }
+                    self.show_menu(Menu::Comments(None));
+                })
             },
         ))
         .child(when(
@@ -330,7 +315,25 @@ impl Player {
         .child(when(
             move || bar.get().visible(Tool::Sound),
             move || {
-                when(move || self.silent(), move || sound(true)).otherwise(move || sound(false))
+                let muted = computed(move || self.silent());
+                hud_switch(
+                    ctx,
+                    move || HudAction::audio(muted.get()),
+                    move || self.tool.get() == Some(Tool::Sound),
+                    move || muted.get(),
+                    move || self.hud_press(Tool::Sound),
+                )
+                .bind_test_id(move || {
+                    if muted.get() {
+                        "player-unmute".to_owned()
+                    } else {
+                        "player-mute".to_owned()
+                    }
+                })
+                .on_long_press(move || {
+                    self.shell.note_touch_input();
+                    self.show_menu(Menu::Sound);
+                })
             },
         ))
         .child(when(

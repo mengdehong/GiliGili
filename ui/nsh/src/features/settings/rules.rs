@@ -5,6 +5,7 @@ use crate::{
     kit::{
         controls::icon_button,
         focus::{focus_border_width, focus_chrome, shows_focus},
+        sheet::{confirmation_dialog, confirmation_key},
     },
     tokens::{self, ControlScale, TypeScale},
 };
@@ -202,14 +203,8 @@ impl Rules {
             self.back();
             return;
         }
-        if let Some(i) = self.remove.get_untracked() {
-            match key {
-                "left" => self.yes.set(false),
-                "right" => self.yes.set(true),
-                "ok" if self.yes.get_untracked() => self.persist(Some(i), None),
-                "ok" => self.back(),
-                _ => {}
-            }
+        if self.remove.get_untracked().is_some() {
+            confirmation_key(key, self.yes, move |yes| self.finish_removal(yes));
             return;
         }
         let at = self.focus.get_untracked();
@@ -562,71 +557,27 @@ impl Rules {
             ))
     }
 
+    fn finish_removal(self, yes: bool) {
+        if let Some(i) = self.remove.get_untracked() {
+            if yes {
+                self.persist(Some(i), None);
+            } else {
+                self.back();
+            }
+        }
+    }
+
     fn confirm(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        view()
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(0.76))
-            .items_center()
-            .justify_center()
-            .p(px(tokens::space::LG))
-            .test_id("rule-confirm")
-            .child(
-                view()
-                    .rounded(px(tokens::radius::XL))
-                    .bg(rgb(tokens::POPOVER))
-                    .border_1()
-                    .border_color(tokens::hairline())
-                    .p(px(tokens::space::LG))
-                    .gap(px(tokens::space::MD))
-                    .w_full()
-                    .max_w(px(450.))
-                    .child(
-                        text("删除这条本机屏蔽规则？")
-                            .text_size(move || {
-                                px(TypeScale::for_distance(ctx.get().distance).section)
-                            })
-                            .text_color(rgb(tokens::INK)),
-                    )
-                    .child(view().flex_row().gap(px(tokens::space::MD)).children(
-                        [false, true].map(move |yes| {
-                            let name = if yes { "删除" } else { "取消" };
-                            let focused = move || self.shell.keys.get() && self.yes.get() == yes;
-                            let base =
-                                view()
-                                    .flex_1()
-                                    .h(move || {
-                                        px(ControlScale::for_distance(ctx.get().distance).button)
-                                    })
-                                    .items_center()
-                                    .justify_center()
-                                    .role(AccessibilityRole::Button)
-                                    .label(name)
-                                    .on_press(move || {
-                                        self.shell.note_touch_input();
-                                        if let Some(i) = self.remove.get_untracked() {
-                                            if yes {
-                                                self.persist(Some(i), None);
-                                            } else {
-                                                self.back();
-                                            }
-                                        }
-                                    })
-                                    .child(
-                                        text(name)
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance).body)
-                                            })
-                                            .text_color(rgb(if yes {
-                                                tokens::status::DANGER
-                                            } else {
-                                                tokens::INK
-                                            })),
-                                    );
-                            focus_chrome(base, ctx, focused, || false, tokens::radius::MD)
-                        }),
-                    )),
-            )
+        confirmation_dialog(
+            self.shell,
+            "删除这条本机屏蔽规则？",
+            None,
+            "删除",
+            true,
+            self.yes,
+            move || !self.busy.get(),
+            move |yes| self.finish_removal(yes),
+        )
+        .test_id("rule-confirm")
     }
 }

@@ -10,8 +10,9 @@ use nsh_core::element::ImageSrc;
 use super::*;
 use crate::{
     kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
+        controls::grouped_row,
+        navigation::{toolbar, toolbar_button},
+        sheet::option_row,
     },
     policy::{UiFamily, WindowClass},
     tokens::{self, TypeScale},
@@ -190,62 +191,38 @@ pub(super) fn page(
         .absolute()
         .inset_0()
         .bg(rgb(tokens::BG))
-        .child(
-            view()
-                .flex_none()
-                .w_full()
-                .bg(rgb(tokens::CHROME))
-                .border_b_1()
-                .border_color(tokens::hairline())
-                .pt(move || px(ctx.get().overscan_padding().top))
-                .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
-                .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
-                .child(
-                    view()
-                        .h(move || px(ctx.get().top_bar_height()))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(tokens::space::SM))
-                        .child(
-                            icon_button(
-                                ctx,
-                                BACK,
-                                "返回",
-                                move || shell.keys.get() && page.focus.get() == 0,
-                                || false,
-                                move || {
-                                    shell.note_touch_input();
-                                    page.leave();
-                                },
-                            )
-                            .test_id("account-back"),
-                        )
-                        .child(
-                            text("账号管理")
-                                .flex_1()
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).section)
-                                })
-                                .text_color(rgb(tokens::INK))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .number_of_lines(1),
-                        )
-                        .child(
-                            icon_button(
-                                ctx,
-                                REFRESH,
-                                "刷新账号",
-                                move || shell.keys.get() && page.focus.get() == 1,
-                                || false,
-                                move || {
-                                    shell.note_touch_input();
-                                    page.activate(1);
-                                },
-                            )
-                            .test_id("account-refresh"),
-                        ),
-                ),
-        )
+        .child(toolbar(
+            ctx,
+            toolbar_button(
+                ctx,
+                BACK,
+                "返回",
+                move || shell.keys.get() && page.focus.get() == 0,
+                || false,
+                move || {
+                    shell.note_touch_input();
+                    page.leave();
+                },
+            )
+            .test_id("account-back"),
+            text("账号管理")
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
+                .text_color(rgb(tokens::INK))
+                .font_weight(FontWeight::SEMIBOLD)
+                .number_of_lines(1),
+            toolbar_button(
+                ctx,
+                REFRESH,
+                "刷新账号",
+                move || shell.keys.get() && page.focus.get() == 1,
+                || false,
+                move || {
+                    shell.note_touch_input();
+                    page.activate(1);
+                },
+            )
+            .test_id("account-refresh"),
+        ))
         .child(when(
             move || page.reading.get() || !page.message.get().is_empty(),
             move || {
@@ -685,94 +662,56 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn row(self, at: Position) -> View {
         let ctx = self.shell.ui_ctx;
-        let row = move || list_item(self.rows, at);
         let focused = move || self.shell.keys.get() && self.focus.get() == at.index() + 2;
-        let selected = move || row().is_some_and(|row| row.selected);
-        let cancel = move || at.index() == 0 && self.signing_in();
-        let title = move || {
-            if cancel() {
-                "取消扫码登录".to_owned()
-            } else {
-                row().map_or(String::new(), |row| row.label)
-            }
+        let enabled = move || self.phase.get() != Phase::Saving;
+        let press = move || {
+            self.shell.note_touch_input();
+            let index = at.index() + 2;
+            self.focus.set(index);
+            self.activate(index);
         };
-        let detail = move || {
-            if cancel() {
-                String::new()
-            } else {
-                row().map_or(String::new(), |row| row.detail)
-            }
-        };
-        let add =
-            move || self.shell.family == UiFamily::LargeScreen && at.index() == 0 && !cancel();
-        let side = move || {
-            row().is_some_and(|r| {
-                matches!(
-                    r.command,
-                    Command::Scope(_) | Command::Select(Identity::Saved(_))
+        view().child(dynamic(move || {
+            let row = list_item(self.rows, at)?;
+            let cancel = at.index() == 0 && self.signing_in();
+            let side = matches!(
+                row.command,
+                Command::Scope(_) | Command::Select(Identity::Saved(_))
+            );
+            let item = if side {
+                option_row(
+                    ctx,
+                    None,
+                    row.label,
+                    row.detail,
+                    focused,
+                    move || row.selected,
+                    false,
+                    enabled,
+                    press,
                 )
-            })
-        };
-
-        let base =
-            view()
-                .bind_test_id(move || format!("account-row-{}", at.index()))
-                .min_h(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
-                .justify_center()
-                .style_when(side, |s| s.flex_row().items_center())
-                .px(px(tokens::space::LG))
-                .py(px(tokens::space::SM))
-                .gap(px(4.))
-                .label(title)
-                .role(AccessibilityRole::Button)
-                .accessibility_state(move || {
-                    selection(selected() || shows_focus(ctx.get(), focused()))
-                })
-                .on_press(move || {
-                    self.shell.note_touch_input();
-                    let index = at.index() + 2;
-                    self.focus.set(index);
-                    self.activate(index);
-                })
-                .child(when(add, move || {
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(tokens::space::SM))
-                        .child(icon(PLUS, 16., || rgb(tokens::ACCENT)))
-                        .child(text("添加账号").text_color(rgb(tokens::ACCENT)).text_size(
-                            move || px(TypeScale::for_distance(ctx.get().distance).body),
-                        ))
-                }))
-                .child(when(
-                    move || !add(),
-                    move || {
-                        text(title)
-                            .style_when(side, |s| s.flex_1().min_w_0())
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                            .text_color(move || {
-                                let is_focused = shows_focus(ctx.get(), focused());
-                                rgb(if is_focused {
-                                    tokens::INK
-                                } else if selected() {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::INK
-                                })
-                            })
-                            .number_of_lines(1)
-                    },
-                ))
-                .child(when(
-                    move || !detail().is_empty(),
-                    move || {
-                        text(detail)
-                            .flex_shrink(1.)
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                            .text_color(rgb(tokens::MUTED))
-                            .number_of_lines(2)
-                    },
-                ));
-        focus_chrome(base, ctx, focused, selected, tokens::radius::MD)
+            } else {
+                let add = self.shell.family == UiFamily::LargeScreen && at.index() == 0 && !cancel;
+                let title = if cancel {
+                    "取消扫码登录".to_owned()
+                } else {
+                    row.label
+                };
+                let subtitle =
+                    (!cancel && !row.detail.is_empty()).then(|| SharedString::from(row.detail));
+                grouped_row(
+                    ctx,
+                    add.then_some(PLUS),
+                    title,
+                    subtitle,
+                    view(),
+                    false,
+                    0.,
+                    focused,
+                    press,
+                )
+                .disabled(move || !enabled())
+            };
+            Some(item.bind_test_id(move || format!("account-row-{}", at.index())))
+        }))
     }
 }

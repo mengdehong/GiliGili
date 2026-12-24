@@ -35,7 +35,7 @@ pub(super) struct Links {
 impl Links {
     pub fn new(shell: Shell, follow: bool, before_gallery: impl Fn() + 'static) -> Self {
         Self {
-            picker: Picker::new(shell.tv),
+            picker: Picker::for_shell(shell),
             entries: stored(vec![]),
             opened: signal(false),
             handler: stored(None),

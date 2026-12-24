@@ -269,7 +269,10 @@ impl Chat {
 
         let body = view()
             .flex_1()
-            .child((n == 0).then(|| waiting("暂无直播消息")))
+            .child(
+                (n == 0)
+                    .then(|| crate::kit::status::Notice::Empty.panel(ctx, "暂无直播消息", None)),
+            )
             .child(
                 list(n, move |at| {
                     let row = move || {

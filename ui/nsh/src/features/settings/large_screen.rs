@@ -165,43 +165,17 @@ impl Editor {
             .flex_none()
             .border_b_1()
             .border_b_color(tokens::hairline())
+            .h(move || px(ctx.get().sheet_row_height()))
+            .items_center()
+            .gap(px(tokens::space::XS))
             .children(TABS.into_iter().map(move |(cat, title, id)| {
                 let selected = move || self.category.get() == cat;
                 let focused = move || self.focused(FocusArea::Tab(cat));
-                let base = view()
-                    .test_id(id)
-                    .role(AccessibilityRole::Tab)
-                    .label(title)
-                    .accessibility_state(move || selection(selected()))
-                    .h(move || px(ctx.get().sheet_row_height()))
-                    .w(move || px(if ctx.get().is_tv() { 92. } else { 66. }))
-                    .items_center()
-                    .justify_center()
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        self.select(cat);
-                    })
-                    .child(
-                        text(title)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                            .text_color(move || {
-                                rgb(if selected() {
-                                    tokens::INK
-                                } else {
-                                    tokens::MUTED
-                                })
-                            }),
-                    )
-                    .child(when(selected, || {
-                        view()
-                            .absolute()
-                            .bottom_0()
-                            .w(px(34.))
-                            .h(px(2.))
-                            .bg(rgb(tokens::ACCENT))
-                    }));
-                crate::kit::focus::focus_ring_only(base, ctx, focused, tokens::radius::XS)
+                crate::kit::tabs::section_tab(self.shell, title, selected, focused, move || {
+                    self.select(cat)
+                })
+                .max_w(move || px(if ctx.get().is_tv() { 92. } else { 66. }))
+                .test_id(id)
             }))
     }
 

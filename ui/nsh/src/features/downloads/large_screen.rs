@@ -78,10 +78,8 @@ impl Manager {
             .flex_none()
             .flex_row()
             .items_center()
-            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
-            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
-            .border_b_1()
-            .border_b_color(tokens::hairline())
+            .h(move || px(ctx.get().top_bar_height()))
+            .gap(px(tokens::space::XS))
             .children(
                 [
                     (Section::Cached, "已缓存", "cached-tab"),
@@ -100,42 +98,14 @@ impl Manager {
                         };
                         format!("{title} · {n}")
                     };
-                    let row = view()
-                        .test_id(id)
-                        .role(AccessibilityRole::Tab)
-                        .label(caption)
-                        .accessibility_state(move || selection(selected()))
-                        .h(move || px(ctx.get().sheet_row_height()))
-                        .px(px(12.))
-                        .items_center()
-                        .justify_center()
-                        .on_press(move || {
-                            self.shell.note_touch_input();
-                            self.switch(section);
-                        })
-                        .child(
-                            text(caption)
-                                .number_of_lines(1)
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).body)
-                                })
-                                .text_color(move || {
-                                    rgb(if selected() {
-                                        tokens::INK
-                                    } else {
-                                        tokens::MUTED
-                                    })
-                                }),
-                        )
-                        .child(when(selected, || {
-                            view()
-                                .absolute()
-                                .bottom_0()
-                                .w(px(56.))
-                                .h(px(2.))
-                                .bg(rgb(tokens::ACCENT))
-                        }));
-                    crate::kit::focus::focus_ring_only(row, ctx, focused, tokens::radius::SM)
+                    crate::kit::tabs::section_tab(
+                        self.shell,
+                        caption,
+                        selected,
+                        focused,
+                        move || self.switch(section),
+                    )
+                    .test_id(id)
                 }),
             )
     }
