@@ -1,4 +1,5 @@
 use super::*;
+use ui_model::design;
 
 fn width(available: f32) -> f32 {
     ((available - 34.) / 2.2).clamp(96., 215.)
@@ -203,14 +204,14 @@ impl Browser {
         let base = view()
             .w(move || px(width()))
             .flex_none()
-            .gap(px(4.))
+            .gap(px(if large { design::TITLE_GAP } else { 4. }))
             .child(
                 view()
                     .w_full()
                     .aspect_ratio(16. / 9.)
                     .overflow_hidden()
                     .rounded(px(if large {
-                        tokens::radius::SM
+                        design::COVER_RADIUS
                     } else {
                         tokens::radius::MD
                     }))
@@ -250,16 +251,36 @@ impl Browser {
                             .bg(rgb(tokens::ACCENT))
                     })),
             )
-            .child(label(
-                title.clone(),
-                if large { scale.card_title } else { 13. },
-                tokens::INK,
-            ))
-            .child(label(
-                secondary.clone(),
-                if large { scale.meta } else { 11. },
-                MUTED,
-            ));
+            .child(
+                label(
+                    title.clone(),
+                    if large { scale.card_title } else { 13. },
+                    tokens::INK,
+                )
+                .when(large, |t| t.font_weight(FontWeight(design::CARD_WEIGHT))),
+            )
+            .child(if large {
+                view()
+                    .flex_row()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(
+                        label(secondary.clone(), scale.meta, tokens::MUTED)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(card.views.map(|views| {
+                        view()
+                            .flex_row()
+                            .gap(px(3.))
+                            .items_center()
+                            .child(icon(EYE, scale.meta, || rgb(tokens::MUTED)))
+                            .child(label(number(views), scale.meta, tokens::MUTED))
+                    }))
+                    .into_element()
+            } else {
+                label(secondary.clone(), 11., MUTED).into_element()
+            });
         self.mine_button(
             Video(rail, index),
             base,

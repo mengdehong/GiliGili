@@ -1,5 +1,6 @@
 use super::*;
 use crate::kit::tabs::TabItem;
+use ui_model::design;
 
 fn sections(secure: bool) -> &'static [Entry] {
     if secure {
@@ -54,9 +55,9 @@ impl Browser {
                         .items_center()
                         .px(move || {
                             px(if ctx.get().safe_width() < 640. {
-                                12.
+                                design::ITEM_GAP
                             } else {
-                                24.
+                                design::PAGE_INSET
                             })
                         })
                         .py(px(16.))
@@ -359,7 +360,10 @@ impl Browser {
                     .scrollbar(false)
                     .w_full()
                     .h(move || {
-                        px((stride() - 12.) * 9. / 16. + scale.card_title + scale.meta + 26.)
+                        px((stride() - design::GUTTER) * 9. / 16.
+                            + scale.card_title
+                            + scale.meta
+                            + 30.)
                     })
                     .test_id(&format!("mine-strip-{}", rail.name()))
                     .content_offset(point(px(state.offsets.get()[rail as usize]), px(0.)))
@@ -369,14 +373,11 @@ impl Browser {
                             .with(|all| all[rail as usize] = event.offset.x.0.max(0.))
                     })
                     .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap(px(12.))
-                            .children(items.iter().enumerate().map(|(i, item)| {
-                                self.mine_tile(rail, i, item, move || stride() - 12.)
-                            })),
-                    )
+                    .child(view().flex_row().gap(px(design::GUTTER)).children(
+                        items.iter().enumerate().map(|(i, item)| {
+                            self.mine_tile(rail, i, item, move || stride() - design::GUTTER)
+                        }),
+                    ))
                     .into_element()
             }))
     }
