@@ -24,6 +24,7 @@ pub mod search;
 pub mod series;
 pub mod snapshots;
 pub mod social;
+pub mod sponsor;
 pub mod subjects;
 pub mod timeline;
 pub mod watch;
@@ -55,6 +56,7 @@ pub struct Client {
     background: Sender<Job>,
     writes: Sender<Job>,
     watch: watch::Sync,
+    sponsor: sponsor::Service,
     user_agent: &'static str,
     downloads: Option<downloads::Downloads>,
     visibility: Option<Sender<bool>>,
@@ -160,6 +162,7 @@ impl Client {
         };
         let client = Self {
             watch: watch::Sync::new(&app, &preferences)?,
+            sponsor: sponsor::Service::new(&preferences.sponsor),
             preferences: Arc::new(Mutex::new(preferences)),
             downloads,
             visibility,
@@ -187,6 +190,7 @@ impl Client {
     ) -> Result<(), RequestError> {
         let value = value.normalized();
         let watch = self.watch.clone();
+        let sponsor = self.sponsor.clone();
         let preferences = self.preferences.clone();
         self.write(move |app| {
             // A stale window must not re-enable recording through an
@@ -206,6 +210,7 @@ impl Client {
             }
             maintenance::apply(app, &expected.network, &value.network);
             watch.configure(&value);
+            sponsor.configure(&value.sponsor);
             if expected.remember() != value.remember() {
                 value.apply_history(app);
             }

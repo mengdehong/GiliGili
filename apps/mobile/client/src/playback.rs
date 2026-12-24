@@ -187,6 +187,33 @@ impl Playback {
             .collect()
     }
 
+    pub fn community_target(&self, detail: &catalog::Detail) -> Option<crate::sponsor::Target> {
+        if self.interactive
+            || self.catalog.access.is_limited()
+            || detail.series().is_some()
+            || detail.local().is_some()
+        {
+            return None;
+        }
+        Some(crate::sponsor::Target {
+            bvid: detail.video.bvid.clone(),
+            cid: self.clip.cid(detail).ok()?,
+        })
+    }
+
+    pub fn set_community(
+        &mut self,
+        detail: &catalog::Detail,
+        target: &crate::sponsor::Target,
+        clips: Vec<app_core::segments::CommunitySegment>,
+    ) -> bool {
+        if self.community_target(detail).as_ref() != Some(target) {
+            return false;
+        }
+        self.segments.community = clips;
+        true
+    }
+
     pub fn segments(&self) -> &Clips {
         &self.segments
     }

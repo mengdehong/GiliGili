@@ -61,6 +61,13 @@ impl Category {
         }
     }
 
+    pub fn policy(self, policies: &BTreeMap<Self, Policy>) -> Policy {
+        policies.get(&self).copied().unwrap_or_else(|| match self {
+            Self::PoiHighlight => Policy::ShowOnly,
+            _ => Policy::default(),
+        })
+    }
+
     pub fn actions(self) -> &'static [Action] {
         use Action::{Full, Mute, Poi, Skip};
         match self {
@@ -108,6 +115,14 @@ pub enum Policy {
 }
 
 impl Policy {
+    pub fn community_label(self) -> &'static str {
+        match self {
+            Self::ShowOnly => "仅标记",
+            Self::Disabled => "关闭",
+            _ => self.label(),
+        }
+    }
+
     pub const ALL: [Self; 5] = [
         Self::AlwaysSkip,
         Self::SkipOnce,
@@ -169,13 +184,7 @@ impl Preferences {
     }
 
     pub fn for_category(&self, category: Category) -> Policy {
-        self.categories
-            .get(&category)
-            .copied()
-            .unwrap_or_else(|| match category {
-                Category::PoiHighlight => Policy::ShowOnly,
-                _ => Policy::default(),
-            })
+        category.policy(&self.categories)
     }
 
     pub fn for_pgc(&self, kind: PgcKind) -> Policy {
@@ -324,7 +333,7 @@ pub fn server_url(server: &str) -> Result<Url, &'static str> {
     Ok(server)
 }
 
-fn deserialize_server<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub fn deserialize_server<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let server = String::deserialize(deserializer)?;
     if server_url(&server).is_ok_and(|url| {
         matches!(url.host_str(), Some("bsbsb.top" | "www.bsbsb.top"))

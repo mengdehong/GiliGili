@@ -203,6 +203,7 @@ pub struct Preferences {
     pub history_mode: HistoryMode,
     pub watch_sync: bool,
     pub skip_seconds: u16,
+    pub sponsor: crate::sponsor::Options,
     pub opening: Policy,
     pub ending: Policy,
     pub end_behavior: Option<EndBehavior>,
@@ -243,6 +244,7 @@ impl Default for Preferences {
             history_mode: HistoryMode::default(),
             watch_sync: false,
             skip_seconds: 10,
+            sponsor: Default::default(),
             opening: Policy::Manual,
             ending: Policy::Manual,
             end_behavior: None,
@@ -286,7 +288,7 @@ impl Preferences {
         segments::Preferences {
             opening: self.opening,
             ending: self.ending,
-            ..Default::default()
+            ..self.sponsor.settings()
         }
     }
 
@@ -477,6 +479,7 @@ impl Preferences {
                 default.history_mode
             },
             skip_seconds: field(&map, "skip_seconds", default.skip_seconds),
+            sponsor: field(&map, "sponsor", default.sponsor),
             opening: field(&map, "opening", default.opening),
             ending: field(&map, "ending", default.ending),
             end_behavior: if map.contains_key("end_behavior") {

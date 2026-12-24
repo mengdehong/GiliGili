@@ -221,10 +221,9 @@ impl PolicySetting {
     }
 
     fn policy_label(self, policy: Policy) -> &'static str {
-        match (self, policy) {
-            (Self::Community(_), Policy::ShowOnly) => "仅标记",
-            (Self::Community(_), Policy::Disabled) => "关闭",
-            _ => policy.label(),
+        match self {
+            Self::Community(_) => policy.community_label(),
+            Self::Pgc(_) => policy.label(),
         }
     }
 
