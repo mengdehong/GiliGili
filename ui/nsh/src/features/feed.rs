@@ -285,6 +285,7 @@ struct Browser {
     geometry: Memo<Geometry>,
     chrome: Memo<Rc<Chrome>>,
     focus: Signal<Focus>,
+    mine_state: mine::State,
     mine_focus: Stored<Option<Focus>>,
     error: Signal<Option<String>>,
     locked: Signal<bool>,
@@ -377,6 +378,7 @@ pub(crate) fn page(shell: Shell) -> View {
             geometry
         }),
         focus: signal(Focus::Card(0)),
+        mine_state: mine::State::new(),
         mine_focus: stored(None),
         error: signal(None),
         locked: signal(false),
@@ -683,7 +685,7 @@ pub(crate) fn page(shell: Shell) -> View {
                                     move || b.following.strip(b),
                                 ))
                                 .child(
-                                    swipe_tabs(shell, move |swipe| b.swipe(swipe))
+                                    view()
                                         .flex_1()
                                         .min_w_0()
                                         .min_h_0()
@@ -708,20 +710,26 @@ pub(crate) fn page(shell: Shell) -> View {
                                                 move || b.mine(),
                                             )
                                             .otherwise(move || {
-                                                when(
-                                                    move || route.with(social::directory),
-                                                    move || b.grid(true, false),
-                                                )
-                                                .otherwise(move || {
-                                                    when(
-                                                        move || {
-                                                            shell.phone_navigation
-                                                                && route.with(social::posts)
-                                                        },
-                                                        move || b.grid(false, true),
+                                                swipe_tabs(shell, move |swipe| b.swipe(swipe))
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .min_h_0()
+                                                    .child(
+                                                        when(
+                                                            move || route.with(social::directory),
+                                                            move || b.grid(true, false),
+                                                        )
+                                                        .otherwise(move || {
+                                                            when(
+                                                                move || {
+                                                                    shell.phone_navigation
+                                                                        && route.with(social::posts)
+                                                                },
+                                                                move || b.grid(false, true),
+                                                            )
+                                                            .otherwise(move || b.grid(false, false))
+                                                        }),
                                                     )
-                                                    .otherwise(move || b.grid(false, false))
-                                                })
                                             }),
                                         ),
                                 ),

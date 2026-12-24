@@ -1,119 +1,71 @@
+mod state;
+mod strips;
+
 use super::*;
-use crate::kit::{
-    controls::{grouped_row, grouped_surface, icon_button},
-    focus::focus_chrome,
-};
-use app_core::accounts::{Identity, Purpose};
+use crate::kit::focus::{focus_chrome, reveal_focused};
+use app_core::list::Progress;
+pub(super) use state::State;
+use std::num::NonZeroU64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rail {
+    History,
+    Later,
+    Coins,
+    Likes,
+    Downloads,
+    Saved,
+}
+impl Rail {
+    fn name(self) -> &'static str {
+        match self {
+            Self::History => "history",
+            Self::Later => "later",
+            Self::Coins => "coins",
+            Self::Likes => "likes",
+            Self::Downloads => "downloads",
+            Self::Saved => "saved",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::History => "继续观看",
+            Self::Later => "稍后再看",
+            Self::Coins => "最近投币",
+            Self::Likes => "最近点赞",
+            Self::Downloads => "离线缓存",
+            Self::Saved => "本机片单",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
     Account,
     Settings,
-    Downloads,
-    History,
     Favorites,
-    Later,
-    Saved,
+    Space,
     Cloud,
+    PlayLater,
+    Section(Rail),
+    Video(Rail, usize),
 }
-
 use Entry::*;
 
 impl Entry {
-    fn info(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Account => ("mine-account", "账号管理", PROFILE),
-            Settings => ("mine-settings", "设置", SETTINGS),
-            Downloads => ("mine-downloads", "离线下载", DOWNLOAD),
-            History => ("mine-history", "本机历史", HISTORY),
-            Favorites => ("mine-favorites", "收藏夹", SAVE),
-            Later => ("mine-later", "稍后再看", CLOCK),
-            Saved => ("mine-saved", "本机片单", LIST),
-            Cloud => ("mine-cloud", "云端历史", HISTORY),
-        }
+    fn id(self) -> String {
+        let key = match self {
+            Account => "account",
+            Settings => "settings",
+            Favorites => "favorites",
+            Space => "space",
+            Cloud => "cloud",
+            PlayLater => "play-later",
+            Section(rail) => rail.name(),
+            Video(rail, i) => return format!("mine-{}-{i}", rail.name()),
+        };
+        format!("mine-{key}")
     }
-
-    fn available(self, shell: Shell) -> bool {
-        match self {
-            Account | Favorites | Later | Cloud => shell.secure_storage,
-            Downloads => shell.offline,
-            _ => true,
-        }
-    }
-}
-
-const HEADER: [Entry; 2] = [Account, Settings];
-const SHORTCUTS: [Entry; 4] = [Downloads, History, Favorites, Later];
-const ROWS: [Entry; 2] = [Saved, Cloud];
-
-fn identity(shell: Shell) -> View {
-    let name = signal(String::from("账号"));
-    let avatar = signal(None::<String>);
-    let picture = Task::new();
-    shell.load(
-        Task::new(),
-        Priority::Interactive,
-        |app| {
-            let snapshot = mobile_client::account::snapshot(app)
-                .map_err(|_| RequestError::Retryable("读取账号失败".into()))?;
-            let Identity::Saved(mid) = snapshot.selected[Purpose::Main.index()].1 else {
-                return Ok(None);
-            };
-            Ok(Some((
-                mid,
-                snapshot
-                    .accounts
-                    .into_iter()
-                    .find(|a| a.mid == mid)
-                    .map(|a| a.name)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| format!("UID {mid}")),
-            )))
-        },
-        move |result| match result {
-            Ok(None) => name.set("登录".into()),
-            Err(_) => name.set("账号暂不可用".into()),
-            Ok(Some((mid, local))) => {
-                name.set(local);
-                shell.load(
-                    picture,
-                    Priority::Cover,
-                    move |app| mobile_client::creator::profile(app, mid),
-                    move |result| {
-                        if let Ok(profile) = result
-                            && profile.uid == mid
-                        {
-                            avatar.set(profile.avatar);
-                            if !profile.name.trim().is_empty() {
-                                name.set(profile.name);
-                            }
-                        }
-                    },
-                );
-            }
-        },
-    );
-    view()
-        .flex_1()
-        .min_w_0()
-        .flex_row()
-        .items_center()
-        .gap(px(tokens::space::MD))
-        .child(dynamic(move || {
-            rich::avatar(avatar.get().as_deref(), 60.).into_element()
-        }))
-        .child(
-            text(move || name.get())
-                .flex_1()
-                .min_w_0()
-                .number_of_lines(1)
-                .text_size(move || {
-                    px(TypeScale::for_distance(shell.ui_ctx.get().distance).page_title)
-                })
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(tokens::INK)),
-        )
-        .child(icon(CHEVRON_RIGHT, 16., || rgb(tokens::MUTED)))
 }
 
 impl Browser {
@@ -127,226 +79,290 @@ impl Browser {
 
     fn open_mine(self, entry: Entry) {
         self.focus.set(Focus::Mine(entry));
+        let state = self.mine_state;
         match entry {
             Account => self.select_rail(Primary::Account),
             Settings => self.select_rail(Primary::Settings),
-            Downloads => self.select_rail(Primary::Downloads),
-            History => self.select_rail(Primary::History),
-            Saved => self.go(library::section(1)),
-            Later => self.go(library::section(2)),
+            Section(Rail::Downloads) => self.select_rail(Primary::Downloads),
+            Section(Rail::History) => self.select_rail(Primary::History),
+            Section(Rail::Saved) => self.go(library::section(1)),
+            Section(Rail::Later) => self.go(library::section(2)),
             Favorites => self.go(library::section(3)),
             Cloud => self.go(library::section(4)),
+            Space => {
+                if let Some(uid) = state.user.with_untracked(|user| user.id) {
+                    self.mine_focus.replace(Some(Focus::Mine(Space)));
+                    self.open(Target::Creator(uid.into()));
+                }
+            }
+            Section(rail) => state.reaction.set(rail),
+            PlayLater => state.play_later(self),
+            Video(rail, index) => {
+                if let Some(target) = state.rows[rail as usize]
+                    .with_untracked(|rows| rows.get(index).map(|c| c.target.clone()))
+                {
+                    self.open(target);
+                }
+            }
         }
     }
 
-    fn press_mine(self, entry: Entry) {
-        self.shell.note_touch_input();
-        self.open_mine(entry);
+    fn mine_button(
+        self,
+        entry: Entry,
+        base: View,
+        name: impl IntoReactive<SharedString>,
+        active: impl Fn() -> bool + Copy + 'static,
+    ) -> View {
+        let ctx = self.shell.ui_ctx;
+        let focused = move || self.focused(Focus::Mine(entry));
+        focus_chrome(
+            base.test_id(&entry.id())
+                .element_ref(&reveal_focused(ctx, focused))
+                .role(AccessibilityRole::Button)
+                .label(name)
+                .accessibility_state(move || selection(focused() || active()))
+                .on_press(move || {
+                    self.shell.note_touch_input();
+                    self.open_mine(entry);
+                }),
+            ctx,
+            focused,
+            active,
+            tokens::radius::MD,
+        )
+    }
+
+    fn mine_header(self) -> View {
+        let user = self.mine_state.user;
+        let signed_in = move || user.with(|profile| profile.id.is_some());
+        view()
+            .w_full()
+            .h(px(68.))
+            .flex_row()
+            .items_center()
+            .px(px(8.))
+            .child(if self.shell.secure_storage {
+                self.mine_button(
+                    Account,
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(64.))
+                        .flex_row()
+                        .items_center()
+                        .px(px(4.))
+                        .gap(px(8.))
+                        .child(dynamic(move || {
+                            rich::avatar(user.get().avatar.as_deref(), 42.).into_element()
+                        }))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(3.))
+                                .child(
+                                    label(
+                                        move || {
+                                            user.with(|profile| {
+                                                if profile.name.is_empty() {
+                                                    "账号".into()
+                                                } else {
+                                                    profile.name.clone()
+                                                }
+                                            })
+                                        },
+                                        16.,
+                                        tokens::INK,
+                                    )
+                                    .font_weight(FontWeight::MEDIUM),
+                                )
+                                .child(when(signed_in, move || {
+                                    label(
+                                        move || {
+                                            user.with(|profile| {
+                                                profile.level.map_or_else(
+                                                    || "切换账号".to_owned(),
+                                                    |level| format!("LV{level}  ·  切换账号"),
+                                                )
+                                            })
+                                        },
+                                        11.,
+                                        MUTED,
+                                    )
+                                })),
+                        ),
+                    "登录或管理账号",
+                    || false,
+                )
+            } else {
+                view()
+                    .flex_1()
+                    .pl(px(6.))
+                    .child(label("我的", 19., tokens::INK).font_weight(FontWeight::MEDIUM))
+            })
+            .child(when(signed_in, move || {
+                self.mine_button(
+                    Space,
+                    view()
+                        .min_w(px(44.))
+                        .h(px(44.))
+                        .items_center()
+                        .justify_center()
+                        .child(label("空间", 13., MUTED)),
+                    "个人空间",
+                    || false,
+                )
+            }))
+            .child(self.shell.secure_storage.then(|| {
+                self.mine_button(
+                    Favorites,
+                    view()
+                        .size(px(44.))
+                        .items_center()
+                        .justify_center()
+                        .child(icon(SAVE, 20., || rgb(PRIMARY))),
+                    "收藏夹",
+                    || false,
+                )
+            }))
+            .child(
+                self.mine_button(
+                    Settings,
+                    view()
+                        .size(px(44.))
+                        .items_center()
+                        .justify_center()
+                        .child(icon(SETTINGS, 20., || rgb(PRIMARY))),
+                    "设置",
+                    || false,
+                ),
+            )
     }
 
     pub(super) fn mine(self) -> View {
+        let state = self.mine_state;
+        state.observe(self);
         let shell = self.shell;
-        let ctx = shell.ui_ctx;
-        let reveal = move |entry| {
-            crate::kit::focus::reveal_focused(ctx, move || self.focused(Focus::Mine(entry)))
-        };
-        let header = view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(if shell.secure_storage {
-                let button = view()
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(6.))
-                    .test_id(Account.info().0)
-                    .element_ref(&reveal(Account))
-                    .role(AccessibilityRole::Button)
-                    .label("登录或管理账号")
-                    .on_press(move || self.press_mine(Account))
-                    .child(dynamic(move || {
-                        shell.identity_epoch.get();
-                        identity(shell)
-                    }));
-                focus_chrome(
-                    button,
-                    ctx,
-                    move || self.focused(Focus::Mine(Account)),
-                    || false,
-                    tokens::radius::MD,
-                )
-            } else {
-                view().child(label("我的", 18., tokens::INK))
-            })
-            .child(
-                icon_button(
-                    ctx,
-                    SETTINGS,
-                    "设置",
-                    move || self.focused(Focus::Mine(Settings)),
-                    || false,
-                    move || self.press_mine(Settings),
-                )
-                .test_id(Settings.info().0)
-                .element_ref(&reveal(Settings)),
-            );
-        let shortcuts = view().w_full().flex_row().children(
-            SHORTCUTS
-                .into_iter()
-                .filter(move |entry| entry.available(shell))
-                .map(move |entry| {
-                    let (id, title, glyph) = entry.info();
-                    let button = view()
-                        .test_id(id)
-                        .element_ref(&reveal(entry))
-                        .flex_1()
-                        .min_w_0()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .h(px(68.))
-                        .gap(px(tokens::space::SM))
-                        .role(AccessibilityRole::Button)
-                        .label(title)
-                        .on_press(move || self.press_mine(entry))
-                        .child(icon(glyph, 25., || rgb(tokens::ACCENT)))
-                        .child(
-                            text(title)
-                                .number_of_lines(1)
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).meta)
-                                })
-                                .text_color(rgb(tokens::INK)),
-                        );
-                    focus_chrome(
-                        button,
-                        ctx,
-                        move || self.focused(Focus::Mine(entry)),
-                        || false,
-                        tokens::radius::MD,
-                    )
-                }),
-        );
-        let rows = view().flex_col().children(
-            ROWS.into_iter()
-                .filter(move |entry| entry.available(shell))
-                .map(move |entry| {
-                    let (id, title, glyph) = entry.info();
-                    grouped_row(
-                        ctx,
-                        Some(glyph),
-                        title,
-                        None,
-                        icon(CHEVRON_RIGHT, 17., || rgb(tokens::MUTED)),
-                        entry == Saved && Cloud.available(shell),
-                        48.,
-                        move || self.focused(Focus::Mine(entry)),
-                        move || self.press_mine(entry),
-                    )
-                    .test_id(id)
-                    .element_ref(&reveal(entry))
-                }),
-        );
-        view().test_id("mine-page").flex_1().w_full().child(
+        view().test_id("mine-page").w_full().flex_1().child(
             scroll()
                 .flex_1()
+                .content_offset(point(px(0.), px(state.offsets.get()[6])))
+                .on_scroll(move |e: &ScrollEvent| {
+                    state.offsets.with(|v| v[6] = e.offset.y.0.max(0.))
+                })
                 .on_scroll_drag_start(move |_: &Point<Points>| shell.note_touch_input())
                 .child(
-                    view().w_full().items_center().child(
-                        view()
-                            .w_full()
-                            .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
-                            .flex_col()
-                            .p(px(tokens::space::LG))
-                            .gap(px(tokens::space::LG))
-                            .child(header)
-                            .child(shortcuts)
-                            .child(grouped_surface(ctx, rows)),
-                    ),
+                    view()
+                        .w_full()
+                        .pb(px(18.))
+                        .child(self.mine_header())
+                        .child(self.mine_section(Rail::History))
+                        .child(shell.secure_storage.then(|| self.mine_section(Rail::Later)))
+                        .child(self.reactions())
+                        .child(shell.offline.then(|| self.mine_section(Rail::Downloads)))
+                        .child(self.mine_section(Rail::Saved)),
                 ),
         )
     }
 
-    pub(super) fn mine_key(self, key: &str) -> bool {
-        let ctx = self.shell.policy_untracked();
-        let nav = self.chrome.get_untracked();
-        let bottom = nav.uses_bottom(ctx);
-        let current = self.focus.get_untracked();
-        let entries = || {
-            HEADER
-                .into_iter()
-                .chain(SHORTCUTS)
-                .chain(ROWS)
-                .filter(|e| e.available(self.shell))
-        };
-        let first = if self.shell.offline {
-            Downloads
-        } else {
-            History
-        };
-        let last = if self.shell.secure_storage {
-            Cloud
-        } else {
-            Saved
-        };
-        let rail = Focus::Rail(Primary::Mine);
-        let next = match (current, key) {
-            (Focus::Mine(entry), "ok") => {
-                self.open_mine(entry);
-                return true;
+    fn mine_lines(self) -> Vec<Vec<Entry>> {
+        let shell = self.shell;
+        let state = self.mine_state;
+        let mut first = vec![];
+        if shell.secure_storage {
+            first.push(Account);
+            if state.user.with_untracked(|u| u.id.is_some()) {
+                first.push(Space);
             }
+            first.push(Favorites);
+        }
+        first.push(Settings);
+        let mut lines = vec![first];
+        for rail in [
+            Rail::History,
+            Rail::Later,
+            state.reaction.get_untracked(),
+            Rail::Downloads,
+            Rail::Saved,
+        ] {
+            let n = state.rows[rail as usize].with_untracked(|cards| cards.len());
+            let headings = match rail {
+                Rail::History if shell.secure_storage => vec![Cloud, Section(rail)],
+                Rail::Later if !shell.secure_storage => continue,
+                Rail::Later if state.playable() => vec![PlayLater, Section(rail)],
+                Rail::Coins | Rail::Likes => {
+                    let available: Vec<_> = [Rail::Coins, Rail::Likes]
+                        .into_iter()
+                        .filter(|r| {
+                            state.rows[*r as usize].with_untracked(|cards| !cards.is_empty())
+                        })
+                        .map(Section)
+                        .collect();
+                    if available.is_empty() {
+                        continue;
+                    }
+                    available
+                }
+                Rail::Downloads if !shell.offline => continue,
+                _ => vec![Section(rail)],
+            };
+            lines.push(headings);
+            if n > 0 {
+                lines.push((0..n).map(|i| Video(rail, i)).collect());
+            }
+        }
+        lines
+    }
+
+    pub(super) fn mine_key(self, key: &str) -> bool {
+        let current = self.focus.get_untracked();
+        let nav = self.chrome.get_untracked();
+        let ctx = self.shell.policy_untracked();
+        let rail = Focus::Rail(Primary::Mine);
+        let bottom = nav.uses_bottom(ctx);
+        let lines = self.mine_lines();
+        let last = Focus::Mine(Section(Rail::Saved));
+        let next = match (current, key) {
             (Focus::Rail(item), "ok") => {
                 self.select_rail(item);
                 return true;
             }
             (Focus::Rail(_), "tab") => self.mine_start(),
-            (Focus::Rail(_), "shiftTab") => Focus::Mine(last),
-            (Focus::Rail(_), "up") if bottom => Focus::Mine(last),
+            (Focus::Rail(_), "shiftTab") => last,
+            (Focus::Rail(_), "up") if bottom => last,
             (Focus::Rail(_), "right") if !bottom => self.mine_start(),
-            (Focus::Rail(_), "left" | "right") if bottom => {
-                nav.adjacent(ctx, current, key == "right")
-            }
             (Focus::Rail(_), "up" | "down") if !bottom => nav.adjacent(ctx, current, key == "down"),
-            (Focus::Mine(entry), "tab") => entries()
-                .skip_while(|&e| e != entry)
-                .nth(1)
-                .map_or(rail, Focus::Mine),
-            (Focus::Mine(entry), "shiftTab") => entries()
-                .take_while(|&e| e != entry)
-                .last()
-                .map_or(rail, Focus::Mine),
-            (Focus::Mine(Account | Settings), "down") => Focus::Mine(first),
-            (Focus::Mine(Saved), "down") => {
-                if last == Saved {
-                    rail
-                } else {
-                    Focus::Mine(last)
+            (Focus::Rail(_), "left" | "right") => nav.adjacent(ctx, current, key == "right"),
+            (Focus::Mine(entry), "ok") => {
+                self.open_mine(entry);
+                return true;
+            }
+            (Focus::Mine(entry), _) => {
+                let (y, x) = lines
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, line)| line.iter().position(|e| *e == entry).map(|x| (i, x)))
+                    .unwrap_or_default();
+                let to = |y: usize, x: usize| {
+                    lines
+                        .get(y)
+                        .map_or(rail, |line| Focus::Mine(line[x.min(line.len() - 1)]))
+                };
+                match key {
+                    "right" => to(y, x + 1),
+                    "left" if !bottom && x == 0 => rail,
+                    "left" => to(y, x.saturating_sub(1)),
+                    "up" => to(y.saturating_sub(1), x),
+                    "down" => to(y + 1, x),
+                    "tab" if x + 1 < lines[y].len() => to(y, x + 1),
+                    "tab" => to(y + 1, 0),
+                    "shiftTab" if x > 0 => to(y, x - 1),
+                    "shiftTab" if y > 0 => to(y - 1, usize::MAX),
+                    "shiftTab" => rail,
+                    _ => return false,
                 }
             }
-            (Focus::Mine(Cloud), "down") => rail,
-            (Focus::Mine(_), "down") => Focus::Mine(Saved),
-            (Focus::Mine(Cloud), "up") => Focus::Mine(Saved),
-            (Focus::Mine(Saved), "up") => Focus::Mine(first),
-            (Focus::Mine(_), "up") => self.mine_start(),
-            (Focus::Mine(entry), "left")
-                if entry == first || ROWS.contains(&entry) || current == self.mine_start() =>
-            {
-                if bottom {
-                    current
-                } else {
-                    rail
-                }
-            }
-            (Focus::Mine(entry), "left") => entries()
-                .take_while(|&e| e != entry)
-                .last()
-                .map_or(current, Focus::Mine),
-            (Focus::Mine(Account), "right") => Focus::Mine(Settings),
-            (Focus::Mine(entry), "right") => entries()
-                .skip_while(|&e| e != entry)
-                .nth(1)
-                .filter(|e| SHORTCUTS.contains(e))
-                .map_or(current, Focus::Mine),
             _ => return false,
         };
         self.focus.set(next);

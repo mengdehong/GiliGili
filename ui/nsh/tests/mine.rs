@@ -18,25 +18,31 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     let account = ui.screen().layout("id:mine-account")?.ok_or("account")?;
     assert!(account.bounds.size.height.0 >= 60.);
     expect(&mut ui, "id:mine-cloud")?;
-    let mut widths = Vec::new();
+    let mut last = 0.;
     for id in [
-        "id:mine-downloads",
         "id:mine-history",
-        "id:mine-favorites",
         "id:mine-later",
+        "id:mine-downloads",
+        "id:mine-saved",
     ] {
         let layout = ui.screen().layout(id)?.ok_or(id)?;
         assert!(!layout.hidden && !layout.clipped);
-        widths.push(layout.bounds.size.width.0);
+        assert!(layout.bounds.origin.y.0 > last);
+        last = layout.bounds.origin.y.0;
     }
-    assert!(widths.iter().all(|w| (*w - widths[0]).abs() <= 1.));
+    expect(&mut ui, "id:mine-favorites")?;
+    assert!(ui.screen().id("id:mine-space").is_err());
+    assert!(ui.screen().id("id:mine-play-later").is_err());
+    assert!(ui.screen().id("id:mine-strip-history").is_err());
     key(&mut ui, "down")?;
     key(&mut ui, "right")?;
     key(&mut ui, "ok")?;
     expect(&mut ui, "id:library-section-0")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:mine-history")?;
-    key(&mut ui, "down")?;
+    for _ in 0..3 {
+        key(&mut ui, "down")?;
+    }
     key(&mut ui, "ok")?;
     expect(&mut ui, "id:library-section-1")?;
     assert!(
