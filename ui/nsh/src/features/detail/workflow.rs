@@ -37,7 +37,7 @@ impl Details {
                     self.discussion.show();
                 }
                 let focus = self.focus.get_untracked();
-                if (!visible || !wide) && focus == Focus::Rail {
+                if (!visible || !wide) && matches!(focus, Focus::Rail { .. }) {
                     if let Some(browser) = self.browser {
                         browser.detail_nav_key("back");
                     }
@@ -129,12 +129,16 @@ impl Details {
             return false;
         }
         let focus = self.focus.get_untracked();
-        if focus == Focus::Rail {
+        if let Focus::Rail { from_back } = focus {
             if let Some(browser) = self.browser {
                 browser.detail_nav_key(key);
             }
             if matches!(key, "back" | "right") {
-                self.focus.set(Focus::Player);
+                self.focus.set(if from_back {
+                    Focus::Back
+                } else {
+                    Focus::Player
+                });
             }
             return true;
         }
@@ -144,7 +148,9 @@ impl Details {
             (Focus::Player | Focus::Back, "left")
                 if self.browser.is_some_and(|b| b.detail_nav_key("rail")) =>
             {
-                Focus::Rail
+                Focus::Rail {
+                    from_back: focus == Focus::Back,
+                }
             }
             (Focus::Back, "right") if forward => Focus::Forward,
             (Focus::Back | Focus::Forward, "right") if self.browser.is_some() => Focus::Search,

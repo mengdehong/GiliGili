@@ -319,8 +319,27 @@ fn double_tap<T: Copy + Eq + 'static>() -> impl Fn(T) -> bool + Copy {
 }
 
 impl Browser {
-    fn grid_top(self) {
-        if self.away.get_untracked() {
+    pub(super) fn step_focus(self, current: Focus, next: Focus) {
+        if matches!(next, Focus::Rail(_)) && !matches!(current, Focus::Rail(_)) {
+            self.rail_origin.replace(current);
+        }
+        self.focus.set(next);
+    }
+
+    pub(super) fn dismiss_tv_rail(self) -> bool {
+        if !self.shell.tv || !matches!(self.focus.get_untracked(), Focus::Rail(_)) {
+            return false;
+        }
+        let target = match self.rail_origin.get() {
+            Focus::Card(i) => Focus::Card(i.min(self.count.get_untracked().saturating_sub(1))),
+            other => other,
+        };
+        self.focus.set(target);
+        true
+    }
+
+    pub(super) fn grid_top(self) {
+        if self.away.get_untracked() || self.shell.tv {
             self.focus.set(Focus::Card(0));
             self.anchor.replace(0);
             self.list.scroll_to_offset(px(0.), !reduce_motion());
@@ -399,6 +418,14 @@ impl Browser {
     }
 
     pub(super) fn select_rail(self, item: Primary) {
+        if self.shell.tv {
+            if item == Primary::Mine && self.route.get_untracked() == Browse::Mine {
+                return self.select_mine_section(0);
+            }
+            if self.rail_action(item) != Reselect::Open {
+                return self.grid_top();
+            }
+        }
         match item {
             Primary::Mine => self.go(Browse::Mine),
             Primary::Home if self.shell.family == UiFamily::Phone => {

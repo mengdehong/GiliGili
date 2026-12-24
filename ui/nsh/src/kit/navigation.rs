@@ -12,7 +12,7 @@ use nsh_core::{element::ImageSrc, prelude::*};
 use ui_model::design;
 
 fn navigation_surface(ctx: Memo<UiContext>, vertical: bool) -> View {
-    if !ctx.get_untracked().is_tablet() {
+    if ctx.get_untracked().is_phone() {
         return view().bg(tokens::CHROME);
     }
     let colors = computed(|| {
@@ -116,7 +116,11 @@ pub enum Reselect {
     Loading,
 }
 
-fn notification_badge(ctx: Memo<UiContext>, count: Memo<u64>) -> impl IntoElement {
+fn notification_badge(
+    ctx: Memo<UiContext>,
+    count: Memo<u64>,
+    reveal: Memo<f32>,
+) -> impl IntoElement {
     when(
         move || count.get() > 0,
         move || {
@@ -125,7 +129,7 @@ fn notification_badge(ctx: Memo<UiContext>, count: Memo<u64>) -> impl IntoElemen
                 .absolute()
                 .pointer_events(PointerEvents::None);
             let policy = ctx.get_untracked();
-            if !policy.is_tablet() {
+            if policy.is_phone() {
                 return badge
                     .top(px(4.))
                     .right(px(4.))
@@ -133,8 +137,9 @@ fn notification_badge(ctx: Memo<UiContext>, count: Memo<u64>) -> impl IntoElemen
                     .rounded(px(5.))
                     .bg(tokens::status::DANGER);
             }
-            let compact = move || !ctx.get().shows_rail_labels();
-            let height = move || px(if compact() { 12. } else { 16. });
+            let scale = policy.rail_scale();
+            let compact = move || reveal.get() < 1.;
+            let height = move || px(scale * if compact() { 12. } else { 16. });
             badge
                 .top_0()
                 .right_0()
@@ -155,7 +160,7 @@ fn notification_badge(ctx: Memo<UiContext>, count: Memo<u64>) -> impl IntoElemen
                         }
                     })
                     .text_color(tokens::ON_ACCENT)
-                    .text_size(move || px(if compact() { 9. } else { 11. }))
+                    .text_size(move || px(scale * if compact() { 9. } else { 11. }))
                     .line_height(height)
                     .number_of_lines(1),
                 )
@@ -260,15 +265,32 @@ pub fn destinations<T: Copy + 'static>(
     }
 
     let policy = ctx.get_untracked();
+    let desktop = !policy.is_phone();
+    let scale = policy.rail_scale();
+    let values: Vec<_> = items.iter().map(|item| item.value).collect();
+    let preview = computed(move || {
+        let p = ctx.get();
+        if p.is_tv() && !p.shows_rail_labels() && values.iter().copied().any(focused) {
+            let width = f32::from(mobile_client::preferences::SidebarWidths::RAIL_DEFAULT) * scale;
+            (width.min(p.content_width()) - p.rail_width()).max(0.)
+        } else {
+            0.
+        }
+    });
     let mut browse_items = items;
     let utility_items = browse_items.split_off(split);
     let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
     let count = (browse_items.len() + utility_items.len()) as f32;
     let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
-    let scale = if policy.is_tv() { 1.2 } else { 1. };
     let measured = signal(policy.content_height() - policy.top_bar_height());
-    let reveal = computed(move || ctx.get().rail_label_reveal());
-    let metrics = computed(move || design::sidebar_metrics(reveal.get()));
+    let metrics = computed(move || design::sidebar_metrics(ctx.get().rail_label_reveal()));
+    let reveal = computed(move || {
+        if preview.get() > 0. {
+            1.
+        } else {
+            ctx.get().rail_label_reveal()
+        }
+    });
     let padding = move || {
         metrics.get().inset * if policy.is_tv() { 1. } else { 2. }
             + if has_groups {
@@ -288,8 +310,9 @@ pub fn destinations<T: Copy + 'static>(
     });
     let item_width = move || {
         let p = ctx.get();
-        if p.is_tablet() || p.shows_rail_labels() {
-            p.rail_width() - 2. * design::SMALL_GAP
+        if desktop {
+            p.rail_width() + preview.get()
+                - (policy.metrics().rail_width - design::RAIL_BUTTON * scale)
         } else {
             button.get()
         }
@@ -332,7 +355,7 @@ pub fn destinations<T: Copy + 'static>(
         };
         let size = design::RAIL_ICON * scale;
         let glyph = move || {
-            let source = if policy.is_tablet() {
+            let source = if desktop {
                 ImageSrc::svg_markup(&design::sidebar_icon(glyph))
             } else {
                 ImageSrc::svg_markup(glyph)
@@ -341,9 +364,9 @@ pub fn destinations<T: Copy + 'static>(
                 .size(px(size))
                 .flex_none()
                 .text_color(move || {
-                    (if shows_focus(ctx.get(), focused()) || active() {
+                    (if active() || (!policy.is_tv() && shows_focus(ctx.get(), focused())) {
                         tokens::ACCENT
-                    } else if policy.family() == crate::policy::UiFamily::LargeScreen {
+                    } else if desktop {
                         tokens::INK
                     } else {
                         tokens::MUTED
@@ -378,12 +401,12 @@ pub fn destinations<T: Copy + 'static>(
             .gap(px(design::SMALL_GAP))
             .flex_none()
             .items_center()
-            .when(policy.is_tablet(), |row| {
-                row.overflow_hidden().pl(px(
-                    (design::RAIL_BUTTON - size) / 2. - tokens::focus::POINTER_BORDER
-                ))
+            .when(desktop, |row| {
+                row.overflow_hidden()
+                    .pl(px((design::RAIL_BUTTON * scale - size) / 2.
+                        - super::focus::focus_border_width(policy)))
             })
-            .when(!policy.is_tablet(), |row| row.justify_center())
+            .when(!desktop, |row| row.justify_center())
             .role(AccessibilityRole::Button)
             .label(hint)
             .tooltip(super::controls::icon_hint(tooltip))
@@ -397,18 +420,18 @@ pub fn destinations<T: Copy + 'static>(
                 press(value);
             })
             .child(visual);
-        let base = base.child(unread.map(|count| notification_badge(ctx, count)));
+        let base = base.child(unread.map(|count| notification_badge(ctx, count, reveal)));
         let base = base.child(when(
             move || reveal.get() > 0.,
             move || {
                 text(label)
-                    .when(policy.is_tablet(), |label| {
+                    .when(desktop, |label| {
                         label.flex_none().opacity(move || reveal.get())
                     })
                     .text_size(px(if policy.is_tablet() {
                         design::TAB_FONT
                     } else {
-                        14. * scale
+                        tokens::TypeScale::for_distance(policy.distance).label
                     }))
                     .number_of_lines(1)
                     .text_color(move || {
@@ -421,9 +444,9 @@ pub fn destinations<T: Copy + 'static>(
                     })
             },
         ));
-        if policy.is_tablet() {
+        if desktop {
             navigation_button(base, ctx, focused, active)
-                .rounded(move || px(design::TAB_RADIUS - 2. * reveal.get()))
+                .rounded(move || px((design::TAB_RADIUS - 2. * reveal.get()) * scale))
         } else {
             focus_chrome(base, ctx, focused, active, tokens::radius::SM)
         }
@@ -433,10 +456,14 @@ pub fn destinations<T: Copy + 'static>(
         .test_id("side-rail")
         .flex_none()
         .flex_col()
-        .when(!policy.is_tablet(), |rail| {
+        .when(policy.is_tv(), |rail| {
+            rail.mr(move || px(-preview.get()))
+                .z_index(move || if preview.get() > 0. { 1 } else { 0 })
+        })
+        .when(!desktop, |rail| {
             rail.border_r_1().border_color(tokens::hairline)
         })
-        .when(policy.is_tablet(), |rail| {
+        .when(desktop, |rail| {
             rail.child(
                 view()
                     .absolute()
@@ -476,9 +503,9 @@ pub fn destinations<T: Copy + 'static>(
                 .min_h_0()
                 .w(move || {
                     let p = ctx.get();
-                    px(p.rail_width() + p.overscan_padding().left
+                    px(p.rail_width() + preview.get() + p.overscan_padding().left
                         - p.safe_area.left
-                        - if p.is_tablet() { 0. } else { 1. })
+                        - if desktop { 0. } else { 1. })
                 })
                 .on_layout(move |bounds: &Bounds<Points>| {
                     if bounds.size.height.0 > 0. {
@@ -501,24 +528,13 @@ pub fn destinations<T: Copy + 'static>(
                             .flex_none()
                             .items_center()
                             .py(move || px(design::RAIL_SEPARATOR * spacing.get()))
-                            .child(
-                                view()
-                                    .w(move || {
-                                        px(if policy.is_tablet() {
-                                            item_width()
-                                        } else {
-                                            button.get()
-                                        })
-                                    })
-                                    .h(px(1.))
-                                    .bg(move || {
-                                        if policy.is_tablet() {
-                                            tokens::BORDER.rgba()
-                                        } else {
-                                            tokens::hairline()
-                                        }
-                                    }),
-                            )
+                            .child(view().w(move || px(item_width())).h(px(1.)).bg(move || {
+                                if desktop {
+                                    tokens::BORDER.rgba()
+                                } else {
+                                    tokens::hairline()
+                                }
+                            }))
                     });
                     let stack = view()
                         .w_full()
@@ -601,8 +617,8 @@ pub fn toolbar_at(
         let p = ctx.get();
         let align = align_content();
         let offset = if align { p.rail_width() } else { 0. };
-        let minimum = if p.is_tablet() && align {
-            320. + 2. * inset()
+        let minimum = if !p.is_phone() && align {
+            320. * p.rail_scale() + 2. * inset()
         } else {
             460.
         };
@@ -682,14 +698,10 @@ fn toolbar_action(
     });
     let button = icon_button_base(ctx, glyph, label, size, focused, active, enabled, press);
     let focused = move || enabled() && focused();
-    if policy.is_tablet() {
-        return navigation_button(button, ctx, focused, active);
-    }
-    let button = focus_chrome(button, ctx, focused, active, tokens::radius::MD);
-    if size.is_some() {
-        button.rounded(px(tokens::radius::SM))
+    if !policy.is_phone() {
+        navigation_button(button, ctx, focused, active)
     } else {
-        button.size(move || {
+        focus_chrome(button, ctx, focused, active, tokens::radius::MD).size(move || {
             let policy = ctx.get();
             px(ControlScale::for_distance(policy.distance)
                 .button

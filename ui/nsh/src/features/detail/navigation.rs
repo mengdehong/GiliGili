@@ -434,11 +434,12 @@ impl Details {
         self.tab.set(resume.tab);
         self.about_expanded.set(resume.expanded);
         self.discussion.sort.set(resume.sort);
-        self.focus.set(if resume.focus == Focus::Rail {
-            Focus::Player
-        } else {
-            resume.focus
-        });
+        self.focus
+            .set(if matches!(resume.focus, Focus::Rail { .. }) {
+                Focus::Player
+            } else {
+                resume.focus
+            });
         if let Some(drawer) = resume.drawer {
             self.drawer_row(drawer.tab).set(drawer.row);
         }

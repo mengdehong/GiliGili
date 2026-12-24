@@ -381,7 +381,9 @@ impl Browser {
             (Focus::Rail(_), "up") if bottom => last,
             (Focus::Rail(_), "right") if !bottom => self.mine_start(),
             (Focus::Rail(_), "up" | "down") if !bottom => nav.adjacent(ctx, current, key == "down"),
-            (Focus::Rail(_), "left" | "right") => nav.adjacent(ctx, current, key == "right"),
+            (Focus::Rail(_), "left" | "right") if bottom => {
+                nav.adjacent(ctx, current, key == "right")
+            }
             (Focus::Mine(entry), "ok") => {
                 self.open_mine(entry);
                 return true;
@@ -416,7 +418,7 @@ impl Browser {
             }
             _ => return false,
         };
-        self.focus.set(next);
+        self.step_focus(current, next);
         true
     }
 }

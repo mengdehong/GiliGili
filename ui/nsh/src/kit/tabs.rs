@@ -140,9 +140,9 @@ impl ScrollableTabs {
         focused: impl Fn() -> Option<usize> + Copy + 'static,
         on_select: impl Fn(usize) + Copy + 'static,
     ) -> View {
-        let desktop = ctx.get_untracked().family() == crate::policy::UiFamily::LargeScreen;
-        let tablet = ctx.get_untracked().is_tablet();
-        let width = ui_model::design::toolbar_tab_width(&item.label);
+        let policy = ctx.get_untracked();
+        let desktop = !policy.is_phone();
+        let width = ui_model::design::toolbar_tab_width(&item.label) * policy.rail_scale();
         let is_selected = move || selected() == index;
         let is_focused = move || shows_focus(ctx.get(), focused() == Some(index));
         let label_text = item.label.clone();
@@ -168,15 +168,13 @@ impl ScrollableTabs {
                 })
             })
             .px(move || {
-                px(if tablet {
-                    6.
-                } else if desktop {
-                    10.
+                px(if desktop {
+                    if policy.is_tv() { 8. } else { 6. }
                 } else {
                     tokens::space::MD
                 })
             })
-            .when(tablet, |tab| {
+            .when(desktop, |tab| {
                 super::navigation::navigation_button(
                     tab.group().min_w(px(width)),
                     ctx,
@@ -184,7 +182,7 @@ impl ScrollableTabs {
                     is_selected,
                 )
             })
-            .when(!tablet, |tab| {
+            .when(!desktop, |tab| {
                 tab.rounded(px(tokens::radius::SM))
                     .border(move || px(focus_border_width(ctx.get())))
                     .border_color(move || {
@@ -197,8 +195,6 @@ impl ScrollableTabs {
                     .bg(move || {
                         if is_focused() {
                             tokens::FOCUS_SURFACE.rgba()
-                        } else if desktop && is_selected() {
-                            tokens::SELECTION.rgba()
                         } else {
                             tokens::transparent()
                         }
@@ -241,14 +237,14 @@ impl ScrollableTabs {
                             .text_color(move || {
                                 (if desktop && is_selected() {
                                     tokens::ACCENT
-                                } else if (desktop && !tablet) || is_selected() || is_focused() {
+                                } else if is_selected() || is_focused() {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED
                                 })
                                 .rgba()
                             })
-                            .when(tablet, |label| {
+                            .when(desktop, |label| {
                                 label.group_hover(|style| {
                                     style.text_color(move || {
                                         if is_selected() {

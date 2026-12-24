@@ -372,6 +372,7 @@ pub(in crate::features) struct Browser {
     grid_width: grid_width::GridResize,
     chrome: Memo<Rc<Chrome>>,
     focus: Signal<Focus>,
+    rail_origin: Stored<Focus>,
     mine_state: mine::State,
     favorites: library::favorites::Directory,
     mine_focus: Stored<Option<Focus>>,
@@ -512,6 +513,7 @@ fn browser(shell: Shell) -> Browser {
             geometry
         }),
         focus: signal(Focus::Card(0)),
+        rail_origin: stored(Focus::Card(0)),
         mine_state: mine::State::new(),
         mine_focus: stored(None),
         error: signal(None),
@@ -649,6 +651,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 || b.sheet.get().is_some()
                 || b.search.get()
                 || b.away.get()
+                || (shell.tv && matches!(b.focus.get(), Focus::Rail(_)))
                 || (shell.family == UiFamily::Phone && b.route.with(chart))
                 || (shell.family == UiFamily::LargeScreen && b.can_travel(false))
                 || !matches!(b.route.get(), Browse::Home(_))
@@ -1545,6 +1548,8 @@ impl Browser {
         } else if self.search.get_untracked() {
             self.search.set(false);
             dismiss_keyboard();
+        } else if self.dismiss_tv_rail() {
+            return true;
         } else if self.favorites.expanded.get_untracked() {
             self.favorites.expanded.set(false);
             self.focus.set(Focus::Filter(0));
@@ -1698,6 +1703,9 @@ impl Browser {
             return;
         }
         if self.search.get_untracked() || self.history.intercept(self, step_key(key, true)) {
+            return;
+        }
+        if key == "right" && self.dismiss_tv_rail() {
             return;
         }
         let ctx = self.shell.policy_untracked();
@@ -1972,6 +1980,9 @@ impl Browser {
             (Focus::Tool(_) | Focus::Filter(_), "down") if authors.is_some() => Focus::Author(0),
             (Focus::Card(i), "ok") => return self.confirm.down(self, i),
             (Focus::Card(i), "toggle") => return self.show(i),
+            (Focus::Tool(i), "ok") if ctx.is_tv() && i == top && active_rail == Primary::Home => {
+                return self.grid_top();
+            }
             (Focus::Tool(i), "ok") => return self.select_tool(i),
             (Focus::Popular(i), "ok") => return self.open_grid(Browse::Home(CHARTS[i]), None),
             (Focus::Popular(i), "left") => Focus::Popular(i.saturating_sub(1)),
@@ -1985,13 +1996,11 @@ impl Browser {
             (Focus::Rail(_), "left") if geo.bottom => nav.adjacent(ctx, current, false),
             (Focus::Rail(_), "right") if geo.bottom => nav.adjacent(ctx, current, true),
             (Focus::Rail(_), "up") if geo.bottom => restore(),
-            (Focus::Rail(Primary::Home), "up") => {
+            (Focus::Rail(item), "up") if nav.primary.first() == Some(&item) => {
                 if is_search_results {
-                    if ctx.is_tv() {
-                        Focus::Tool(SEARCH_TOOL)
-                    } else {
-                        Focus::Tool(BACK_TOOL)
-                    }
+                    Focus::Tool(BACK_TOOL)
+                } else if inline {
+                    filter.map_or(Focus::Tool(top), |(active, _)| Focus::Filter(active))
                 } else {
                     Focus::Tool(top)
                 }
@@ -2082,6 +2091,11 @@ impl Browser {
                 })
             }
             (Focus::Filter(i), "right") => Focus::Filter((i + 1).min(filter.map_or(0, |f| f.1))),
+            (Focus::Filter(i), "ok")
+                if ctx.is_tv() && inline && filter.is_some_and(|(selected, _)| selected == i) =>
+            {
+                return self.grid_top();
+            }
             (Focus::Filter(i), "ok") => {
                 if active_rail == Primary::History {
                     library::select(self, i);
@@ -2136,7 +2150,7 @@ impl Browser {
         if let Focus::Card(i) = current {
             self.anchor.replace(i);
         }
-        self.focus.set(next);
+        self.step_focus(current, next);
         if next != current {
             log::debug!("focus {next:?}");
         }

@@ -68,7 +68,7 @@ impl Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Player,
-    Rail,
+    Rail { from_back: bool },
     Back,
     Forward,
     Search,

@@ -2,48 +2,6 @@ use super::*;
 use crate::kit::navigation as chrome;
 
 impl Browser {
-    pub(super) fn mine_tools(self, current: Focus, key: &str) -> bool {
-        let Focus::Tool(id) = current else {
-            return false;
-        };
-        let tools = [
-            BACK_TOOL,
-            FORWARD_TOOL,
-            SEARCH_TOOL,
-            REFRESH_TOOL,
-            RECORD_TOOL,
-        ];
-        let ordered: Vec<_> = tools
-            .into_iter()
-            .filter(|&id| match id {
-                BACK_TOOL => self.can_travel(false),
-                FORWARD_TOOL => self.can_travel(true),
-                _ => true,
-            })
-            .collect();
-        let position = ordered
-            .iter()
-            .position(|&tool| tool == id)
-            .unwrap_or_default();
-        match key {
-            "ok" => self.select_tool(id),
-            "left" | "shiftTab" => self.focus.set(if position > 0 {
-                Focus::Tool(ordered[position - 1])
-            } else {
-                Focus::Rail(Primary::Mine)
-            }),
-            "right" | "tab" => self.focus.set(
-                ordered
-                    .get(position + 1)
-                    .copied()
-                    .map_or_else(|| self.mine_start(), Focus::Tool),
-            ),
-            "down" => self.focus.set(self.mine_start()),
-            _ => return false,
-        }
-        true
-    }
-
     pub(super) fn large_workspace(self) -> View {
         let ctx = self.shell.ui_ctx;
         let route = self.route;

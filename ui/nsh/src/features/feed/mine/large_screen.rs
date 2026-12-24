@@ -11,6 +11,49 @@ fn sections(secure: bool) -> &'static [Entry] {
 }
 
 impl Browser {
+    pub(in crate::features::feed) fn mine_tools(self, current: Focus, key: &str) -> bool {
+        let tv = self.shell.tv;
+        if !(matches!(current, Focus::Tool(_)) || tv && matches!(key, "left" | "right")) {
+            return false;
+        }
+        let mut row = Vec::new();
+        if self.can_travel(false) {
+            row.push(Focus::Tool(BACK_TOOL));
+        }
+        if self.can_travel(true) {
+            row.push(Focus::Tool(FORWARD_TOOL));
+        }
+        if tv {
+            row.extend(
+                sections(self.shell.secure_storage)
+                    .iter()
+                    .copied()
+                    .map(Focus::Mine),
+            );
+        }
+        row.extend([SEARCH_TOOL, REFRESH_TOOL, RECORD_TOOL].map(Focus::Tool));
+        let Some(index) = row.iter().position(|&item| item == current) else {
+            return false;
+        };
+        let next = match (key, current) {
+            ("ok", Focus::Tool(id)) => {
+                self.select_tool(id);
+                return true;
+            }
+            ("left" | "shiftTab", _) if index == 0 => Focus::Rail(Primary::Mine),
+            ("left" | "shiftTab", _) => row[index - 1],
+            ("right", _) if tv && index + 1 == row.len() => current,
+            ("right" | "tab", _) => row
+                .get(index + 1)
+                .copied()
+                .unwrap_or_else(|| self.mine_start()),
+            ("down", _) => self.mine_start(),
+            _ => return false,
+        };
+        self.step_focus(current, next);
+        true
+    }
+
     pub(in crate::features::feed) fn mine_tabs(self) -> usize {
         sections(self.shell.secure_storage).len()
     }
