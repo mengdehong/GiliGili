@@ -125,6 +125,7 @@ public final class MainActivity extends Activity {
         launch.put("online_audio", true);
         launch.put("system_media", true);
         launch.put("audio_disconnect", true);
+        launch.put("playback_tuning", true);
         launch.put("background_audio", ListeningService.supported(this));
         launch.put("incoming", true);
         launch.put("clipboard", true);

@@ -876,7 +876,7 @@ impl Detail {
         let recording = records::recording(remember);
         let offline = queue.local(&key, recording.is_some())?;
         let position = Duration::from_millis(offline.position_ms);
-        let source = crate::playback::Source::local(offline.media.tracks, position)?;
+        let source = crate::playback::Source::local(offline.media, position)?;
         let part = offline
             .detail
             .parts

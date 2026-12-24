@@ -523,6 +523,12 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         }
     }
 
+    private float outputVolume(Player target) {
+        if (muted || volume <= 0) return 0;
+        return target instanceof MpvPlayer || source == null
+                ? volume : source.output().adjust(volume);
+    }
+
     private void setVolume(Object value) {
         if (!(value instanceof Number n) || !Double.isFinite(n.doubleValue())) return;
         float next = Math.max(0, Math.min(1, n.floatValue()));
@@ -533,7 +539,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         // Focus and subtitle eligibility only change when crossing silence.
         // Do not serialize a full progress report on each touch move.
         if (edge) applyAudio();
-        else player.setVolume(volume);
+        else player.setVolume(outputVolume(player));
     }
 
     private boolean hasDisplayControl() {
@@ -580,7 +586,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         }
         if (!audible) player.setVolume(0);
         player.setAudioAttributes(MEDIA_AUDIO, audible);
-        if (audible) player.setVolume(volume);
+        if (audible) player.setVolume(outputVolume(player));
         emit();
     }
 
@@ -599,6 +605,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         boolean nativePlayback = !compatibility && source.limitMs == 0
                 && source.video.stream().allMatch(VideoSurface::supportedUri)
                 && source.audio.stream().allMatch(VideoSurface::supportedUri) && MpvPlayer.available();
+        int bufferMs = source.output().customBuffer() ? source.output().seconds() * 1000 : 16000;
         Player current = nativePlayback
                 ? new MpvPlayer(application, source, candidate, positionMs, desiredPlaying, rate, muted ? 0 : volume)
                 : new ExoPlayer.Builder(context)
@@ -608,8 +615,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                 .setAudioAttributes(MEDIA_AUDIO, !muted && volume > 0)
                 .setHandleAudioBecomingNoisy(source.pauseOnDisconnect)
                 .setLoadControl(new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(5000, 16000, 700, 1500)
-                        .setTargetBufferBytes(32 * 1024 * 1024)
+                        .setBufferDurationsMs(Math.min(5000, bufferMs), bufferMs, 700, 1500)
+                        .setTargetBufferBytes(source.output().mib() * 1024 * 1024)
                         .setPrioritizeTimeOverSizeThresholds(false).build())
                 .build();
         player = current;
@@ -741,7 +748,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         }
         ExoPlayer exo = (ExoPlayer) current;
         current.setPlaybackSpeed(rate);
-        current.setVolume(muted ? 0 : volume);
+        current.setVolume(outputVolume(current));
         try {
             MediaSource media;
             if (source.local) {
@@ -1115,11 +1122,31 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         }
     }
 
+    record PlaybackOutput(int mib, int seconds, boolean customBuffer, double gainDb) {
+        static PlaybackOutput parse(Map<?, ?> source, boolean live) {
+            Map<?, ?> buffer = source.get("buffer") instanceof Map<?, ?> value ? value : Map.of();
+            int mib = bounded(buffer.get("mib"), 8, 128, 32);
+            int seconds = bounded(buffer.get("seconds"), 3, 90, live ? 5 : 16);
+            double gain = !live && source.get("volumeGainDb") instanceof Number db ? db.doubleValue() : 0;
+            return new PlaybackOutput(mib, seconds, !buffer.isEmpty(), Double.isFinite(gain) ? Math.min(12, Math.max(-96, gain)) : 0);
+        }
+
+        private static int bounded(Object raw, int min, int max, int fallback) {
+            if (!(raw instanceof Number n)) return fallback;
+            double value = n.doubleValue();
+            return min <= value && value <= max && Math.rint(value) == value ? (int) value : fallback;
+        }
+
+        float adjust(float volume) {
+            return (float) Math.min(1, volume * Math.pow(10, gainDb / 20));
+        }
+    }
+
     record Source(long id, List<Uri> video, List<Uri> audio, String referer,
             String userAgent, String title, String videoMime, String audioMime, List<LocalMedia.Segment> segments, boolean local, boolean live,
             long position, boolean playing, float rate, boolean muted, long limitMs,
             boolean previous, boolean next, boolean systemMedia, boolean pauseOnDisconnect,
-            boolean seekTrackKeys, long stepMs) {
+            boolean seekTrackKeys, long stepMs, PlaybackOutput output) {
         boolean audioOnly() { return video.isEmpty() && segments.isEmpty(); }
         long segmentDuration() {
             long total = 0;
@@ -1127,7 +1154,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             return total;
         }
         boolean sameMedia(Source other) {
-            return id == other.id && live == other.live && limitMs == other.limitMs && muted == other.muted && video.equals(other.video) && audio.equals(other.audio)
+            return id == other.id && output.equals(other.output) && live == other.live && limitMs == other.limitMs && muted == other.muted && video.equals(other.video) && audio.equals(other.audio)
                     && referer.equals(other.referer) && userAgent.equals(other.userAgent)
                     && videoMime.equals(other.videoMime) && audioMime.equals(other.audioMime) && segments.equals(other.segments);
         }
@@ -1180,7 +1207,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                 position, !Boolean.FALSE.equals(map.get("playing")), (float) speed, Boolean.TRUE.equals(map.get("muted")), limitMs,
                 Boolean.TRUE.equals(map.get("hasPrevious")), Boolean.TRUE.equals(map.get("hasNext")),
                 systemMedia, !Boolean.FALSE.equals(map.get("pauseOnDisconnect")),
-                Boolean.TRUE.equals(map.get("seekTrackKeys")), step * 1000);
+                Boolean.TRUE.equals(map.get("seekTrackKeys")), step * 1000, PlaybackOutput.parse(map, live));
     }
 
     private List<Uri> urls(Object value) {

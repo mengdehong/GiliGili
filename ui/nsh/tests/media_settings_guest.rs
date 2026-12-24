@@ -11,6 +11,17 @@ use serde_json::json;
 fn private_metadata_and_media_keys_reach_the_current_player() -> Result<(), String> {
     let (_root, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
     configure(&mut ui)?;
+    ui.press("id:settings-volume-balance")?;
+    ui.wait_for("text:已保存")?;
+    for (id, option) in [
+        ("id:settings-vod-buffer-size", "id:setting-choice-3"),
+        ("id:settings-vod-buffer-duration", "id:setting-choice-7"),
+        ("id:settings-live-buffer-size", "id:setting-choice-1"),
+    ] {
+        ui.press(id)?;
+        ui.press(option)?;
+        ui.wait_for("text:已保存")?;
+    }
     key(&mut ui, "back")?;
     let id = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
     let props = ui
@@ -19,6 +30,8 @@ fn private_metadata_and_media_keys_reach_the_current_player() -> Result<(), Stri
         .ok_or("player")?
         .props;
     let source = props.get("source").ok_or("source")?;
+    assert_eq!(source["volumeGainDb"], 0.);
+    assert_eq!(source["buffer"], json!({"mib":64,"seconds":30}));
     assert_eq!(source["title"], "GiliGili");
     assert_eq!(source["systemMedia"], true);
     assert_eq!(source["pauseOnDisconnect"], false);

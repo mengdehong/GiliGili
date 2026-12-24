@@ -53,9 +53,36 @@ struct Request {
     paused: bool,
     rate: u16,
     volume: u16,
+    #[serde(default)]
+    volume_gain_db: f64,
+    buffer: Option<Buffer>,
 }
 
 impl Request {
+    fn output(&self) -> (OutputOptions, f64) {
+        let mut buffer = self
+            .buffer
+            .unwrap_or(if self.live { Buffer::LIVE } else { Buffer::VOD });
+        buffer.normalize();
+        let gain = if self.live || !self.volume_gain_db.is_finite() {
+            0.
+        } else {
+            self.volume_gain_db.clamp(-96., 12.)
+        };
+        let output = OutputOptions {
+            hardware: Default::default(),
+            super_resolution: Default::default(),
+            hdr: Default::default(),
+            interpolation: Default::default(),
+            buffer,
+            volume: Volume {
+                level: self.volume,
+                ..Volume::default()
+            },
+        };
+        (output, gain)
+    }
+
     fn source(self) -> Result<Source, String> {
         if let Some(root) = self.root {
             let file = |path: PathBuf| {
@@ -156,21 +183,7 @@ fn play(
 ) -> Result<(), String> {
     #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
     let _guard = target.initialize()?;
-    let output = OutputOptions {
-        hardware: Default::default(),
-        super_resolution: Default::default(),
-        hdr: Default::default(),
-        interpolation: Default::default(),
-        buffer: if request.live {
-            Buffer::LIVE
-        } else {
-            Buffer::VOD
-        },
-        volume: Volume {
-            level: request.volume,
-            ..Volume::default()
-        },
-    };
+    let (output, gain) = request.output();
     let mode = if request.live {
         Mode::Live { audio_only: false }
     } else {
@@ -196,7 +209,7 @@ fn play(
     let mut configured = Ok(());
     let mpv = Mpv::with_initializer(|init| {
         configured = (|| {
-            media_mpv::configure(&init, &output, &request.agent, online, request.live, 0.)?;
+            media_mpv::configure(&init, &output, &request.agent, online, request.live, gain)?;
             target.configure(&init, &request)
         })();
         Ok(())
@@ -221,7 +234,7 @@ fn play(
         return Err("mpv client".into());
     }
     let result =
-        Session::new(&mpv, 0.).and_then(|mut session| session.play(job, |_, _| Ok(Direct(&mpv))));
+        Session::new(&mpv, gain).and_then(|mut session| session.play(job, |_, _| Ok(Direct(&mpv))));
     drop(mpv);
     unsafe { libmpv2_sys::mpv_terminate_destroy(shutdown) };
     result
@@ -364,4 +377,61 @@ fn poll(id: i64) -> Option<String> {
     };
 
     Some(snapshot(update.status?, update.frame.is_some()))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn request() -> Result<Request, serde_json::Error> {
+        serde_json::from_value(json!({
+            "primary": "https://example.invalid/video", "audioOnly": false, "live": false,
+            "agent": "GiliGili", "referer": "", "position": 0, "paused": true,
+            "rate": 100, "volume": 60
+        }))
+    }
+
+    #[test]
+    fn older_sources_keep_default_buffers_and_no_gain() -> Result<(), serde_json::Error> {
+        let mut request = request()?;
+        let (output, gain) = request.output();
+        assert_eq!(output.buffer, Buffer::VOD);
+        assert_eq!(gain, 0.);
+        request.live = true;
+        request.volume_gain_db = 3.;
+        let (output, gain) = request.output();
+        assert_eq!(output.buffer, Buffer::LIVE);
+        assert_eq!(gain, 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn host_options_reach_the_mpv_demuxer_and_audio_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut request = request()?;
+        request.buffer = Some(Buffer {
+            mib: 64,
+            seconds: 30,
+        });
+        request.volume_gain_db = -4.;
+        unsafe { libmpv2_sys::load(std::path::Path::new("libmpv.so.2"))? };
+        let (output, gain) = request.output();
+        assert_eq!(output.volume.level, 60);
+        let mpv = Mpv::with_initializer(|init| {
+            media_mpv::configure(&init, &output, &request.agent, true, request.live, gain)?;
+            init.set_option("vo", "null")?;
+            init.set_option("ao", "null")
+        })?;
+        assert_eq!(
+            mpv.get_property::<i64>("options/demuxer-max-bytes")?,
+            64 * 1024 * 1024
+        );
+        assert_eq!(mpv.get_property::<f64>("options/cache-secs")?, 30.);
+        if let Ok(db) = mpv.get_property::<f64>("options/volume-gain") {
+            assert_eq!(db, -4.);
+        } else {
+            assert!(mpv.get_property::<String>("options/af")?.contains("-4dB"));
+        }
+        Ok(())
+    }
 }

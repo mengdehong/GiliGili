@@ -16,7 +16,7 @@ use app_core::{
     },
 };
 
-use media_core::source::LocalTracks;
+use media_core::source::{LocalMedia, LocalTracks, TrackVolume};
 use serde::Serialize;
 use url::Url;
 
@@ -54,6 +54,7 @@ pub struct Source {
     pub audio: Vec<String>,
     pub referer: String,
     pub quality: String,
+    volume: Option<TrackVolume>,
     pub access: PlaybackAccess,
     pub position: Duration,
 }
@@ -65,7 +66,15 @@ impl Source {
         )
     }
 
-    pub fn local(tracks: LocalTracks, position: Duration) -> Result<Self, RequestError> {
+    pub fn volume_gain(&self, balance: bool) -> f64 {
+        self.volume
+            .as_ref()
+            .filter(|_| balance)
+            .map_or(0., TrackVolume::gain)
+    }
+
+    pub fn local(media: LocalMedia, position: Duration) -> Result<Self, RequestError> {
+        let LocalMedia { tracks, volume } = media;
         let invalid = || RequestError::Unavailable("本地媒体轨道不可用。".into());
         let (parts, audio, audio_only) = match tracks {
             LocalTracks::Video { parts, audio } => (parts, audio, false),
@@ -104,6 +113,7 @@ impl Source {
             audio: audio.map(uri).transpose()?.into_iter().collect(),
             quality: if audio_only { "仅音频" } else { "离线" }.into(),
             referer: String::new(),
+            volume,
             access: PlaybackAccess::Full,
             position,
         })
@@ -353,6 +363,7 @@ impl Playback {
             audio,
             quality,
             referer: media.referer,
+            volume: media.volume,
             access: self.catalog.access,
             position: self
                 .catalog
@@ -393,10 +404,40 @@ impl Playback {
 mod tests {
     use super::*;
 
+    fn local(tracks: LocalTracks, position: Duration) -> Result<Source, RequestError> {
+        Source::local(
+            LocalMedia {
+                tracks,
+                volume: None,
+            },
+            position,
+        )
+    }
+
+    #[test]
+    fn volume_balance_uses_track_peak_limits_and_can_be_disabled() {
+        let tracks = LocalTracks::Audio("/private/a".into());
+        let volume = TrackVolume {
+            measured_i: -20.,
+            measured_tp: -3.,
+            target_i: -14.,
+            target_tp: -1.,
+        };
+        let media = LocalMedia {
+            tracks,
+            volume: Some(volume),
+        };
+        let source = Source::local(media, Duration::ZERO).unwrap();
+        assert_eq!(source.volume_gain(true), 2.);
+        assert_eq!(source.volume_gain(false), 0.);
+        let unmeasured = local(LocalTracks::Audio("/private/a".into()), Duration::ZERO).unwrap();
+        assert_eq!(unmeasured.volume_gain(true), 0.);
+    }
+
     #[test]
     fn local_audio_preserves_the_track_kind_position_and_private_uri() {
         let tracks = LocalTracks::Audio("/private/独立 #音轨".into());
-        let source = Source::local(tracks, Duration::from_millis(7300)).unwrap();
+        let source = local(tracks, Duration::from_millis(7300)).unwrap();
         assert!(source.video.is_empty() && source.segments.is_empty());
         assert!(source.mode().audio_only());
         assert_eq!(
@@ -404,12 +445,12 @@ mod tests {
             ["file:///private/%E7%8B%AC%E7%AB%8B%20%23%E9%9F%B3%E8%BD%A8"]
         );
         assert_eq!(source.position.as_millis(), 7300);
-        assert!(Source::local(LocalTracks::Audio("file".into()), Duration::ZERO).is_err());
+        assert!(local(LocalTracks::Audio("file".into()), Duration::ZERO).is_err());
         let empty = LocalTracks::Video {
             parts: vec![],
             audio: Some("/private/a".into()),
         };
-        assert!(Source::local(empty, Duration::ZERO).is_err());
+        assert!(local(empty, Duration::ZERO).is_err());
     }
 
     #[test]
@@ -418,7 +459,7 @@ mod tests {
             parts: vec![("/private/视频 #2".into(), 0)],
             audio: Some("/private/a&b".into()),
         };
-        let source = Source::local(tracks, Duration::from_secs(16)).unwrap();
+        let source = local(tracks, Duration::from_secs(16)).unwrap();
         assert_eq!(source.audio, ["file:///private/a&b"]);
         assert_eq!(source.video, ["file:///private/%E8%A7%86%E9%A2%91%20%232"]);
         assert!(source.segments.is_empty());
@@ -432,7 +473,7 @@ mod tests {
             parts: parts.clone(),
             audio: None,
         };
-        let source = Source::local(tracks, Duration::ZERO).unwrap();
+        let source = local(tracks, Duration::ZERO).unwrap();
         assert!(source.video.is_empty());
         assert_eq!(source.segments.len(), 2);
         assert_eq!(source.segments[1].duration_ms, 5000);
@@ -440,6 +481,6 @@ mod tests {
             parts,
             audio: Some("/private/audio".into()),
         };
-        assert!(Source::local(mixed, Duration::ZERO).is_err());
+        assert!(local(mixed, Duration::ZERO).is_err());
     }
 }

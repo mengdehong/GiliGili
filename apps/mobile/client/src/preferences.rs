@@ -15,7 +15,8 @@ use app_core::{
 };
 use media_core::{
     playback::{
-        DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle, SubtitlePolicy, normalize_rates,
+        Buffer, DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle, SubtitlePolicy, Volume,
+        normalize_rates,
     },
     playlist::EndBehavior,
 };
@@ -23,6 +24,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 const VERSION: u64 = 1;
+pub const BUFFER_MIB: [u16; 6] = [8, 16, 32, 64, 96, 128];
+pub const BUFFER_SECONDS: [u16; 11] = [3, 5, 8, 10, 12, 16, 20, 30, 45, 60, 90];
 pub const SKIP_SECONDS: [u16; 4] = [5, 10, 15, 30];
 pub const CAPTION_SCALES: [u16; 4] = [80, 100, 120, 140];
 
@@ -244,6 +247,9 @@ pub struct Preferences {
     pub enter_fullscreen: bool,
     pub exit_fullscreen: bool,
     pub progress_style: ProgressStyle,
+    pub volume_balance: bool,
+    pub vod_buffer: Buffer,
+    pub live_buffer: Buffer,
     pub muted: bool,
     pub system_media: app_core::system_media::SystemMedia,
     pub danmaku: crate::comments::Comments,
@@ -295,6 +301,9 @@ impl Default for Preferences {
             enter_fullscreen: player.enter_fullscreen,
             exit_fullscreen: player.exit_fullscreen,
             progress_style: player.progress_style,
+            volume_balance: Volume::default().balance,
+            vod_buffer: Buffer::VOD,
+            live_buffer: Buffer::LIVE,
             muted: false,
             system_media: Default::default(),
             danmaku: crate::comments::Comments::default(),
@@ -453,6 +462,17 @@ impl Preferences {
 
     pub fn normalized(mut self) -> Self {
         self.card_widths.normalize();
+        for (buffer, default) in [
+            (&mut self.vod_buffer, Buffer::VOD),
+            (&mut self.live_buffer, Buffer::LIVE),
+        ] {
+            if !BUFFER_MIB.contains(&buffer.mib) {
+                buffer.mib = default.mib;
+            }
+            if !BUFFER_SECONDS.contains(&buffer.seconds) {
+                buffer.seconds = default.seconds;
+            }
+        }
         self.network.retry_count = self
             .network
             .retry_count
@@ -552,6 +572,9 @@ impl Preferences {
             enter_fullscreen: field(&map, "enter_fullscreen", default.enter_fullscreen),
             exit_fullscreen: field(&map, "exit_fullscreen", default.exit_fullscreen),
             progress_style: field(&map, "progress_style", default.progress_style),
+            volume_balance: field(&map, "volume_balance", default.volume_balance),
+            vod_buffer: field(&map, "vod_buffer", default.vod_buffer),
+            live_buffer: field(&map, "live_buffer", default.live_buffer),
             muted: field(&map, "muted", default.muted),
             badges: field(&map, "badges", default.badges),
             system_media: field(&map, "system_media", default.system_media),
@@ -626,6 +649,35 @@ mod tests {
     use super::*;
     use app_core::streams::VideoQuality;
     use serde_json::json;
+
+    #[test]
+    fn output_defaults_and_invalid_buffer_dimensions_are_isolated() {
+        let defaults = Preferences::default();
+        assert_eq!(defaults.volume_balance, Volume::default().balance);
+        assert_eq!(defaults.vod_buffer, Buffer::VOD);
+        assert_eq!(defaults.live_buffer, Buffer::LIVE);
+        let stored = Preferences::decode(json!({
+            "volume_balance": false,
+            "vod_buffer": {"mib": 512, "seconds": 30},
+            "live_buffer": {"mib": 16, "seconds": 0}
+        }))
+        .unwrap();
+        assert!(!stored.volume_balance);
+        assert_eq!(
+            stored.vod_buffer,
+            Buffer {
+                mib: Buffer::VOD.mib,
+                seconds: 30
+            }
+        );
+        assert_eq!(
+            stored.live_buffer,
+            Buffer {
+                mib: 16,
+                seconds: Buffer::LIVE.seconds
+            }
+        );
+    }
 
     #[test]
     fn fullscreen_and_progress_settings_keep_shared_defaults_for_old_or_invalid_fields() {

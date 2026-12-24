@@ -102,7 +102,12 @@ impl Category {
                 ("播放与交互", &[Rate, Hold, Skip, Rates]),
                 (
                     "音画偏好",
-                    &[AudioQualityChoice, LiveQualityChoice, PreferredCodec],
+                    &[
+                        AudioQualityChoice,
+                        LiveQualityChoice,
+                        PreferredCodec,
+                        VolumeBalance,
+                    ],
                 ),
                 (
                     "连播与跳过",
@@ -121,6 +126,7 @@ impl Category {
                     "系统媒体控制",
                     &[PauseDisconnect, SystemControls, PrivateTitle, TrackButtons],
                 ),
+                ("播放缓冲", &[VodSize, VodDuration, LiveSize, LiveDuration]),
             ],
             Self::Appearance if phone => &[("外观与导航", &[Navigation, Feed, Density])],
             Self::Appearance => &[
@@ -624,6 +630,11 @@ impl Editor {
             | Setting::EnterFullscreen
             | Setting::ExitFullscreen
             | Setting::ProgressStyle => self.shell.policy_untracked().is_tablet(),
+            Setting::VolumeBalance
+            | Setting::VodSize
+            | Setting::VodDuration
+            | Setting::LiveSize
+            | Setting::LiveDuration => self.shell.can_tune_playback(),
             Setting::PauseDisconnect => self.shell.audio_disconnect,
             Setting::SystemControls => self.shell.system_media,
             Setting::PrivateTitle | Setting::TrackButtons => {

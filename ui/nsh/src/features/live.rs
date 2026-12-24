@@ -531,6 +531,9 @@ impl Room {
             "muted": self.levels.muted.get_untracked(),
         });
         shell.media_options(&mut props, true, || self.title.get_untracked());
+        if shell.can_tune_playback() {
+            props["buffer"] = shell.preferences.with_untracked(|p| json!(p.live_buffer));
+        }
         self.source.set(props);
         log::info!(
             "live source id={id} format={} quality={}",

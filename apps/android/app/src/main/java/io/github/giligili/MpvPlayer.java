@@ -217,6 +217,8 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
                     .put("root", source.local() ? new File(context.getFilesDir(), "giligili").getPath() : null)
                     .put("live", source.live()).put("agent", source.userAgent()).put("referer", source.referer())
                     .put("ca", ca).put("position", source.live() ? 0 : position).put("paused", !playing || interrupted)
+                    .put("buffer", new JSONObject().put("mib", source.output().mib()).put("seconds", source.output().seconds()))
+                    .put("volumeGainDb", source.output().gainDb())
                     .put("rate", Math.round(speed.speed * 100)).put("volume", Math.round(volume * 100));
             revision = 0;
             nativePaused = !playing || interrupted;

@@ -63,6 +63,8 @@ struct Platform {
     #[serde(default)]
     audio_disconnect: bool,
     #[serde(default)]
+    playback_tuning: bool,
+    #[serde(default)]
     flv: bool,
     #[serde(default)]
     system_menu: bool,
@@ -106,6 +108,7 @@ struct Shell {
     background_audio: bool,
     system_media: bool,
     audio_disconnect: bool,
+    playback_tuning: bool,
     flv: bool,
     system_menu: bool,
     pip: bool,
@@ -224,6 +227,10 @@ impl Shell {
         source["systemMedia"] = media.enabled.into();
         source["pauseOnDisconnect"] = media.pause_on_disconnect.into();
         source["skipSeconds"] = step.into();
+    }
+
+    fn can_tune_playback(self) -> bool {
+        self.playback_tuning && self.policy_untracked().is_tablet()
     }
 
     fn supports(self, item: Primary) -> bool {
@@ -486,6 +493,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     background_audio,
                     system_media,
                     audio_disconnect,
+                    playback_tuning,
                     flv,
                     system_menu,
                     pip,
@@ -537,6 +545,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     background_audio: background_audio && !tv,
                     system_media,
                     audio_disconnect,
+                    playback_tuning,
                     flv,
                     system_menu,
                     pip,

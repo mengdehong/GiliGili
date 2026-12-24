@@ -15,6 +15,17 @@ struct MediaTests {
         let params: [String: Any] = ["id": 5, "expectedMs": 294000,
                                      "video": ["https://media.invalid/a"], "audio": ["https://media.invalid/b"]]
         let ordinary = try GiliGiliVideoSource(params)
+        precondition(ordinary.buffer == nil && ordinary.adjustedVolume(0.5) == 0.5)
+        var tuned = params
+        tuned["buffer"] = ["mib": 64, "seconds": 30]
+        tuned["volumeGainDb"] = -6
+        let balanced = try GiliGiliVideoSource(tuned)
+        precondition(!ordinary.sameMedia(balanced) && balanced.buffer?["seconds"] == 30)
+        precondition(abs(balanced.adjustedVolume(0.5) - 0.25059) < 0.001)
+        tuned["buffer"] = ["mib": 512, "seconds": 0]
+        tuned["volumeGainDb"] = 6
+        let limited = try GiliGiliVideoSource(tuned)
+        precondition(limited.buffer == nil && limited.adjustedVolume(1) == 1 && limited.adjustedVolume(0) == 0)
         precondition(!ordinary.acceptsDuration(80) && ordinary.acceptsDuration(293.9))
         for change: [String: Any] in [["preview": true], ["limitMs": 5000]] {
             let preview = try GiliGiliVideoSource(params.merging(change) { _, next in next })

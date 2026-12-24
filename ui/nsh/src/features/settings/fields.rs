@@ -15,6 +15,11 @@ pub(super) enum Setting {
     EnterFullscreen,
     ExitFullscreen,
     ProgressStyle,
+    VolumeBalance,
+    VodSize,
+    LiveSize,
+    VodDuration,
+    LiveDuration,
     PauseDisconnect,
     SystemControls,
     PrivateTitle,
@@ -211,6 +216,11 @@ impl Setting {
             Self::EnterFullscreen => ("settings-enter-fullscreen", "开始播放时进入全屏"),
             Self::ExitFullscreen => ("settings-exit-fullscreen", "播放结束时退出全屏"),
             Self::ProgressStyle => ("settings-progress-style", "控件收起时的进度条"),
+            Self::VolumeBalance => ("settings-volume-balance", "自动平衡视频音量"),
+            Self::VodSize => ("settings-vod-buffer-size", "点播缓冲大小"),
+            Self::LiveSize => ("settings-live-buffer-size", "直播缓冲大小"),
+            Self::VodDuration => ("settings-vod-buffer-duration", "点播缓冲时长"),
+            Self::LiveDuration => ("settings-live-buffer-duration", "直播缓冲时长"),
             Self::PauseDisconnect => ("settings-pause-disconnect", "音频设备断开时自动暂停"),
             Self::SystemControls => ("settings-system-media", "接入系统媒体控制"),
             Self::PrivateTitle => ("settings-private-title", "隐藏锁屏和通知中的标题"),
@@ -307,6 +317,9 @@ impl Setting {
     /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
     pub(super) fn description(self, input: InputMode) -> &'static str {
         match self {
+            Self::VolumeBalance => "使用视频响度信息，减少切换视频时的音量落差。",
+            Self::VodSize => "调大缓冲可能增加内存占用。",
+            Self::LiveDuration => "缓冲时间越长，直播延迟可能越大。",
             Self::Blocked(kind) => kind.description(),
             Self::Visual(item) => item.description(),
             Self::QuickFavorite => {
@@ -478,6 +491,43 @@ impl Setting {
                 |p, v| p.progress_style = v,
             ),
             Self::Muted => toggle(p.muted, |p, b| p.muted = b),
+            Self::VolumeBalance => toggle(p.volume_balance, |p, b| p.volume_balance = b),
+            Self::VodSize | Self::LiveSize => {
+                let live = self == Self::LiveSize;
+                choices(
+                    if live {
+                        p.live_buffer.mib
+                    } else {
+                        p.vod_buffer.mib
+                    },
+                    mobile_client::preferences::BUFFER_MIB.map(|v| (v, format!("{v} MiB"))),
+                    move |p, v| {
+                        if live {
+                            p.live_buffer.mib = v
+                        } else {
+                            p.vod_buffer.mib = v
+                        }
+                    },
+                )
+            }
+            Self::VodDuration | Self::LiveDuration => {
+                let live = self == Self::LiveDuration;
+                choices(
+                    if live {
+                        p.live_buffer.seconds
+                    } else {
+                        p.vod_buffer.seconds
+                    },
+                    mobile_client::preferences::BUFFER_SECONDS.map(|v| (v, format!("{v} 秒"))),
+                    move |p, v| {
+                        if live {
+                            p.live_buffer.seconds = v
+                        } else {
+                            p.vod_buffer.seconds = v
+                        }
+                    },
+                )
+            }
             Self::PauseDisconnect => toggle(p.system_media.pause_on_disconnect, |p, b| {
                 p.system_media.pause_on_disconnect = b
             }),

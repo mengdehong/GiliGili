@@ -429,7 +429,6 @@ impl Player {
         self.id.replace(id);
         self.pending_seek.replace(None);
         self.end_sample();
-        self.quality.set(source.quality);
         self.access.set(source.access);
         if source.access.is_limited() {
             self.watch.replace(None);
@@ -472,6 +471,13 @@ impl Player {
             .media_options(&mut props, detail.records_progress(), || {
                 self.playback_title()
             });
+        if self.shell.can_tune_playback() {
+            self.shell.preferences.with_untracked(|p| {
+                props["volumeGainDb"] = json!(source.volume_gain(p.volume_balance));
+                props["buffer"] = json!(p.vod_buffer);
+            });
+        }
+        self.quality.set(source.quality);
         self.media_navigation(&mut props);
         if let Some(kind) = self.offline {
             props["segments"] = json!(source.segments);

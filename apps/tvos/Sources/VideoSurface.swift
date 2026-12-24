@@ -487,7 +487,7 @@ final class GiliGiliVideoSurface: UIView {
     private func install(item: AVPlayerItem, token: Int) {
         guard let source else { return }
         if source.limit > 0 { item.forwardPlaybackEndTime = CMTime(value: source.limit, timescale: 1000) }
-        item.preferredForwardBufferDuration = 8
+        item.preferredForwardBufferDuration = Double(source.buffer?["seconds"] ?? 8)
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = false
@@ -653,7 +653,7 @@ final class GiliGiliVideoSurface: UIView {
         volume = next
         if mpv != nil { applyPlayback(); status(); return }
         guard let player else { return }
-        player.volume = volume
+        player.volume = source?.adjustedVolume(volume) ?? volume
         player.isMuted = muted || volume == 0
         if edge && !muted { applyPlayback(); status() }
     }
@@ -673,7 +673,7 @@ final class GiliGiliVideoSurface: UIView {
             return
         }
         guard let player else { return }
-        player.volume = volume
+        player.volume = source?.adjustedVolume(volume) ?? volume
         player.isMuted = muted || volume == 0
         let ready = updateAudio()
         if ready && desiredPlaying && foreground && !ended && !pendingSeek {

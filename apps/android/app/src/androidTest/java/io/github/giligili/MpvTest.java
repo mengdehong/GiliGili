@@ -35,7 +35,21 @@ final class MpvTest {
         return Uri.fromFile(file.toFile()).toString();
     }
 
+    private void outputOptions() {
+        var output = VideoSurface.PlaybackOutput.parse(Map.of("volumeGainDb", -6,
+                "buffer", Map.of("mib", 64, "seconds", 30)), false);
+        if (output.mib() != 64 || output.seconds() != 30 || Math.abs(output.adjust(0.5f) - 0.25059) > 0.001)
+            throw new AssertionError("unexpected tuning for Media3");
+        var live = VideoSurface.PlaybackOutput.parse(Map.of("volumeGainDb", 12,
+                "buffer", Map.of("mib", 1.5, "seconds", Long.MAX_VALUE)), true);
+        if (live.mib() != 32 || live.seconds() != 5 || live.gainDb() != 0)
+            throw new AssertionError("invalid live defaults");
+        var boost = VideoSurface.PlaybackOutput.parse(Map.of("volumeGainDb", 6), false);
+        if (boost.adjust(1) != 1 || boost.adjust(0) != 0) throw new AssertionError("volume limits");
+    }
+
     void run() throws Exception {
+        outputOptions();
         var root = host.getFilesDir().toPath().resolve("giligili");
         Files.createDirectories(root);
         var directory = Files.createTempDirectory(root, "mpv-");
@@ -53,6 +67,7 @@ final class MpvTest {
                 host.setContentView(video.view());
                 video.onHostResume();
                 video.setProp("source", Map.of("id", 100, "playing", true, "muted", true,
+                        "buffer", Map.of("mib", 64, "seconds", 30), "volumeGainDb", -6,
                         "video", List.of(uri(picture)),
                         "audio", List.of(uri(audio))));
             });

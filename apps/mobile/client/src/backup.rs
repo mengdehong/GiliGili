@@ -21,6 +21,9 @@ const PORTABLE: &[&str] = &[
     "enter_fullscreen",
     "exit_fullscreen",
     "progress_style",
+    "volume_balance",
+    "vod_buffer",
+    "live_buffer",
     "muted",
     "subtitle_policy",
     "caption_position",
@@ -245,6 +248,9 @@ mod tests {
         source.enter_fullscreen = true;
         source.exit_fullscreen = false;
         source.progress_style = media_core::playback::ProgressStyle::Thin;
+        source.volume_balance = false;
+        source.vod_buffer.seconds = 30;
+        source.live_buffer.mib = 16;
         let text = export(&source).unwrap();
         let doc: Document = serde_json::from_str(&text).unwrap();
         for key in [
@@ -265,6 +271,9 @@ mod tests {
         assert_eq!(copy.skip_seconds, 30);
         assert!(copy.enter_fullscreen && !copy.exit_fullscreen);
         assert_eq!(copy.progress_style, source.progress_style);
+        assert!(!copy.volume_balance);
+        assert_eq!(copy.vod_buffer, source.vod_buffer);
+        assert_eq!(copy.live_buffer, source.live_buffer);
         assert_eq!(copy.dynamics, source.dynamics);
         assert_eq!(copy.video, current.video);
         assert_eq!(copy.network, current.network);

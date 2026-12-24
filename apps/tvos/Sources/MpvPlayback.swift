@@ -44,8 +44,10 @@ final class MpvPlayback {
         var request: [String: Any] = [
             "primary": server.localURL(base: base, track: "video", index: candidate / count).absoluteString,
             "live": source.live, "agent": "GiliGili", "referer": "", "audioOnly": false,
-            "paused": true, "position": position, "rate": rate, "volume": self.volume
+            "paused": true, "position": position, "rate": rate, "volume": self.volume,
+            "volumeGainDb": source.volumeGainDb
         ]
+        if let buffer = source.buffer { request["buffer"] = buffer }
         if !source.audio.isEmpty {
             request["audio"] = server.localURL(base: base, track: "audio", index: candidate % count).absoluteString
         }
