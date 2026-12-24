@@ -190,7 +190,7 @@
  /// Runs the window until the engine has run everything sent to it so far
 --- a/crates/gpui/nsh-platform-gpui/tests/render/main.rs
 +++ b/crates/gpui/nsh-platform-gpui/tests/render/main.rs
-@@ -635,6 +635,13 @@
+@@ -635,6 +635,18 @@
      }
  }
  
@@ -199,12 +199,17 @@
 +    include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/related.rs"));
 +}
 +
-+struct Related;
++#[expect(missing_docs)]
++pub mod tile {
++    include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/tile.rs"));
++}
++
++struct Sample(&'static str);
 +
  struct LaidOut(Mutex<Option<futures_channel::oneshot::Sender<()>>>);
  
  /// Ordinary NSH text inherits the host's foreground; the last line opts out.
-@@ -643,29 +650,42 @@
+@@ -643,29 +655,69 @@
      use nsh_core::prelude::*;
  
      let ready = nsh_core::element::engine_context::<LaidOut>().unwrap();
@@ -216,7 +221,45 @@
 -            text("Embedded section")
 -                .text_size(Points(20.0))
 -                .font_weight(FontWeight::SEMIBOLD),
--        )
++    let sample = engine_context::<Sample>().unwrap();
++    let style = giligili::RelatedStyle::desktop(0xedf2f7, 0x99aabb);
++    let content = if sample.0 == "related" {
++        let cover = || view().w(px(96.)).h(px(54.)).flex_none().bg(rgb(0x335577));
++        view()
++            .size_full()
++            .gap(px(7.))
++            .child(style.row(cover(), "短标题", "作者"))
++            .child(style.row(
++                cover(),
++                "混排 GPUI 123 与足够长的标题，换行并验证省略号。".repeat(3),
++                "作者",
++            ))
++    } else if sample.0 == "season" {
++        let cover = || view().w(px(48.)).h(px(64.)).flex_none().bg(rgb(0x335577));
++        view()
++            .size_full()
++            .gap(px(7.))
++            .child(style.row_with_details(
++                cover(),
++                "竖版封面与评分",
++                Some("全 12 集"),
++                Some(text("9.2 分 · 8.8 万追看").text_size(px(12.)).text_color(rgb(0xffcc33))),
++            ))
++            .child(style.row_with_details(cover(), "没有副标题", None::<String>, None::<View>))
++    } else if sample.0 == "finished" {
++        let card = tile::FinishedStyle {
++            max_width: 206.,
++            title_line: 17.,
++            metadata_line: 16.,
++        };
++        view().size_full().child(
++            card.tile(
++                view().w_full().h(px(110.)).bg(rgb(0x335577)),
++                "播放结束，片尾推荐与两行标题的换行测试",
++                "作者 · 5.6万",
++            )
++            .w(px(card.max_width)),
+         )
 -        .child(text("Text follows the host theme."))
 -        .child(
 -            text("An explicit muted color stays muted.")
@@ -231,18 +274,6 @@
 -                }));
 -            }
 -        })
-+    let content = if engine_context::<Related>().is_some() {
-+        let style = giligili::RelatedStyle::desktop(0xedf2f7, 0x99aabb);
-+        let cover = || view().w(px(96.)).h(px(54.)).flex_none().bg(rgb(0x335577));
-+        view()
-+            .size_full()
-+            .gap(px(7.))
-+            .child(style.row(cover(), "短标题", "作者"))
-+            .child(style.row(
-+                cover(),
-+                "混排 GPUI 123 与足够长的标题，换行并验证省略号。".repeat(3),
-+                "作者",
-+            ))
 +    } else {
 +        view()
 +            .size_full()
@@ -270,7 +301,7 @@
  }
  
  /// Save actual NSH embeddings in both host appearances.
-@@ -676,10 +696,18 @@
+@@ -676,12 +728,18 @@
          "light": { "background": "#f8fafc", "foreground": "#172033" },
          "dark": { "background": "#141821", "foreground": "#edf2f7" }
      } }"##;
@@ -279,19 +310,22 @@
 +        ("light", Appearance::Light),
 +        ("dark", Appearance::Dark),
 +        ("related", Appearance::Dark),
++        ("season", Appearance::Dark),
++        ("finished", Appearance::Dark),
 +    ] {
          let (tx, rx) = futures_channel::oneshot::channel();
-+        let mut context = nsh_engine::EngineContext::default().with(LaidOut(Mutex::new(Some(tx))));
-+        if name == "related" {
-+            context = context.with(Related);
-+        }
-         let options = AppOptions {
+-        let options = AppOptions {
 -            context: nsh_engine::EngineContext::default().with(LaidOut(Mutex::new(Some(tx)))),
-+            context,
-             ..render_options()
-         };
+-            ..render_options()
+-        };
++        let context = nsh_engine::EngineContext::default()
++            .with(LaidOut(Mutex::new(Some(tx))))
++            .with(Sample(name));
++        let options = AppOptions { context, ..render_options() };
          let window = cx
-@@ -708,10 +736,18 @@
+             .open_window(size(px(360.0), px(180.0)), |window, cx| {
+                 cx.new(|cx| AppView::new(options, window, cx))
+@@ -708,10 +766,34 @@
          });
          draw(cx, window);
          let path = output.join(format!("embedding-{name}.png"));
@@ -300,8 +334,24 @@
 -            .save(&path)
 -            .unwrap();
 +        let shot = cx.capture_screenshot(window.into()).unwrap();
-+        if name == "related" {
-+            let scale = shot.width() as f32 / 360.;
++        let scale = shot.width() as f32 / 360.;
++        if name == "season" {
++            for y in [32., 120.] {
++                assert!(near(pixel(&shot, scale, (25., y)), [0x33, 0x55, 0x77]));
++            }
++            assert!(
++                shot.enumerate_pixels().any(|(x, _, p)| {
++                    x as f32 > 60. * scale && p[0] > 190 && p[1] > 130 && p[2] < 100
++                })
++            );
++        } else if name == "finished" {
++            assert!(near(pixel(&shot, scale, (100., 55.)), [0x33, 0x55, 0x77]));
++            for (top, bottom) in [(114., 130.), (131., 147.), (148., 164.)] {
++                assert!(shot.enumerate_pixels().any(|(_, y, p)| {
++                    (top * scale..bottom * scale).contains(&(y as f32)) && p[0] > 125
++                }));
++            }
++        } else if name == "related" {
 +            for y in [30., 99.] {
 +                assert!(near(pixel(&shot, scale, (52., y)), [0x33, 0x55, 0x77]));
 +            }

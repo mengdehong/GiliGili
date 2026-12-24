@@ -81,20 +81,22 @@ test_gpui_backend() {
     touch "$start"
     cargo test --locked --manifest-path "$source/crates/gpui/Cargo.toml" -p nsh-platform-gpui \
         --no-default-features --features shot,svg,js,net --lib --test render --no-fail-fast
-    for sample in embedding-light embedding-dark embedding-related turned-text dashed-ends; do
+    for sample in embedding-light embedding-dark embedding-related embedding-season embedding-finished turned-text dashed-ends; do
         [[ "$NSH_RENDER_OUTPUT_DIR/$sample.png" -nt "$start" ]] || fail "Missing render result for $sample"
     done
 }
 
 test_related() (
-    [[ $# == 2 && ( $1 == x11 || $1 == wayland ) ]] || fail 'Usage: scripts/mobile/lab nsh-related x11|wayland BV...|ep...|ss...'
+    local mode=$1
+    shift
+    [[ $# == 2 && ( $1 == x11 || $1 == wayland ) ]] || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland BV...|ep...|ss..."
     [[ ${GILIGILI_TEST_ACCOUNTS:-} == /* && -f $GILIGILI_TEST_ACCOUNTS ]] ||
         fail 'Set GILIGILI_TEST_ACCOUNTS to the absolute path of accounts.sqlite3'
     local out="$LAB/build/nsh-desktop-test" compositor
     local -a playback=(env CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0
-        cargo test --locked -p giligili --features 'playback-test,nsh' --test playback -- --related "$2")
+        cargo test --locked -p giligili --features 'playback-test,nsh' --test playback -- "--$mode" "$2")
     unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
-    export GILIGILI_PLAYBACK_OUTPUT="$out/related/$1"
+    export GILIGILI_PLAYBACK_OUTPUT="$out/$mode/$1"
     mkdir -p "$GILIGILI_PLAYBACK_OUTPUT"
     if [[ $1 == x11 ]]; then
         exec xvfb-run -a -s '-screen 0 1536x960x24 -noreset' "${playback[@]}"
@@ -399,7 +401,7 @@ case "${1:-help}" in
     cargo) shift; mobile_cargo "$@";;
     desktop) shift; desktop_cargo "$@";;
     nsh-gpui) test_gpui_backend;;
-    nsh-related) shift; test_related "$@";;
+    nsh-related|nsh-finished) mode=${1#nsh-}; shift; test_related "$mode" "$@";;
     run)
         shift
         exec "$@"
@@ -407,6 +409,6 @@ case "${1:-help}" in
     *)
         printf '%s\n' 'scripts/mobile/lab host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
             'scripts/mobile/lab avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
-            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-related x11|wayland BV...|ep...|ss...'
+            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
         ;;
 esac
