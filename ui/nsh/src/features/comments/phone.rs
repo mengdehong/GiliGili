@@ -36,7 +36,7 @@ impl Discussion {
         self,
         login: impl Fn() + Copy + 'static,
     ) -> impl IntoElement {
-        self.layer(true, login)
+        self.layer(move |panel| panel.phone_view(self, login))
     }
 
     pub(in crate::features) fn phone_view(

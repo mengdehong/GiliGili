@@ -472,7 +472,7 @@ impl Panel {
 
 impl Details {
     pub(in crate::features::detail) fn phone_login(self) {
-        if let Some(panel) = self.phone {
+        if let Some(panel) = self.workspace.phone() {
             if !self.shell.secure_storage {
                 return self.player.message("当前设备不支持账号登录");
             }

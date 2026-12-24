@@ -71,7 +71,9 @@ impl Panel {
 
 impl Details {
     pub(super) fn show_notes(self) {
-        let Some(panel) = self.notes else { return };
+        let Some(panel) = self.workspace.notes() else {
+            return;
+        };
         match panel.fetch.get_untracked() {
             Fetch::Idle if panel.page.with_untracked(Option::is_none) => {
                 self.load_notes(NonZeroU32::MIN)
@@ -82,7 +84,9 @@ impl Details {
     }
 
     fn load_notes(self, number: NonZeroU32) {
-        let Some(panel) = self.notes else { return };
+        let Some(panel) = self.workspace.notes() else {
+            return;
+        };
         let detail = self.data.get();
         let Some(target) = detail.video.target().filter(|_| detail.is_upload()) else {
             return;
@@ -133,7 +137,9 @@ impl Details {
     }
 
     pub(super) fn choose_note(self, index: usize) {
-        let Some(panel) = self.notes else { return };
+        let Some(panel) = self.workspace.notes() else {
+            return;
+        };
         let Some(page) = panel.page.get_untracked() else {
             return;
         };
@@ -149,7 +155,7 @@ impl Details {
     }
 
     pub(super) fn note_view(self) -> View {
-        let Some(panel) = self.notes else {
+        let Some(panel) = self.workspace.notes() else {
             return view();
         };
         view()

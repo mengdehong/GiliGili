@@ -1,6 +1,7 @@
 mod article;
 mod collections;
 mod download;
+mod large_screen;
 mod locator;
 mod navigation;
 mod notes;
@@ -15,10 +16,10 @@ use mobile_client::catalog::{self, Card, Detail, Target};
 use nsh_core::element::ImageSrc;
 
 use super::*;
-use crate::layouts::detail::Layout;
+use crate::{layouts::detail::Layout, policy::UiFamily};
 use comments::Discussion;
 use kit::{
-    controls::{action_pill, cover_scrim, divider, icon_button},
+    controls::{action_pill, cover_scrim, icon_button},
     focus::{focus_border_width, focus_ring_only, shows_focus},
     sheet::{SheetConfig, adaptive_sheet},
     tabs::{ScrollableTabs, TabItem, swipe_tabs},
@@ -86,6 +87,7 @@ struct Details {
     player: Player,
     locator: locator::Locator,
     layout: Memo<Layout>,
+    inline: Memo<Layout>,
     tabs: Memo<Arc<[Tab]>>,
     tab_strip: ScrollableTabs,
     drawer_strip: ScrollableTabs,
@@ -100,10 +102,32 @@ struct Details {
     related_state: Signal<RelatedState>,
     get_related: Task,
     discussion: Discussion,
-    notes: Option<notes::Panel>,
-    phone: Option<phone::Panel>,
+    workspace: Workspace,
     links: rich::Links,
     saved: saved::Button,
+}
+
+#[derive(Clone, Copy)]
+enum Workspace {
+    Phone(Option<phone::Panel>),
+    LargeScreen(Option<notes::Panel>),
+}
+
+impl Workspace {
+    fn phone(self) -> Option<phone::Panel> {
+        if let Self::Phone(panel) = self {
+            panel
+        } else {
+            None
+        }
+    }
+    fn notes(self) -> Option<notes::Panel> {
+        if let Self::LargeScreen(panel) = self {
+            panel
+        } else {
+            None
+        }
+    }
 }
 
 pub(super) fn page(
@@ -223,31 +247,13 @@ pub(super) fn page(
         }))
 }
 
-fn inline_layout(
-    mut policy: crate::policy::UiContext,
-    full: bool,
-    aspect: f32,
-    phone: bool,
-) -> Layout {
-    if phone && !full && keyboard_height().0 > policy.safe_area.bottom {
-        policy.safe_area.bottom = keyboard_height().0;
-        let mut layout = Layout::read(policy, false, aspect);
-        if !layout.two_pane {
-            layout.player_h = layout.player_h.min((layout.h - 164.).max(1.));
-        }
-        layout
-    } else {
-        Layout::read(policy, full, aspect)
-    }
-}
-
 impl Details {
     fn listen_for_shortcuts(self) {
         use ui_model::shortcuts::Shortcut;
 
         on_host_event("lab.shortcut", move |e| {
             let Some(key) = e.as_str() else { return };
-            if self.phone.is_some_and(|p| p.visible()) {
+            if self.workspace.phone().is_some_and(|p| p.visible()) {
                 return;
             }
             self.player.handle_shortcut(
@@ -307,16 +313,38 @@ impl Details {
             move |target| nav.replace(target),
             related,
         );
-        let phone = (shell.phone_navigation && data.get().local().is_none())
-            .then(|| phone::Panel::new(shell));
+        let workspace = match shell.family {
+            UiFamily::Phone => Workspace::Phone(
+                data.get()
+                    .local()
+                    .is_none()
+                    .then(|| phone::Panel::new(shell)),
+            ),
+            UiFamily::LargeScreen => Workspace::LargeScreen(
+                (data.get().is_upload() && data.get().video.aid().is_some())
+                    .then(|| notes::Panel::new(shell)),
+            ),
+        };
+        let phone = workspace.phone();
+        let inline = computed(move || {
+            let mut policy = shell.policy();
+            let ime = phone.is_some() && keyboard_height().0 > policy.safe_area.bottom;
+            if ime {
+                policy.safe_area.bottom = keyboard_height().0;
+            }
+            let mut layout = Layout::read(policy, false, player.inline_aspect());
+            if ime {
+                layout.player_h = layout.player_h.min((layout.h - 164.).max(1.));
+            }
+            layout
+        });
         let layout = computed(move || {
             let policy = shell.policy();
-            let mut layout = inline_layout(
-                policy,
-                player.fills_window(),
-                player.inline_aspect(),
-                phone.is_some(),
-            );
+            let mut layout = if player.fills_window() {
+                Layout::read(policy, true, player.inline_aspect())
+            } else {
+                inline.get()
+            };
             if player.showing_story() {
                 layout.story(policy.is_tv())
             } else {
@@ -334,15 +362,9 @@ impl Details {
                 return Arc::<[Tab]>::from(phone::TABS);
             }
             let has_chapters = player.chapter_count() > 0;
-            let embeds_overview = shell.policy().detail_embeds_info_in_overview();
-            Self::tabs_for(&data.get(), queued, has_chapters, embeds_overview)
+            Self::tabs_for(&data.get(), queued, has_chapters, shell.family)
         });
-        let embeds_overview = shell.policy_untracked().detail_embeds_info_in_overview();
-        let initial_tab = if embeds_overview {
-            Tab::About
-        } else {
-            Tab::Related
-        };
+        let initial_tab = tabs.get_untracked()[0];
         let links = rich::Links::new(shell, data.get().is_upload(), move || {
             player.key("pause");
         });
@@ -354,6 +376,7 @@ impl Details {
             player,
             locator,
             layout,
+            inline,
             tabs,
             tab_strip: ScrollableTabs::new(),
             drawer_strip: ScrollableTabs::new(),
@@ -367,8 +390,7 @@ impl Details {
             related,
             related_state: signal(RelatedState::Idle),
             get_related: Task::new(),
-            notes: phone.is_none().then(|| notes::Panel::new(shell)),
-            phone,
+            workspace,
             discussion: Discussion::new(
                 shell,
                 if phone.is_some() {
@@ -432,14 +454,6 @@ impl Details {
             {
                 this.discussion.show();
             }
-        } else if nav.playlist.queued() {
-            this.tab.set(Tab::Queue);
-        } else if embeds_overview {
-            this.tab.set(Tab::About);
-        } else if this.data.get().series().is_some() {
-            this.tab.set(Tab::Parts);
-        } else if this.data.get().local().is_some() {
-            this.tab.set(this.tabs.get_untracked()[0]);
         }
         effect(move || {
             let list = this.tabs.get();
@@ -466,10 +480,9 @@ impl Details {
         });
         if this.data.get().is_upload() {
             effect(move || {
-                let embeds = this.shell.policy().detail_embeds_info_in_overview();
                 let tab = this.tab.get();
                 let wants_related = tab == Tab::Related
-                    || ((phone.is_some() || embeds) && tab == Tab::About)
+                    || (phone.is_some() && tab == Tab::About)
                     || player.drawer.get() == Some(FullscreenDrawerTab::Related)
                     || player.needs_recommendations();
                 if wants_related && this.related_state.get_untracked() == RelatedState::Idle {
@@ -492,18 +505,13 @@ impl Details {
         this
     }
 
-    fn tabs_for(
-        detail: &Detail,
-        queue: bool,
-        has_chapters: bool,
-        embeds_overview: bool,
-    ) -> Arc<[Tab]> {
+    fn tabs_for(detail: &Detail, queue: bool, has_chapters: bool, family: UiFamily) -> Arc<[Tab]> {
         if let Some(local) = detail.local() {
             return Self::local_tabs(
                 local.key.kind != app_core::offline::Kind::Audio,
                 queue,
                 has_chapters,
-                embeds_overview,
+                family,
             );
         }
         let is_series = detail.series().is_some();
@@ -526,38 +534,25 @@ impl Details {
             !detail.video.interactive && has_chapters,
             has_notes,
             queue,
-            embeds_overview,
         )
     }
 
-    fn local_tabs(
-        is_video: bool,
-        queue: bool,
-        has_chapters: bool,
-        embeds_overview: bool,
-    ) -> Arc<[Tab]> {
-        let mut tabs = Vec::with_capacity(3);
-        if embeds_overview {
-            tabs.push(Tab::About);
-            if queue {
-                tabs.push(Tab::Queue);
-            }
-            if is_video && has_chapters {
-                tabs.push(Tab::Chapters);
-            }
+    fn local_tabs(is_video: bool, queue: bool, has_chapters: bool, family: UiFamily) -> Arc<[Tab]> {
+        let mut tabs = vec![];
+        if queue {
+            tabs.push(Tab::Queue);
+        }
+        if is_video && has_chapters {
+            tabs.push(Tab::Chapters);
+        }
+        if family == UiFamily::Phone {
+            tabs.insert(0, Tab::About)
         } else {
-            if queue {
-                tabs.push(Tab::Queue);
-            }
-            if is_video && has_chapters {
-                tabs.push(Tab::Chapters);
-            }
-            tabs.push(Tab::About);
+            tabs.push(Tab::About)
         }
         tabs.into()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn remote_tabs(
         is_series: bool,
         has_seasons: bool,
@@ -566,36 +561,8 @@ impl Details {
         has_chapters: bool,
         has_notes: bool,
         queue: bool,
-        embeds_overview: bool,
     ) -> Arc<[Tab]> {
         let mut tabs = Vec::with_capacity(8);
-        if embeds_overview {
-            tabs.push(Tab::About);
-            if queue {
-                tabs.push(Tab::Queue);
-            }
-            if is_series {
-                tabs.push(Tab::Parts);
-                if has_seasons {
-                    tabs.push(Tab::Seasons);
-                }
-            } else {
-                if has_parts {
-                    tabs.push(Tab::Parts);
-                }
-                if has_collection {
-                    tabs.push(Tab::Collection);
-                }
-                if has_chapters {
-                    tabs.push(Tab::Chapters);
-                }
-            }
-            tabs.push(Tab::Comments);
-            if has_notes {
-                tabs.push(Tab::Notes);
-            }
-            return tabs.into();
-        }
         if queue {
             tabs.push(Tab::Queue);
         }
@@ -645,7 +612,7 @@ impl Details {
     }
 
     fn switch(self, tab: Tab) {
-        if self.phone.is_some() && tab == Tab::Notes {
+        if self.workspace.phone().is_some() && tab == Tab::Notes {
             return;
         }
         if tab == Tab::Chapters {
@@ -654,7 +621,7 @@ impl Details {
         if tab == Tab::Comments {
             if self.tab.get_untracked() == tab {
                 self.drawer_row(FullscreenDrawerTab::Comments).set(0);
-                if self.phone.is_none() {
+                if self.workspace.phone().is_none() {
                     self.discussion.toggle_sort(self.panel);
                 }
             } else {
@@ -662,7 +629,7 @@ impl Details {
             }
         }
         if self.tab.get_untracked() != tab {
-            if let Some(notes) = self.notes {
+            if let Some(notes) = self.workspace.notes() {
                 notes.cancel();
             }
             self.scroll.replace(ScrollEvent::default());
@@ -674,7 +641,7 @@ impl Details {
     }
 
     fn back(self) {
-        if self.phone.is_some_and(|p| p.key(self, "back")) {
+        if self.workspace.phone().is_some_and(|p| p.key(self, "back")) {
             return;
         }
         if self.locator.back() || self.links.key("back") {
@@ -689,7 +656,9 @@ impl Details {
         if self.player.back() {
             return;
         }
-        if self.phone.is_some() && !matches!(self.tab.get_untracked(), Tab::About | Tab::Comments) {
+        if self.workspace.phone().is_some()
+            && !matches!(self.tab.get_untracked(), Tab::About | Tab::Comments)
+        {
             self.select_tab(0);
             return;
         }
@@ -716,7 +685,7 @@ impl Details {
                     .map_or(detail.video.parts.len(), |s| s.len())
             }
             Tab::Comments => self.discussion.len(),
-            Tab::Notes => self.notes.map_or(0, notes::Panel::count),
+            Tab::Notes => self.workspace.notes().map_or(0, notes::Panel::count),
             Tab::About => 1,
             Tab::Collection => self
                 .data
@@ -939,7 +908,7 @@ impl Details {
             self.back();
             return;
         }
-        if self.phone.is_some_and(|p| p.key(self, key)) {
+        if self.workspace.phone().is_some_and(|p| p.key(self, key)) {
             return;
         }
         if self.locator_key(key) || self.links.key(key) {
@@ -964,7 +933,7 @@ impl Details {
         if self.discussion.key(key) {
             return;
         }
-        if let Some(panel) = self.phone
+        if let Some(panel) = self.workspace.phone()
             && self.phone_key(panel, step_key(key, false))
         {
             return;
@@ -997,12 +966,11 @@ impl Details {
             .iter()
             .position(|t| *t == self.tab.get_untracked())
             .unwrap_or(0);
-        let has_save = self.phone.is_none() && self.data.get().is_upload();
+        let has_save = self.workspace.phone().is_none() && self.data.get().is_upload();
         let has_dl = self.can_download();
         let has_author = self.author().is_some();
         let g_cur = self.layout.get_untracked();
-        let tv_action_bar =
-            self.shell.policy_untracked().is_tv() && g_cur.two_pane && g_cur.left_info_h > 0.;
+        let tv_action_bar = self.shell.policy_untracked().is_tv() && g_cur.summary_h > 0.;
         let first_secondary = if has_save {
             Focus::Save
         } else if has_dl {
@@ -1044,7 +1012,7 @@ impl Details {
             (Focus::Download, "left") if has_save => Focus::Save,
             (Focus::Download, "left") if tv_action_bar => Focus::Fullscreen,
             (Focus::Download, "left" | "up") => Focus::Player,
-            (Focus::Tab(_), "up") if self.phone.is_some() => Focus::Player,
+            (Focus::Tab(_), "up") if self.workspace.phone().is_some() => Focus::Player,
             (Focus::Tab(_), "up") if tv_action_bar => Focus::Fullscreen,
             (Focus::Tab(_), "up") if has_save => Focus::Save,
             (Focus::Tab(_), "up") if self.shell.offline && self.data.get().series().is_some() => {
@@ -1157,21 +1125,17 @@ impl Details {
                     .size_full()
                     .accessibility_elements_hidden(move || {
                         self.links.visible()
-                            || self.phone.is_some_and(|p| p.visible())
+                            || self.workspace.phone().is_some_and(|p| p.visible())
                             || self.locator.visible()
                             || self.player.downloading.get()
                             || self.player.menu_open()
                             || self.player.showing_story()
                     })
-                    .child(when(
-                        move || g.get().shows_top_header,
-                        move || self.header(),
-                    ))
                     .child(
                         view()
                             .absolute()
                             .left(move || px(g.get().x))
-                            .top(move || px(g.get().y + g.get().header))
+                            .top(move || px(g.get().y))
                             .w(move || px(g.get().player_w))
                             .h(move || px(g.get().player_h))
                             .rounded(move || {
@@ -1206,18 +1170,10 @@ impl Details {
                             .overflow_hidden()
                             .child(self.player.stage()),
                     )
-                    // Left-column Video Title, Author, Stats & Actions directly below the 16:9
-                    // player in Two-Pane Detail (Landscape Tablet & TV), eliminating letterbox void!
-                    .child(when(
-                        move || {
-                            let layout = g.get();
-                            !self.player.fills_window()
-                                && layout.two_pane
-                                && layout.left_info_h > 0.
-                        },
-                        move || self.left_info_pane(g),
-                    ))
-                    .child(self.sidebar())
+                    .child(match self.workspace {
+                        Workspace::Phone(panel) => self.phone_workspace(panel),
+                        Workspace::LargeScreen(_) => self.large_workspace(),
+                    })
                     .child(self.saved.confirmation(self)),
             )
             .child(self.fullscreen_drawer_layer())
@@ -1225,339 +1181,12 @@ impl Details {
             .child(self.player.sleep_layer())
             .child(
                 self.player
-                    .story_layer(move || g.get().story_panel(), move || self.back()),
+                    .story_layer(move || g.get().panel(), move || self.back()),
             )
             .child(self.links.layer())
             .child(self.locator_layer())
             .child(when(self.player.downloading, move || download::page(self)))
-            .children(self.phone.map(|p| p.layer(self)))
-    }
-
-    /// Edge-to-edge chrome header bar with overscan-safe inner padding (Tablet & TV).
-    /// Omitted on Portrait Phone (`!ctx.detail_shows_top_header()`) where floating Back reclaims 54dp.
-    fn header(self) -> View {
-        let g = self.layout;
-        let ctx = self.shell.ui_ctx;
-        let data = self.data.get();
-        view()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(move || px(g.get().y + g.get().header))
-            .bg(rgb(tokens::CHROME))
-            .border_b_1()
-            .border_color(rgb(tokens::BORDER))
-            .pt(move || px(g.get().y))
-            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::XS))
-            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
-            .flex_row()
-            .items_center()
-            .gap(px(tokens::space::SM))
-            .child(icon_button(
-                ctx,
-                BACK,
-                "返回",
-                || false,
-                || false,
-                move || {
-                    self.shell.note_touch_input();
-                    self.back();
-                },
-            ))
-            .child(
-                text(move || self.player.display_title())
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                    .text_color(rgb(tokens::INK))
-                    .font_weight(FontWeight::MEDIUM)
-                    .number_of_lines(1)
-                    .flex_1()
-                    .min_w_0(),
-            )
-            .child(data.is_upload().then(|| self.saved.view(self)))
-            .child(self.can_download().then(|| {
-                icon_button(
-                    ctx,
-                    DOWNLOAD,
-                    "选择离线分集",
-                    move || self.focus.get() == Focus::Download,
-                    || false,
-                    move || {
-                        self.shell.note_touch_input();
-                        self.player.request_download();
-                    },
-                )
-                .test_id("download-open")
-            }))
-            .child(self.author().map(|_| {
-                icon_button(
-                    ctx,
-                    PROFILE,
-                    "UP 主空间",
-                    move || self.focus.get() == Focus::Author,
-                    || false,
-                    move || {
-                        self.shell.note_touch_input();
-                        self.open_author();
-                    },
-                )
-                .test_id("detail-creator")
-            }))
-    }
-
-    /// Left-column info & labeled action bar directly below the 16:9 player on
-    /// Landscape Tablet & TV Detail (video title printed ONCE across the whole screen).
-    fn left_info_pane(self, g: Memo<Layout>) -> View {
-        let ctx = self.shell.ui_ctx;
-        let data = self.data.get();
-        let v = &data.video;
-        let stats_line = format_stats_line(v.stats.as_ref());
-        let owner_text = if data.local().is_some() {
-            "离线播放".to_owned()
-        } else {
-            v.owner.clone()
-        };
-        let has_upload = data.is_upload();
-        let has_download = self.can_download();
-        let has_author = self.author().is_some();
-
-        let fullscreen_cta = move || {
-            let focused = move || shows_focus(ctx.get(), self.focus.get() == Focus::Fullscreen);
-            view()
-                .test_id("detail-play-fullscreen")
-                .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-                .px(px(tokens::space::LG))
-                .flex_none()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::space::SM))
-                .rounded_full()
-                .bg(rgb(tokens::ACCENT))
-                .border(move || px(focus_border_width(ctx.get())))
-                .border_color(move || {
-                    if focused() {
-                        rgb(tokens::INK)
-                    } else {
-                        tokens::transparent()
-                    }
-                })
-                .hover(|s| s.bg(rgb(tokens::ACCENT_HOVER)))
-                .active(|s| s.bg(rgb(tokens::ACCENT_ACTIVE)))
-                .role(AccessibilityRole::Button)
-                .label("全屏播放")
-                .accessibility_state(move || selection(focused()))
-                .on_press(move || {
-                    self.shell.note_touch_input();
-                    self.player.set_full(true);
-                })
-                .child(icon(PLAY, 16., || rgb(tokens::ON_ACCENT)))
-                .child(
-                    text("全屏播放")
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                        .text_color(rgb(tokens::ON_ACCENT))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(1),
-                )
-        };
-
-        let download_pill = move || {
-            action_pill(
-                ctx,
-                DOWNLOAD,
-                "下载",
-                || false,
-                move || self.focus.get() == Focus::Download,
-                move || {
-                    self.shell.note_touch_input();
-                    self.player.request_download();
-                },
-            )
-            .test_id("download-open")
-        };
-
-        let share_pill = move || {
-            action_pill(
-                ctx,
-                COPY,
-                "分享",
-                || false,
-                || false,
-                move || {
-                    self.shell.note_touch_input();
-                    self.player.open_time_menu();
-                },
-            )
-            .test_id("detail-share")
-        };
-
-        let author_pill = move || {
-            action_pill(
-                ctx,
-                PROFILE,
-                "UP主页",
-                || false,
-                move || self.focus.get() == Focus::Author,
-                move || {
-                    self.shell.note_touch_input();
-                    self.open_author();
-                },
-            )
-            .test_id("detail-creator")
-        };
-        let intro_snippet = intro_preview(&v.description);
-
-        view()
-            .test_id("detail-left-info")
-            .absolute()
-            .left(move || px(g.get().x))
-            .top(move || px(g.get().y + g.get().header + g.get().player_h))
-            .w(move || px(g.get().player_w))
-            .h(move || px(g.get().left_info_h))
-            .bg(rgb(tokens::BG))
-            .border_t(move || px(if ctx.get().is_tv() { 0. } else { 1. }))
-            .border_color(tokens::hairline())
-            .px(move || {
-                px(if ctx.get().is_tv() {
-                    tokens::space::XS
-                } else {
-                    tokens::space::LG
-                })
-            })
-            .pt(px(tokens::space::MD))
-            .pb(px(tokens::space::SM))
-            .flex_col()
-            .gap(px(tokens::space::SM))
-            .overflow_hidden()
-            .child(
-                text(move || self.player.display_title())
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                    .text_color(rgb(tokens::INK))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .number_of_lines(2),
-            )
-            // TV: UP avatar/name + stats line, then dedicated focusable Action Bar.
-            .child(when(move || ctx.get().is_tv(), {
-                let avatar_url = v.owner_avatar.clone();
-                let is_local = data.local().is_some();
-                let owner = owner_text.clone();
-                let stats = stats_line.clone();
-                move || {
-                    view()
-                        .flex_col()
-                        .gap(px(tokens::space::MD))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(tokens::space::MD))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(tokens::space::SM))
-                                        .child(
-                                            (!is_local)
-                                                .then(|| rich::avatar(avatar_url.as_deref(), 26.)),
-                                        )
-                                        .child(
-                                            text(owner.clone())
-                                                .text_size(px(TypeScale::TEN_FOOT.meta))
-                                                .text_color(rgb(tokens::INK))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .number_of_lines(1),
-                                        ),
-                                )
-                                .child((!stats.is_empty()).then(|| {
-                                    text(stats.clone())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(TypeScale::TEN_FOOT.meta))
-                                        .text_color(rgb(tokens::MUTED))
-                                        .number_of_lines(1)
-                                })),
-                        )
-                        .child(
-                            view()
-                                .test_id("detail-action-bar")
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(tokens::space::SM))
-                                .child(fullscreen_cta())
-                                .child(has_upload.then(|| self.saved.view(self)))
-                                .child(has_download.then(download_pill))
-                                .child(has_author.then(author_pill)),
-                        )
-                }
-            }))
-            .child(when(move || !ctx.get().is_tv(), {
-                let avatar_url = v.owner_avatar.clone();
-                let is_local = data.local().is_some();
-                let owner = owner_text.clone();
-                let stats = stats_line.clone();
-                let intro = intro_snippet.clone();
-                move || {
-                    view()
-                        .flex_col()
-                        .gap(px(tokens::space::SM))
-                        .child(
-                            view()
-                                .test_id("detail-action-bar")
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(tokens::space::SM))
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(120.))
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(tokens::space::SM))
-                                        .when(has_author, |el| {
-                                            el.role(AccessibilityRole::Button)
-                                                .label("UP 主空间")
-                                                .on_press(move || {
-                                                    self.shell.note_touch_input();
-                                                    self.open_author();
-                                                })
-                                        })
-                                        .child(
-                                            (!is_local)
-                                                .then(|| rich::avatar(avatar_url.as_deref(), 28.)),
-                                        )
-                                        .child(
-                                            text(owner.clone())
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(TypeScale::ARMS_LENGTH.label))
-                                                .text_color(rgb(tokens::ACCENT))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .number_of_lines(1),
-                                        ),
-                                )
-                                .child(has_upload.then(|| self.saved.view(self)))
-                                .child(has_download.then(download_pill))
-                                .child(share_pill())
-                                .child(has_author.then(author_pill)),
-                        )
-                        .child((!stats.is_empty()).then(|| {
-                            text(stats.clone())
-                                .test_id("detail-stats-line")
-                                .text_size(px(TypeScale::ARMS_LENGTH.meta))
-                                .text_color(rgb(tokens::MUTED))
-                                .number_of_lines(1)
-                        }))
-                        .child((!intro.is_empty()).then(|| {
-                            text(intro.clone())
-                                .test_id("detail-intro-preview")
-                                .text_size(px(TypeScale::ARMS_LENGTH.meta))
-                                .line_height(px(TypeScale::ARMS_LENGTH.meta * 1.45))
-                                .text_color(rgb(tokens::MUTED))
-                                .number_of_lines(2)
-                        }))
-                }
-            }))
+            .children(self.workspace.phone().map(|p| p.layer(self)))
     }
 
     fn select_tab(self, index: usize) {
@@ -1567,16 +1196,101 @@ impl Details {
         }
     }
 
-    fn sidebar(self) -> View {
+    fn detail_tabs(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let g = computed(move || {
-            inline_layout(
-                ctx.get(),
-                false,
-                self.player.inline_aspect(),
-                self.phone.is_some(),
-            )
-        });
+        view()
+            .flex_none()
+            .w_full()
+            .px(px(tokens::space::XS))
+            .border_b_1()
+            .border_color(tokens::hairline())
+            .child(self.tab_strip.view(
+                ctx,
+                move || {
+                    let active_tab = self.tab.get();
+                    let sort = self.discussion.sort.get();
+                    self.tabs
+                        .get()
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(i, tab)| {
+                            let title = if tab == Tab::Comments && active_tab == tab {
+                                match sort {
+                                    Sort::Hot => "热评",
+                                    Sort::New => "最新",
+                                }
+                            } else {
+                                tab.label()
+                            };
+                            TabItem::new(title).with_test_id(format!("detail-tab-{i}"))
+                        })
+                        .collect()
+                },
+                move || {
+                    let active_tab = self.tab.get();
+                    self.tabs
+                        .get()
+                        .iter()
+                        .position(|&t| t == active_tab)
+                        .unwrap_or(0)
+                },
+                move || match self.focus.get() {
+                    Focus::Tab(i) => Some(i),
+                    _ => None,
+                },
+                move |i| {
+                    self.shell.note_touch_input();
+                    self.select_tab(i);
+                },
+            ))
+    }
+
+    fn browser_body(
+        self,
+        current: impl Fn(Tab) -> Tab + 'static,
+        render: impl Fn(Tab) -> nsh_core::element::AnyElement + 'static,
+    ) -> View {
+        swipe_tabs(self.shell, move |swipe| {
+            if !self.discussion.in_replies()
+                && !self.player.reading()
+                && !self.player.fills_window()
+                && let Some(i) = swipe.index(
+                    &self.tabs.get_untracked(),
+                    current(self.tab.get_untracked()),
+                )
+            {
+                self.select_tab(i);
+            }
+        })
+        .flex_1()
+        .min_h_0()
+        .child(dynamic(move || render(self.tab.get())))
+    }
+
+    fn section(self, tab: Tab) -> nsh_core::element::AnyElement {
+        match tab {
+            Tab::Queue => self.queue_list().into_element(),
+            Tab::Collection => self.collection_list().into_element(),
+            Tab::Seasons => self.seasons().into_element(),
+            Tab::Chapters => self.chapters().into_element(),
+            Tab::Related => self.related_list(false).into_element(),
+            Tab::Parts => self.parts_list().into_element(),
+            Tab::Comments => self
+                .discussion
+                .view(
+                    |list| list.element_ref(&self.panel),
+                    move |i| self.focus.get() == Focus::Row(i),
+                    move |i| self.choose(i),
+                )
+                .into_element(),
+            Tab::Notes => self.note_view().into_element(),
+            Tab::About => self.about_detail().into_element(),
+        }
+    }
+
+    fn inspector(self, tabs: View, body: View, replies: impl IntoElement) -> View {
+        let g = self.inline;
         view()
             .accessibility_elements_hidden(move || self.player.fills_window())
             .absolute()
@@ -1586,178 +1300,33 @@ impl Details {
             .border_l(move || px(if g.get().two_pane { 1. } else { 0. }))
             .border_color(tokens::hairline())
             .left(move || {
-                if self.player.fills_window() {
-                    return px(window().width.0 + 1.);
-                }
-                let layout = g.get();
-                px(layout.x + if layout.two_pane { layout.player_w } else { 0. })
-            })
-            .top(move || {
-                let layout = g.get();
-                px(layout.y + layout.header + if layout.two_pane { 0. } else { layout.player_h })
-            })
-            .w(move || {
-                let layout = g.get();
-                px(if layout.two_pane {
-                    layout.w - layout.player_w
+                px(if self.player.fills_window() {
+                    window().width.0 + 1.
                 } else {
-                    layout.w
+                    g.get().panel().0
                 })
             })
-            .h(move || {
-                let layout = g.get();
-                px(layout.h - layout.header - if layout.two_pane { 0. } else { layout.player_h })
-            })
+            .top(move || px(g.get().panel().1))
+            .w(move || px(g.get().panel().2))
+            .h(move || px(g.get().panel().3))
             .child(
                 view()
                     .flex_1()
                     .flex_col()
+                    .min_h_0()
                     .accessibility_elements_hidden(move || {
                         self.discussion.in_replies() || self.player.reading()
                     })
-                    .child(if self.phone.is_some() {
-                        self.phone_tabs()
-                    } else {
-                        view()
-                            .flex_none()
-                            .w_full()
-                            .px(px(tokens::space::XS))
-                            .border_b_1()
-                            .border_color(tokens::hairline())
-                            .child(self.tab_strip.view(
-                                ctx,
-                                move || {
-                                    let active_tab = self.tab.get();
-                                    let sort = self.discussion.sort.get();
-                                    self.tabs
-                                        .get()
-                                        .iter()
-                                        .copied()
-                                        .enumerate()
-                                        .map(|(i, tab)| {
-                                            let title = if tab == Tab::Comments && active_tab == tab
-                                            {
-                                                match sort {
-                                                    Sort::Hot => "热评",
-                                                    Sort::New => "最新",
-                                                }
-                                            } else {
-                                                tab.label()
-                                            };
-                                            TabItem::new(title)
-                                                .with_test_id(format!("detail-tab-{i}"))
-                                        })
-                                        .collect()
-                                },
-                                move || {
-                                    let active_tab = self.tab.get();
-                                    self.tabs
-                                        .get()
-                                        .iter()
-                                        .position(|&t| t == active_tab)
-                                        .unwrap_or(0)
-                                },
-                                move || match self.focus.get() {
-                                    Focus::Tab(i) => Some(i),
-                                    _ => None,
-                                },
-                                move |i| {
-                                    self.shell.note_touch_input();
-                                    self.select_tab(i);
-                                },
-                            ))
-                    })
-                    .children(self.phone.map(|_| {
-                        when(
-                            move || !matches!(self.tab.get(), Tab::About | Tab::Comments),
-                            move || {
-                                view()
-                                    .h(px(38.))
-                                    .flex_row()
-                                    .items_center()
-                                    .px(px(12.))
-                                    .role(AccessibilityRole::Button)
-                                    .label("返回简介")
-                                    .on_press(move || self.select_tab(0))
-                                    .child(icon(BACK, 16., || rgb(tokens::MUTED)))
-                                    .child(label(self.tab.get().label(), 13., tokens::INK))
-                            },
-                        )
-                    }))
+                    .child(tabs)
                     .child(dynamic(move || {
                         let tab = self.tab.get();
                         (matches!(tab, Tab::Parts | Tab::Collection | Tab::Seasons)
                             && self.count() > 1)
                             .then(|| self.locator_button(false))
                     }))
-                    .child(
-                        swipe_tabs(self.shell, move |swipe| {
-                            if !self.discussion.in_replies()
-                                && !self.player.reading()
-                                && !self.player.fills_window()
-                                && let Some(i) = swipe.index(
-                                    &self.tabs.get_untracked(),
-                                    if self.phone.is_some()
-                                        && self.tab.get_untracked() != Tab::Comments
-                                    {
-                                        Tab::About
-                                    } else {
-                                        self.tab.get_untracked()
-                                    },
-                                )
-                            {
-                                self.select_tab(i);
-                            }
-                        })
-                        .flex_1()
-                        .min_h_0()
-                        .child(dynamic(move || match self.tab.get() {
-                            Tab::Queue => self.queue_list().into_element(),
-                            Tab::Collection => self.collection_list().into_element(),
-                            Tab::Seasons => self.seasons().into_element(),
-                            Tab::Chapters => self.chapters().into_element(),
-                            Tab::Related => self.related_list(false).into_element(),
-                            Tab::Parts => self.parts_list().into_element(),
-                            Tab::Comments if self.phone.is_some() => self
-                                .discussion
-                                .phone_view(
-                                    self.panel,
-                                    move |index| self.focus.get() == Focus::Row(index),
-                                    move |index| self.choose(index),
-                                    move || self.phone_login(),
-                                )
-                                .into_element(),
-                            Tab::Comments => self
-                                .discussion
-                                .view(
-                                    |list| list.element_ref(&self.panel),
-                                    move |index| self.focus.get() == Focus::Row(index),
-                                    move |index| self.choose(index),
-                                )
-                                .into_element(),
-                            Tab::Notes => self.note_view().into_element(),
-                            Tab::About => {
-                                if let Some(panel) = self.phone {
-                                    self.phone_overview(panel).into_element()
-                                } else {
-                                    self.about(g).into_element()
-                                }
-                            }
-                        })),
-                    ),
+                    .child(body),
             )
-            .child(when(
-                move || !self.player.fills_window(),
-                move || {
-                    if self.phone.is_some() {
-                        self.discussion
-                            .phone_replies(move || self.phone_login())
-                            .into_element()
-                    } else {
-                        self.discussion.replies().into_element()
-                    }
-                },
-            ))
+            .child(replies)
             .child(when(
                 move || self.player.reading(),
                 move || self.player.reader_view(),
@@ -2383,344 +1952,6 @@ impl Details {
         );
     }
 
-    fn about(self, g: Memo<Layout>) -> impl IntoElement {
-        let ctx = self.shell.ui_ctx;
-        dynamic(move || {
-            if ctx.get().detail_embeds_info_in_overview() {
-                self.overview_feed(g).into_element()
-            } else {
-                self.about_detail().into_element()
-            }
-        })
-    }
-
-    fn overview_feed(self, g: Memo<Layout>) -> impl IntoElement {
-        let ctx = self.shell.ui_ctx;
-        let data = self.data.get();
-        let v = &data.video;
-        let stats_line = format_stats_line(v.stats.as_ref());
-        let owner_text = if data.local().is_some() {
-            "离线播放".to_owned()
-        } else {
-            v.owner.clone()
-        };
-        let mut meta = vec![v.bvid.to_string()];
-        if let Some(date) = v
-            .published_at
-            .map(mobile_client::rich::posted)
-            .filter(|date| !date.is_empty())
-        {
-            meta.push(date);
-        }
-        let meta_line = meta.join("  ·  ");
-        let snippet = intro_preview(&v.description);
-        let has_choices = !data.description.choices.is_empty();
-        let has_desc = !snippet.is_empty() || has_choices;
-        let collapsible = needs_intro_toggle(&v.description, has_choices);
-        let is_upload = data.is_upload();
-        let has_local = data.local().is_some();
-        let owner_avatar = v.owner_avatar.clone();
-        let desc_for_full = data.clone();
-        let body_size = TypeScale::for_distance(ctx.get_untracked().distance).body;
-        let meta_size = TypeScale::for_distance(ctx.get_untracked().distance).meta;
-        let pad_x = move || {
-            px(if ctx.get().is_tablet() {
-                tokens::space::LG
-            } else {
-                tokens::space::MD
-            })
-        };
-
-        let related_cols = computed(move || ctx.get().detail_related_columns(g.get().w));
-
-        scroll()
-            .test_id("detail-overview-feed")
-            .flex_1()
-            .element_ref(&self.panel)
-            .on_scroll(move |event: &ScrollEvent| {
-                self.scroll.replace(*event);
-            })
-            .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-            .child(
-                view()
-                    .w_full()
-                    .flex_col()
-                    .pb(px(tokens::space::XL))
-                    .child(
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .gap(px(tokens::space::SM + 2.))
-                            .px(pad_x)
-                            .pt(px(tokens::space::MD))
-                            .pb(px(tokens::space::MD))
-                            .child(
-                                text(move || self.player.display_title())
-                                    .test_id("detail-overview-title")
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).section)
-                                    })
-                                    .line_height(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).section
-                                            * 1.32)
-                                    })
-                                    .text_color(rgb(tokens::INK))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child((!stats_line.is_empty()).then(|| {
-                                text(stats_line)
-                                    .test_id("detail-stats-line")
-                                    .text_size(px(meta_size))
-                                    .text_color(rgb(tokens::META))
-                                    .number_of_lines(1)
-                            }))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(tokens::space::SM))
-                                    .pt(px(2.))
-                                    .when(self.author().is_some(), |el| {
-                                        el.test_id("detail-creator")
-                                            .role(AccessibilityRole::Button)
-                                            .label("UP 主空间")
-                                            .on_press(move || {
-                                                self.shell.note_touch_input();
-                                                self.open_author();
-                                            })
-                                    })
-                                    .child(
-                                        (!has_local)
-                                            .then(|| rich::avatar(owner_avatar.as_deref(), 28.)),
-                                    )
-                                    .child(
-                                        text(owner_text)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance)
-                                                    .label)
-                                            })
-                                            .text_color(rgb(tokens::ACCENT))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .number_of_lines(1),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .test_id("detail-action-bar")
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(tokens::space::SM))
-                                    .child(is_upload.then(|| self.saved.view(self)))
-                                    .child(self.can_download().then(|| {
-                                        action_pill(
-                                            ctx,
-                                            DOWNLOAD,
-                                            "下载",
-                                            || false,
-                                            move || self.focus.get() == Focus::Download,
-                                            move || {
-                                                self.shell.note_touch_input();
-                                                self.player.request_download();
-                                            },
-                                        )
-                                        .test_id("download-open")
-                                    }))
-                                    .child(
-                                        action_pill(
-                                            ctx,
-                                            COPY,
-                                            "分享",
-                                            || false,
-                                            || false,
-                                            move || {
-                                                self.shell.note_touch_input();
-                                                self.player.open_time_menu();
-                                            },
-                                        )
-                                        .test_id("detail-share"),
-                                    ),
-                            )
-                            .child(has_desc.then(|| {
-                                view()
-                                    .flex_col()
-                                    .gap(px(tokens::space::XS + 2.))
-                                    .pt(px(2.))
-                                    .child(dynamic(move || {
-                                        let expanded = self.about_expanded.get();
-                                        if !collapsible {
-                                            return text(snippet.clone())
-                                                .text_size(px(meta_size))
-                                                .line_height(px(meta_size * 1.5))
-                                                .text_color(rgb(tokens::MUTED))
-                                                .into_element();
-                                        }
-                                        if expanded {
-                                            view()
-                                                .flex_col()
-                                                .gap(px(tokens::space::SM))
-                                                .child(
-                                                    text(meta_line.clone())
-                                                        .text_size(px(meta_size))
-                                                        .text_color(rgb(tokens::META))
-                                                        .number_of_lines(1),
-                                                )
-                                                .child(
-                                                    self.links.prose(
-                                                        &desc_for_full.description,
-                                                        body_size,
-                                                    ),
-                                                )
-                                                .child(has_choices.then(|| {
-                                                    view()
-                                                        .h(px(ControlScale::for_distance(
-                                                            ctx.get_untracked().distance,
-                                                        )
-                                                        .button))
-                                                        .justify_center()
-                                                        .role(AccessibilityRole::Button)
-                                                        .label("打开简介中的时间点和链接")
-                                                        .test_id("description-links")
-                                                        .on_press(move || {
-                                                            self.shell.note_touch_input();
-                                                            self.about_links();
-                                                        })
-                                                        .child(label(
-                                                            format!(
-                                                                "相关内容  ·  {} 项  ›",
-                                                                desc_for_full
-                                                                    .description
-                                                                    .choices
-                                                                    .len()
-                                                            ),
-                                                            meta_size,
-                                                            tokens::ACCENT,
-                                                        ))
-                                                }))
-                                                .child(
-                                                    view()
-                                                        .test_id("detail-intro-toggle")
-                                                        .role(AccessibilityRole::Button)
-                                                        .label("收起简介")
-                                                        .on_press(move || {
-                                                            self.shell.note_touch_input();
-                                                            self.about_expanded.set(false);
-                                                        })
-                                                        .child(label(
-                                                            "收起",
-                                                            meta_size,
-                                                            tokens::ACCENT,
-                                                        )),
-                                                )
-                                                .into_element()
-                                        } else {
-                                            view()
-                                                .flex_col()
-                                                .gap(px(tokens::space::XS))
-                                                .child(
-                                                    text(snippet.clone())
-                                                        .text_size(px(meta_size))
-                                                        .line_height(px(meta_size * 1.48))
-                                                        .text_color(rgb(tokens::MUTED))
-                                                        .number_of_lines(2),
-                                                )
-                                                .child(
-                                                    view()
-                                                        .test_id("detail-intro-toggle")
-                                                        .role(AccessibilityRole::Button)
-                                                        .label("展开简介")
-                                                        .on_press(move || {
-                                                            self.shell.note_touch_input();
-                                                            self.about_expanded.set(true);
-                                                        })
-                                                        .child(label(
-                                                            "展开简介",
-                                                            meta_size,
-                                                            tokens::ACCENT,
-                                                        )),
-                                                )
-                                                .into_element()
-                                        }
-                                    }))
-                                    .into_element()
-                            })),
-                    )
-                    .child(is_upload.then(|| {
-                        view()
-                            .flex_col()
-                            .child(divider())
-                            .child(
-                                view()
-                                    .px(pad_x)
-                                    .pt(px(tokens::space::MD))
-                                    .pb(px(tokens::space::SM))
-                                    .child(
-                                        text("相关推荐")
-                                            .test_id("detail-related-header")
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance)
-                                                    .label)
-                                            })
-                                            .text_color(rgb(tokens::INK))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .number_of_lines(1),
-                                    ),
-                            )
-                            .child(dynamic(move || {
-                                let count = self.related.with(Vec::len);
-                                if count == 0 {
-                                    return view()
-                                        .h(px(128.))
-                                        .child(self.related_status())
-                                        .into_element();
-                                }
-                                let cols = related_cols.get();
-                                let pad = if ctx.get().is_tablet() {
-                                    tokens::space::LG
-                                } else {
-                                    tokens::space::SM
-                                };
-                                if cols == 2 {
-                                    let rows = count.div_ceil(2);
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .px(px(pad))
-                                        .gap(px(tokens::space::MD))
-                                        .children((0..rows).map(move |r| {
-                                            let left = r * 2;
-                                            let right = left + 1;
-                                            view()
-                                                .w_full()
-                                                .flex_row()
-                                                .gap(px(tokens::space::MD))
-                                                .child(self.related_card(move || left, true, false))
-                                                .child(if right < count {
-                                                    self.related_card(move || right, true, false)
-                                                        .into_element()
-                                                } else {
-                                                    view().flex_1().into_element()
-                                                })
-                                        }))
-                                        .into_element()
-                                } else {
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .px(px(pad))
-                                        .gap(px(tokens::space::XS + 2.))
-                                        .children((0..count).map(move |i| {
-                                            self.related_card(move || i, false, false)
-                                        }))
-                                        .into_element()
-                                }
-                            }))
-                    })),
-            )
-    }
-
     fn about_detail(self) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
         let data = self.data.get();
@@ -2882,17 +2113,10 @@ fn intro_preview(description: &str) -> String {
         .join(" ")
 }
 
-fn needs_intro_toggle(description: &str, has_choices: bool) -> bool {
-    has_choices
-        || description.lines().filter(|l| !l.trim().is_empty()).count() > 1
-        || description.trim().chars().count() > 60
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        Details, Layout, Tab, format_related_meta, format_stats_line, intro_preview,
-        needs_intro_toggle,
+        Details, Layout, Tab, UiFamily, format_related_meta, format_stats_line, intro_preview,
     };
     use crate::policy::{DeviceKind, InputMode, Inset, UiContext};
     use nsh_core::prelude::{Size, px};
@@ -2934,76 +2158,41 @@ mod tests {
 
     #[test]
     fn detail_layout_adapts_across_all_six_form_factors() {
-        // 1. Portrait Phone (412x915): stacked, NO top header (+54dp reclaimed)
-        let phone_p = make_ctx(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            412.,
-            915.,
-            Inset::new(32., 0., 24., 0.),
-            Some(412.),
-        );
-        let l_phone = Layout::read(phone_p, false, 16. / 9.);
-        assert!(!l_phone.two_pane);
-        assert!(!l_phone.shows_top_header);
-        assert_eq!(l_phone.header, 0.);
-        assert!(phone_p.detail_embeds_info_in_overview());
-        assert_eq!(l_phone.player_w, 412.);
-
-        // 2. Portrait Tablet Split-Screen (800x600): stacked, NO top header, WITH info strip
-        let split = make_ctx(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            800.,
-            600.,
-            Inset::ZERO,
-            Some(800.),
-        );
-        let l_split = Layout::read(split, false, 16. / 9.);
-        assert!(!l_split.two_pane);
-        assert!(!l_split.shows_top_header);
-        assert_eq!(l_split.header, 0.);
-        assert!(split.detail_embeds_info_in_overview());
-        assert_eq!(l_split.player_w, 800.);
-
-        // 2b. Portrait Tablet (800x1280): stacked, NO top header, WITH info strip
-        let tab_p = make_ctx(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            800.,
-            1280.,
-            Inset::ZERO,
-            Some(800.),
-        );
-        let l_tab_p = Layout::read(tab_p, false, 16. / 9.);
-        assert!(!l_tab_p.two_pane);
-        assert!(!l_tab_p.shows_top_header);
-        assert!(tab_p.detail_embeds_info_in_overview());
-        assert_eq!(tab_p.detail_related_columns(l_tab_p.w), 2);
-
-        // 3. Landscape Tablet (1280x800): 62/38 two-pane with NO top header and info pane below 16:9 canvas
-        let tab_l = make_ctx(
-            DeviceKind::Handheld,
-            InputMode::Touch,
-            1280.,
-            800.,
-            Inset::new(24., 0., 24., 0.),
-            Some(800.),
-        );
-        let l_tab = Layout::read(tab_l, false, 16. / 9.);
-        assert!(l_tab.two_pane);
-        assert!(!l_tab.shows_top_header);
-        assert_eq!(l_tab.header, 0.);
-        assert!(!tab_l.detail_embeds_info_in_overview());
-        assert!(l_tab.left_info_h > 150.);
-        assert!((l_tab.player_h - l_tab.player_w * 9. / 16.).abs() < 1.);
-        // Portrait video in two-pane keeps identical stage height
-        assert_eq!(
-            Layout::read(tab_l, false, 9. / 16.).player_h,
-            l_tab.player_h
-        );
-
-        // 4. Android TV (960x540): overscan-safe 58/42 2-pane, NO top header, left info + action bar
+        let tablet = |w, h| {
+            make_ctx(
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                w,
+                h,
+                Inset::ZERO,
+                Some(800.),
+            )
+        };
+        for (width, height) in [
+            (380., 720.),
+            (800., 600.),
+            (800., 1280.),
+            (1280., 800.),
+            (1200., 390.),
+        ] {
+            let ctx = tablet(width, height);
+            let layout = Layout::read(ctx, false, 16. / 9.);
+            assert_eq!(ctx.family(), UiFamily::LargeScreen);
+            let (x, y, w, h) = layout.panel();
+            assert!(layout.summary_h >= 44.);
+            assert!(w > 220. && h > 120. && x + w <= width + 0.1 && y + h <= height + 0.1);
+            if layout.two_pane {
+                assert!(x >= layout.player_w);
+                assert_eq!(layout.player_h, Layout::read(ctx, false, 9. / 16.).player_h);
+            } else {
+                assert_eq!(y, layout.player_h + layout.summary_h);
+            }
+            let full = Layout::read(ctx, true, 9. / 16.);
+            assert_eq!(
+                (full.player_w, full.player_h, full.summary_h),
+                (width, height, 0.)
+            );
+        }
         let tv = make_ctx(
             DeviceKind::AndroidTv,
             InputMode::DpadRemote,
@@ -3012,38 +2201,29 @@ mod tests {
             Inset::ZERO,
             Some(540.),
         );
-        let l_tv = Layout::read(tv, false, 16. / 9.);
-        assert!(l_tv.two_pane);
-        assert!(!l_tv.shows_top_header);
-        assert_eq!(l_tv.header, 0.);
-        assert!(!tv.detail_embeds_info_in_overview());
-        assert_eq!(l_tv.x, 24.);
-        assert_eq!(l_tv.y, 20.);
-        assert!(l_tv.left_info_h > 150.);
-        assert!(l_tv.player_w < 560.);
+        let layout = Layout::read(tv, false, 16. / 9.);
+        assert!(layout.two_pane && layout.summary_h > 150.);
+        assert_eq!((layout.x, layout.y), (24., 20.));
+        for (width, height) in [(412., 915.), (915., 412.), (985., 600.)] {
+            let ctx = make_ctx(
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                width,
+                height,
+                Inset::ZERO,
+                Some(412.),
+            );
+            let layout = Layout::read(ctx, false, 16. / 9.);
+            assert!(!layout.two_pane);
+            assert_eq!(layout.summary_h, 0.);
+            assert_eq!(layout.player_w, width);
+        }
     }
 
     #[test]
-    fn stacked_detail_tabs_put_overview_first_and_omit_separate_related_tab() {
-        let stacked_single =
-            Details::remote_tabs(false, false, false, false, false, true, false, true);
-        assert!(stacked_single.as_ref() == [Tab::About, Tab::Comments, Tab::Notes]);
-
-        let stacked_multi =
-            Details::remote_tabs(false, false, true, false, false, true, false, true);
-        assert!(stacked_multi.as_ref() == [Tab::About, Tab::Parts, Tab::Comments, Tab::Notes]);
-
-        let stacked_series =
-            Details::remote_tabs(true, true, false, false, false, false, false, true);
-        assert!(stacked_series.as_ref() == [Tab::About, Tab::Parts, Tab::Seasons, Tab::Comments]);
-
-        let stacked_local = Details::local_tabs(true, true, true, true);
-        assert!(stacked_local.as_ref() == [Tab::About, Tab::Queue, Tab::Chapters]);
-
-        let two_pane_multi =
-            Details::remote_tabs(false, false, true, false, false, true, false, false);
+    fn browsing_tabs_are_independent_of_workspace_width() {
         assert!(
-            two_pane_multi.as_ref()
+            Details::remote_tabs(false, false, true, false, false, true, false).as_ref()
                 == [
                     Tab::Related,
                     Tab::Parts,
@@ -3052,21 +2232,25 @@ mod tests {
                     Tab::Notes
                 ]
         );
-        let two_pane_local = Details::local_tabs(true, true, true, false);
-        assert!(two_pane_local.as_ref() == [Tab::Queue, Tab::Chapters, Tab::About]);
-    }
-
-    #[test]
-    fn intro_preview_and_toggle_rules_are_clean() {
-        assert_eq!(
-            intro_preview("  \n\n第一行  \n  \n第二行\n"),
-            "第一行 第二行"
+        assert!(
+            Details::remote_tabs(true, true, false, false, false, false, true).as_ref()
+                == [
+                    Tab::Queue,
+                    Tab::Parts,
+                    Tab::Seasons,
+                    Tab::Comments,
+                    Tab::About
+                ]
         );
-        assert_eq!(intro_preview("   \n  "), "");
-        assert!(!needs_intro_toggle("简短介绍", false));
-        assert!(needs_intro_toggle("第一行\n第二行", false));
-        assert!(needs_intro_toggle("简短介绍", true));
-        assert!(needs_intro_toggle(&"字".repeat(61), false));
+        assert!(
+            Details::local_tabs(true, true, true, UiFamily::LargeScreen).as_ref()
+                == [Tab::Queue, Tab::Chapters, Tab::About]
+        );
+        assert!(
+            Details::local_tabs(true, true, true, UiFamily::Phone).as_ref()
+                == [Tab::About, Tab::Queue, Tab::Chapters]
+        );
+        assert_eq!(intro_preview(" 第一行\n 第二行"), "第一行 第二行");
     }
 
     #[test]

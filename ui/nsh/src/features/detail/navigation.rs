@@ -284,7 +284,7 @@ impl Details {
                 .related
                 .with_untracked(|rows| rows.iter().take(MAX_RELATED).cloned().collect()),
             sort: self.discussion.sort.get_untracked(),
-            notes: self.notes.and_then(notes::Panel::save),
+            notes: self.workspace.notes().and_then(notes::Panel::save),
             offset: self.scroll.get().offset.y.0,
             expanded: self.about_expanded.get_untracked(),
             anchor: self.discussion.current_anchor(),
@@ -371,7 +371,7 @@ impl Details {
         if let Some(drawer) = resume.drawer {
             self.drawer_row(drawer.tab).set(drawer.row);
         }
-        if let Some(panel) = self.notes {
+        if let Some(panel) = self.workspace.notes() {
             panel.restore(resume.notes);
         }
         if resume.tab == Tab::Notes {

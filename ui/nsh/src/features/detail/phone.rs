@@ -186,7 +186,7 @@ impl Details {
             &data,
             self.nav.playlist.queued(),
             self.player.chapter_count() > 0,
-            true,
+            UiFamily::Phone,
         )
         .iter()
         .copied()
@@ -716,6 +716,60 @@ impl Details {
                     .child(icon(MORE_VERT, 17., || rgb(tokens::MUTED))),
             );
         focus_ring_only(base, ctx, focused, tokens::radius::SM)
+    }
+}
+
+impl Details {
+    pub(super) fn phone_workspace(self, panel: Option<Panel>) -> View {
+        let tabs = if panel.is_some() {
+            view().flex_none().child(self.phone_tabs()).child(when(
+                move || !matches!(self.tab.get(), Tab::About | Tab::Comments),
+                move || {
+                    view()
+                        .h(px(38.))
+                        .flex_row()
+                        .items_center()
+                        .px(px(12.))
+                        .role(AccessibilityRole::Button)
+                        .label("返回简介")
+                        .on_press(move || self.select_tab(0))
+                        .child(icon(BACK, 16., || rgb(tokens::MUTED)))
+                        .child(label(self.tab.get().label(), 13., tokens::INK))
+                },
+            ))
+        } else {
+            self.detail_tabs()
+        };
+        self.inspector(
+            tabs,
+            self.browser_body(
+                move |tab| {
+                    if panel.is_some() && tab != Tab::Comments {
+                        Tab::About
+                    } else {
+                        tab
+                    }
+                },
+                move |tab| match (tab, panel) {
+                    (Tab::About, Some(panel)) => self.phone_overview(panel).into_element(),
+                    (Tab::Comments, Some(_)) => self
+                        .discussion
+                        .phone_view(
+                            self.panel,
+                            move |i| self.focus.get() == Focus::Row(i),
+                            move |i| self.choose(i),
+                            move || self.phone_login(),
+                        )
+                        .into_element(),
+                    _ => self.section(tab),
+                },
+            ),
+            when(
+                move || !self.player.fills_window(),
+                move || self.discussion.phone_replies(move || self.phone_login()),
+            ),
+        )
+        .test_id("phone-detail")
     }
 }
 
