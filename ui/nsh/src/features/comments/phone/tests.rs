@@ -1,0 +1,171 @@
+use super::*;
+use app_core::{
+    VideoDetail,
+    comments::{Author, ReplyPreview},
+    links::Bvid,
+};
+use nsh_core::platform::Os;
+use nsh_engine::EngineConfig;
+use nsh_testing::{Headless, windowed_root};
+use serde_json::json;
+use std::{num::NonZeroU64, time::Duration};
+
+fn video() -> VideoDetail {
+    VideoDetail {
+        bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
+        aid: Some(NonZeroU64::MIN),
+        title: String::new(),
+        owner: String::new(),
+        owner_id: Some(NonZeroU64::MIN),
+        owner_avatar: None,
+        published_at: None,
+        stats: None,
+        staff: vec![],
+        warning: None,
+        description: String::new(),
+        cover: None,
+        collection: None,
+        interactive: false,
+        redirected_episode: None,
+        parts: vec![],
+        playback: Ok(()),
+    }
+}
+fn item() -> Comment {
+    Comment {
+        id: NonZeroU64::MIN,
+        root: None,
+        parent: None,
+        author: Author {
+            id: Some(NonZeroU64::MIN),
+            name: "用户".repeat(32),
+            ..Default::default()
+        },
+        message: "通栏评论正文".into(),
+        posted_at: 1,
+        ip_location: None,
+        likes: 0,
+        vote: Vote::None,
+        reply_count: 9,
+        previews: vec![ReplyPreview {
+            id: NonZeroU64::new(2).unwrap(),
+            author: "用户".into(),
+            message: "一条预览".into(),
+        }],
+        pictures: vec![],
+        emotes: Default::default(),
+        mentions: Default::default(),
+        links: Default::default(),
+        folded: false,
+        pin: None,
+        author_liked: false,
+        commercial: false,
+    }
+}
+
+#[component]
+fn Fixture() -> impl IntoElement {
+    with_shell(|shell| {
+        let video = video();
+        let topic = Topic::phone_video(&video).unwrap();
+        let d = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
+        let selected = signal("准备");
+        shell.load(
+            Task::new(),
+            Priority::Interactive,
+            move |app| topic.bind(app, None),
+            move |result| {
+                d.bound.replace(Some(result.unwrap()));
+                d.total.set(Some(12000));
+                d.rows.set(vec![Arc::new(item())]);
+            },
+        );
+        view()
+            .size_full()
+            .child(text(move || d.phone_title(&video)))
+            .child(text(move || selected.get()))
+            .child(
+                view()
+                    .test_id("switch-account")
+                    .h(px(40.))
+                    .on_press(move || {
+                        d.bound.replace(None);
+                        shell.identity_epoch.set(1);
+                    })
+                    .child(text("切换账号")),
+            )
+            .child(d.phone_view(
+                element_ref(),
+                |_| false,
+                move |_| selected.set("打开回复"),
+                move || selected.set("登录"),
+            ))
+    })
+}
+
+#[test]
+fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -> Result<(), String>
+{
+    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = private.path();
+    let root = windowed_root::<Fixture>()
+        .capabilities_json(r#"{"host":["lab.environment","lab.getEnvironment","lab.codecs"]}"#);
+    let mut cfg = EngineConfig::new(root);
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(320.),
+        height: px(660.),
+    };
+    cfg.support_dir = Some(dir.join("runtime"));
+    cfg.data_dir = Some(dir.join("state"));
+    cfg.host.send("lab.environment",json!({"tv":false,"smallest_width_dp":320,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")})).map_err(|_|"launch")?;
+    cfg.host
+        .handle("lab.codecs", |call| call.resolve(json!(["video/avc"])));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    ui.wait_for_within("id:comment-thread-1", Duration::from_secs(5))?;
+    for text in [
+        "热门评论",
+        "评论 1.2万",
+        "UP",
+        "通栏评论正文",
+        "用户：一条预览",
+        "共 9 条回复",
+    ] {
+        assert!(ui.shows(text), "{text}");
+    }
+    assert!(!ui.shows("0 赞"));
+    for id in [
+        "id:comment-sort-new",
+        "id:comment-thread-1",
+        "id:comment-like-1",
+        "id:comment-dislike-1",
+        "id:comment-input",
+    ] {
+        let layout = ui.screen().layout(id)?.ok_or(id)?;
+        assert!(!layout.hidden && !layout.clipped, "{id}");
+    }
+    ui.press("id:comment-thread-1")?;
+    assert!(ui.shows("打开回复"));
+    ui.press("id:comment-like-1")?;
+    assert!(ui.shows("登录"));
+    assert!(
+        !ui.screen()
+            .accessibility_state("id:comment-like-1")?
+            .selected
+    );
+    ui.type_text("id:comment-input", "草稿")?;
+    assert!(!ui.screen().accessibility_state("id:comment-send")?.disabled);
+    ui.press("id:switch-account")?;
+    assert!(ui.screen().accessibility_state("id:comment-send")?.disabled);
+    Ok(())
+}
+
+#[test]
+fn timestamps_are_relative_and_never_negative() {
+    assert_eq!(relative(0, 123), "");
+    assert_eq!(relative(200, 123), "刚刚");
+    assert_eq!(relative(100, 160), "1分钟前");
+    assert_eq!(relative(100, 3700), "1小时前");
+    assert_eq!(relative(100, 86500), "1天前");
+}

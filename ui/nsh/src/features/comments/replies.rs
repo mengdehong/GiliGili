@@ -1,3 +1,4 @@
+mod phone;
 use crate::features::rich::Links;
 use app_core::links::CommentAnchor;
 use mobile_client::rich::{self, Prose};
@@ -780,11 +781,13 @@ impl Panel {
                     ),
             )
             .child(dynamic(move || {
-                self.expanded.get().map(|full| self.full_text(full, close))
+                self.expanded
+                    .get()
+                    .map(|full| self.full_text(full, close, false))
             }))
     }
 
-    fn full_text(self, full: Arc<Full>, close: impl Fn() + Copy + 'static) -> View {
+    fn full_text(self, full: Arc<Full>, close: impl Fn() + Copy + 'static, phone: bool) -> View {
         let row = &full.row;
         let tv = self.shell.tv;
         let font = if tv { 19. } else { 16. };
@@ -797,7 +800,9 @@ impl Panel {
         if !date.is_empty() {
             meta.push(date);
         }
-        meta.push(format!("{} 赞", number(row.likes)));
+        if !phone || row.likes > 0 {
+            meta.push(format!("{} 赞", number(row.likes)));
+        }
         if row.author_liked {
             meta.push("UP 主觉得很赞".into());
         }

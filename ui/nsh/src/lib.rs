@@ -496,6 +496,13 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
 }
 
 #[cfg(test)]
+fn fixture_storage() -> &'static std::path::Path {
+    static ROOT: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    ROOT.path()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

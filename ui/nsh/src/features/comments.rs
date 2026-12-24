@@ -2,6 +2,7 @@
 //! focus in the page, and the reply panel owns focus within a thread.
 use std::collections::HashSet;
 
+mod phone;
 mod replies;
 
 use super::rich::Links;
@@ -29,12 +30,15 @@ pub(super) struct Discussion {
     pub failed: Signal<bool>,
     replying: Signal<Option<Arc<Comment>>>,
     thread: Stored<Option<replies::Panel>>,
-    epoch: u64,
+    epoch: Stored<u64>,
+    bound: Stored<Option<Topic>>,
+    total: Signal<Option<u64>>,
+    phone: phone::Controls,
 }
 
 impl Discussion {
     pub(super) fn new(shell: Shell, topic: Option<Topic>, links: Links) -> Self {
-        Self {
+        let this = Self {
             shell,
             topic,
             links,
@@ -50,8 +54,28 @@ impl Discussion {
             failed: signal(false),
             replying: signal(None),
             thread: stored(None),
-            epoch: shell.identity_epoch.get_untracked(),
+            epoch: stored(shell.identity_epoch.get_untracked()),
+            bound: stored(None),
+            total: signal(None),
+            phone: phone::Controls::new(),
+        };
+        if topic.is_some_and(Topic::phone_interactions) {
+            effect(move || {
+                let epoch = shell.identity_epoch.get();
+                if this.epoch.replace(epoch) != epoch {
+                    let active = this.loading.get_untracked()
+                        || this.failed.get_untracked()
+                        || this.bound.get().is_some();
+                    this.close_replies();
+                    this.phone.clear();
+                    this.bound.replace(None);
+                    if active {
+                        this.load(false);
+                    }
+                }
+            });
         }
+        this
     }
 
     pub(super) fn current_anchor(self) -> Option<CommentAnchor> {
@@ -97,7 +121,7 @@ impl Discussion {
             return;
         }
         let Some(topic) = self.topic else { return };
-        if self.epoch != self.shell.identity_epoch.get_untracked() {
+        if self.epoch.get() != self.shell.identity_epoch.get_untracked() {
             self.rows.set(vec![]);
             self.failed.set(true);
             return;
@@ -110,6 +134,8 @@ impl Discussion {
             self.next.replace(None);
             self.rows.set(vec![]);
         }
+        let reader = self.bound.get().and_then(Topic::expected);
+        let epoch = self.epoch.get();
         let offset = self.next.get();
         let previous = offset.clone();
         let sort = self.sort.get_untracked();
@@ -117,16 +143,25 @@ impl Discussion {
         self.shell.load(
             self.request,
             Priority::Interactive,
-            move |app| topic.anchored(app, sort, offset.as_deref(), anchor),
+            move |app| {
+                let bound = topic.bind(app, reader)?;
+                bound
+                    .anchored(app, sort, offset.as_deref(), anchor)
+                    .map(|page| (page, bound))
+            },
             move |result| {
                 self.loading.set(false);
-                if self.epoch != self.shell.identity_epoch.get_untracked() {
+                if epoch != self.shell.identity_epoch.get_untracked() {
                     self.rows.set(vec![]);
                     self.failed.set(true);
                     return;
                 }
                 match result {
-                    Ok((page, located)) => {
+                    Ok(((page, located), bound)) => {
+                        self.bound.replace(Some(bound));
+                        if !append && page.total.is_some() {
+                            self.total.set(page.total);
+                        }
                         if located.is_some() {
                             self.located.set(located);
                         }
@@ -163,11 +198,15 @@ impl Discussion {
 
     pub(super) fn open(self, index: usize) {
         if let Some(comment) = self.rows.with_untracked(|rows| rows.get(index).cloned()) {
+            self.phone.back(false);
             self.replying.set(Some(comment));
         }
     }
 
     pub(super) fn key(self, key: &str) -> bool {
+        if key == "back" && self.phone.back(self.replying.get_untracked().is_some()) {
+            return true;
+        }
         if let Some(panel) = self.thread.get() {
             panel.key(step_key(key, false), move || self.close_replies());
             return true;
@@ -179,6 +218,7 @@ impl Discussion {
         if let Some(panel) = self.thread.replace(None) {
             panel.cancel();
         }
+        self.phone.sheet.clear();
         self.replying.set(None);
     }
 
@@ -187,8 +227,12 @@ impl Discussion {
     }
 
     pub(super) fn replies(self) -> impl IntoElement {
+        self.layer(false, || {})
+    }
+
+    fn layer(self, phone: bool, login: impl Fn() + Copy + 'static) -> impl IntoElement {
         dynamic(move || {
-            let topic = self.topic?;
+            let topic = self.bound.get().or(self.topic)?;
             self.replying.get().map(|root| {
                 untracked(|| {
                     let target = self
@@ -205,7 +249,11 @@ impl Discussion {
                         .absolute()
                         .inset_0()
                         .test_id("comment-replies")
-                        .child(panel.view(move || self.close_replies()))
+                        .child(if phone {
+                            panel.phone_view(self, login)
+                        } else {
+                            panel.view(move || self.close_replies())
+                        })
                 })
             })
         })

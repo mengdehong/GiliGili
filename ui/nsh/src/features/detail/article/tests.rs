@@ -121,7 +121,7 @@ fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
     let dir = private.path();
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
-    let start = json!({"tv":true,"secure_storage":false,"files":dir.join("files"),"cache":dir.join("cache")});
+    let start = json!({"tv":true,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")});
     cfg.host.send("lab.environment", start)?;
     // A retained surface may hear more than one host attach. Only the
     // first launch should configure the private roots.

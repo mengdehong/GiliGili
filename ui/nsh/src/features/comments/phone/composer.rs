@@ -1,0 +1,325 @@
+use super::*;
+use app_core::accounts::Identity;
+use mobile_client::replies::Change;
+use std::num::NonZeroU64;
+
+type Target = (NonZeroU64, NonZeroU64, String);
+
+#[derive(Clone, Copy)]
+pub(in crate::features::comments) struct Draft {
+    input: ElementRef,
+    text: Signal<String>,
+    target: Signal<Option<Target>>,
+    focused: Signal<bool>,
+    version: Stored<u64>,
+}
+
+impl Draft {
+    fn new() -> Self {
+        Self {
+            input: element_ref(),
+            text: signal(String::new()),
+            target: signal(None),
+            focused: signal(false),
+            version: stored(0),
+        }
+    }
+    pub(in crate::features::comments) fn clear(self) {
+        if self.focused.get_untracked() {
+            self.input.blur();
+        }
+        self.focused.set(false);
+        self.target.set(None);
+        self.text.set(String::new());
+        self.version.replace(self.version.get().wrapping_add(1));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::features::comments) struct Controls {
+    owner: Owner,
+    pub(super) panel: Stored<ElementRef>,
+    pub(super) busy: Signal<bool>,
+    message: Signal<String>,
+    main: Draft,
+    pub(in crate::features::comments) sheet: Draft,
+}
+
+impl Controls {
+    pub(in crate::features::comments) fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            panel: stored(element_ref()),
+            busy: signal(false),
+            message: signal(String::new()),
+            main: Draft::new(),
+            sheet: Draft::new(),
+        }
+    }
+    pub(in crate::features::comments) fn clear(self) {
+        self.message.set(String::new());
+        self.main.clear();
+        self.busy.set(false);
+    }
+    fn draft(self, sheet: bool) -> Draft {
+        if sheet { self.sheet } else { self.main }
+    }
+    pub(in crate::features::comments) fn back(self, sheet: bool) -> bool {
+        let draft = self.draft(sheet);
+        if draft.focused.get_untracked() {
+            draft.input.blur();
+            draft.focused.set(false);
+            keyboard_height().0 > 0.
+        } else {
+            false
+        }
+    }
+}
+
+impl Discussion {
+    fn can_write(self, login: impl Fn()) -> Option<Identity> {
+        if self.phone.busy.get_untracked()
+            || self.epoch.get() != self.shell.identity_epoch.get_untracked()
+        {
+            return None;
+        }
+        match self.bound.get().and_then(Topic::expected) {
+            Some(reader @ Identity::Saved(_)) => Some(reader),
+            Some(Identity::Guest) => {
+                login();
+                None
+            }
+            None => {
+                self.phone.message.set("请先加载评论".into());
+                None
+            }
+        }
+    }
+    pub(super) fn reply(
+        self,
+        root: Option<NonZeroU64>,
+        id: NonZeroU64,
+        author: String,
+        login: impl Fn(),
+    ) {
+        if self.can_write(login).is_none() {
+            return;
+        }
+        let draft = self.phone.draft(root.is_some());
+        draft.target.set(Some((root.unwrap_or(id), id, author)));
+        draft.input.focus();
+    }
+    pub(super) fn write(self, edit: Edit, draft: Option<Draft>, login: impl Fn() + Copy + 'static) {
+        let Some(topic) = self.topic else { return };
+        let Some(reader) = self.can_write(login) else {
+            return;
+        };
+        let epoch = self.epoch.get();
+        let client = self.shell.client.get();
+        self.phone.busy.set(true);
+        self.phone.message.set(String::new());
+        let version = draft.map(|d| (d, d.version.get()));
+        Owner::detached().run(|| {
+            spawn(async move {
+                let result = client
+                    .write(move |app| topic.write(app, reader, edit))
+                    .await;
+                if !self.phone.owner.is_live() || self.shell.identity_epoch.get_untracked() != epoch
+                {
+                    return;
+                }
+                self.phone.busy.set(false);
+                match result {
+                    Ok(change) => {
+                        if let Some((draft, generation)) = version
+                            && draft.version.get() == generation
+                        {
+                            draft.clear();
+                        }
+                        self.changed(&change);
+                    }
+                    Err(error) => {
+                        log::warn!("comment interaction: {}", error.diagnostic());
+                        self.phone.message.set(match error {
+                            RequestError::PermissionDenied => "没有操作权限".into(),
+                            RequestError::SignIn(_) => "登录已失效，请重新登录".into(),
+                            RequestError::Unavailable(_) => "操作未完成，请刷新评论后重试".into(),
+                            _ => describe(&error),
+                        });
+                    }
+                }
+            });
+        });
+    }
+    fn changed(self, change: &Change) {
+        if let Change::Posted { row, root } = change {
+            if row.is_none() {
+                self.phone.message.set("已提交，稍后刷新查看".into());
+                return;
+            }
+            self.total
+                .update(|total| *total = total.map(|n| n.saturating_add(1)));
+            self.phone.message.set(
+                if root.is_some() {
+                    "回复成功"
+                } else {
+                    "评论成功"
+                }
+                .into(),
+            );
+        }
+        self.rows.update(|rows| match change {
+            Change::Vote { id, .. } | Change::Posted { root: Some(id), .. } => {
+                if let Some(row) = rows.iter_mut().find(|r| r.id == *id) {
+                    change.apply(Arc::make_mut(row));
+                }
+            }
+            Change::Posted {
+                root: None,
+                row: Some(row),
+            } => {
+                rows.retain(|r| r.id != row.id);
+                let index =
+                    usize::from(self.located.get_untracked() == Some(true) && !rows.is_empty());
+                rows.insert(index, Arc::new((**row).clone()));
+                rows.truncate(1000);
+                self.phone.panel.get().scroll_to_offset(px(0.), false);
+            }
+            _ => {}
+        });
+        if let Some(panel) = self.thread.get() {
+            panel.apply(change);
+        }
+    }
+    pub(in crate::features::comments) fn composer(
+        self,
+        root: Option<NonZeroU64>,
+        login: impl Fn() + Copy + 'static,
+    ) -> View {
+        let draft = self.phone.draft(root.is_some());
+        let send = move |s: &str| {
+            if s.trim().is_empty() {
+                return;
+            }
+            let reply_to = draft
+                .target
+                .get_untracked()
+                .map(|(root, id, _)| (root, id))
+                .or_else(|| root.map(|id| (id, id)));
+            self.write(
+                Edit::Post {
+                    message: s.to_owned(),
+                    reply_to,
+                },
+                Some(draft),
+                login,
+            );
+        };
+        let busy = self.phone.busy;
+        let feedback = self.phone.message;
+        let ready = move || !busy.get() && draft.text.with(|s| !s.trim().is_empty());
+        view()
+            .flex_none()
+            .bg(rgb(BAR))
+            .px(px(12.))
+            .py(px(7.))
+            .gap(px(4.))
+            .child(when(
+                move || feedback.with(|s| !s.is_empty()),
+                move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .on_press(move || feedback.set(String::new()))
+                        .child(label(move || feedback.get(), 13., MUTED).flex_1())
+                        .child(icon(CLOSE, 16., || rgb(MUTED)))
+                },
+            ))
+            .child(when(
+                move || draft.target.with(Option::is_some),
+                move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .on_press(move || draft.target.set(None))
+                        .child(
+                            label(
+                                move || {
+                                    draft.target.with(|target| {
+                                        target
+                                            .as_ref()
+                                            .map(|(_, _, name)| format!("回复 @{name}"))
+                                            .unwrap_or_default()
+                                    })
+                                },
+                                13.,
+                                ACCENT,
+                            )
+                            .flex_1(),
+                        )
+                        .child(icon(CLOSE, 16., || rgb(MUTED)))
+                },
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        nsh_core::element::input()
+                            .element_ref(&draft.input)
+                            .test_id(if root.is_some() {
+                                "reply-input"
+                            } else {
+                                "comment-input"
+                            })
+                            .min_w_0()
+                            .flex_1()
+                            .h(px(38.))
+                            .px(px(12.))
+                            .rounded(px(12.))
+                            .bg(rgb(RAISED))
+                            .text_color(rgb(PRIMARY))
+                            .text_size(px(14.))
+                            .max_length(1000)
+                            .placeholder(if root.is_some() {
+                                "回复评论…"
+                            } else {
+                                "发一条友善的评论…"
+                            })
+                            .placeholder_color(Hsla::from(rgb(MUTED)))
+                            .return_key_type(ReturnKeyType::Send)
+                            .disabled(move || busy.get())
+                            .value(move || draft.text.get())
+                            .on_focus(move || draft.focused.set(true))
+                            .on_blur(move || draft.focused.set(false))
+                            .on_change(move |s: &str| {
+                                draft.text.set(s.to_owned());
+                                feedback.set(String::new());
+                            })
+                            .on_submit(send),
+                    )
+                    .child(
+                        view()
+                            .h(px(38.))
+                            .min_w(px(44.))
+                            .items_center()
+                            .justify_center()
+                            .role(AccessibilityRole::Button)
+                            .label("发送")
+                            .test_id(if root.is_some() {
+                                "reply-send"
+                            } else {
+                                "comment-send"
+                            })
+                            .disabled(move || !ready())
+                            .on_press(move || send(&draft.text.get_untracked()))
+                            .child(
+                                text("发送")
+                                    .text_size(px(14.))
+                                    .text_color(move || rgb(if ready() { ACCENT } else { MUTED })),
+                            ),
+                    ),
+            )
+    }
+}
