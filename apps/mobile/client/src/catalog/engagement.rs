@@ -233,3 +233,48 @@ pub fn save_folder(
     app.verify_reader(Purpose::Main, Identity::Saved(uid))?;
     Ok(saved)
 }
+
+#[derive(Clone, Copy)]
+pub enum Batch {
+    Copy(NonZeroU64),
+    Move(NonZeroU64),
+    Remove,
+}
+
+pub fn change_favorites(
+    app: &Application,
+    uid: NonZeroU64,
+    folder: NonZeroU64,
+    operation: Batch,
+    resources: &[app_core::favorites::ResourceId],
+) -> Result<(), RequestError> {
+    use app_core::favorites::Transfer;
+    let user = actor(app, uid)?;
+    let account = user.account();
+    let owned = app.favorites().favorite_folders(uid, account.cookie)?;
+    let owns = |id| owned.iter().any(|f| f.id == id);
+    if resources.is_empty() || (!matches!(operation, Batch::Copy(_)) && !owns(folder)) {
+        return Err(RequestError::Unavailable("收藏夹已变更，请重新选择".into()));
+    }
+    match operation {
+        Batch::Copy(target) | Batch::Move(target) => {
+            if target == folder || !owns(target) {
+                return Err(RequestError::Unavailable("请选择其他收藏夹".into()));
+            }
+            let transfer = if matches!(operation, Batch::Copy(_)) {
+                Transfer::Copy
+            } else {
+                Transfer::Move
+            };
+            app.favorites()
+                .transfer_favorite_resources(&account, transfer, folder, target, resources)?;
+            app.invalidate_folders(uid, &[folder, target]);
+        }
+        Batch::Remove => {
+            app.favorites()
+                .set_favorite_resources(&account, resources, &[], &[folder])?;
+            app.invalidate_folders(uid, &[folder]);
+        }
+    }
+    app.verify_reader(Purpose::Main, Identity::Saved(uid))
+}

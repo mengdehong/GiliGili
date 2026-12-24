@@ -492,6 +492,7 @@ pub fn load(
         }))
     });
     Ok(Loaded {
+        favorite_ids: Default::default(),
         issue: None,
         weekly_issues: Vec::new(),
         page: Page { items, next },

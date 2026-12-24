@@ -39,6 +39,9 @@ struct Menu {
 
 impl Browser {
     pub(super) fn options(self, i: usize) {
+        if self.favorites.toggle(self, i) {
+            return;
+        }
         if self
             .route
             .with_untracked(|r| matches!(r, Browse::History(_)))

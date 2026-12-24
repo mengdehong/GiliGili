@@ -1,3 +1,4 @@
+mod batch;
 mod editor;
 use super::*;
 use app_core::{
@@ -95,6 +96,8 @@ pub(in crate::features::feed) struct Directory {
     subscriptions: Task,
     pub(in crate::features::feed) expanded: Signal<bool>,
     pub(in crate::features::feed) list_mode: Signal<bool>,
+    pub(in crate::features::feed) selecting: Signal<bool>,
+    selected: Signal<HashSet<app_core::favorites::ResourceId>>,
 }
 
 impl Directory {
@@ -168,6 +171,8 @@ impl Directory {
             subscriptions: Task::new(),
             expanded: signal(false),
             list_mode: signal(false),
+            selecting: signal(false),
+            selected: signal(HashSet::new()),
         }
     }
 
@@ -534,6 +539,10 @@ enum Control {
     Order,
     Play,
     Layout,
+    Manage,
+    All,
+    Batch,
+    Done,
     Edit(NonZeroU64),
     Category(Category, &'static str),
 }
@@ -543,6 +552,10 @@ impl Directory {
         let mut controls = vec![];
         if width(b.shell.policy()) == 0. {
             controls.push(Control::Directory);
+        }
+        if self.selecting.get() {
+            controls.extend([Control::All, Control::Batch, Control::Done]);
+            return controls;
         }
         match route {
             Browse::Library(Query::Collection(c), _) => {
@@ -554,6 +567,14 @@ impl Directory {
                 controls.push(Control::Order);
                 if b.count.get() > 0 {
                     controls.push(Control::Play);
+                }
+                b.revision.get();
+                if !b.refreshing.get()
+                    && c.search_all.is_none()
+                    && !c.season()
+                    && b.rows.with(|r| !r.favorite_ids.is_empty())
+                {
+                    controls.push(Control::Manage);
                 }
                 if let SubscriptionId::Folder(id) = c.id
                     && c.search_all.is_none()
@@ -619,6 +640,20 @@ impl Directory {
                 }
             }
             Control::Order => b.sheet.set(Some(Sheet::Library)),
+            Control::Manage => {
+                self.selecting.set(true);
+                b.focus.set(Focus::Filter(0));
+            }
+            Control::All => self.select_all(b),
+            Control::Batch => {
+                if self.selected.with_untracked(|s| !s.is_empty()) {
+                    b.sheet.set(Some(Sheet::FavoriteBatch))
+                }
+            }
+            Control::Done => {
+                self.finish_batch();
+                b.focus.set(Focus::Filter(0));
+            }
             Control::Edit(id) => b.sheet.set(Some(Sheet::FavoriteFolder(Some(id)))),
             Control::Play => b.offer_queue(None),
             Control::Layout => self.list_mode.update(|value| *value = !*value),
@@ -720,12 +755,12 @@ impl Directory {
                                 label(title.clone(), 16., tokens::INK)
                                     .font_weight(FontWeight::MEDIUM)
                                     .test_id("favorites-heading")
-                                    .max_w(px((available * 0.32).clamp(110., 350.)))
+                                    .max_w(px(((available - 530.) * 0.7).clamp(104., 300.)))
                                     .min_w_0(),
                             )
                             .child(
                                 count
-                                    .filter(|_| available >= 560.)
+                                    .filter(|_| available >= 640.)
                                     .map(|n| label(format!("{n} 个视频"), 12., tokens::MUTED)),
                             )
                             .child(view().flex_1());
@@ -743,7 +778,7 @@ impl Directory {
                             } else {
                                 &term
                             };
-                            line.child(view().w(px((available * 0.23).clamp(132., 240.))).child(
+                            line.child(view().w(px((available * 0.20).clamp(132., 240.))).child(
                                 crate::kit::search::query_field(
                                     ctx,
                                     caption.into(),
@@ -787,6 +822,30 @@ impl Directory {
                             || tokens::MUTED.rgba(),
                         ))),
                         Control::Play => line.child(playlist::button(b, index)),
+                        Control::Manage => line.child(button("批量管理", "favorite-manage")),
+                        Control::All => line.child(button(
+                            if self.all_selected(b) {
+                                "取消全选"
+                            } else {
+                                "全选已加载"
+                            },
+                            "favorite-select-all",
+                        )),
+                        Control::Batch => line.child(
+                            button(
+                                &format!("管理所选 ({})", self.selected.with(|s| s.len())),
+                                "favorite-batch",
+                            )
+                            .disabled(move || self.selected.with(|s| s.is_empty()))
+                            .opacity(move || {
+                                if self.selected.with(|s| s.is_empty()) {
+                                    0.45_f32
+                                } else {
+                                    1.
+                                }
+                            }),
+                        ),
+                        Control::Done => line.child(button("完成", "favorite-done")),
                         Control::Edit(_) => line.child(
                             crate::kit::controls::sized_icon_button(
                                 ctx,
@@ -888,6 +947,12 @@ mod tests {
                     default_folder: true,
                     public: true,
                 });
+                data.folders.push(Folder {
+                    id: NonZeroU64::new(2).unwrap(),
+                    title: "目标收藏夹".into(),
+                    default_folder: false,
+                    ..data.folders[0].clone()
+                });
                 data.subscriptions.push(Entry {
                     row: Row::Collection(SubscriptionId::Season(uid)),
                     name: "测试合集".into(),
@@ -928,13 +993,28 @@ mod tests {
                 .into(),
                 Load::Open,
             );
-            on_host_event("lab.key", move |e| b.key(e.as_str().unwrap()));
+            b.rows.with(|rows| {
+                for (index, item) in rows.items.iter().enumerate() {
+                    rows.favorite_ids.insert(
+                        item.target.key(),
+                        app_core::favorites::ResourceId::video(
+                            NonZeroU64::new(index as u64 + 1).unwrap(),
+                        ),
+                    );
+                }
+            });
+            on_host_event("lab.key", move |e| {
+                if b.sheet.get_untracked().is_none() {
+                    b.key(e.as_str().unwrap())
+                }
+            });
             view()
                 .size_full()
                 .child(b.large_workspace())
                 .child(dynamic(move || match b.sheet.get()? {
                     Sheet::FavoriteFolder(id) => Some(untracked(|| b.favorites.editor(b, id))),
                     Sheet::Library => Some(untracked(|| super::super::page(b))),
+                    Sheet::FavoriteBatch => Some(untracked(|| b.favorites.batch(b))),
                     _ => None,
                 }))
         })
@@ -985,6 +1065,29 @@ mod tests {
             let cell = ui.screen().layout(id)?.ok_or(id)?;
             assert!(!cell.hidden && !cell.clipped, "{id}");
         }
+        ui.press("id:favorite-manage")?;
+        ui.press("id:favorite-select-all")?;
+        ui.wait_for("text:管理所选 (9)")?;
+        ui.press("id:favorite-select-1")?;
+        ui.wait_for("text:管理所选 (8)")?;
+        ui.press("id:favorite-batch")?;
+        ui.wait_for("text:移出收藏夹")?;
+        for (operation, steps) in [("复制", 0), ("移动", 1)] {
+            for _ in 0..steps {
+                ui.send_host_event("lab.key", json!("down"))?;
+            }
+            ui.send_host_event("lab.key", json!("ok"))?;
+            ui.send_host_event("lab.key", json!("ok"))?;
+            ui.wait_for(&format!("text:将 8 项{operation}到「目标收藏夹」？"))?;
+            ui.send_host_event("lab.key", json!("back"))?;
+        }
+        for key in ["down", "down", "ok"] {
+            ui.send_host_event("lab.key", json!(key))?;
+        }
+        ui.wait_for("text:取消")?;
+        ui.send_host_event("lab.key", json!("back"))?;
+        ui.send_host_event("lab.key", json!("back"))?;
+        ui.press("id:favorite-done")?;
         ui.press("id:new-folder")?;
         ui.wait_for("id:folder-title")?;
         assert!(ui.screen().accessibility_state("id:save-folder")?.disabled);
@@ -999,11 +1102,11 @@ mod tests {
         ui.wait_for("text:最近投稿")?;
         assert!(ui.shows("最多播放") && ui.shows("倒序"));
         ui.send_host_event("lab.key", json!("back"))?;
-        ui.press("id:favorites-entry-2")?;
+        ui.press("id:favorites-entry-3")?;
         ui.wait_for("text:测试合集")?;
         assert!(
             !ui.screen()
-                .accessibility_state("id:favorites-entry-3")?
+                .accessibility_state("id:favorites-entry-4")?
                 .selected
         );
         ui.press("id:favorites-layout")?;
@@ -1032,14 +1135,14 @@ mod tests {
                 .accessibility_state("id:favorites-entry-1")?
                 .selected
         );
-        ui.press("id:favorites-entry-3")?;
+        ui.press("id:favorites-entry-4")?;
         ui.wait_for("text:倒序")?;
         assert!(
             ui.screen()
-                .accessibility_state("id:favorites-entry-3")?
+                .accessibility_state("id:favorites-entry-4")?
                 .selected
         );
-        ui.press("id:favorites-entry-5")?;
+        ui.press("id:favorites-entry-6")?;
         ui.wait_for("text:在看")?;
         assert!(ui.shows("想看") && ui.shows("看过"));
         assert!(ui.screen().id("id:favorites-search").is_err());

@@ -329,6 +329,7 @@ impl Browse {
 }
 
 pub struct Loaded {
+    pub favorite_ids: library::ResourceIds,
     pub issue: Option<app_core::feed::WeeklyIssue>,
     pub weekly_issues: Vec<app_core::feed::WeeklyIssue>,
     pub page: Page,
@@ -339,6 +340,7 @@ pub struct Loaded {
 impl From<Page> for Loaded {
     fn from(page: Page) -> Self {
         Self {
+            favorite_ids: Default::default(),
             page,
             identity: None,
             issue: None,
@@ -482,13 +484,16 @@ fn browse_content(
                 _ => return Err(RequestError::Unavailable("内容库分页位置无效。".into())),
             };
             let page = library::page(app, query, cursor)?;
-            return Ok(Loaded::owned(
-                Page {
-                    items: page.items,
-                    next: page.next.map(Cursor::Library),
-                },
-                Identity::Saved(page.account),
-            ));
+            return Ok(Loaded {
+                favorite_ids: page.resources,
+                ..Loaded::owned(
+                    Page {
+                        items: page.items,
+                        next: page.next.map(Cursor::Library),
+                    },
+                    Identity::Saved(page.account),
+                )
+            });
         }
     };
     if route.filters_creators() {

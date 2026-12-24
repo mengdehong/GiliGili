@@ -64,6 +64,7 @@ enum Sheet {
     Library,
     FavoriteFolder(Option<std::num::NonZeroU64>),
     FavoriteNote(usize),
+    FavoriteBatch,
     Space,
     Social,
     Find,
@@ -101,6 +102,7 @@ enum Focus {
 
 #[derive(Clone, Default)]
 struct Rows {
+    favorite_ids: mobile_client::library::ResourceIds,
     issue: Option<app_core::feed::WeeklyIssue>,
     order: Option<mobile_client::social::Order>,
     paused: bool,
@@ -764,6 +766,7 @@ pub(crate) fn page(shell: Shell) -> View {
                     let content = match sheet {
                         Sheet::Find => b.find().into_element(),
                         Sheet::Library => library::page(b).into_element(),
+                        Sheet::FavoriteBatch => b.favorites.batch(b).into_element(),
                         Sheet::FavoriteFolder(id) => b.favorites.editor(b, id).into_element(),
                         Sheet::FavoriteNote(index) => {
                             library::favorites::note(b, index).into_element()
@@ -877,6 +880,7 @@ impl Browser {
     }
 
     fn reset_grid(self) {
+        self.favorites.finish_batch();
         self.confirm.cancel();
         self.history.reset();
         self.request.cancel();
@@ -968,6 +972,7 @@ impl Browser {
         };
         let route = self.route.get_untracked();
         if !append {
+            self.favorites.finish_batch();
             self.history.cancel_update();
             self.load_header(&route, mode == Load::Refresh);
             if self.shell.policy_untracked().is_tablet() && route == library::section(3) {
@@ -1148,6 +1153,11 @@ impl Browser {
                 }
             }
             rows.append(loaded.page);
+            for (key,id) in loaded.favorite_ids {
+                if rows.keys.contains(&key) {
+                    rows.favorite_ids.entry(key).or_insert(id);
+                }
+            }
             if !append && self.shell.family==UiFamily::LargeScreen && self.route.with_untracked(|r|matches!(r,Browse::Search(q) if q.category==app_core::search::Category::All)) {
                 rows.collect_related();
             }
@@ -1450,6 +1460,9 @@ impl Browser {
     }
 
     fn show(self, index: usize) {
+        if self.favorites.toggle(self, index) {
+            return;
+        }
         if self.history.editing.get_untracked() {
             self.ask_remove(index);
             return;
@@ -1534,6 +1547,8 @@ impl Browser {
             dismiss_keyboard();
         } else if self.favorites.expanded.get_untracked() {
             self.favorites.expanded.set(false);
+            self.focus.set(Focus::Filter(0));
+        } else if self.favorites.finish_batch() {
             self.focus.set(Focus::Filter(0));
         } else if self.history.back()
             || (self.shell.family == UiFamily::LargeScreen && self.travel(false))

@@ -89,7 +89,7 @@ impl Browser {
                 .with(|r| library::favorites::active(ctx.get(), r))
                 && self.favorites.list_mode.get()
         };
-        view().w_full().child(
+        let card = view().w_full().child(
             when(list_mode, move || {
                 crate::kit::media::VideoRow {
                     cover,
@@ -141,6 +141,13 @@ impl Browser {
                     },
                 )
             }),
-        )
+        );
+        if !ctx.get_untracked().is_tablet() {
+            return card;
+        }
+        card.child(when(
+            move || self.favorites.selecting.get(),
+            move || self.favorites.mark(self, at),
+        ))
     }
 }

@@ -242,7 +242,10 @@ impl fmt::Debug for Cursor {
     }
 }
 
+pub type ResourceIds = std::collections::HashMap<String, app_core::favorites::ResourceId>;
+
 pub struct Page {
+    pub resources: ResourceIds,
     pub account: NonZeroU64,
     pub items: Vec<Card>,
     pub next: Option<Cursor>,
@@ -414,6 +417,7 @@ pub fn subscriptions(
 fn resources(
     collection: &Collection,
     before: Option<NonZeroU32>,
+    ids: &mut ResourceIds,
     fetch: impl Fn(u64) -> Result<FavoritePage, RequestError>,
 ) -> Result<(Vec<Card>, Option<Position>), RequestError> {
     let reverse = collection.reversed();
@@ -454,8 +458,15 @@ fn resources(
         .items
         .into_iter()
         .filter_map(|item| {
+            let target = Target::from_link(item.target?)?;
+            if let Some(id) = item.id
+                && !collection.season()
+                && collection.search_all.is_none()
+            {
+                ids.entry(target.key()).or_insert(id);
+            }
             Some(Card {
-                target: Target::from_link(item.target?)?,
+                target,
                 title: item.title,
                 owner: item.subtitle,
                 cover: item.cover,
@@ -510,6 +521,7 @@ pub fn page(
     let account = capture(app, query.purpose())?;
     validate(query, cursor, account.uid)?;
     let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
+    let mut ids = ResourceIds::new();
     let (items, position) = if let Some(list) = query.list() {
         let before = cursor.and_then(|cursor| match &cursor.position {
             Position::List(position) => Some(position),
@@ -562,6 +574,7 @@ pub fn page(
                         check(app, query.purpose(), &account)?;
                         let Some(default) = default_folder(&folders) else {
                             return Ok(Page {
+                                resources: ids,
                                 account: account.uid,
                                 items: Vec::new(),
                                 next: None,
@@ -577,6 +590,7 @@ pub fn page(
         resources(
             &collection,
             before.map(|(page, _)| page),
+            &mut ids,
             |page| match collection.source() {
                 SubscriptionId::Season(id) => {
                     app.favorites()
@@ -599,6 +613,7 @@ pub fn page(
     check(app, query.purpose(), &account)?;
     let pages = cursor.map_or(1, |cursor| cursor.pages + 1);
     Ok(Page {
+        resources: ids,
         account: account.uid,
         items,
         next: position
@@ -754,7 +769,9 @@ mod tests {
                 items: range
                     .map(|id| app_core::favorites::FavoriteResource {
                         owner_id: Some(uid),
-                        id: None,
+                        id: Some(app_core::favorites::ResourceId::video(
+                            NonZeroU64::new(id).unwrap(),
+                        )),
                         title: id.to_string(),
                         subtitle: "作者".into(),
                         cover: None,
@@ -774,8 +791,14 @@ mod tests {
         };
         let mut before = None;
         let mut titles = vec![];
+        let mut ids = ResourceIds::new();
         for i in 1..=3 {
-            let (items, next) = resources(&c, before, fetch).unwrap();
+            let (items, next) = resources(&c, before, &mut ids, fetch).unwrap();
+            assert!(
+                items
+                    .iter()
+                    .all(|card| ids[&card.target.key()].id.to_string() == card.title)
+            );
             assert!(items.iter().all(|item| item.owner_id == Some(uid)));
             titles.extend(items.into_iter().map(|item| item.title));
             before = next.map(|position| {
