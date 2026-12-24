@@ -158,3 +158,15 @@ pub fn stage_size(ui: &Headless) -> Result<Size<Points>, &'static str> {
         .map(|l| l.bounds.size)
         .ok_or("stage")
 }
+
+#[allow(dead_code)]
+pub fn open_cdn(ui: &mut Headless) -> Result<(), String> {
+    expect(ui, "id:rail-settings")?;
+    ui.press("id:rail-settings")?;
+    ui.wait_for("id:settings-cat-4")?;
+    ui.press("id:settings-cat-4")?;
+    ui.press("id:settings-data")?;
+    ui.press("id:settings-cdn")?;
+    ui.wait_for("id:cdn-settings")?;
+    Ok(())
+}

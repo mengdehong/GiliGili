@@ -18,6 +18,7 @@ pub(super) enum Detail {
     Inbox,
     Keywords,
     Network,
+    Cdn,
     Cache,
     Backup,
     Diagnostics,
@@ -36,6 +37,7 @@ impl Detail {
             Self::Cloud => ("settings-cloud", "云端屏蔽规则"),
             Self::Inbox => ("settings-inbox", ui_model::messages::ACCOUNT_SETTINGS),
             Self::Keywords => ("settings-message-words", ui_model::messages::KEYWORDS),
+            Self::Cdn => ("settings-cdn", "CDN 测速"),
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存管理"),
             Self::Backup => ("settings-backup", "备份与恢复"),
@@ -53,7 +55,7 @@ impl Detail {
             Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
             Self::Inbox | Self::Keywords => Category::Accounts,
-            Self::Network | Self::Cache | Self::Backup => Category::Data,
+            Self::Network | Self::Cdn | Self::Cache | Self::Backup => Category::Data,
             Self::Diagnostics => Category::Privacy,
         }
     }
@@ -89,6 +91,7 @@ impl Detail {
                 ("接口请求", &[Proxy, Http2]),
                 ("网络重试", &[RetryCount, RetryDelay]),
             ],
+            Self::Cdn => &[("测速目标", &[CdnVideo, CdnStart])],
             Self::Cache => &[("请求与页面缓存", &[CacheUsage, CacheLimit, ClearCache])],
             Self::Typeface => &[
                 (
@@ -197,6 +200,7 @@ impl Detail {
             ),
             Self::Navigation => p.navigation.home_start.label().into(),
             Self::Network => network::proxy_name(&p.network.proxy).into(),
+            Self::Cdn => "延迟与速率".into(),
             Self::Cache => Setting::CacheLimit.value(p),
             Self::Backup => "WebDAV".into(),
             Self::Personal => p.appearance.source.label().into(),
@@ -276,6 +280,7 @@ impl Editor {
                 Detail::Keywords => "message-words-settings",
                 Detail::Cache => "cache-settings",
                 Detail::Network => "network-settings",
+                Detail::Cdn => "cdn-settings",
                 Detail::Backup => "backup-settings",
                 Detail::Diagnostics => "diagnostic-settings",
                 Detail::Sponsor => "sponsor-settings",
@@ -343,6 +348,7 @@ impl Editor {
                 Setting::SponsorMinimum => prefs.sponsor.minimum().to_string(),
                 Setting::WebAddress => self.backup.address.get_untracked(),
                 Setting::WebUser => self.backup.user.get_untracked(),
+                Setting::CdnVideo => self.cdn.draft(),
                 Setting::Proxy => match &prefs.network.proxy {
                     app_core::network::ProxyMode::Manual(url) => url.to_string(),
                     _ => String::new(),
@@ -413,6 +419,9 @@ impl Editor {
                 Err(error) => self.text.error.set(error.into()),
             }
             return;
+        }
+        if setting == Setting::CdnVideo {
+            return self.set_cdn_target(value);
         }
         if setting == Setting::Proxy {
             match value.parse() {
@@ -508,6 +517,11 @@ impl Editor {
                 "输入应用专用密码。留空可清除。",
                 512,
             ),
+            Setting::CdnVideo => (
+                "settings-cdn-input",
+                "留空使用本次打开应用后最近播放的在线视频。",
+                1024,
+            ),
             Setting::Proxy => (
                 "settings-proxy-input",
                 "输入地址和端口，如 http://127.0.0.1:7890。支持 HTTP、SOCKS5 和 SOCKS5H，不含账号密码。",
@@ -532,9 +546,11 @@ impl Editor {
                 cleanup(|| host_post("giligili.secure", Value::Bool(false)));
                 Prompt::Credential(setting.title(), limit, self.text.input, true)
             }
-            Setting::SponsorServer | Setting::WebAddress | Setting::WebUser | Setting::Proxy => {
-                Prompt::Credential(setting.title(), limit, self.text.input, false)
-            }
+            Setting::CdnVideo
+            | Setting::SponsorServer
+            | Setting::WebAddress
+            | Setting::WebUser
+            | Setting::Proxy => Prompt::Credential(setting.title(), limit, self.text.input, false),
             _ => Prompt::Save(setting.title(), limit, self.text.input),
         };
         filter_dialog(

@@ -160,6 +160,30 @@ impl Playback {
         self.bandwidth.update(phase);
     }
 
+    pub fn cdn_sample(&self, detail: &catalog::Detail) -> Option<app_core::streams::CdnSample> {
+        if self.plan.audio_only || !detail.records_progress() || self.catalog.access.is_limited() {
+            return None;
+        }
+        let episode = match detail.series() {
+            Some(series) => Some(
+                crate::series::episode(&series.info, series.selected)
+                    .ok()?
+                    .playback(series.info.kind)?,
+            ),
+            None if detail.is_upload() => None,
+            None => return None,
+        };
+        let track = self.catalog.video.get(self.plan.tracks.video)?;
+        Some(app_core::streams::CdnSample {
+            bvid: detail.video.bvid.clone(),
+            cid: self.clip.cid(detail).ok()?,
+            episode,
+            title: detail.video.title.clone(),
+            quality: track.quality,
+            codec: track.codec,
+        })
+    }
+
     pub fn quality_count(&self) -> usize {
         self.catalog.video.len()
     }

@@ -40,3 +40,34 @@ pub(crate) fn apply(app: &Application, previous: &NetworkPrefs, next: &NetworkPr
         }
     }
 }
+
+pub struct Node {
+    pub host: String,
+    pub sample: Result<app_core::streams::CdnMeasurement, RequestError>,
+}
+
+impl crate::Client {
+    pub async fn test_cdn(
+        &self,
+        target: app_core::streams::CdnTarget,
+        options: crate::playback::StreamOptions,
+    ) -> Result<Vec<Node>, RequestError> {
+        use app_core::network::Priority;
+        let endpoints = self
+            .read(Priority::Interactive, move |app| {
+                target.endpoints(app, options.video, options.audio, &options.codecs)
+            })
+            .await?;
+        let mut report = Vec::new();
+        for endpoint in endpoints.into_iter().take(4) {
+            let host = endpoint.host.clone();
+            let sample = self
+                .read(Priority::Background, move |app| {
+                    app.streams().probe_cdn(&endpoint)
+                })
+                .await;
+            report.push(Node { host, sample });
+        }
+        Ok(report)
+    }
+}

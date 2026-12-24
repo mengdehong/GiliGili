@@ -86,6 +86,7 @@ impl Editor {
             self.backup.clear();
         }
         self.category.set(cat);
+        self.cdn.clear();
         self.network.enter(self.shell, cat);
         self.message.set(String::new());
         if let Some(first) = cat.items(false).find(|&item| self.visible(item)) {

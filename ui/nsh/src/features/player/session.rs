@@ -588,6 +588,12 @@ impl Player {
             self.catalog.with(|session| {
                 if let Some(playback) = session {
                     playback.confirm(next.candidate as usize);
+                    if self.shell.policy_untracked().is_tablet()
+                        && self.shell.preferences.with_untracked(|p| p.remember())
+                    {
+                        let sample = playback.cdn_sample(&self.detail.get());
+                        self.shell.cdn_sample.replace(sample);
+                    }
                 }
             });
         }

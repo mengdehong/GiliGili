@@ -115,6 +115,7 @@ struct Shell {
     sidebars: sidebar::Sidebars,
     keys: Signal<bool>,
     codecs: Stored<Vec<Codec>>,
+    cdn_sample: Stored<Option<app_core::streams::CdnSample>>,
     session: Stored<i64>,
     sleep: sleep_timer::Clock,
     secure_storage: bool,
@@ -528,6 +529,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     ui_ctx,
                     keys,
                     codecs: stored(vec![Codec::Avc]),
+                    cdn_sample: stored(None),
                     session: stored(0),
                     secure_storage,
                     identity_epoch: signal(0),
@@ -535,6 +537,12 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     creator_change: signal_with(None, SignalEquals::Never),
                     saved: signal_with(None, SignalEquals::Never),
                 };
+                let recording = computed(move || preferences.with(|p| p.remember()));
+                effect(move || {
+                    shell.identity_epoch.get();
+                    recording.get();
+                    shell.cdn_sample.replace(None);
+                });
                 spawn(async move {
                     if let Ok(Value::Array(available)) =
                         host_call("giligili.codecs", Value::Null).await

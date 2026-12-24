@@ -25,6 +25,8 @@ pub(super) enum Setting {
     Http2,
     RetryCount,
     RetryDelay,
+    CdnVideo,
+    CdnStart,
     CacheUsage,
     CacheLimit,
     ClearCache,
@@ -204,6 +206,8 @@ impl Setting {
             Self::Http2 => ("settings-http2", "启用 HTTP/2"),
             Self::RetryCount => ("settings-retry-count", "失败重试次数"),
             Self::RetryDelay => ("settings-retry-delay", "重试间隔"),
+            Self::CdnVideo => ("settings-cdn-video", "视频链接或 BV 号"),
+            Self::CdnStart => ("settings-cdn-start", "测试播放线路"),
             Self::CacheUsage => ("settings-cache-usage", "HTTP 缓存 / 页面缓存"),
             Self::CacheLimit => ("settings-cache-limit", "HTTP 缓存上限"),
             Self::ClearCache => ("settings-clear-cache", "清理缓存"),
@@ -296,6 +300,7 @@ impl Setting {
                 "使用观看记录账号续播并上报进度。游客、不记记录或云端暂停记录时不同步。"
             }
             Self::Proxy => "用于应用接口请求，不改变系统图片加载或原生播放器的网络设置。",
+            Self::CdnStart => "最多测试 4 条线路，每条读取不超过 256 KiB 的视频数据。",
             Self::CacheUsage => "点击刷新用量，不含离线下载和系统图片缓存。",
             Self::ClearCache => "清理请求与页面缓存，保留下载和个人数据。",
             Self::CopyInfo => "仅复制上方环境信息，不含账号、播放记录或网络地址。",
@@ -568,6 +573,8 @@ impl Setting {
             | Self::WebUpload
             | Self::WebRestore
             | Self::Reset
+            | Self::CdnVideo
+            | Self::CdnStart
             | Self::CacheUsage => Link(String::new()),
             Self::ClearCache => Link("清理".into()),
             Self::CopyInfo => Link("复制".into()),

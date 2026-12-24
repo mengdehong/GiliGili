@@ -1,5 +1,6 @@
 mod accounts;
 mod backup;
+mod cdn;
 mod cloud;
 mod details;
 mod diagnostics;
@@ -205,6 +206,7 @@ impl Category {
                 "网络与数据",
                 &[
                     More(Detail::Network),
+                    More(Detail::Cdn),
                     More(Detail::Cache),
                     More(Detail::Backup),
                 ],
@@ -294,6 +296,7 @@ struct Editor {
     anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
     accounts: accounts::Panel,
     network: network::Panel,
+    cdn: cdn::Panel,
     messages: messages::Panel,
     keyboard: keyboard::Panel,
     visuals: Memo<mobile_client::preferences::appearance::Local>,
@@ -334,6 +337,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         anchors: stored(Default::default()),
         accounts: accounts::Panel::new(shell),
         network: network::Panel::new(),
+        cdn: cdn::Panel::new(shell),
         messages: messages::Panel::new(shell),
         keyboard: keyboard::Panel::new(shell),
         visuals: computed(move || shell.preferences.with(|p| p.visuals)),
@@ -653,6 +657,9 @@ impl Editor {
                 content = content.child(group(title, &visible));
             }
         }
+        if cat == Category::Detail(Detail::Cdn) {
+            content = content.child(self.cdn_report());
+        }
         content
     }
 
@@ -723,6 +730,8 @@ impl Editor {
                             "登录主账号".into()
                         }
                     }
+                    Setting::CdnVideo => self.cdn.title(self.shell),
+                    Setting::CdnStart => self.cdn.label().into(),
                     Setting::CacheUsage => self.network.summary(),
                     Setting::CloudRefresh | Setting::More(Detail::Cloud) => {
                         self.shell.cloud.summary()
@@ -924,6 +933,8 @@ impl Editor {
             return;
         }
         match setting {
+            Setting::CdnVideo => return self.edit_text(setting),
+            Setting::CdnStart => return self.test_cdn(),
             Setting::CacheUsage => {
                 return self
                     .network

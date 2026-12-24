@@ -28,6 +28,7 @@ impl Hit {
             Setting::More(Detail::Diagnostics) => "关于 系统 环境 设备 版本 解码器",
             Setting::Feedback | Setting::Repository => "GitHub 项目主页 仓库 问题反馈",
             Setting::Proxy => "SOCKS5 SOCKS5H HTTP 直连",
+            Setting::More(Detail::Cdn) => "播放线路 CDN 网络 速度 节点 延迟 速率",
             Setting::CacheUsage => "缓存用量 占用 大小 空间",
             Setting::Remember => "无痕 隐私",
             Setting::WatchSync => "历史 跨端 云端 续播 记录",
