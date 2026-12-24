@@ -216,7 +216,7 @@ impl Browser {
                 mobile_client::live::Browse::Hot,
                 "热门".into(),
             )),
-            Primary::Social => self.go(Browse::Social(mobile_client::social::Query::topics(""))),
+            Primary::Social => self.social_page(),
             Primary::Downloads => self.sheet.set(Some(Sheet::Downloads)),
             Primary::Account => self.sheet.set(Some(Sheet::Account)),
             Primary::Settings => self.sheet.set(Some(Sheet::Settings)),

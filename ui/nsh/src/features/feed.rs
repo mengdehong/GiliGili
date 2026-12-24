@@ -5,6 +5,7 @@ mod channels;
 mod confirm;
 mod creator;
 mod filters;
+mod following;
 mod history;
 mod incoming;
 mod keyboard;
@@ -17,6 +18,7 @@ mod phone_tabs;
 use navigation::Chrome;
 mod playlist;
 mod social;
+mod social_card;
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -71,6 +73,8 @@ enum Focus {
     Tool(usize),
     Filter(usize),
     Popular(usize),
+    Author(usize),
+    Topics,
     Card(usize),
 }
 
@@ -129,11 +133,11 @@ impl Rows {
 
 struct Origin {
     grid: SavedTab,
-    identity: Option<app_core::accounts::Identity>,
     video: Option<detail::ReturnPath>,
 }
 
 struct SavedTab {
+    identity: Option<app_core::accounts::Identity>,
     route: Browse,
     rows: Rows,
     geometry: Geometry,
@@ -203,6 +207,7 @@ struct Tabs {
     active: Tab,
     last_feed: Home,
     popular: Option<Home>,
+    social: Option<mobile_client::social::Filter>,
     saved: VecDeque<SavedTab>,
 }
 
@@ -234,8 +239,10 @@ impl Tabs {
     }
 
     fn take(&mut self, route: &Browse) -> Option<SavedTab> {
-        self.active = Tab::of(route)?;
-        if let Tab::Feed(home) = self.active {
+        if let Some(tab) = Tab::of(route) {
+            self.active = tab;
+        }
+        if let Some(Tab::Feed(home)) = Tab::of(route) {
             self.last_feed = home;
             if POPULAR_TABS.contains(&home) {
                 self.popular = Some(home);
@@ -264,6 +271,7 @@ struct Browser {
     previous: Stored<VecDeque<Origin>>,
     creator: creator::Header,
     social: social::Header,
+    following: following::Following,
     offset: Stored<f32>,
     away: Signal<bool>,
     restore: Task,
@@ -285,6 +293,7 @@ struct Browser {
     request: Task,
     search: Signal<bool>,
     detail: detail::Navigation,
+    gallery: gallery::Gallery,
     sheet: Signal<Option<Sheet>>,
     banner: Signal<Option<String>>,
     banner_timeout: Task,
@@ -319,6 +328,7 @@ pub(crate) fn page(shell: Shell) -> View {
         previous: stored(VecDeque::new()),
         creator: creator::Header::new(),
         social: social::Header::new(),
+        following: following::Following::new(),
         offset: stored(0.),
         away: signal(false),
         restore: Task::new(),
@@ -345,7 +355,18 @@ pub(crate) fn page(shell: Shell) -> View {
                 primary_count,
                 density,
             );
-            if directory {
+            if shell.phone_navigation && route.with(social::posts) {
+                geometry.columns = 1;
+                geometry.spacing = 0.;
+                geometry.margin = 0.;
+                geometry.width = ctx.content_width()
+                    - if geometry.bottom {
+                        0.
+                    } else {
+                        ctx.rail_width()
+                    };
+                geometry.estimated = geometry.width * 0.56 + 146.;
+            } else if directory {
                 geometry.columns = if geometry.compact {
                     1
                 } else {
@@ -364,6 +385,7 @@ pub(crate) fn page(shell: Shell) -> View {
         request: Task::new(),
         search: signal(false),
         detail: detail::Navigation::new(),
+        gallery: gallery::Gallery::new(shell),
         sheet: signal(None),
         banner: signal(None),
         banner_timeout: Task::new(),
@@ -451,6 +473,7 @@ pub(crate) fn page(shell: Shell) -> View {
     if shell.system_menu {
         let can_back = computed(move || {
             b.detail.current.get().is_some()
+                || b.gallery.visible()
                 || b.sheet.get().is_some()
                 || b.search.get()
                 || b.away.get()
@@ -464,9 +487,12 @@ pub(crate) fn page(shell: Shell) -> View {
             untracked(|| {
                 shell.saved.set(None);
                 b.tabs.with(|tabs| tabs.saved.clear());
+                b.tabs.with(|tabs| tabs.social = None);
+                b.following.clear();
                 b.previous.with(VecDeque::clear);
                 if let Some(reset) = b.route.with_untracked(|r| {
-                    social::reset_account(r).or_else(|| library::reset_account(r))
+                    social::reset_account(r, shell.phone_navigation && shell.secure_storage)
+                        .or_else(|| library::reset_account(r))
                 }) {
                     b.route.set(reset);
                 }
@@ -504,6 +530,7 @@ pub(crate) fn page(shell: Shell) -> View {
     // visible behind translucent sheets and dialogs.
     let opaque_covered = move || {
         b.detail.current.get().is_some()
+            || b.gallery.visible()
             || matches!(
                 b.sheet.get(),
                 Some(Sheet::Downloads | Sheet::Settings | Sheet::Account)
@@ -552,7 +579,20 @@ pub(crate) fn page(shell: Shell) -> View {
                                             },
                                             move || b.phone_header(false),
                                         )
-                                        .otherwise(move || b.toolbar(inline))
+                                        .otherwise(
+                                            move || {
+                                                when(
+                                                    move || {
+                                                        shell.phone_navigation
+                                                            && route
+                                                                .with(social::phone_index)
+                                                                .is_some()
+                                                    },
+                                                    move || b.phone_header(true),
+                                                )
+                                                .otherwise(move || b.toolbar(inline))
+                                            },
+                                        )
                                     },
                                 ))
                                 .child(when(
@@ -579,7 +619,11 @@ pub(crate) fn page(shell: Shell) -> View {
                                 ))
                                 .child(when(
                                     move || {
-                                        !inline.get() && matches!(route.get(), Browse::Social(_))
+                                        !inline.get()
+                                            && route.with(|r| {
+                                                matches!(r, Browse::Social(_))
+                                                    && (!shell.phone_navigation || social::topic(r))
+                                            })
                                     },
                                     move || b.social.view(b, false),
                                 ))
@@ -662,9 +706,18 @@ pub(crate) fn page(shell: Shell) -> View {
                                             .otherwise(move || {
                                                 when(
                                                     move || route.with(social::directory),
-                                                    move || b.grid(true),
+                                                    move || b.grid(true, false),
                                                 )
-                                                .otherwise(move || b.grid(false))
+                                                .otherwise(move || {
+                                                    when(
+                                                        move || {
+                                                            shell.phone_navigation
+                                                                && route.with(social::posts)
+                                                        },
+                                                        move || b.grid(false, true),
+                                                    )
+                                                    .otherwise(move || b.grid(false, false))
+                                                })
                                             }),
                                         ),
                                 ),
@@ -730,7 +783,14 @@ pub(crate) fn page(shell: Shell) -> View {
                         Sheet::Feed => settings::feed::page(shell, close).into_element(),
                         Sheet::Settings => settings::page(shell, close).into_element(),
                         Sheet::Shortcuts => keyboard::help(b).into_element(),
-                        Sheet::Account => account::page(shell, close).into_element(),
+                        Sheet::Account => account::page(
+                            shell,
+                            shell.phone_navigation
+                                && b.locked.get_untracked()
+                                && b.route.with_untracked(social::timeline),
+                            close,
+                        )
+                        .into_element(),
                     };
                     view()
                         .absolute()
@@ -761,6 +821,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 })
             })
         }))
+        .child(b.gallery.view())
 }
 
 impl Browser {
@@ -848,7 +909,15 @@ impl Browser {
     fn load_header(self, route: &Browse, refresh: bool) {
         match route {
             Browse::Creator(query) => self.creator.load(self.shell, query.at.uid, refresh),
-            Browse::Social(query) => self.social.load(self.shell, query, refresh),
+            Browse::Social(query) => {
+                if self.shell.phone_navigation
+                    && self.shell.secure_storage
+                    && social::timeline(route)
+                {
+                    self.following.load(self.shell, refresh);
+                }
+                self.social.load(self.shell, query, refresh);
+            }
             _ => {}
         }
     }
@@ -919,6 +988,9 @@ impl Browser {
                         self.rows.replace(Rows::default());
                         self.count.set(0);
                         self.focus.set(Focus::Card(0));
+                        if self.route.with_untracked(social::timeline) {
+                            self.following.clear();
+                        }
                         self.locked.set(true);
                     }
                     self.error.set(Some(describe(&error)));
@@ -1042,6 +1114,7 @@ impl Browser {
             first
         };
         SavedTab {
+            identity: self.history.identity.get(),
             route,
             rows,
             geometry: untracked(|| self.geometry.get()),
@@ -1054,6 +1127,7 @@ impl Browser {
     fn recall(self, saved: SavedTab) {
         let count = saved.rows.items.len();
         let anchor = saved.anchor.min(count.saturating_sub(1));
+        self.history.identity.replace(saved.identity);
         self.rows.replace(saved.rows);
         self.focus.set(Focus::Card(anchor));
         self.anchor.replace(anchor);
@@ -1082,6 +1156,7 @@ impl Browser {
 
     fn covered(self) -> bool {
         self.detail.current.get().is_some()
+            || self.gallery.visible()
             || self.search.get()
             || self.sheet.get().is_some()
             || self.history.confirming()
@@ -1168,15 +1243,27 @@ impl Browser {
         {
             self.mine_focus.replace(Some(focus));
         }
-        if old.tab().is_some() || (self.shell.phone_navigation && matches!(old, Browse::Live(..))) {
+        if old.tab().is_some()
+            || (self.shell.phone_navigation
+                && (matches!(old, Browse::Live(..)) || social::phone_index(&old).is_some()))
+        {
             let saved = self.capture(old);
             self.tabs.with(|tabs| tabs.stash(saved));
         }
         self.reset();
         self.route.set(route.clone());
+        if self.shell.phone_navigation
+            && let Browse::Social(mobile_client::social::Query {
+                stream: mobile_client::social::Stream::Timeline(filter),
+                ..
+            }) = &route
+        {
+            self.tabs.with(|tabs| tabs.social = Some(*filter));
+        }
         if (self.shell.phone_navigation || !matches!(route, Browse::Live(..)))
             && let Some(saved) = self.tabs.with(|tabs| tabs.take(&route))
         {
+            self.load_header(&route, false);
             self.recall(saved);
         } else if let Some(page) = prepared {
             self.display(page.into(), Load::Open);
@@ -1206,7 +1293,9 @@ impl Browser {
                 q.caption = title_for(Target::Creator(q.at));
             }
             Browse::Social(q) => {
-                if let Some(link) = q.stream.link() {
+                if q.title.is_empty()
+                    && let Some(link) = q.stream.link()
+                {
                     q.title = title_for(Target::Social(link));
                 }
             }
@@ -1214,7 +1303,6 @@ impl Browser {
         }
         let origin = Origin {
             grid: self.capture(old),
-            identity: self.history.identity.get(),
             video,
         };
         self.previous.with(|prior| {
@@ -1282,6 +1370,9 @@ impl Browser {
             self.fetch(self.retry.get());
         } else if self.rows.with(|rows| rows.paused) {
             self.fetch(Load::More);
+        } else if self.shell.phone_navigation && social::timeline(&route) && self.following.empty()
+        {
+            self.search.set(true);
         } else if social::filtered(&route) {
             self.search_topics("");
         } else if matches!(&route,Browse::Creator(q) if !q.keyword.is_empty()) {
@@ -1308,6 +1399,9 @@ impl Browser {
     }
 
     fn back(self) -> bool {
+        if self.gallery.key("back") {
+            return true;
+        }
         if self.detail.current.get_untracked().is_some() {
             self.detail.pop();
         } else if self.sheet.get_untracked().is_some() {
@@ -1332,7 +1426,7 @@ impl Browser {
         } else if let Some(previous) = self.previous.with(VecDeque::pop_front) {
             self.reset();
             self.route.set(previous.grid.route.clone());
-            self.history.identity.replace(previous.identity);
+
             if previous.grid.rows.items.is_empty() {
                 self.fetch(Load::Open);
             } else {
@@ -1397,7 +1491,8 @@ impl Browser {
             }
             SEARCH_TOOL
                 if self.route.with_untracked(|r| {
-                    creator::searchable(r) || matches!(r, Browse::Social(_))
+                    creator::searchable(r)
+                        || (!self.shell.phone_navigation && matches!(r, Browse::Social(_)))
                 }) =>
             {
                 self.sheet.set(Some(Sheet::Find))
@@ -1439,6 +1534,9 @@ impl Browser {
     }
 
     fn key(self, key: &str) {
+        if self.gallery.key(key) {
+            return;
+        }
         if key != "ok" {
             self.confirm.cancel();
         }
@@ -1475,7 +1573,10 @@ impl Browser {
                 filters::last(query.category),
             )),
             Browse::Creator(q) => Some(self.creator.controls(q.at.shelf)),
-            Browse::Social(q) => Some(social::controls(self, q)),
+            Browse::Social(q) if !self.shell.phone_navigation || social::topic(&route) => {
+                Some(social::controls(self, q))
+            }
+            Browse::Social(_) => social::phone_index(&route).map(|i| (i, 2)),
             _ => library::focus_range(self, &route).or_else(|| channels::controls(&route)),
         };
         let active_rail = navigation::destination(&route);
@@ -1489,24 +1590,33 @@ impl Browser {
                 .map_or(Focus::Rail(Primary::Home), Focus::Rail),
             other => other,
         };
-        let tools: Vec<usize> =
-            if matches!(route, Browse::History(_)) && !self.history.editing.get_untracked() {
-                let mut list = vec![BACK_TOOL, FIND_TOOL, SEARCH_TOOL];
-                if ctx.shows_top_bar_refresh() {
-                    list.push(REFRESH_TOOL);
-                }
-                list
-            } else if active_rail != Primary::Home
-                && (!self.shell.phone_navigation || active_rail != Primary::Live)
-            {
-                let mut list = vec![BACK_TOOL, SEARCH_TOOL];
-                if ctx.shows_top_bar_refresh() {
-                    list.push(REFRESH_TOOL);
-                }
-                list
-            } else {
-                self.home_tools(ctx, &nav, &route)
-            };
+        let timeline = self.shell.phone_navigation && social::timeline(&route);
+        let timeline_tab = social::phone_index(&route).filter(|_| timeline);
+        let authors = if timeline {
+            self.following.last()
+        } else {
+            None
+        };
+        let guest = timeline && self.locked.get_untracked();
+        let tools: Vec<usize> = if timeline_tab.is_some() {
+            vec![SEARCH_TOOL]
+        } else if matches!(route, Browse::History(_)) && !self.history.editing.get_untracked() {
+            let mut list = vec![BACK_TOOL, FIND_TOOL, SEARCH_TOOL];
+            if ctx.shows_top_bar_refresh() {
+                list.push(REFRESH_TOOL);
+            }
+            list
+        } else if active_rail != Primary::Home
+            && (!self.shell.phone_navigation || active_rail != Primary::Live)
+        {
+            let mut list = vec![BACK_TOOL, SEARCH_TOOL];
+            if ctx.shows_top_bar_refresh() {
+                list.push(REFRESH_TOOL);
+            }
+            list
+        } else {
+            self.home_tools(ctx, &nav, &route)
+        };
         let top = match active_rail {
             Primary::Live if self.shell.phone_navigation => LIVE_TOOL,
             Primary::Home => Tab::of(&route)
@@ -1524,14 +1634,20 @@ impl Browser {
                 index
             })
         };
-        let inline = untracked(|| self.inline_sections());
+        let inline = timeline_tab.is_some() || untracked(|| self.inline_sections());
         let toolbar = || {
             let mut row: Vec<_> = tools.iter().copied().map(Focus::Tool).collect();
             if popular.is_some() {
                 row.extend((0..POPULAR_TABS.len()).map(Focus::Popular));
             }
             if let Some((_, last)) = filter {
-                let index = if inline { 1 } else { row.len() };
+                let index = if timeline_tab.is_some() {
+                    0
+                } else if inline {
+                    1
+                } else {
+                    row.len()
+                };
                 row.splice(index..index, (0..=last).map(Focus::Filter));
             }
             row
@@ -1555,11 +1671,18 @@ impl Browser {
                 } else {
                     toolbar()
                 };
+                if let Some(last) = authors {
+                    chrome.extend((0..=last).map(Focus::Author));
+                }
+                if guest {
+                    chrome.push(Focus::Topics);
+                }
                 chrome.extend(nav.primary.iter().copied().map(Focus::Rail));
                 tab_move(current, key == "tab", n, &chrome)
             }
             (_, "search")
-                if matches!(active_rail, Primary::History | Primary::Social)
+                if active_rail == Primary::History
+                    || (active_rail == Primary::Social && !self.shell.phone_navigation)
                     || creator::searchable(&route) =>
             {
                 return self.select_tool(FIND_TOOL);
@@ -1591,6 +1714,17 @@ impl Browser {
             {
                 return self.fetch(Load::More);
             }
+            (Focus::Topics, "ok") if guest => return self.search_topics(""),
+            (Focus::Topics, "left" | "down") => restore(),
+            (Focus::Topics, "up") => Focus::Filter(timeline_tab.unwrap_or_default()),
+            (Focus::Card(_), "right") if guest => Focus::Topics,
+            (Focus::Author(i), "ok") => return self.following.open(self, i),
+            (Focus::Author(i), "left") => Focus::Author(i.saturating_sub(1)),
+            (Focus::Author(i), "right") => Focus::Author((i + 1).min(authors.unwrap_or_default())),
+            (Focus::Author(_), "up") => timeline_tab.map_or(Focus::Tool(BACK_TOOL), Focus::Filter),
+            (Focus::Author(_), "down") => restore(),
+            (Focus::Card(0), "up") if authors.is_some() => Focus::Author(0),
+            (Focus::Tool(_) | Focus::Filter(_), "down") if authors.is_some() => Focus::Author(0),
             (Focus::Card(i), "ok") => return self.confirm.down(self, i),
             (Focus::Card(i), "toggle") => return self.show(i),
             (Focus::Tool(i), "ok") => return self.select_tool(i),
@@ -1750,6 +1884,7 @@ impl Browser {
 
     fn global_search(self) -> View {
         use mobile_client::search::Destination;
+        use search::Selection;
 
         let query = self.route.with_untracked(|route| match route {
             Browse::Search(query) => query.clone(),
@@ -1757,11 +1892,18 @@ impl Browser {
         });
         search::global(self.shell, query, move |result| match result {
             None => self.search.set(false),
-            Some(Destination::Open(target)) => {
+            Some(Selection::Topics(term)) => {
+                self.search.set(false);
+                self.open_grid(
+                    Browse::Social(mobile_client::social::Query::topics(&term)),
+                    None,
+                );
+            }
+            Some(Selection::Content(Destination::Open(target))) => {
                 self.search.set(false);
                 self.open(target);
             }
-            Some(Destination::Results(query)) => {
+            Some(Selection::Content(Destination::Results(query))) => {
                 self.search.set(false);
                 self.go(Browse::Search(query));
             }
@@ -1808,7 +1950,7 @@ impl Browser {
         }
         self.route.with(|r| match r {
             Browse::Social(q) => {
-                matches!(&q.stream, mobile_client::social::Stream::Topics(term) if term.is_empty())
+                !self.shell.phone_navigation && matches!(&q.stream, mobile_client::social::Stream::Topics(term) if term.is_empty())
             }
             _ => library::controls(r, self.shell.secure_storage)
                 .is_some_and(|(i, _)| r == &library::section(i)),
@@ -2029,7 +2171,9 @@ impl Browser {
                                                             (query.title(), "creator-heading")
                                                         }
                                                         Browse::Social(q) => (
-                                                            self.social.title(&q),
+                                                            if self.shell.phone_navigation && matches!(&q.stream, mobile_client::social::Stream::Topics(term) if term.is_empty()) {
+                                                                "话题广场".to_owned()
+                                                            } else {self.social.title(&q)},
                                                             "social-heading",
                                                         ),
                                                         Browse::Live(_, name) => (
@@ -2194,7 +2338,7 @@ impl Browser {
                                                                     self.route.get(),
                                                                     Browse::Social(_)
                                                                 ) {
-                                                                    "搜索话题"
+                                                                    if self.shell.phone_navigation { "搜索" } else { "搜索话题" }
                                                                 } else if self
                                                                     .route
                                                                     .with(creator::searchable)
@@ -2254,83 +2398,104 @@ impl Browser {
             )
     }
 
-    fn grid(self, directory: bool) -> View {
+    fn grid(self, directory: bool, posts: bool) -> View {
         let geo = self.geometry;
-        let items = list(move || self.count.get(), move |at| self.card(at, directory))
-            .element_ref(&self.list)
-            .test_id("videos")
-            .flex_1()
-            .columns(move || geo.get().columns as u32)
-            .estimated_item_size(move || px(geo.get().estimated))
-            .content_padding_x(move || px(geo.get().margin))
-            .content_padding_y(move || px(if geo.get().compact { 10. } else { 18. }))
-            .column_gap(move || px(geo.get().spacing))
-            .row_gap(move || px(geo.get().spacing))
-            .key_at(move |i| self.rows.with(|r| r.items.get(i).map(|c| c.target.key())))
-            .on_viewable_items_change(move |v: &ViewableItems| {
-                // List visibility follows layout. A successful response by
-                // itself does not mean the first card can be selected yet.
-                let previous = self.visible.replace(v.viewable);
-                if previous.is_none()
-                    && v.viewable.is_some()
-                    && let Some(source) = self.shell.initial_page.replace(None)
-                    && self.route.with_untracked(|r| matches!(r, Browse::Home(_)))
-                {
-                    host_post("lab.homeVisible", Value::String(source.into()));
+        let items = list(
+            move || self.count.get(),
+            move |at| {
+                if posts {
+                    self.social_card(at)
+                } else {
+                    self.card(at, directory)
                 }
+            },
+        )
+        .element_ref(&self.list)
+        .test_id("videos")
+        .flex_1()
+        .columns(move || geo.get().columns as u32)
+        .estimated_item_size(move || px(geo.get().estimated))
+        .content_padding_x(move || px(geo.get().margin))
+        .content_padding_y(move || {
+            px(if posts {
+                0.
+            } else if geo.get().compact {
+                10.
+            } else {
+                18.
             })
-            .event_throttle(100.)
-            .on_scroll(move |e: &ScrollEvent| self.scrolled(e.offset.y.0))
-            .on_scroll_end(move |offset: &Point<Points>| self.scrolled(offset.y.0))
-            .on_scroll_drag_start(move |_: &Point<Points>| {
-                self.restore.cancel();
-                self.shell.note_touch_input();
+        })
+        .column_gap(move || px(geo.get().spacing))
+        .row_gap(move || px(geo.get().spacing))
+        .key_at(move |i| self.rows.with(|r| r.items.get(i).map(|c| c.target.key())))
+        .on_viewable_items_change(move |v: &ViewableItems| {
+            // List visibility follows layout. A successful response by
+            // itself does not mean the first card can be selected yet.
+            let previous = self.visible.replace(v.viewable);
+            if previous.is_none()
+                && v.viewable.is_some()
+                && let Some(source) = self.shell.initial_page.replace(None)
+                && self.route.with_untracked(|r| matches!(r, Browse::Home(_)))
+            {
+                host_post("lab.homeVisible", Value::String(source.into()));
+            }
+        })
+        .event_throttle(100.)
+        .on_scroll(move |e: &ScrollEvent| self.scrolled(e.offset.y.0))
+        .on_scroll_end(move |offset: &Point<Points>| self.scrolled(offset.y.0))
+        .on_scroll_drag_start(move |_: &Point<Points>| {
+            self.restore.cancel();
+            self.shell.note_touch_input();
+        })
+        .refreshing(self.refreshing)
+        .on_refresh(move || self.fetch(Load::Refresh))
+        .load_more_threshold(0.75)
+        .on_load_more(move || {
+            if self.error.get_untracked().is_none()
+                && !self.rows.with(|r| r.paused)
+                && self.detail.current.get_untracked().is_none()
+                && self.sheet.get_untracked().is_none()
+            {
+                self.fetch(Load::More);
+            }
+        })
+        .header(when(
+            move || posts && self.count.get() > 0,
+            move || self.following.strip(self),
+        ))
+        .footer(dynamic(move || {
+            if self.count.get() == 0 {
+                return None;
+            }
+            let error = self.error.get().filter(|_| self.retry.get() == Load::More);
+            let loading = self.loading.get() && self.retry.get() == Load::More;
+            let paused = self.rows.with(|r| r.paused) && !loading;
+            (loading || error.is_some() || paused).then(move || {
+                view()
+                    .h(px(54.))
+                    .items_center()
+                    .justify_center()
+                    .on_press(move || {
+                        if !self.loading.get_untracked() {
+                            self.fetch(Load::More);
+                        }
+                    })
+                    .child(label(
+                        error.map_or_else(
+                            || {
+                                if paused {
+                                    "继续查找匹配内容".into()
+                                } else {
+                                    "正在加载…".into()
+                                }
+                            },
+                            |e| format!("{e} · 重试"),
+                        ),
+                        14.,
+                        tokens::MUTED,
+                    ))
             })
-            .refreshing(self.refreshing)
-            .on_refresh(move || self.fetch(Load::Refresh))
-            .load_more_threshold(0.75)
-            .on_load_more(move || {
-                if self.error.get_untracked().is_none()
-                    && !self.rows.with(|r| r.paused)
-                    && self.detail.current.get_untracked().is_none()
-                    && self.sheet.get_untracked().is_none()
-                {
-                    self.fetch(Load::More);
-                }
-            })
-            .footer(dynamic(move || {
-                if self.count.get() == 0 {
-                    return None;
-                }
-                let error = self.error.get().filter(|_| self.retry.get() == Load::More);
-                let loading = self.loading.get() && self.retry.get() == Load::More;
-                let paused = self.rows.with(|r| r.paused) && !loading;
-                (loading || error.is_some() || paused).then(move || {
-                    view()
-                        .h(px(54.))
-                        .items_center()
-                        .justify_center()
-                        .on_press(move || {
-                            if !self.loading.get_untracked() {
-                                self.fetch(Load::More);
-                            }
-                        })
-                        .child(label(
-                            error.map_or_else(
-                                || {
-                                    if paused {
-                                        "继续查找匹配内容".into()
-                                    } else {
-                                        "正在加载…".into()
-                                    }
-                                },
-                                |e| format!("{e} · 重试"),
-                            ),
-                            14.,
-                            tokens::MUTED,
-                        ))
-                })
-            }));
+        }));
         view().flex_1().child(items).child(when(
             move || self.count.get() == 0,
             move || {
@@ -2338,11 +2503,15 @@ impl Browser {
                     .absolute()
                     .inset_0()
                     .bg(rgb(tokens::BG))
+                    .child(when(move || posts, move || self.following.strip(self)))
                     .child(dynamic(move || {
                         if self.loading.get() {
                             return waiting("正在加载…").into_element();
                         }
                         if self.locked.get() && self.shell.secure_storage {
+                            if posts && self.route.with(social::timeline) {
+                                return following::guest(self).into_element();
+                            }
                             let message = self.route.with(|route| match route {
                                 Browse::Library(
                                     mobile_client::library::Query::History { .. },
@@ -2387,6 +2556,13 @@ impl Browser {
                                 Browse::Library(..) => "这个列表暂无可播放的内容".into(),
                                 Browse::Live(..) => "这个分区暂时没有直播".into(),
                                 Browse::Search(_) => "没有找到相关内容".into(),
+                                Browse::Social(_)
+                                    if posts
+                                        && self.route.with(social::timeline)
+                                        && self.following.empty() =>
+                                {
+                                    "还没有关注的 UP 主".into()
+                                }
                                 Browse::Social(q) if q.stream.directory() => {
                                     "没有找到相关条目".into()
                                 }
@@ -2416,6 +2592,9 @@ impl Browser {
                                 Browse::Creator(q) if !q.keyword.is_empty() => "查看全部",
                                 r if social::filtered(r) => "查看全部话题",
                                 Browse::History(_) | Browse::Saved(_) => "回到首页",
+                                r if posts && social::timeline(r) && self.following.empty() => {
+                                    "搜索 UP 主"
+                                }
                                 _ => "重新加载",
                             })
                         };
@@ -2495,6 +2674,7 @@ mod tests {
             duration: None,
             progress: None,
             document: None,
+            post: None,
             owner_id: None,
             danmaku: None,
             history_key: None,
@@ -2588,6 +2768,7 @@ mod tests {
         assert_eq!(rows.items.len(), 2);
         assert!(rows.next.is_some());
         tabs.stash(SavedTab {
+            identity: None,
             route: Browse::Home(Home::Popular),
             rows,
             geometry: Geometry::from_policy(
@@ -2619,6 +2800,7 @@ mod tests {
             let mut rows = Rows::default();
             rows.append(sample_page(id));
             tabs.stash(SavedTab {
+                identity: None,
                 route,
                 rows,
                 geometry: Geometry::from_policy(

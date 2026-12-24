@@ -75,7 +75,11 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     list: ElementRef,
 }
 
-pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl IntoElement {
+pub(super) fn page(
+    shell: Shell,
+    login: bool,
+    close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     let page = AccountPage {
         shell,
         close,
@@ -99,6 +103,22 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
     };
     page.rebuild();
     page.reload();
+    if login {
+        let pending = stored(true);
+        effect(move || {
+            if lifecycle() != Lifecycle::Active || page.phase.get() != Phase::Idle {
+                pending.replace(false);
+            } else if !page.reading.get()
+                && page.display.get() == LoginDisplay::Protected
+                && pending.replace(false)
+                && page
+                    .snapshot
+                    .with(|s| s.as_ref().is_some_and(|s| s.accounts.is_empty()))
+            {
+                untracked(|| page.begin());
+            }
+        });
+    }
     spawn(async move {
         let display = match host_call("lab.secure", Value::Bool(true)).await {
             Ok(Value::Bool(true)) => LoginDisplay::Protected,
@@ -418,7 +438,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             Priority::Interactive,
             |app| account::snapshot(app).map_err(account_error),
             move |result| {
-                self.reading.set(false);
                 match result {
                     Ok(snapshot) => {
                         self.snapshot.replace(Some(snapshot));
@@ -426,6 +445,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     }
                     Err(error) => self.message.set(message(&error)),
                 }
+                self.reading.set(false);
             },
         );
     }

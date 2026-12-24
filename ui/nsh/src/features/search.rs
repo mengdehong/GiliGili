@@ -42,7 +42,12 @@ pub(super) enum Area {
     Library,
 }
 
-type GlobalResult = Stored<Box<dyn Fn(Option<Destination>)>>;
+pub(super) enum Selection {
+    Content(Destination),
+    Topics(String),
+}
+
+type GlobalResult = Stored<Box<dyn Fn(Option<Selection>)>>;
 type LocalResult = Stored<Box<dyn Fn(Option<&str>)>>;
 
 #[derive(Clone, Copy)]
@@ -54,7 +59,7 @@ enum Scope {
 pub(super) fn global(
     shell: Shell,
     query: Query,
-    finish: impl Fn(Option<Destination>) + 'static,
+    finish: impl Fn(Option<Selection>) + 'static,
 ) -> View {
     let initial = query.term.clone();
     page(
@@ -262,7 +267,7 @@ impl Search {
                                 catalog::record_search(app, &term)
                             });
                         }
-                        finish.with(|f| f(Some(destination)));
+                        finish.with(|f| f(Some(Selection::Content(destination))));
                     }
                 }
             },
@@ -280,6 +285,20 @@ impl Search {
                 self.input.focus();
             }
             Item::Submit => self.submit(&self.term.get_untracked()),
+            Item::Topics => {
+                if let Scope::Global(_, finish) = self.scope {
+                    let term = self.term.get_untracked();
+                    if term.trim().chars().count() > 64 {
+                        self.error.set("请输入 64 字以内的话题关键词".into());
+                        return;
+                    }
+                    self.stop_words();
+                    self.read.cancel();
+                    self.input.blur();
+                    dismiss_keyboard();
+                    finish.with(|f| f(Some(Selection::Topics(term))));
+                }
+            }
             Item::Switch(tab) => self.change_tab(tab, true),
             Item::Clear => {
                 if self.words.tab.get_untracked() != Tab::History {
@@ -324,7 +343,18 @@ impl Search {
             _ => {
                 let tab = self.words.tab.get_untracked();
                 let n = self.rows(tab).with_untracked(Vec::len);
-                let next = step(focus, key, self.is_global().then_some(tab), n);
+                let next = if self.is_global() && self.shell.phone_navigation {
+                    match (focus, key) {
+                        (Item::Submit, "right" | "tab") => Item::Topics,
+                        (Item::Topics, "left" | "shiftTab") => Item::Submit,
+                        (Item::Topics, "down") => Item::Switch(tab),
+                        (Item::Topics, "tab") => Item::Switch(Tab::History),
+                        (Item::Switch(Tab::History), "shiftTab") => Item::Topics,
+                        _ => step(focus, key, Some(tab), n),
+                    }
+                } else {
+                    step(focus, key, self.is_global().then_some(tab), n)
+                };
                 if next != focus {
                     // On TV, moving left/right across Search tabs switches tabs
                     // immediately (matching Detail tabs) rather than requiring OK.
@@ -441,6 +471,7 @@ impl Search {
                                 nsh_core::element::input()
                                     .element_ref(&self.input)
                                     .test_id("search-input")
+                                    .min_w_0()
                                     .flex_1()
                                     .h(move || px(row_height()))
                                     .px(px(tokens::space::MD))
@@ -485,7 +516,23 @@ impl Search {
                                     },
                                 )
                                 .test_id("search-submit"),
-                            ),
+                            )
+                            .children((self.shell.phone_navigation && self.is_global()).then(
+                                || {
+                                    crate::kit::controls::pill_button(
+                                        ctx,
+                                        None,
+                                        "话题",
+                                        move || self.active(Item::Topics),
+                                        || false,
+                                        move || {
+                                            self.shell.note_touch_input();
+                                            self.activate(Item::Topics)
+                                        },
+                                    )
+                                    .test_id("search-topics")
+                                },
+                            )),
                     )
                     .child(when(
                         move || self.pending.get() || !self.error.get().is_empty(),

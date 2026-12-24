@@ -13,14 +13,44 @@ use crate::{
     tokens::{self, ControlScale, TypeScale},
 };
 
-pub(super) fn reset_account(route: &Browse) -> Option<Browse> {
+const PHONE_FILTERS: [Filter; 3] = [Filter::All, Filter::Video, Filter::Pictures];
+
+pub(super) fn timeline(route: &Browse) -> bool {
+    matches!(
+        route,
+        Browse::Social(Query {
+            stream: Stream::Timeline(_) | Stream::Following(_),
+            ..
+        })
+    )
+}
+
+pub(super) fn topic(route: &Browse) -> bool {
+    matches!(
+        route,
+        Browse::Social(Query {
+            stream: Stream::Topic { .. },
+            ..
+        })
+    )
+}
+
+pub(super) fn start(personal: bool, filter: Filter) -> Browse {
+    Browse::Social(if personal {
+        Stream::Timeline(filter).into()
+    } else {
+        Query::topics("")
+    })
+}
+
+pub(super) fn reset_account(route: &Browse, personal: bool) -> Option<Browse> {
     if let Browse::Social(q) = route
         && matches!(
             q.stream,
             Stream::Authors | Stream::Following(_) | Stream::Timeline(_)
         )
     {
-        return Some(Browse::Social(Query::topics("")));
+        return Some(start(personal, Filter::All));
     }
     None
 }
@@ -30,15 +60,17 @@ pub(super) fn phone_index(route: &Browse) -> Option<usize> {
         Browse::Social(Query {
             stream: Stream::Timeline(filter),
             ..
-        }) => [Filter::All, Filter::Video, Filter::Pictures]
-            .iter()
-            .position(|f| f == filter),
+        }) => PHONE_FILTERS.iter().position(|f| f == filter),
         _ => None,
     }
 }
 
 pub(super) fn filtered(route: &Browse) -> bool {
     matches!(route, Browse::Social(Query{stream: Stream::Topics(term),..}) if !term.is_empty())
+}
+
+pub(super) fn posts(route: &Browse) -> bool {
+    matches!(route, Browse::Social(q) if !q.stream.directory())
 }
 
 pub(super) fn directory(route: &Browse) -> bool {
@@ -404,6 +436,14 @@ pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
 }
 
 pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
+    if b.shell.phone_navigation {
+        if let Some(current) = b.route.with_untracked(phone_index)
+            && let Some(index) = swipe.adjacent(current, PHONE_FILTERS.len())
+        {
+            activate(b, index);
+        }
+        return;
+    }
     if !b.shell.secure_storage || matches!(query.stream, Stream::Topic { .. }) {
         return;
     }
@@ -417,6 +457,15 @@ pub(super) fn activate(b: Browser, index: usize) {
     let Browse::Social(q) = b.route.get_untracked() else {
         return;
     };
+    if b.shell.phone_navigation && !matches!(q.stream, Stream::Topic { .. }) {
+        if let Some(&filter) = PHONE_FILTERS.get(index)
+            && b.shell.secure_storage
+            && q.stream != Stream::Timeline(filter)
+        {
+            b.go(start(true, filter));
+        }
+        return;
+    }
     let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
     let (buttons, _) = tabs(&q, &order, b.shell.secure_storage);
     let Some(button) = buttons.get(index) else {
@@ -492,6 +541,21 @@ impl Browser {
         self.route.set(Browse::Social(query));
         self.focus.set(Focus::Filter(index));
         self.fetch(Load::Open);
+    }
+
+    pub(super) fn social_page(self) {
+        if self.shell.phone_navigation {
+            if self
+                .route
+                .with_untracked(|r| timeline(r) || (!self.shell.secure_storage && topics(r)))
+            {
+                return;
+            }
+            let last = self.tabs.with(|tabs| tabs.social.unwrap_or(Filter::All));
+            self.go(start(self.shell.secure_storage, last));
+        } else {
+            self.go(start(false, Filter::All));
+        }
     }
 
     pub(super) fn search_topics(self, term: &str) {
@@ -589,8 +653,15 @@ mod tests {
         let (member, index) = tabs(&q, &order, true);
         assert_eq!(member[index].action, Action::Feed(Filter::Pictures));
         assert_eq!(member.len(), range(&q, &order, true).1 + 1);
+        assert_eq!(phone_index(&Browse::Social(q.clone())), Some(2));
+        assert_eq!(
+            reset_account(&Browse::Social(q.clone()), true)
+                .as_ref()
+                .and_then(phone_index),
+            Some(0)
+        );
         assert!(
-            matches!(reset_account(&Browse::Social(q)),Some(Browse::Social(q)) if q.stream.directory())
+            matches!(reset_account(&Browse::Social(q.clone()),false),Some(Browse::Social(q)) if q.stream.directory())
         );
     }
 

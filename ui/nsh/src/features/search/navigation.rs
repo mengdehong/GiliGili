@@ -45,6 +45,7 @@ pub(super) enum Item {
     Back,
     Field,
     Submit,
+    Topics,
     Switch(Tab),
     Clear,
     Row(usize),
