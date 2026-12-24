@@ -1,0 +1,78 @@
+mod common;
+use common::*;
+use nsh_core::prelude::{Size, point, px};
+use nsh_testing::{DragOptions, Headless, TouchAction, TouchPointer};
+use std::time::Duration;
+
+fn rail(ui: &Headless) -> Result<f32, String> {
+    Ok(ui
+        .screen()
+        .layout("id:side-rail")?
+        .ok_or("missing rail")?
+        .bounds
+        .size
+        .width
+        .0)
+}
+
+#[test]
+fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), String> {
+    let (_root, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    ui.wait_for("id:side-rail")?;
+    assert_eq!(rail(&ui)?, 56.);
+    ui.drag_and_hold(
+        "id:sidebar-divider",
+        point(px(70.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(rail(&ui)?, 126.);
+    ui.drop_held()?;
+    ui.wait(Duration::from_millis(150))?;
+    assert_eq!(rail(&ui)?, 126.);
+    for (width, expected) in [(550., 110.), (390., 56.), (960., 126.)] {
+        ui.set_viewport(Size {
+            width: px(width),
+            height: px(700.),
+        })?;
+        assert_eq!(rail(&ui)?, expected);
+    }
+    ui.drag(
+        "id:sidebar-divider",
+        point(px(-60.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(rail(&ui)?, 56.);
+    let down = TouchAction::Down {
+        target: "id:sidebar-divider".into(),
+        position: None,
+    };
+    ui.touch(&[TouchPointer::new(
+        1,
+        vec![
+            down.clone(),
+            TouchAction::Move {
+                position: point(px(90.), px(100.)),
+            },
+            TouchAction::Cancel,
+        ],
+    )])?;
+    assert_eq!(rail(&ui)?, 56.);
+    ui.touch(&[TouchPointer::new(
+        1,
+        vec![down.clone(), TouchAction::Up, down, TouchAction::Up],
+    )])?;
+    assert_eq!(rail(&ui)?, 110.);
+    ui.drag_and_hold(
+        "id:sidebar-divider",
+        point(px(32.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(rail(&ui)?, 142.);
+    ui.set_viewport(Size {
+        width: px(1280.),
+        height: px(800.),
+    })?;
+    ui.drop_held()?;
+    assert_eq!(rail(&ui)?, 110.);
+    Ok(())
+}

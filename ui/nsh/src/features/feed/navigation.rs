@@ -362,7 +362,7 @@ impl Browser {
                     } else {
                         rail_icon(value)
                     };
-                let label = if horizontal {
+                let label = if horizontal || self.shell.family == UiFamily::LargeScreen {
                     short_label(value)
                 } else {
                     value.label()
@@ -405,6 +405,10 @@ impl Browser {
                 }
                 self.select_rail(item)
             },
+        )
+        .when(
+            !horizontal && self.shell.family == UiFamily::LargeScreen,
+            |rail| rail.child(crate::sidebar::Sidebar::Navigation.divider(self.shell)),
         )
     }
 

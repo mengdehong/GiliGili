@@ -90,12 +90,27 @@ impl From<HistoryMode> for bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarWidths {
+    pub navigation: Option<u16>,
+    pub detail: Option<u16>,
+    pub fullscreen: Option<u16>,
+}
+
+impl SidebarWidths {
+    pub const RAIL_MIN: u16 = 104;
+    pub const RAIL_DEFAULT: u16 = 110;
+    pub const RAIL_MAX: u16 = 144;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub feed: FeedPrefs,
     pub navigation: navigation::Navigation,
     pub card_density: CardDensity,
+    pub sidebars: SidebarWidths,
     pub autoplay: bool,
     pub muted: bool,
     pub danmaku: crate::comments::Comments,
@@ -119,6 +134,7 @@ impl Default for Preferences {
             feed: FeedPrefs::default(),
             navigation: navigation::Navigation::default(),
             card_density: CardDensity::default(),
+            sidebars: SidebarWidths::default(),
             autoplay: true,
             muted: false,
             danmaku: crate::comments::Comments::default(),
@@ -193,6 +209,18 @@ impl Preferences {
 
     pub fn normalized(mut self) -> Self {
         self.navigation.normalize();
+        use ui_model::design;
+        self.sidebars.navigation = self
+            .sidebars
+            .navigation
+            .filter(|w| (SidebarWidths::RAIL_MIN..=SidebarWidths::RAIL_MAX).contains(w));
+        self.sidebars.detail = self.sidebars.detail.filter(|&w| {
+            (design::PLAYER_SIDEBAR_MIN..=design::PLAYER_SIDEBAR_MAX).contains(&f32::from(w))
+        });
+        self.sidebars.fullscreen = self
+            .sidebars
+            .fullscreen
+            .filter(|w| (design::PLAYER_DRAWER_MIN..=design::PLAYER_DRAWER_MAX).contains(w));
         self.feed.filters.min_like_percent = self.feed.filters.min_like_percent.min(100);
         if !RATES.contains(&self.rate_percent) {
             self.rate_percent = Self::default().rate_percent;
@@ -216,6 +244,7 @@ impl Preferences {
             feed: field(&map, "feed", default.feed),
             navigation: field(&map, "navigation", default.navigation),
             card_density: field(&map, "card_density", default.card_density),
+            sidebars: field(&map, "sidebars", default.sidebars),
             autoplay: field(&map, "autoplay", default.autoplay),
             muted: field(&map, "muted", default.muted),
             danmaku: field(&map, "danmaku", default.danmaku),
@@ -354,8 +383,28 @@ mod tests {
     }
 
     #[test]
+    fn invalid_sidebar_widths_leave_other_choices_intact() {
+        let prefs = Preferences::decode(
+            json!({"sidebars":{"navigation":8,"detail":375,"fullscreen":6000}}),
+        )
+        .unwrap();
+        assert_eq!(
+            prefs.sidebars,
+            SidebarWidths {
+                detail: Some(375),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
     fn preferences_round_trip_without_removing_other_settings() {
         let prefs = Preferences {
+            sidebars: SidebarWidths {
+                navigation: Some(127),
+                detail: Some(390),
+                fullscreen: Some(422),
+            },
             rate_percent: 175,
             end_behavior: Some(EndBehavior::RepeatList),
             caption_position: CaptionPosition::Raised,

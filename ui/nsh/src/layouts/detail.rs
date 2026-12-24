@@ -96,7 +96,7 @@ impl Layout {
             };
             self.x += inset + ctx.rail_width();
             self.y += header + inset;
-            self.w -= inset * 2. + ctx.rail_width();
+            self.w = ctx.detail_content_width();
             self.h -= header + inset;
             self.player_w = self.w - ctx.detail_right_pane_width(self.w) - ctx.detail_gap();
             let min_summary = if ctx.is_tv() { 138. } else { 164. };

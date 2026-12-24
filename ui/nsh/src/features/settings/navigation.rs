@@ -5,6 +5,7 @@ mod order;
 use super::*;
 use crate::{
     picker::{Choice, Picker},
+    sidebar::Sidebar,
     tokens,
 };
 use mobile_client::{catalog::Home, preferences::navigation::Navigation};
@@ -68,6 +69,7 @@ enum Step {
     Start,
     Order(Group),
     Restore(Group),
+    Width(Sidebar),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -156,6 +158,29 @@ fn start_choices(nav: &Navigation, phone: bool) -> Vec<Home> {
     }
 }
 
+fn widths(side: Sidebar, current: Option<u16>, tv: bool) -> Vec<Option<u16>> {
+    let presets: &[u16] = match side {
+        Sidebar::Navigation => &[104, 110, 120, 132, 144],
+        Sidebar::Detail if tv => &[312, 320, 360, 400, 440, 480],
+        Sidebar::Detail => &[240, 280, 320, 360, 400, 440, 480],
+        Sidebar::Fullscreen => &[320, 340, 360, 380, 400, 440, 480, 520],
+    };
+    let mut options = vec![None];
+    options.extend(presets.iter().copied().map(Some));
+    if let Err(i) = options.binary_search(&current) {
+        options.insert(i, current);
+    }
+    options
+}
+
+fn width_label(side: Sidebar, width: Option<u16>) -> String {
+    match width {
+        None if side == Sidebar::Navigation => "仅图标".into(),
+        None => "自动".into(),
+        Some(n) => n.to_string(),
+    }
+}
+
 impl Editor {
     pub(super) fn open_navigation(self) {
         self.message.set(String::new());
@@ -196,8 +221,23 @@ impl Editor {
                             format!("显示 {rail} 个"),
                             false,
                         ));
+                        items.extend(Sidebar::ALL.map(|side| {
+                            Choice::new(
+                                side.title(),
+                                width_label(side, side.value(prefs.sidebars)),
+                                false,
+                            )
+                        }));
                     }
                     picker.set("首页与导航", items, Some(focus));
+                }
+                Step::Width(side) => {
+                    let current = side.value(prefs.sidebars);
+                    let choices = widths(side, current, self.shell.tv)
+                        .into_iter()
+                        .map(|width| Choice::new(width_label(side, width), "", width == current))
+                        .collect();
+                    picker.set(side.title(), choices, None);
                 }
                 Step::Start => {
                     let items = start_choices(nav, phone)
@@ -250,6 +290,7 @@ impl Editor {
             }
             Some(Step::Start) if self.shell.family == UiFamily::Phone => panel.step.set(None),
             Some(Step::Start) => self.show_navigation(Step::Main, 0),
+            Some(Step::Width(side)) => self.show_navigation(Step::Main, 3 + side as usize),
             Some(Step::Order(Group::Tabs)) => self.show_navigation(Step::Main, 1),
             Some(Step::Order(Group::Rail)) => self.show_navigation(Step::Main, 2),
             Some(Step::Restore(group)) => {
@@ -274,6 +315,12 @@ impl Editor {
                     0 => Step::Start,
                     1 => Step::Order(Group::Tabs),
                     2 if !phone => Step::Order(Group::Rail),
+                    3.. if !phone => {
+                        let Some(&side) = Sidebar::ALL.get(index - 3) else {
+                            return;
+                        };
+                        Step::Width(side)
+                    }
                     _ => return,
                 };
                 return self.show_navigation(next, 0);
@@ -286,6 +333,14 @@ impl Editor {
                     nav.toggle_home(tab);
                 }
                 nav.home_start = tab;
+            }
+            Step::Width(side) => {
+                let Some(&value) =
+                    widths(side, side.value(prefs.sidebars), self.shell.tv).get(index)
+                else {
+                    return;
+                };
+                side.set(&mut prefs.sidebars, value);
             }
             Step::Restore(group) if index == 1 => {
                 group.reset(nav);

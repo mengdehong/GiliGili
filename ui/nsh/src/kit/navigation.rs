@@ -140,7 +140,16 @@ pub fn destinations<T: Copy + 'static>(
         let base = view()
             .test_id(id)
             .element_ref(&super::focus::reveal_focused(ctx, focused))
-            .size(move || px(button.get()))
+            .h(move || px(button.get()))
+            .w(move || {
+                px(if ctx.get().shows_rail_labels() {
+                    ctx.get().rail_width() - 16.
+                } else {
+                    button.get()
+                })
+            })
+            .flex_row()
+            .gap(px(design::SMALL_GAP))
             .flex_none()
             .items_center()
             .justify_center()
@@ -161,6 +170,21 @@ pub fn destinations<T: Copy + 'static>(
                     tokens::MUTED
                 })
             }));
+        let base = base.child(when(
+            move || ctx.get().shows_rail_labels(),
+            move || {
+                text(label)
+                    .text_size(px(14. * scale))
+                    .number_of_lines(1)
+                    .text_color(move || {
+                        rgb(if active() {
+                            tokens::ACCENT
+                        } else {
+                            tokens::INK
+                        })
+                    })
+            },
+        ));
         focus_chrome(base, ctx, focused, active, tokens::radius::SM)
     };
 

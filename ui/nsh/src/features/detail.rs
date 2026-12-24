@@ -1616,6 +1616,12 @@ impl Details {
             )
             .child(replies)
             .child(when(
+                move || {
+                    g.get().two_pane && !self.player.fills_window() && !self.player.showing_story()
+                },
+                move || crate::sidebar::Sidebar::Detail.divider(self.shell),
+            ))
+            .child(when(
                 move || self.player.reading(),
                 move || self.player.reader_view(),
             ))
@@ -1754,7 +1760,10 @@ impl Details {
                     .children((backing == Tab::Comments).then(|| self.discussion.replies())),
             );
 
-            Some(adaptive_sheet(ctx, config, dismiss, body))
+            Some(adaptive_sheet(ctx, config, dismiss, body).child(when(
+                move || ctx.get().playback_panel_insets().right > 0.,
+                move || crate::sidebar::Sidebar::Fullscreen.divider(self.shell),
+            )))
         })
     }
 

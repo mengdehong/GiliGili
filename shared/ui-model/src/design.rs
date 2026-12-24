@@ -47,6 +47,9 @@ pub fn grid_columns(width: f32, minimum: f32, gap: f32) -> u16 {
 }
 
 pub const PLAYER_SIDEBAR_MIN: f32 = 240.;
+pub const PLAYER_SIDEBAR_MAX: f32 = 480.;
+pub const PLAYER_DRAWER_MIN: u16 = 320;
+pub const PLAYER_DRAWER_MAX: u16 = 520;
 
 pub fn player_sidebar_width(content: f32) -> f32 {
     (content * 0.28).clamp(PLAYER_SIDEBAR_MIN, 320.)

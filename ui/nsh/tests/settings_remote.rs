@@ -48,5 +48,26 @@ fn remote_moves_between_the_toolbar_groups_and_an_anchored_choice() -> Result<()
             .accessibility_state("id:settings-shortcuts")?
             .selected
     );
+    for step in ["left", "left", "left", "left", "ok", "ok"] {
+        key(&mut ui, step)?;
+    }
+    ui.wait_for("id:navigation-settings")?;
+    for step in ["down", "down", "down", "ok", "down", "down", "ok"] {
+        key(&mut ui, step)?;
+    }
+    ui.wait_for("text:已保存")?;
+    key(&mut ui, "back")?;
+    key(&mut ui, "back")?;
+    ui.wait_for("id:side-rail")?;
+    assert_eq!(
+        ui.screen()
+            .layout("id:side-rail")?
+            .ok_or("rail")?
+            .bounds
+            .size
+            .width
+            .0,
+        156.
+    );
     Ok(())
 }

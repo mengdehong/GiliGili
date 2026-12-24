@@ -2,6 +2,7 @@ mod features;
 pub mod kit;
 mod layouts;
 pub mod policy;
+mod sidebar;
 pub mod theme;
 
 use features::{library, sleep_timer};
@@ -110,6 +111,7 @@ struct Shell {
     family: UiFamily,
     device_kind: policy::DeviceKind,
     ui_ctx: Memo<policy::UiContext>,
+    sidebars: sidebar::Sidebars,
     keys: Signal<bool>,
     codecs: Stored<Vec<Codec>>,
     session: Stored<i64>,
@@ -470,7 +472,16 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 } = platform;
                 let tv = device_kind.is_tv();
                 let keys = signal(tv);
-                let ui_ctx = policy::reactive_context(device_kind, keys, smallest_width_dp);
+                let base = policy::reactive_context(device_kind, keys, smallest_width_dp);
+                let preferences = signal(client.preferences());
+                let sidebars = sidebar::Sidebars::new();
+                let ui_ctx = computed(move || {
+                    let mut ctx = base.get();
+                    if !ctx.is_phone() {
+                        ctx.sidebars = sidebars.widths(preferences);
+                    }
+                    ctx
+                });
                 let can_rotate = signal(!tv && initial_rotation == Some(true));
                 if !tv && initial_rotation.is_some() {
                     on_host_event("lab.canRotate", move |value| {
@@ -490,7 +501,8 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 effect(move || guard.with(|client| client.0.set_visible(visible.get())));
                 let shell = Shell {
                     initial_page: stored(report_home.then_some("load")),
-                    preferences: signal(client.preferences()),
+                    preferences,
+                    sidebars,
                     sleep: sleep_timer::Clock::new(),
                     offline,
                     online_audio,

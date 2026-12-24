@@ -16,8 +16,9 @@ use crate::ui::{
     theme::player as color,
 };
 
-use ui_core::design::{PLAYER_SIDEBAR_MIN as SIDEBAR_MIN, player_sidebar_width};
-const SIDEBAR_MAX: f32 = 480.;
+use ui_core::design::{
+    PLAYER_SIDEBAR_MAX as SIDEBAR_MAX, PLAYER_SIDEBAR_MIN as SIDEBAR_MIN, player_sidebar_width,
+};
 const THEATER_MIN_STAGE_WIDTH: f32 = 720.;
 
 #[derive(Clone, Copy)]

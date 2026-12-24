@@ -311,8 +311,8 @@ impl From<MiniPlayerWidth> for u16 {
 pub struct PlayerSidebarWidth(u16);
 
 impl PlayerSidebarWidth {
-    pub const MIN: u16 = 320;
-    pub const MAX: u16 = 520;
+    pub const MIN: u16 = ui_model::design::PLAYER_DRAWER_MIN;
+    pub const MAX: u16 = ui_model::design::PLAYER_DRAWER_MAX;
 
     fn limit(viewport: f32) -> f32 {
         (viewport * 0.5).min(f32::from(Self::MAX))

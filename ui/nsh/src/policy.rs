@@ -4,6 +4,7 @@
 //! a single reactive [`UiContext`] derived from device kind, active input mode,
 //! safe viewport dimensions, and host `smallest_width_dp`.
 
+use mobile_client::preferences::SidebarWidths;
 use nsh_core::prelude::*;
 use ui_model::{grid::CardDensity, navigation::NavigationLayout};
 
@@ -260,6 +261,7 @@ pub struct UiContext {
     pub viewport: Size<Points>,
     pub safe_area: Inset,
     pub smallest_width_dp: Option<f32>,
+    pub sidebars: SidebarWidths,
 }
 
 impl UiContext {
@@ -299,6 +301,7 @@ impl UiContext {
             viewport,
             safe_area,
             smallest_width_dp: sw,
+            sidebars: Default::default(),
         }
     }
 
@@ -401,10 +404,27 @@ impl UiContext {
         !self.uses_side_rail(pref, primary_count)
     }
 
-    /// Width of the left navigation rail (in dp) when [`Self::uses_side_rail`] is true.
-    /// Sleek icon-only rail matching Bilibili HD / PiliPlus HD ergonomics.
-    pub const fn rail_width(&self) -> f32 {
-        self.metrics().rail_width
+    pub(crate) fn rail_scale(&self) -> f32 {
+        if self.is_tv() { 1.2 } else { 1. }
+    }
+
+    pub(crate) fn rail_limit(&self) -> f32 {
+        (self.content_width() * 0.2 / self.rail_scale())
+            .floor()
+            .min(f32::from(SidebarWidths::RAIL_MAX))
+    }
+
+    pub fn rail_width(&self) -> f32 {
+        let base = self.metrics().rail_width;
+        if !self.is_phone()
+            && let Some(width) = self.sidebars.navigation
+            && self.rail_limit() >= f32::from(SidebarWidths::RAIL_MIN)
+        {
+            return (f32::from(width).min(self.rail_limit()) * self.rail_scale())
+                .round()
+                .max(base);
+        }
+        base
     }
 
     /// Height of the bottom navigation bar (in dp) when [`Self::uses_bottom_nav`] is true.
@@ -412,10 +432,12 @@ impl UiContext {
         58.
     }
 
-    /// Whether rail items render labels beneath their icons.
-    /// Always `false` across all platforms — slim icon-only left rail maximizes canvas.
-    pub const fn shows_rail_labels(&self) -> bool {
-        false
+    pub fn shows_rail_labels(&self) -> bool {
+        self.rail_width() > self.metrics().rail_width
+            && self
+                .sidebars
+                .navigation
+                .is_some_and(|width| width >= SidebarWidths::RAIL_MIN)
     }
 
     /// Height of the browse top tab bar (in dp).
@@ -473,12 +495,38 @@ impl UiContext {
             && matches!(self.window, WindowClass::Expanded)
     }
 
-    pub fn detail_right_pane_width(&self, content: f32) -> f32 {
-        if self.is_tv() {
-            ((content + self.rail_width()) * 0.35).clamp(312., 464.)
+    pub(crate) fn detail_content_width(&self) -> f32 {
+        self.content_width()
+            - self.rail_width()
+            - if self.is_tv() {
+                0.
+            } else {
+                2. * ui_model::design::PAGE_INSET
+            }
+    }
+
+    pub(crate) fn detail_limits(&self, content: f32) -> (f32, f32) {
+        use ui_model::design;
+        let min = if self.is_tv() {
+            312.
         } else {
-            ui_model::design::player_sidebar_width(content)
-        }
+            design::PLAYER_SIDEBAR_MIN
+        };
+        let stage = if self.is_tv() { 400. } else { 440. };
+        let max = (content - self.detail_gap() - stage).min(content * 0.48);
+        (min, max.clamp(min, design::PLAYER_SIDEBAR_MAX).floor())
+    }
+
+    pub fn detail_right_pane_width(&self, content: f32) -> f32 {
+        let (min, max) = self.detail_limits(content);
+        let width = self.sidebars.detail.map(f32::from).unwrap_or_else(|| {
+            if self.is_tv() {
+                ((content + self.rail_width()) * 0.35).min(464.)
+            } else {
+                ui_model::design::player_sidebar_width(content)
+            }
+        });
+        width.clamp(min, max)
     }
 
     pub const fn detail_gap(&self) -> f32 {
@@ -515,7 +563,12 @@ impl UiContext {
             let video = (w * 9. / 16.).clamp(h * (1. - self.sheet_max_height_ratio()), h * 0.52);
             Inset::new(0., 0., h - video, 0.)
         } else {
-            let width = (self.sheet_drawer_width() + self.overscan_padding().right).min(w * 0.48);
+            let preferred = self
+                .sidebars
+                .fullscreen
+                .map(f32::from)
+                .unwrap_or_else(|| self.sheet_drawer_width());
+            let width = (preferred + self.overscan_padding().right).min(w * 0.48);
             Inset::new(0., width, 0., 0.)
         }
     }

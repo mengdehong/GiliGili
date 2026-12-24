@@ -28,6 +28,19 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
     let stage = rect(&ui, "id:player");
     assert!((stage.size.width.0 - 832.).abs() < 4.);
     assert!((stage.size.height.0 - 468.).abs() < 4.);
+    ui.drag(
+        "id:detail-divider",
+        point(px(-60.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert!((rect(&ui, "id:player").size.width.0 - 772.).abs() < 4.);
+    assert_eq!(media_id(ui.screen()), Some(media));
+    ui.drag(
+        "id:detail-divider",
+        point(px(60.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(rect(&ui, "id:player").size, stage.size);
     let rail = rect(&ui, "id:rail-home");
     assert!(rail.origin.x.0 + rail.size.width.0 < stage.origin.x.0);
     ui.press("id:detail-description")?;

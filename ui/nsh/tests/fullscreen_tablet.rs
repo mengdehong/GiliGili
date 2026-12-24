@@ -15,6 +15,21 @@ fn fullscreen_browsing_on_tablet() -> Result<(), &'static str> {
     ui.press("id:player-drawer-comments")
         .map_err(|_| "open comments")?;
     expect(&mut ui, "id:comment-0")?;
+    let original = stage_size(&ui)?.width.0;
+    ui.drag(
+        "id:fullscreen-divider",
+        point(px(-64.), px(0.)),
+        DragOptions::default(),
+    )
+    .map_err(|_| "resize drawer")?;
+    assert!((stage_size(&ui)?.width.0 - original + 64.).abs() < 2.);
+    ui.drag(
+        "id:fullscreen-divider",
+        point(px(64.), px(0.)),
+        DragOptions::default(),
+    )
+    .map_err(|_| "restore drawer")?;
+    assert_eq!(media_id(ui.screen()), Some(first));
     ui.press("id:comment-0").map_err(|_| "comment")?;
     expect(&mut ui, "id:comment-replies")?;
     let right = point(px(128.), px(5.));
