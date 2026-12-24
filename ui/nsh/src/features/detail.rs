@@ -19,9 +19,11 @@ use super::*;
 use crate::{layouts::detail::Layout, policy::UiFamily};
 use comments::{Discussion, Tool as CommentTool};
 use kit::{
-    controls::{action_pill, cover_scrim, icon_button},
+    controls::{action_pill, icon_button},
     focus::{focus_border_width, focus_ring_only, shows_focus},
+    media::{VideoCover, VideoRow},
     sheet::{SheetConfig, adaptive_sheet},
+    status::Notice,
     tabs::{ScrollableTabs, TabItem, swipe_tabs},
 };
 use navigation::{Bookmark, GridLink};
@@ -242,8 +244,12 @@ pub(super) fn page(
                     move || nav.pop(),
                 ))
                 .child(match state {
-                    Some(Err(message)) => notice(message, Some(("重试", load))).into_element(),
-                    _ => waiting("正在加载详情…").into_element(),
+                    Some(Err(message)) => Notice::Error
+                        .action(ctx, message, "重试", || false, load)
+                        .into_element(),
+                    _ => Notice::Loading
+                        .panel(ctx, "正在加载详情…", None)
+                        .into_element(),
                 })
                 .into_element(),
         }))
@@ -300,7 +306,7 @@ impl Details {
     ) -> Self {
         let data = stored(detail);
         let related = signal_with(Vec::new(), SignalEquals::Never);
-        let locator = locator::Locator::new(shell.tv);
+        let locator = locator::Locator::new(shell);
         let player = Player::new(
             shell,
             data,
@@ -1535,7 +1541,9 @@ impl Details {
                 }
                 Tab::Related => self.related_list(true).into_element(),
                 Tab::Comments => self.comment_panel(true).into_element(),
-                _ => waiting("暂无内容").into_element(),
+                _ => Notice::Empty
+                    .panel(self.shell.ui_ctx, "暂无内容", None)
+                    .into_element(),
             };
 
             let panel = if has_tabs {
@@ -1680,39 +1688,6 @@ impl Details {
         )
     }
 
-    fn related_row(self, index: impl Fn() -> usize + Copy + 'static, drawer: bool) -> View {
-        let ctx = self.shell.ui_ctx;
-        let focused = move || {
-            if drawer {
-                self.drawer_row(FullscreenDrawerTab::Related).get() == index()
-            } else {
-                self.tab.get() == Tab::Related && self.focus.get() == Focus::Row(index())
-            }
-        };
-        let base = view()
-            .w_full()
-            .role(AccessibilityRole::Button)
-            .label(move || {
-                self.related.with(|items| {
-                    items
-                        .get(index())
-                        .map_or_else(String::new, |item| item.title.clone())
-                })
-            })
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .p(px(tokens::space::SM - 2.))
-            .hover(|s| s.bg(rgb(tokens::HOVER)))
-            .on_press(move || {
-                self.shell.note_touch_input();
-                if drawer {
-                    self.choose_drawer(FullscreenDrawerTab::Related, index());
-                } else {
-                    self.choose_in(Tab::Related, index());
-                }
-            });
-        focus_ring_only(base, ctx, focused, tokens::radius::MD)
-    }
-
     fn chapters(self) -> View {
         let ctx = self.shell.ui_ctx;
         view()
@@ -1747,6 +1722,16 @@ impl Details {
             }))
     }
 
+    fn related_cover(self, index: impl Fn() -> usize + Copy + 'static, width: u16) -> VideoCover {
+        VideoCover::new(self.shell.ui_ctx, move || {
+            self.related.with(|rows| {
+                rows.get(index())
+                    .map(|card| video_item(card, catalog::thumbnail(card.cover.as_deref(), width)))
+                    .unwrap_or_default()
+            })
+        })
+    }
+
     fn related_card(
         self,
         index: impl Fn() -> usize + Copy + 'static,
@@ -1754,155 +1739,80 @@ impl Details {
         drawer: bool,
     ) -> View {
         let ctx = self.shell.ui_ctx;
-        let item = move || self.related.with(|rows| rows.get(index()).cloned());
-        if grid_tile {
-            // Portrait Tablet 2-column related card: vertical thumbnail-on-top tile.
-            self.related_row(index, drawer)
-                .flex_1()
-                .min_w_0()
-                .flex_col()
-                .gap(px(tokens::space::SM))
-                .bg(rgb(tokens::SURFACE))
-                .child(
-                    view()
-                        .w_full()
-                        .aspect_ratio(16. / 9.)
-                        .rounded(px(tokens::radius::SM))
-                        .overflow_hidden()
-                        .bg(rgb(tokens::RAISED))
-                        .child(
-                            image(move || {
-                                ImageSrc::from(
-                                    item()
-                                        .and_then(|c| catalog::thumbnail(c.cover.as_deref(), 480))
-                                        .unwrap_or_default(),
-                                )
-                            })
-                            .absolute()
-                            .inset_0()
-                            .size_full(),
-                        )
-                        .child(cover_scrim(36.))
-                        .child(
-                            view()
-                                .absolute()
-                                .right(px(6.))
-                                .bottom(px(5.))
-                                .bg(rgb(tokens::player::COVER_BADGE)
-                                    .opacity(tokens::player::COVER_BADGE_ALPHA))
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(px(tokens::radius::XS))
-                                .child(label(
-                                    move || {
-                                        item()
-                                            .and_then(|c| c.duration)
-                                            .map_or_else(String::new, |v| clock(v.as_secs()))
-                                    },
-                                    12.,
-                                    tokens::player::INK,
-                                )),
-                        ),
-                )
-                .child(
-                    text(move || item().map_or_else(String::new, |c| c.title))
-                        .text_color(rgb(tokens::INK))
-                        .text_size(px(TypeScale::ARMS_LENGTH.card_title))
-                        .number_of_lines(2),
-                )
-                .child(label(
-                    move || item().map_or_else(String::new, |c| c.owner),
-                    TypeScale::ARMS_LENGTH.meta,
-                    tokens::MUTED,
-                ))
-        } else {
-            // Single-column horizontal related row (Phone & Two-Pane Right Column):
-            // 132dp crisp 16:9 thumbnail + 2-line title + `UP主 · 播放量` metadata.
-            self.related_row(index, drawer)
-                .flex_row()
-                .gap(px(tokens::space::MD))
-                .child(
-                    view()
-                        .w(move || px(if ctx.get().is_tv() { 144. } else { 132. }))
-                        .flex_none()
-                        .aspect_ratio(16. / 9.)
-                        .rounded(px(tokens::radius::MD))
-                        .overflow_hidden()
-                        .bg(rgb(tokens::RAISED))
-                        .child(
-                            image(move || {
-                                ImageSrc::from(
-                                    item()
-                                        .and_then(|c| catalog::thumbnail(c.cover.as_deref(), 360))
-                                        .unwrap_or_default(),
-                                )
-                            })
-                            .absolute()
-                            .inset_0()
-                            .size_full(),
-                        )
-                        .child(cover_scrim(28.))
-                        .child(
-                            view()
-                                .absolute()
-                                .right(px(5.))
-                                .bottom(px(4.))
-                                .bg(rgb(tokens::player::COVER_BADGE)
-                                    .opacity(tokens::player::COVER_BADGE_ALPHA))
-                                .px(px(4.))
-                                .py(px(1.))
-                                .rounded(px(tokens::radius::XS))
-                                .child(label(
-                                    move || {
-                                        item()
-                                            .and_then(|c| c.duration)
-                                            .map_or_else(String::new, |v| clock(v.as_secs()))
-                                    },
-                                    11.,
-                                    tokens::player::INK,
-                                )),
-                        ),
-                )
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w_0()
-                        .justify_between()
-                        .py(px(1.))
-                        .child(
-                            text(move || item().map_or_else(String::new, |c| c.title))
-                                .text_color(rgb(tokens::INK))
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).card_title)
-                                })
-                                .font_weight(FontWeight::MEDIUM)
-                                .number_of_lines(2),
-                        )
-                        .child(
-                            text(move || {
-                                item().map_or_else(String::new, |c| {
-                                    format_related_meta(&c.owner, c.views)
-                                })
-                            })
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                            .text_color(rgb(tokens::MUTED))
-                            .number_of_lines(1),
-                        ),
-                )
+        let cover = self.related_cover(index, if grid_tile { 480 } else { 360 });
+        let focused = move || {
+            if drawer {
+                self.drawer_row(FullscreenDrawerTab::Related).get() == index()
+            } else {
+                self.tab.get() == Tab::Related && self.focus.get() == Focus::Row(index())
+            }
+        };
+        let open = move || {
+            self.shell.note_touch_input();
+            if drawer {
+                self.choose_drawer(FullscreenDrawerTab::Related, index());
+            } else {
+                self.choose_in(Tab::Related, index());
+            }
+        };
+        if !grid_tile {
+            return VideoRow {
+                cover,
+                width: computed(move || if ctx.get().is_tv() { 144. } else { 132. }),
+            }
+            .render(false, focused, || false, open);
         }
+        let title = move || {
+            self.related.with(|rows| {
+                rows.get(index())
+                    .map_or_else(String::new, |item| item.title.clone())
+            })
+        };
+        let owner = move || {
+            self.related.with(|rows| {
+                rows.get(index())
+                    .map_or_else(String::new, |item| item.owner.clone())
+            })
+        };
+        let base = view()
+            .w_full()
+            .flex_1()
+            .min_w_0()
+            .flex_col()
+            .role(AccessibilityRole::Button)
+            .label(title)
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+            .p(px(tokens::space::SM - 2.))
+            .gap(px(tokens::space::SM))
+            .bg(rgb(tokens::SURFACE))
+            .hover(|s| s.bg(rgb(tokens::HOVER)))
+            .on_press(open)
+            .child(cover.thumbnail().w_full())
+            .child(
+                text(title)
+                    .text_color(rgb(tokens::INK))
+                    .text_size(px(TypeScale::ARMS_LENGTH.card_title))
+                    .number_of_lines(2),
+            )
+            .child(label(owner, TypeScale::ARMS_LENGTH.meta, tokens::MUTED));
+        focus_ring_only(base, ctx, focused, tokens::radius::MD)
     }
-
     fn related_status(self) -> View {
+        let ctx = self.shell.ui_ctx;
         match self.related_state.get() {
-            RelatedState::Idle | RelatedState::Loading => waiting("正在加载推荐…"),
-            RelatedState::Failed => notice(
-                "推荐加载失败".to_owned(),
-                Some(("重试", move || self.load_related())),
+            RelatedState::Idle | RelatedState::Loading => {
+                Notice::Loading.panel(ctx, "正在加载推荐…", None)
+            }
+            RelatedState::Failed => Notice::Error.action(
+                ctx,
+                "推荐加载失败",
+                "重试",
+                move || self.focus.get() == Focus::Row(0),
+                move || self.load_related(),
             ),
-            RelatedState::Ready => waiting("暂无相关视频"),
+            RelatedState::Ready => Notice::Empty.panel(ctx, "暂无相关视频", None),
         }
     }
-
     fn related_list(self, drawer: bool) -> impl IntoElement {
         let columns = computed(move || {
             if drawer {
@@ -2186,15 +2096,6 @@ fn format_stats_line(stats: Option<&app_core::video::VideoStats>) -> String {
 }
 
 /// Format compact metadata for single-column related video rows (`UP主 · 播放量`).
-fn format_related_meta(owner: &str, views: Option<u64>) -> String {
-    match (owner.is_empty(), views) {
-        (false, Some(v)) => format!("{owner}  ·  {} 播放", number(v)),
-        (false, None) => owner.to_owned(),
-        (true, Some(v)) => format!("{} 播放", number(v)),
-        (true, None) => String::new(),
-    }
-}
-
 fn intro_preview(description: &str) -> String {
     description
         .lines()
@@ -2206,9 +2107,7 @@ fn intro_preview(description: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Details, Layout, Tab, UiFamily, format_related_meta, format_stats_line, intro_preview,
-    };
+    use super::{Details, Layout, Tab, UiFamily, format_stats_line, intro_preview};
     use crate::policy::{DeviceKind, InputMode, Inset, UiContext};
     use nsh_core::prelude::{Size, px};
 
@@ -2345,7 +2244,7 @@ mod tests {
     }
 
     #[test]
-    fn detail_stats_and_related_metadata_format_cleanly() {
+    fn detail_stats_format_cleanly() {
         let stats = app_core::video::VideoStats {
             views: Some(12_300),
             likes: Some(456),
@@ -2363,10 +2262,5 @@ mod tests {
                 && line.contains("弹幕")
         );
         assert_eq!(format_stats_line(None), "");
-        assert_eq!(
-            format_related_meta("UP主", Some(2500)),
-            "UP主  ·  2500 播放"
-        );
-        assert_eq!(format_related_meta("UP主", None), "UP主");
     }
 }

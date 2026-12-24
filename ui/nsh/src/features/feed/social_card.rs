@@ -52,11 +52,10 @@ impl Browser {
                 if let Some(post) = &card.post {
                     match self.shell.family {
                         crate::policy::UiFamily::Phone => {
-                            base.child(post_view(&index.to_string(), post, false, activate))
+                            base.child(post_view(ctx, &index.to_string(), post, false, activate))
                         }
                         crate::policy::UiFamily::LargeScreen => {
                             let grid = geometry.columns > 1;
-                            let scale = TypeScale::for_distance(ctx.get_untracked().distance);
                             base.when(grid, |v| {
                                 v.border_1()
                                     .border_color(rgb(tokens::BORDER))
@@ -66,7 +65,7 @@ impl Browser {
                             .child(large_screen::post(
                                 &index.to_string(),
                                 post,
-                                scale,
+                                ctx,
                                 geometry.width,
                                 grid,
                                 activate,
@@ -102,6 +101,7 @@ fn body(value: &str, lines: u32) -> Text {
 }
 
 fn post_view(
+    ctx: Memo<UiContext>,
     id: &str,
     post: &PostPreview,
     embedded: bool,
@@ -185,6 +185,7 @@ fn post_view(
     }
     if let Some(media) = media {
         column = column.child(attachment(
+            ctx,
             id,
             media,
             caption,
@@ -205,6 +206,7 @@ fn post_view(
                 .label("查看原动态")
                 .on_press(move || activate(Action::Open(Target::Reading(source))))
                 .child(post_view(
+                    ctx,
                     &format!("{id}-original"),
                     original,
                     true,
@@ -329,7 +331,21 @@ fn media_meta(media: &PostMedia) -> String {
     .join("  ·  ")
 }
 
+fn media_cover(ctx: Memo<UiContext>, id: &str, media: &PostMedia, url: String, live: bool) -> View {
+    use crate::kit::media::{Video, VideoCover};
+    let duration = media.duration.filter(|_| !live);
+    VideoCover::new(ctx, move || Video {
+        cover: Some(url.clone()),
+        duration,
+        badge: live.then(|| "直播".to_owned()),
+        ..Default::default()
+    })
+    .thumbnail()
+    .test_id(&format!("social-cover-{id}"))
+}
+
 fn attachment(
+    ctx: Memo<UiContext>,
     id: &str,
     media: &PostMedia,
     caption: &str,
@@ -363,32 +379,9 @@ fn attachment(
         .on_press(move || activate(target.clone().map_or(Action::Read, Action::Open)))
         .active(|s| s.opacity(0.78));
     if video {
-        let badge = if live {
-            Some("直播".to_owned())
-        } else {
-            media.duration.map(|d| clock(d.as_secs()))
-        };
         let meta = media_meta(media);
         base.flex_col()
-            .children(cover.map(|url| {
-                view()
-                    .test_id(&format!("social-cover-{id}"))
-                    .w_full()
-                    .aspect_ratio(16_f32 / 9.)
-                    .child(preview_image(url))
-                    .children(badge.map(|caption| {
-                        view()
-                            .absolute()
-                            .bottom(px(8.))
-                            .right(px(8.))
-                            .bg(rgb(tokens::player::COVER_BADGE)
-                                .opacity(tokens::player::COVER_BADGE_ALPHA))
-                            .rounded(px(tokens::radius::XS))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .child(label(caption, 12., tokens::player::INK))
-                    }))
-            }))
+            .children(cover.map(|url| media_cover(ctx, id, media, url, live).w_full()))
             .child(
                 view()
                     .flex_row()

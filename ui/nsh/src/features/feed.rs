@@ -1988,6 +1988,9 @@ impl Browser {
     }
 
     fn grid(self, directory: bool, posts: bool) -> View {
+        use crate::kit::status::Notice;
+        let ctx = self.shell.ui_ctx;
+        let focused = move || self.focused(Focus::Card(0));
         let geo = self.geometry;
         let items = list(
             move || self.count.get(),
@@ -2118,7 +2121,7 @@ impl Browser {
                     ))
                     .child(dynamic(move || {
                         if self.loading.get() {
-                            return waiting("正在加载…").into_element();
+                            return Notice::Loading.panel(ctx, "正在加载…", None).into_element();
                         }
                         if self.locked.get() && self.shell.secure_storage {
                             if self.shell.family == UiFamily::Phone
@@ -2134,30 +2137,33 @@ impl Browser {
                                 ) => "请选择用于「观看记录」的账号",
                                 _ => "请登录并选择主账号",
                             });
-                            return notice(
-                                message.into(),
-                                Some(("账号管理", move || self.empty_action())),
-                            )
-                            .test_id("library-sign-in")
-                            .into_element();
+                            return Notice::SignIn
+                                .action(ctx, message, "账号管理", focused, move || {
+                                    self.empty_action()
+                                })
+                                .test_id("library-sign-in")
+                                .into_element();
                         }
                         if self.rows.with(|rows| rows.paused) && self.error.get().is_none() {
                             let social = self.route.with(|r| matches!(r, Browse::Social(_)));
-                            return notice(
-                                if social {
-                                    "暂无匹配的动态"
+                            return Notice::Empty
+                                .action(
+                                    ctx,
+                                    if social {
+                                        "暂无匹配的动态"
+                                    } else {
+                                        "本页没有符合条件的内容"
+                                    },
+                                    "继续查找",
+                                    focused,
+                                    move || self.empty_action(),
+                                )
+                                .test_id(if social {
+                                    "social-continue"
                                 } else {
-                                    "本页没有符合条件的内容"
-                                }
-                                .into(),
-                                Some(("继续查找", move || self.empty_action())),
-                            )
-                            .test_id(if social {
-                                "social-continue"
-                            } else {
-                                "feed-continue"
-                            })
-                            .into_element();
+                                    "feed-continue"
+                                })
+                                .into_element();
                         }
                         let message = self.error.get().unwrap_or_else(|| {
                             self.route.with(|r| match r {
@@ -2213,7 +2219,13 @@ impl Browser {
                                 _ => "重新加载",
                             })
                         };
-                        notice(message, Some((caption, move || self.empty_action())))
+                        let status = if self.error.get().is_some() {
+                            Notice::Error
+                        } else {
+                            Notice::Empty
+                        };
+                        status
+                            .action(ctx, message, caption, focused, move || self.empty_action())
                             .test_id("grid-empty")
                             .into_element()
                     }))

@@ -14,12 +14,26 @@ pub enum Notice {
 }
 
 impl Notice {
+    pub fn inline(self, ctx: Memo<UiContext>, title: impl IntoReactive<SharedString>) -> View {
+        let color = if self == Self::Error {
+            tokens::status::DANGER
+        } else {
+            tokens::MUTED
+        };
+        view().p(px(12.)).child(
+            text(title)
+                .text_color(rgb(color))
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label)),
+        )
+    }
+
     pub fn panel(
         self,
         ctx: Memo<UiContext>,
         title: impl IntoReactive<SharedString>,
         detail: Option<String>,
     ) -> View {
+        let roomy = signal(false);
         let scale = move || TypeScale::for_distance(ctx.get().distance);
         let (glyph, color) = match self {
             Self::Loading => (CLOCK, tokens::MUTED),
@@ -29,13 +43,14 @@ impl Notice {
         };
         view()
             .flex_1()
+            .on_layout(move |bounds: &Bounds<Points>| roomy.set(bounds.size.height.0 >= 128.))
             .min_w_0()
             .items_center()
             .justify_center()
             .gap(px(8.))
             .px(px(16.))
             .child(when(
-                move || ctx.get().viewport.height.0 > 400.,
+                move || roomy.get(),
                 move || icon(glyph, 24., move || rgb(color)),
             ))
             .child(

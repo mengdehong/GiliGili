@@ -44,6 +44,11 @@ fn media(label: &str, target: Target) -> PostMedia {
 
 #[component]
 fn Fixture() -> impl IntoElement {
+    let ctx = crate::policy::reactive_context(
+        crate::policy::DeviceKind::Handheld,
+        signal(false),
+        Some(320.),
+    );
     let selected = signal("");
     let activate = move |action| {
         selected.set(match action {
@@ -100,7 +105,7 @@ fn Fixture() -> impl IntoElement {
                         .w_full()
                         .p(px(16.))
                         .on_press(move || activate(Action::Read))
-                        .child(post_view(&i.to_string(), item, false, activate))
+                        .child(post_view(ctx, &i.to_string(), item, false, activate))
                 }),
         )
 }
@@ -188,7 +193,11 @@ fn DesktopPost() -> impl IntoElement {
                 .child(large_screen::post(
                     "0",
                     &video,
-                    TypeScale::TEN_FOOT,
+                    crate::policy::reactive_context(
+                        crate::policy::DeviceKind::AndroidTv,
+                        signal(false),
+                        Some(540.),
+                    ),
                     610.,
                     false,
                     activate,

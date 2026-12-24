@@ -112,10 +112,10 @@ pub(super) struct Locator {
 }
 
 impl Locator {
-    pub(super) fn new(tv: bool) -> Self {
+    pub(super) fn new(shell: Shell) -> Self {
         Self {
             mode: signal(Mode::Closed),
-            picker: Picker::new(tv),
+            picker: Picker::for_shell(shell),
             directory: stored(None),
             field: element_ref(),
             query: signal(String::new()),
@@ -422,7 +422,7 @@ impl Details {
                     .inset_0()
                     .bg(rgb(0).opacity(0.6))
                     .on_press(back)
-                    .child(waiting("正在查找…")),
+                    .child(Notice::Loading.panel(self.shell.ui_ctx, "正在查找…", None)),
             ),
         })
     }

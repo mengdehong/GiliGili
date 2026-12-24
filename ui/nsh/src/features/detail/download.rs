@@ -117,7 +117,7 @@ pub(super) fn page(detail: Details) -> View {
         revision: signal(0),
         query: signal(String::new()),
         filter: signal(String::new()),
-        picker: Picker::new(detail.shell.tv),
+        picker: Picker::for_shell(detail.shell),
         dialog: signal(None),
         message: signal(String::new()),
         error: signal(None),
@@ -624,10 +624,21 @@ impl Panel {
                         .otherwise(move || {
                             dynamic(move || {
                                 if let Some(message) = self.error.get() {
-                                    notice(message, Some(("重试", move || self.load())))
+                                    Notice::Error
+                                        .action(
+                                            self.detail.shell.ui_ctx,
+                                            message,
+                                            "重试",
+                                            move || self.focus.get() == PanelFocus::Retry,
+                                            move || self.load(),
+                                        )
                                         .test_id("download-error")
                                 } else {
-                                    waiting("正在读取可下载分集和画质…")
+                                    Notice::Loading.panel(
+                                        self.detail.shell.ui_ctx,
+                                        "正在读取可下载分集和画质…",
+                                        None,
+                                    )
                                 }
                             })
                         }),

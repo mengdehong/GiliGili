@@ -1,4 +1,5 @@
 use super::*;
+use crate::kit::status::Notice;
 impl Discussion {
     pub(in crate::features) fn view(
         self,
@@ -27,22 +28,25 @@ impl Discussion {
                 .estimated_item_size(px(116.))
                 .on_load_more(move || self.load(true)),
             )
-            .child(when(self.loading, || {
-                view().p(px(14.)).child(label("正在加载评论…", 14., MUTED))
+            .child(when(self.loading, move || {
+                Notice::Loading.inline(self.shell.ui_ctx, "正在加载评论…")
             }))
             .child(when(self.failed, move || {
-                notice(
+                Notice::Error.action(
+                    self.shell.ui_ctx,
                     if self.error.get().is_empty() {
                         "评论暂时不可用".into()
                     } else {
                         self.error.get()
                     },
-                    Some(("重试", move || self.retry())),
+                    "重试",
+                    move || focused(0),
+                    move || self.retry(),
                 )
             }))
             .child(when(
                 move || !self.loading.get() && !self.failed.get() && self.rows.with(Vec::is_empty),
-                || view().p(px(16.)).child(label("暂无评论", 15., MUTED)),
+                move || Notice::Empty.inline(self.shell.ui_ctx, "暂无评论"),
             ))
     }
 

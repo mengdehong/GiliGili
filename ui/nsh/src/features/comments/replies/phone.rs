@@ -1,5 +1,6 @@
 use super::*;
 use crate::features::comments::Discussion;
+use crate::kit::status::Notice;
 use mobile_client::replies::Change;
 
 impl Panel {
@@ -145,13 +146,19 @@ impl Panel {
                     },
                 )),
             )
-            .child(when(self.loading, || {
-                view().p(px(10.)).child(label("正在加载回复…", 13., MUTED))
+            .child(when(self.loading, move || {
+                Notice::Loading.inline(discussion.shell.ui_ctx, "正在加载回复…")
             }))
             .child(dynamic(move || {
-                self.error
-                    .get()
-                    .map(|e| notice(e, Some(("重试", move || self.tool(3, close)))))
+                self.error.get().map(|e| {
+                    Notice::Error.action(
+                        discussion.shell.ui_ctx,
+                        e,
+                        "重试",
+                        move || self.focused(Focus::Tool(3)),
+                        move || self.tool(3, close),
+                    )
+                })
             }))
             .child(discussion.composer(Some(self.root_id), login))
             .child(dynamic(move || {

@@ -204,14 +204,7 @@ impl Browser {
         let rows = state.rows[rail as usize];
         let ctx = self.shell.ui_ctx;
         let scale = TypeScale::for_distance(ctx.get_untracked().distance);
-        let scroller = element_ref();
-        let width = signal(0_f32);
-        let stride = move || {
-            let w = width.get().max(1.);
-            let target = if ctx.get().is_tv() { 238. } else { 210. };
-            let visible = (w / target).round().max(1.);
-            (w / (visible + 0.2)).clamp(138., 260.)
-        };
+        let shelf = crate::kit::media::MediaRail::new(ctx);
         let heading = move |entry: Entry, title: &'static str, active: bool| {
             self.mine_button(
                 entry,
@@ -234,13 +227,11 @@ impl Browser {
             )
         };
         let transition = move |forward: bool| {
-            let current = state.offsets.get()[rail as usize];
-            let page = (width.get() / stride()).floor().max(1.) * stride();
-            let max = (rows.with_untracked(|v| v.len()) as f32 * stride() - width.get()).max(0.);
-            scroller.scroll_to_offset(
-                px((current + if forward { page } else { -page }).clamp(0., max)),
-                true,
-            );
+            shelf.page(
+                rows.with_untracked(|v| v.len()),
+                state.offsets.get()[rail as usize],
+                forward,
+            )
         };
         let reactions = matches!(rail, Rail::Likes | Rail::Coins);
         let all = if reactions {
@@ -256,7 +247,6 @@ impl Browser {
         view()
             .w_full()
             .gap(px(4.))
-            .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
             .child(
                 view()
                     .w_full()
@@ -294,11 +284,7 @@ impl Browser {
                         )
                     }))
                     .child(when(
-                        move || {
-                            !ctx.get().is_tv()
-                                && width.get() > 440.
-                                && rows.with(|v| v.len()) as f32 * stride() > width.get()
-                        },
+                        move || shelf.has_controls(rows.with(|v| v.len())),
                         move || {
                             view().flex_row().children(
                                 [(BACK, "上一组", false), (CHEVRON_RIGHT, "下一组", true)].map(
@@ -354,31 +340,7 @@ impl Browser {
                         .child(label(title, scale.meta, tokens::MUTED))
                         .into_element();
                 }
-                scroll()
-                    .horizontal()
-                    .element_ref(&scroller)
-                    .scrollbar(false)
-                    .w_full()
-                    .h(move || {
-                        px((stride() - design::GUTTER) * 9. / 16.
-                            + scale.card_title
-                            + scale.meta
-                            + 30.)
-                    })
-                    .test_id(&format!("mine-strip-{}", rail.name()))
-                    .content_offset(point(px(state.offsets.get()[rail as usize]), px(0.)))
-                    .on_scroll(move |event: &ScrollEvent| {
-                        state
-                            .offsets
-                            .with(|all| all[rail as usize] = event.offset.x.0.max(0.))
-                    })
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-                    .child(view().flex_row().gap(px(design::GUTTER)).children(
-                        items.iter().enumerate().map(|(i, item)| {
-                            self.mine_tile(rail, i, item, move || stride() - design::GUTTER)
-                        }),
-                    ))
-                    .into_element()
+                self.shelf_items(shelf, rail, &items).into_element()
             }))
     }
 

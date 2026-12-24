@@ -1,22 +1,5 @@
 use super::*;
-use ui_model::design;
-
-fn width(available: f32) -> f32 {
-    ((available - 34.) / 2.2).clamp(96., 215.)
-}
-
-fn progress(card: &Card) -> (String, f32) {
-    match card.progress {
-        Some(Progress::Completed) => ("已看完".into(), 1.),
-        Some(Progress::Elapsed(time)) if !time.is_zero() => (
-            format!("已看 {}", clock(time.as_secs())),
-            card.duration
-                .filter(|d| !d.is_zero())
-                .map_or(0., |d| (time.as_secs_f32() / d.as_secs_f32()).min(1.)),
-        ),
-        _ => (String::new(), 0.),
-    }
-}
+use crate::kit::media::MediaRail;
 
 impl Browser {
     pub(super) fn mine_section(self, rail: Rail) -> View {
@@ -146,146 +129,36 @@ impl Browser {
     }
 
     fn mine_strip(self, rail: Rail) -> impl IntoElement {
-        let state = self.mine_state;
-        let cards = state.rows[rail as usize];
+        let shelf = MediaRail::new(self.shell.ui_ctx);
         dynamic(move || {
-            let items = cards.get();
-            if items.is_empty() {
-                return None;
-            }
-            let card_width = move || width(self.shell.ui_ctx.get().content_width());
-            Some(
-                scroll()
-                    .horizontal()
-                    .scrollbar(false)
-                    .w_full()
-                    .h(move || px(card_width() * 9. / 16. + 55.))
-                    .test_id(&format!("mine-strip-{}", rail.name()))
-                    .content_offset(point(px(state.offsets.get()[rail as usize]), px(0.)))
-                    .on_scroll(move |e: &ScrollEvent| {
-                        state
-                            .offsets
-                            .with(|v| v[rail as usize] = e.offset.x.0.max(0.))
-                    })
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-                    .child(
-                        view().flex_row().gap(px(6.)).px(px(12.)).children(
-                            items
-                                .iter()
-                                .enumerate()
-                                .map(|(i, card)| self.mine_tile(rail, i, card, card_width)),
-                        ),
-                    ),
-            )
+            let items = self.mine_state.rows[rail as usize].get();
+            (!items.is_empty()).then(|| self.shelf_items(shelf, rail, &items))
         })
     }
-
-    pub(super) fn mine_tile(
-        self,
-        rail: Rail,
-        index: usize,
-        card: &Card,
-        width: impl Fn() -> f32 + Copy + 'static,
-    ) -> View {
-        let cover = if matches!(card.target, Target::Offline(_)) {
-            card.cover.clone()
-        } else {
-            catalog::thumbnail(card.cover.as_deref(), 480)
-        };
-        let (watched, fraction) = progress(card);
-        let secondary = [card.owner.as_str(), watched.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let title = card.display_title().into_owned();
-        let large = self.shell.family == UiFamily::LargeScreen;
-        let scale = TypeScale::for_distance(self.shell.policy_untracked().distance);
-        let base = view()
-            .w(move || px(width()))
-            .flex_none()
-            .gap(px(if large { design::TITLE_GAP } else { 4. }))
-            .child(
-                view()
-                    .w_full()
-                    .aspect_ratio(16. / 9.)
-                    .overflow_hidden()
-                    .rounded(px(if large {
-                        design::COVER_RADIUS
-                    } else {
-                        tokens::radius::MD
-                    }))
-                    .bg(rgb(tokens::RAISED))
-                    .items_center()
-                    .justify_center()
-                    .child(icon(PLAY, 22., || rgb(MUTED)))
-                    .child(cover.map(|url| {
-                        image(ImageSrc::from(url))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ResizeMode::Cover)
-                    }))
-                    .child(card.duration.filter(|d| !d.is_zero()).map(|d| {
-                        view()
-                            .absolute()
-                            .bottom(px(5.))
-                            .right(px(4.))
-                            .px(px(4.))
-                            .py(px(2.))
-                            .bg(rgb(0).opacity(0.72))
-                            .rounded(px(3.))
-                            .child(label(
-                                clock(d.as_secs()),
-                                if large { scale.badge } else { 11. },
-                                0xffffff,
-                            ))
-                    }))
-                    .child((fraction > 0.).then(|| {
-                        view()
-                            .absolute()
-                            .left_0()
-                            .bottom_0()
-                            .h(px(2.))
-                            .w(relative(fraction))
-                            .bg(rgb(tokens::ACCENT))
-                    })),
-            )
-            .child(
-                label(
-                    title.clone(),
-                    if large { scale.card_title } else { 13. },
-                    tokens::INK,
+    pub(super) fn shelf_items(self, shelf: MediaRail, rail: Rail, items: &[Card]) -> Scroll {
+        let state = self.mine_state;
+        shelf.row(
+            &format!("mine-strip-{}", rail.name()),
+            state.offsets.get()[rail as usize],
+            move |x| state.offsets.with(|v| v[rail as usize] = x),
+            move || self.shell.note_touch_input(),
+            items.iter().enumerate().map(move |(i, card)| {
+                let cover = if matches!(card.target, Target::Offline(_)) {
+                    card.cover.clone()
+                } else {
+                    catalog::thumbnail(card.cover.as_deref(), 480)
+                };
+                let entry = Video(rail, i);
+                shelf.item(
+                    &entry.id(),
+                    video_item(card, cover),
+                    move || self.focused(Focus::Mine(entry)),
+                    move || {
+                        self.shell.note_touch_input();
+                        self.open_mine(entry)
+                    },
                 )
-                .when(large, |t| t.font_weight(FontWeight(design::CARD_WEIGHT))),
-            )
-            .child(if large {
-                view()
-                    .flex_row()
-                    .gap(px(4.))
-                    .items_center()
-                    .child(
-                        label(secondary.clone(), scale.meta, tokens::MUTED)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(card.views.map(|views| {
-                        view()
-                            .flex_row()
-                            .gap(px(3.))
-                            .items_center()
-                            .child(icon(EYE, scale.meta, || rgb(tokens::MUTED)))
-                            .child(label(number(views), scale.meta, tokens::MUTED))
-                    }))
-                    .into_element()
-            } else {
-                label(secondary.clone(), 11., MUTED).into_element()
-            });
-        self.mine_button(
-            Video(rail, index),
-            base,
-            format!("{title} {secondary}"),
-            || false,
+            }),
         )
     }
 }

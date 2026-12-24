@@ -3,12 +3,13 @@ use super::*;
 pub(super) fn post(
     id: &str,
     post: &PostPreview,
-    scale: TypeScale,
+    ctx: Memo<UiContext>,
     width: f32,
     grid: bool,
     activate: impl Fn(Action) + Copy + 'static,
 ) -> View {
-    let mut body = content(id, post, scale, width, grid, activate);
+    let scale = TypeScale::for_distance(ctx.get_untracked().distance);
+    let mut body = content(id, post, ctx, width, grid, activate);
     if let Some(original) = &post.original {
         let source = original.source;
         let child_id = format!("{id}-original");
@@ -27,7 +28,7 @@ pub(super) fn post(
                 .child(content(
                     &child_id,
                     original,
-                    scale,
+                    ctx,
                     width - 24.,
                     false,
                     activate,
@@ -134,11 +135,12 @@ fn author(
 fn content(
     id: &str,
     post: &PostPreview,
-    scale: TypeScale,
+    ctx: Memo<UiContext>,
     width: f32,
     grid: bool,
     activate: impl Fn(Action) + Copy + 'static,
 ) -> View {
+    let scale = TypeScale::for_distance(ctx.get_untracked().distance);
     if let Some(reason) = &post.folded {
         return view().child(label(reason.clone(), scale.label, tokens::MUTED));
     }
@@ -178,14 +180,14 @@ fn content(
     .child(
         post.media
             .as_ref()
-            .map(|m| preview(id, m, scale, width, activate)),
+            .map(|m| preview(id, m, ctx, width, activate)),
     )
 }
 
 fn preview(
     id: &str,
     media: &PostMedia,
-    scale: TypeScale,
+    ctx: Memo<UiContext>,
     width: f32,
     activate: impl Fn(Action) + Copy + 'static,
 ) -> View {
@@ -197,11 +199,7 @@ fn preview(
         &media.label
     };
     let caption = media_meta(media);
-    let duration = if live {
-        Some("直播".into())
-    } else {
-        media.duration.map(|t| clock(t.as_secs()))
-    };
+    let scale = TypeScale::for_distance(ctx.get_untracked().distance);
     view()
         .test_id(&format!("social-media-{id}"))
         .w_full()
@@ -217,24 +215,7 @@ fn preview(
         .label(title.to_owned())
         .on_press(move || activate(target.clone().map_or(Action::Read, Action::Open)))
         .child(catalog::thumbnail(media.cover.as_deref(), 480).map(|url| {
-            view()
-                .test_id(&format!("social-cover-{id}"))
-                .w(px((width * 0.34).clamp(84., 210.)))
-                .aspect_ratio(16_f32 / 9.)
-                .rounded(px(tokens::radius::SM))
-                .overflow_hidden()
-                .child(preview_image(url))
-                .child(duration.map(|d| {
-                    view()
-                        .absolute()
-                        .bottom(px(4.))
-                        .right(px(4.))
-                        .rounded(px(3.))
-                        .bg(rgb(0).opacity(0.7))
-                        .px(px(4.))
-                        .py(px(1.))
-                        .child(label(d, scale.badge, 0xffffff))
-                }))
+            media_cover(ctx, id, media, url, live).w(px((width * 0.34).clamp(84., 210.)))
         }))
         .child(
             view()

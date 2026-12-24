@@ -164,13 +164,15 @@ pub(super) fn page(
                     move || nav.pop(),
                 ))
                 .child(match pending {
-                    Some(Err((reason, true))) => {
-                        notice(reason, Some(("重试", load))).into_element()
-                    }
-                    Some(Err((reason, false))) => {
-                        notice(reason, Some(("返回", move || nav.pop()))).into_element()
-                    }
-                    _ => waiting("正在读取图文").into_element(),
+                    Some(Err((reason, true))) => Notice::Error
+                        .action(shell.ui_ctx, reason, "重试", || true, load)
+                        .into_element(),
+                    Some(Err((reason, false))) => Notice::Error
+                        .action(shell.ui_ctx, reason, "返回", || true, move || nav.pop())
+                        .into_element(),
+                    _ => Notice::Loading
+                        .panel(shell.ui_ctx, "正在读取图文", None)
+                        .into_element(),
                 }),
         }))
 }
@@ -191,7 +193,7 @@ impl Reader {
             progress: signal(0),
             visible_media: signal(None),
             focus: signal(Focus::Body),
-            picker: Picker::new(shell.tv),
+            picker: Picker::for_shell(shell),
             menu: signal(None),
             entries: stored(vec![]),
             links,

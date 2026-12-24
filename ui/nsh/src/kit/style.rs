@@ -89,38 +89,6 @@ pub fn action(
         }))
 }
 
-pub fn waiting(message: &'static str) -> View {
-    view()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .child(label(message, 16., MUTED))
-}
-
-pub fn notice(message: String, retry: Option<(&'static str, impl Fn() + 'static)>) -> View {
-    view()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .gap(px(18.))
-        .p(px(20.))
-        .child(text(message).text_color(rgb(MUTED)).text_size(px(16.)))
-        .child(retry.map(|(caption, press)| {
-            view()
-                .role(AccessibilityRole::Button)
-                .label(caption)
-                .h(px(48.))
-                .px(px(22.))
-                .bg(rgb(ACTIVE))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(rgb(ACCENT))
-                .justify_center()
-                .on_press(press)
-                .child(label(caption, 16., ACCENT))
-        }))
-}
-
 pub fn transparent() -> Rgba {
     rgb(0).opacity(0.)
 }

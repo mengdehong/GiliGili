@@ -1,6 +1,6 @@
 use crate::{
-    policy::{UiContext, UiFamily, WindowClass},
-    tokens::TypeScale,
+    kit::media::TileMetrics,
+    policy::{UiContext, WindowClass},
 };
 use ui_model::{grid::CardDensity, navigation::NavigationLayout};
 
@@ -12,8 +12,7 @@ pub(crate) struct Geometry {
     pub(crate) columns: usize,
     pub(crate) spacing: f32,
     pub(crate) margin: f32,
-    pub(crate) title: f32,
-    pub(crate) metadata: f32,
+    pub(crate) metrics: TileMetrics,
     pub(crate) estimated: f32,
     pub(crate) width: f32,
 }
@@ -51,16 +50,7 @@ impl Geometry {
                 .max(1),
         };
         let card_width = (usable + spacing) / columns as f32 - spacing;
-        if ctx.family() == UiFamily::LargeScreen {
-            return Self::large_screen(ctx, portrait, columns, card_width, margin, spacing);
-        }
-        let scale = TypeScale::for_distance(ctx.distance);
-        let title = scale.card_title;
-        let metadata = scale.meta;
-        let estimated = (card_width - 10.).max(1.) * if portrait { 4. / 3. } else { 9. / 16. }
-            + title * 2.85
-            + metadata * 2.
-            + 18.;
+        let metrics = TileMetrics::new(ctx, card_width, portrait);
         Self {
             compact,
             bottom,
@@ -68,39 +58,9 @@ impl Geometry {
             columns,
             spacing,
             margin,
-            title,
-            metadata,
-            estimated,
+            metrics,
+            estimated: metrics.estimated,
             width: card_width,
-        }
-    }
-    fn large_screen(
-        ctx: UiContext,
-        portrait: bool,
-        columns: usize,
-        width: f32,
-        margin: f32,
-        spacing: f32,
-    ) -> Self {
-        use ui_model::design;
-        let distance = if ctx.is_tv() { 1.2 } else { 1. };
-        let (metric_scale, title_scale) = design::feed_scales(width, distance);
-        let title = design::CARD_TITLE * title_scale;
-        let metadata = if width < 208. * distance { 11. } else { 12. } * metric_scale;
-        let estimated = (width - 4.).max(1.) * if portrait { 4. / 3. } else { 9. / 16. }
-            + (design::TITLE_LINE * 2. + design::TITLE_GAP + design::METADATA_HEIGHT) * title_scale
-            + 4.;
-        Self {
-            bottom: false,
-            compact: ctx.window == WindowClass::Compact,
-            portrait,
-            columns,
-            spacing,
-            margin,
-            title,
-            metadata,
-            estimated,
-            width,
         }
     }
 }

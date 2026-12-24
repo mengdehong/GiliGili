@@ -596,126 +596,27 @@ impl Details {
     fn phone_related(self, panel: Panel, at: Position) -> View {
         let ctx = self.shell.ui_ctx;
         let focused = move || self.shell.keys.get() && self.focus.get() == Focus::Row(at.index());
-        let item = move || {
-            let i = at.index();
-            self.related.with(|rows| rows.get(i).cloned())
-        };
-        let more = move || {
-            self.shell.note_touch_input();
-            if let Some(card) = item() {
-                panel.more(&card)
-            }
-        };
-        let base = view()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(6.))
-            .bind_test_id(move || format!("related-{}", at.index()))
-            .role(AccessibilityRole::Button)
-            .label(move || item().map_or_else(String::new, |v| v.title))
-            .on_press(move || {
+        VideoRow {
+            cover: self.related_cover(move || at.index(), 384),
+            width: computed(move || (ctx.get().safe_width() * 0.37).clamp(105., 158.)),
+        }
+        .compact(
+            move || at.index(),
+            focused,
+            move || {
                 self.shell.note_touch_input();
-                self.choose_in(Tab::Related, at.index())
-            })
-            .on_long_press(more)
-            .child(
-                view()
-                    .w(move || px((ctx.get().safe_width() * 0.37).clamp(105., 158.)))
-                    .aspect_ratio(1.6_f32)
-                    .flex_none()
-                    .overflow_hidden()
-                    .rounded(px(tokens::radius::SM))
-                    .bg(rgb(tokens::RAISED))
-                    .child(
-                        image(move || {
-                            ImageSrc::from(
-                                item()
-                                    .and_then(|v| catalog::thumbnail(v.cover.as_deref(), 384))
-                                    .unwrap_or_default(),
-                            )
-                        })
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ResizeMode::Cover),
-                    )
-                    .child(when(
-                        move || item().is_some_and(|v| v.duration.is_some()),
-                        move || {
-                            view()
-                                .absolute()
-                                .inset_0()
-                                .justify_end()
-                                .child(cover_scrim(30.))
-                                .child(
-                                    label(
-                                        move || {
-                                            item()
-                                                .and_then(|v| v.duration)
-                                                .map_or_else(String::new, |d| clock(d.as_secs()))
-                                        },
-                                        11.,
-                                        tokens::player::INK,
-                                    )
-                                    .absolute()
-                                    .right(px(5.))
-                                    .bottom(px(4.)),
-                                )
-                        },
-                    )),
-            )
-            .child(
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        text(move || item().map_or_else(String::new, |v| v.title))
-                            .text_size(px(14.))
-                            .line_height(px(19.))
-                            .text_color(rgb(tokens::INK))
-                            .number_of_lines(2),
-                    )
-                    .child(
-                        label(
-                            move || item().map_or_else(String::new, |v| v.owner),
-                            12.,
-                            tokens::MUTED,
-                        )
-                        .mr(px(24.)),
-                    )
-                    .child(
-                        label(
-                            move || {
-                                item()
-                                    .and_then(|v| v.views)
-                                    .map_or_else(String::new, |n| format!("{} 播放", number(n)))
-                            },
-                            12.,
-                            tokens::MUTED,
-                        )
-                        .mr(px(24.)),
-                    ),
-            )
-            .child(
-                view()
-                    .absolute()
-                    .bottom(px(2.))
-                    .right(px(2.))
-                    .size(px(38.))
-                    .items_center()
-                    .justify_center()
-                    .bind_test_id(move || format!("related-more-{}", at.index()))
-                    .role(AccessibilityRole::Button)
-                    .label("更多操作")
-                    .on_press(more)
-                    .child(icon(MORE_VERT, 17., || rgb(tokens::MUTED))),
-            );
-        focus_ring_only(base, ctx, focused, tokens::radius::SM)
+                self.choose_in(Tab::Related, at.index());
+            },
+            move || {
+                self.shell.note_touch_input();
+                if let Some(card) = self
+                    .related
+                    .with_untracked(|rows| rows.get(at.index()).cloned())
+                {
+                    panel.more(&card)
+                }
+            },
+        )
     }
 }
 

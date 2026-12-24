@@ -1,3 +1,4 @@
+use crate::kit::status::Notice;
 mod composer;
 #[cfg(test)]
 mod tests;
@@ -73,15 +74,21 @@ impl Discussion {
                 .estimated_item_size(px(154.))
                 .on_load_more(move || self.load(true)),
             )
-            .child(when(self.loading, || {
-                view().p(px(12.)).child(label("正在加载评论…", 14., MUTED))
+            .child(when(self.loading, move || {
+                Notice::Loading.inline(self.shell.ui_ctx, "正在加载评论…")
             }))
             .child(when(self.failed, move || {
-                notice(self.error.get(), Some(("重试", move || self.retry())))
+                Notice::Error.action(
+                    self.shell.ui_ctx,
+                    self.error.get(),
+                    "重试",
+                    move || focused(0),
+                    move || self.retry(),
+                )
             }))
             .child(when(
                 move || !self.loading.get() && !self.failed.get() && self.rows.with(Vec::is_empty),
-                || view().p(px(16.)).child(label("暂无评论", 15., MUTED)),
+                move || Notice::Empty.inline(self.shell.ui_ctx, "暂无评论"),
             ))
             .child(self.composer(None, login))
     }

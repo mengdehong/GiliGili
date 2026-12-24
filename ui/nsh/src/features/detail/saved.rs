@@ -19,7 +19,7 @@ impl Button {
             state: signal(None),
             busy: signal(false),
             confirm: signal(false),
-            menu: Picker::new(shell.tv),
+            menu: Picker::for_shell(shell),
             request: Task::new(),
         };
         if data.get().is_upload() {

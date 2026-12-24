@@ -164,10 +164,14 @@ impl Details {
             .child(dynamic(move || {
                 let Some(page) = panel.page.get() else {
                     return match panel.fetch.get() {
-                        Fetch::Failed(_, message) => {
-                            notice(message, Some(("重试", move || self.show_notes())))
-                        }
-                        _ => waiting("正在加载笔记…"),
+                        Fetch::Failed(_, message) => Notice::Error.action(
+                            self.shell.ui_ctx,
+                            message,
+                            "重试",
+                            move || self.focus.get() == Focus::Row(0),
+                            move || self.show_notes(),
+                        ),
+                        _ => Notice::Loading.panel(self.shell.ui_ctx, "正在加载笔记…", None),
                     };
                 };
                 let total = len(&page);

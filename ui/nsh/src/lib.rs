@@ -5,7 +5,7 @@ pub mod policy;
 pub mod theme;
 
 use features::{library, sleep_timer};
-use kit::{picker, style};
+use kit::{picker, status::Notice, style};
 pub use theme::tokens;
 
 use std::{future::Future, path::PathBuf};
@@ -70,6 +70,17 @@ struct Platform {
     clipboard: bool,
     #[serde(default)]
     fullscreen_input: bool,
+}
+
+impl Platform {
+    fn device(&self) -> policy::DeviceKind {
+        policy::DeviceKind::from_platform(
+            self.device_kind.as_deref(),
+            self.tv,
+            self.fullscreen_input,
+            try_os() == Some(nsh_core::platform::Os::Ios),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -331,6 +342,19 @@ pub fn App() -> impl IntoElement {
     with_shell(features::feed::page)
 }
 
+fn startup_error(
+    ctx: Memo<policy::UiContext>,
+    message: impl IntoReactive<SharedString>,
+    retry: impl Fn() + Copy + 'static,
+) -> View {
+    on_host_event("lab.key", move |key| {
+        if key.as_str() == Some("ok") {
+            retry()
+        }
+    });
+    Notice::Error.action(ctx, message, "重试", || true, retry)
+}
+
 fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
     let ready = signal_with(None, SignalEquals::Never);
     let open = Task::new();
@@ -409,14 +433,28 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
     on_host_event("lab.environment", move |value| {
         accept_environment(value.clone());
     });
+    let startup = move || {
+        let platform = environment
+            .get()
+            .and_then(|value| serde_json::from_value::<Platform>(value).ok());
+        let device = platform
+            .as_ref()
+            .map_or(policy::DeviceKind::Handheld, Platform::device);
+        policy::reactive_context(
+            device,
+            signal(device.is_tv()),
+            platform.and_then(|p| p.smallest_width_dp),
+        )
+    };
     view()
         .size_full()
         .bg(rgb(BG))
         .child(dynamic(move || match ready.get() {
             Some(Ok((client, platform))) => untracked(|| {
+                let device_kind = platform.device();
                 let Platform {
-                    tv,
-                    device_kind,
+                    tv: _,
+                    device_kind: _,
                     smallest_width_dp,
                     report_home,
                     secure_storage,
@@ -431,13 +469,6 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     clipboard,
                     fullscreen_input,
                 } = platform;
-                let is_apple_os = try_os() == Some(nsh_core::platform::Os::Ios);
-                let device_kind = policy::DeviceKind::from_platform(
-                    device_kind.as_deref(),
-                    tv,
-                    fullscreen_input,
-                    is_apple_os,
-                );
                 let tv = device_kind.is_tv();
                 let keys = signal(tv);
                 let ui_ctx = policy::reactive_context(device_kind, keys, smallest_width_dp);
@@ -494,13 +525,14 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 });
                 page(shell).into_element()
             }),
-            Some(Err(reason)) => notice(reason, Some(("重试", start))).into_element(),
-            None if missing.get() => notice(
-                "未收到启动配置，请重新打开应用".into(),
-                Some(("重试", retry_missing)),
-            )
-            .into_element(),
-            None => waiting("正在打开 GiliGili").into_element(),
+            Some(Err(reason)) => startup_error(startup(), reason, start).into_element(),
+            None if missing.get() => {
+                startup_error(startup(), "未收到启动配置，请重新打开应用", retry_missing)
+                    .into_element()
+            }
+            None => Notice::Loading
+                .panel(startup(), "正在打开 GiliGili", None)
+                .into_element(),
         }))
 }
 
