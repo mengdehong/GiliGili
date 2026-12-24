@@ -6,27 +6,18 @@ use app_core::{
     RequestError,
     feed::preferences::FeedPrefs,
     segments::{self, Policy},
-    streams::VideoQualityPreference,
+    streams::{
+        AudioQuality, AudioQualityPreference, Codec, LiveQualityPreference, VideoQualityPreference,
+    },
 };
 use media_core::{
-    playback::{HoldRate, SubtitlePolicy},
+    playback::{DEFAULT_RATES, HoldRate, SubtitlePolicy, normalize_rates},
     playlist::EndBehavior,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 const VERSION: u64 = 1;
-pub use media_core::playback::DEFAULT_RATES as RATES;
-pub const HOLD_RATES: [HoldRate; 8] = [
-    HoldRate::Fixed(50),
-    HoldRate::Fixed(100),
-    HoldRate::Fixed(150),
-    HoldRate::Fixed(200),
-    HoldRate::Fixed(250),
-    HoldRate::Fixed(300),
-    HoldRate::Fixed(400),
-    HoldRate::Double,
-];
 pub const SKIP_SECONDS: [u16; 4] = [5, 10, 15, 30];
 pub const CAPTION_SCALES: [u16; 4] = [80, 100, 120, 140];
 
@@ -195,9 +186,13 @@ pub struct Preferences {
     pub subtitle_policy: SubtitlePolicy,
     pub caption_position: CaptionPosition,
     pub caption_scale: u16,
+    pub rates: Vec<u16>,
     pub rate_percent: u16,
     pub hold_rate: HoldRate,
     pub quality: VideoQualityPreference,
+    pub audio_quality: AudioQualityPreference,
+    pub live_quality: LiveQualityPreference,
+    pub preferred_codec: Option<Codec>,
     #[serde(rename = "remember")]
     pub history_mode: HistoryMode,
     pub skip_seconds: u16,
@@ -224,9 +219,13 @@ impl Default for Preferences {
             subtitle_policy: SubtitlePolicy::default(),
             caption_position: CaptionPosition::default(),
             caption_scale: 100,
+            rates: DEFAULT_RATES.to_vec(),
             rate_percent: 100,
             hold_rate: HoldRate::Fixed(200),
             quality: VideoQualityPreference::Automatic,
+            audio_quality: AudioQualityPreference::Fixed(AudioQuality::Kbps192.code()),
+            live_quality: LiveQualityPreference::Automatic,
+            preferred_codec: None,
             history_mode: HistoryMode::default(),
             skip_seconds: 10,
             opening: Policy::Manual,
@@ -294,6 +293,50 @@ impl Preferences {
         app.set_browsing_persistence(enabled);
     }
 
+    pub fn codecs(&self, supported: &[Codec]) -> Vec<Codec> {
+        let mut order = supported.to_vec();
+        if let Some(codec) = self.preferred_codec {
+            order.sort_by_key(|&candidate| candidate != codec);
+        }
+        order
+    }
+
+    pub fn streams(&self, supported: &[Codec]) -> crate::playback::StreamOptions {
+        crate::playback::StreamOptions {
+            video: self.quality,
+            audio: self.audio_quality,
+            codecs: self.codecs(supported),
+        }
+    }
+
+    pub fn set_rates(&mut self, value: &str) -> Result<(), &'static str> {
+        if value.trim().is_empty() {
+            self.rates = DEFAULT_RATES.to_vec();
+            return Ok(());
+        }
+        let mut rates = Vec::new();
+        for token in value
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
+            .filter(|v| !v.is_empty())
+        {
+            let Some(rate) = token
+                .trim_end_matches(['x', 'X', '×'])
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (0.25..=4.).contains(v))
+            else {
+                return Err("请输入 0.25 到 4 之间的倍速");
+            };
+            rates.push((rate * 100.).round() as u16);
+        }
+        normalize_rates(&mut rates);
+        if rates.len() < 2 {
+            return Err("请至少保留一个 1× 以外的倍速");
+        }
+        self.rates = rates;
+        Ok(())
+    }
+
     pub fn held_rate(&self, selected: u16) -> u16 {
         self.hold_rate.resolve(selected).clamp(25, 400)
     }
@@ -314,10 +357,22 @@ impl Preferences {
             .fullscreen
             .filter(|w| (design::PLAYER_DRAWER_MIN..=design::PLAYER_DRAWER_MAX).contains(w));
         self.feed.filters.min_like_percent = self.feed.filters.min_like_percent.min(100);
-        if !RATES.contains(&self.rate_percent) {
+        if let AudioQualityPreference::Fixed(code) = self.audio_quality
+            && AudioQuality::from_code(code).is_none()
+        {
+            self.audio_quality = Self::default().audio_quality;
+        }
+        normalize_rates(&mut self.rates);
+        if self.rates.len() < 2 {
+            self.rates = DEFAULT_RATES.to_vec();
+        }
+        if !self.rates.contains(&self.rate_percent) {
             self.rate_percent = Self::default().rate_percent;
         }
-        if !HOLD_RATES.contains(&self.hold_rate) {
+        if let HoldRate::Fixed(rate) = self.hold_rate
+            && !self.rates.contains(&rate)
+            && !matches!(rate, 200 | 400)
+        {
             self.hold_rate = Self::default().hold_rate;
         }
         if !SKIP_SECONDS.contains(&self.skip_seconds) {
@@ -348,9 +403,13 @@ impl Preferences {
             subtitle_policy: field(&map, "subtitle_policy", default.subtitle_policy),
             caption_position: field(&map, "caption_position", default.caption_position),
             caption_scale: field(&map, "caption_scale", default.caption_scale),
+            rates: field(&map, "rates", default.rates),
             rate_percent: field(&map, "rate_percent", default.rate_percent),
             hold_rate: field(&map, "hold_rate", default.hold_rate),
             quality: field(&map, "quality", default.quality),
+            audio_quality: field(&map, "audio_quality", default.audio_quality),
+            live_quality: field(&map, "live_quality", default.live_quality),
+            preferred_codec: field(&map, "preferred_codec", default.preferred_codec),
             history_mode: if map.contains_key("remember") {
                 field(&map, "remember", HistoryMode::Disabled)
             } else {
@@ -474,6 +533,48 @@ mod tests {
             Some(700.)
         );
         Ok(())
+    }
+
+    #[test]
+    fn stream_selection_prefers_supported_codecs_without_inventing_decoders() {
+        let mut prefs = Preferences::default();
+        let codecs = [Codec::Hevc, Codec::Avc];
+        assert_eq!(prefs.codecs(&codecs), codecs);
+        prefs.preferred_codec = Some(Codec::Av1);
+        assert_eq!(prefs.codecs(&codecs), codecs);
+        prefs.preferred_codec = Some(Codec::Avc);
+        prefs.audio_quality = AudioQualityPreference::Fixed(AudioQuality::HiRes.code());
+        prefs.live_quality = LiveQualityPreference::Fixed(app_core::streams::LiveQuality::Hd);
+        let saved = Preferences::decode(prefs.encode(Value::Null).unwrap()).unwrap();
+        assert_eq!(saved.streams(&codecs).codecs, [Codec::Avc, Codec::Hevc]);
+        assert_eq!(saved.streams(&codecs).audio, prefs.audio_quality);
+        assert_eq!(saved.live_quality.code(), Some(150));
+        assert_eq!(
+            Preferences::decode(json!({"audio_quality": {"fixed": 0}}))
+                .unwrap()
+                .audio_quality,
+            Preferences::default().audio_quality
+        );
+    }
+
+    #[test]
+    fn rate_editor_rejects_unsupported_input_and_keeps_normal_speed() {
+        let mut prefs = Preferences::default();
+        for text in ["4.01", "0.24", "NaN", "1.0", "1.5,broken"] {
+            assert!(prefs.set_rates(text).is_err());
+            assert_eq!(prefs.rates, DEFAULT_RATES);
+        }
+        prefs.set_rates("4×， 1.35、0.25,1.35x").unwrap();
+        prefs.rate_percent = 135;
+        prefs.hold_rate = HoldRate::Fixed(400);
+        let mut saved = Preferences::decode(prefs.encode(Value::Null).unwrap()).unwrap();
+        assert_eq!(saved.rates, [25, 100, 135, 400]);
+        assert_eq!(saved.rate_percent, 135);
+        saved.set_rates("").unwrap();
+        let reset = saved.normalized();
+        assert_eq!(reset.rates, DEFAULT_RATES);
+        assert_eq!(reset.rate_percent, 100);
+        assert_eq!(reset.hold_rate, HoldRate::Fixed(400));
     }
 
     #[test]

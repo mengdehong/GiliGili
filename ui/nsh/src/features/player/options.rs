@@ -86,9 +86,11 @@ impl Player {
                         focused,
                         move || {
                             if menu == Menu::Speed && tool.is_some() {
-                                RATES
-                                    .get(index)
-                                    .is_some_and(|&r| f64::from(r) / 100. == self.speed.get())
+                                self.rates.with(|rates| {
+                                    rates
+                                        .get(index)
+                                        .is_some_and(|&r| f64::from(r) / 100. == self.speed.get())
+                                })
                             } else {
                                 !matches!(menu, Menu::Comments(None) | Menu::Time)
                                     && index == selected

@@ -10,6 +10,10 @@ pub(super) enum Setting {
     Autoplay,
     Comment(Control),
     Rate,
+    Rates,
+    AudioQualityChoice,
+    LiveQualityChoice,
+    PreferredCodec,
     Hold,
     Quality,
     Remember,
@@ -128,6 +132,10 @@ impl Setting {
             Self::Autoplay => ("settings-autoplay", "自动播放"),
             Self::Comment(control) => (comment_setting(control).0, control.label()),
             Self::Rate => ("settings-rate", "播放倍速"),
+            Self::Rates => ("settings-rates", "自定义倍速列表"),
+            Self::AudioQualityChoice => ("settings-audio-quality", "默认音质"),
+            Self::LiveQualityChoice => ("settings-live-quality", "直播清晰度"),
+            Self::PreferredCodec => ("settings-codec", "首选视频编码"),
             Self::Hold => ("settings-hold", "长按临时倍速"),
             Self::Quality => ("settings-quality", "默认清晰度"),
             Self::Remember => ("settings-remember", "本机观看和搜索记录"),
@@ -173,6 +181,10 @@ impl Setting {
                 InputMode::DpadRemote => "按住遥控器右方向键加速，松开恢复。",
                 InputMode::SiriRemote => "按住遥控器右侧加速，松开恢复。",
             },
+            Self::Rates => "播放器和快捷键共用。移除当前默认倍速后恢复为 1×。",
+            Self::PreferredCodec => "仅使用设备支持的编码。首选编码不可用时按设备顺序回退。",
+            Self::LiveQualityChoice => "自动模式下遇到持续卡顿会尝试降低清晰度。",
+            Self::AudioQualityChoice => "不提供该音轨时选择接近的音质。",
             Self::Quality => "可用清晰度取决于片源和账号权限。",
             Self::Remember => {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
@@ -305,27 +317,72 @@ impl Setting {
             Self::EndBehavior => choices(p.end_behavior, END_BEHAVIORS, |p, v| p.end_behavior = v),
             Self::Hold => choices(
                 p.hold_rate,
-                HOLD_RATES.map(|v| {
-                    (
-                        v,
-                        match v {
-                            HoldRate::Fixed(rate) => format!("{}×", f64::from(rate) / 100.),
-                            HoldRate::Double => "当前速度的两倍，最高 4×".to_owned(),
-                        },
-                    )
-                }),
+                p.rates
+                    .iter()
+                    .copied()
+                    .chain([200, 400].into_iter().filter(|r| !p.rates.contains(r)))
+                    .map(HoldRate::Fixed)
+                    .chain([HoldRate::Double])
+                    .map(|v| {
+                        (
+                            v,
+                            match v {
+                                HoldRate::Fixed(rate) => format!("{:.2}×", f64::from(rate) / 100.),
+                                HoldRate::Double => "当前速度的两倍，最高 4×".to_owned(),
+                            },
+                        )
+                    }),
                 |p, v| p.hold_rate = v,
             ),
             Self::Rate => choices(
                 p.rate_percent,
-                RATES
+                p.rates
                     .iter()
-                    .map(|&v| (v, format!("{}×", f64::from(v) / 100.))),
+                    .map(|&v| (v, format!("{:.2}×", f64::from(v) / 100.))),
                 |p, v| p.rate_percent = v,
             ),
-            Self::Quality => choices(p.quality, QUALITIES.map(|v| (v, v.label())), |p, v| {
-                p.quality = v
-            }),
+            Self::Rates => Link(format!("{} 档", p.rates.len())),
+            Self::Quality => choices(
+                p.quality,
+                std::iter::once(VideoQualityPreference::Automatic)
+                    .chain(
+                        VideoQuality::ALL
+                            .iter()
+                            .copied()
+                            .map(VideoQualityPreference::Fixed),
+                    )
+                    .map(|v| (v, v.label())),
+                |p, v| p.quality = v,
+            ),
+            Self::AudioQualityChoice => choices(
+                p.audio_quality,
+                std::iter::once(AudioQualityPreference::Automatic)
+                    .chain(
+                        AudioQuality::ALL
+                            .iter()
+                            .map(|q| AudioQualityPreference::Fixed(q.code())),
+                    )
+                    .map(|v| (v, v.label())),
+                |p, v| p.audio_quality = v,
+            ),
+            Self::LiveQualityChoice => choices(
+                p.live_quality,
+                std::iter::once(LiveQualityPreference::Automatic)
+                    .chain(
+                        LiveQuality::ALL
+                            .iter()
+                            .copied()
+                            .map(LiveQualityPreference::Fixed),
+                    )
+                    .map(|v| (v, v.label())),
+                |p, v| p.live_quality = v,
+            ),
+            Self::PreferredCodec => choices(
+                p.preferred_codec,
+                std::iter::once((None, "跟随设备"))
+                    .chain(Codec::ALL.iter().map(|&v| (Some(v), v.label()))),
+                |p, v| p.preferred_codec = v,
+            ),
             Self::SubtitlePolicy => choices(p.subtitle_policy, SubtitlePolicy::ALL, |p, v| {
                 p.subtitle_policy = v
             }),
@@ -462,11 +519,3 @@ fn comment_setting(control: Control) -> (&'static str, &'static str) {
         Control::Colored => ("settings-dm-colored", ""),
     }
 }
-
-const QUALITIES: [VideoQualityPreference; 5] = [
-    VideoQualityPreference::Automatic,
-    VideoQualityPreference::Fixed(VideoQuality::P1080),
-    VideoQualityPreference::Fixed(VideoQuality::P720),
-    VideoQualityPreference::Fixed(VideoQuality::P480),
-    VideoQualityPreference::Fixed(VideoQuality::P360),
-];

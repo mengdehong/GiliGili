@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{LiveQuality, VideoQuality};
+use super::{AudioQuality, LiveQuality, VideoQuality};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,4 +49,19 @@ pub enum AudioQualityPreference {
     #[default]
     Automatic,
     Fixed(u32),
+}
+
+impl AudioQualityPreference {
+    pub fn label(self) -> String {
+        let AudioQualityPreference::Fixed(code) = self else {
+            return "自动".to_owned();
+        };
+        match AudioQuality::from_code(code) {
+            Some(quality @ (AudioQuality::Dolby | AudioQuality::Dolby30255)) => {
+                format!("{} ({code})", quality.label())
+            }
+            Some(quality) => quality.label().to_owned(),
+            None => code.to_string(),
+        }
+    }
 }

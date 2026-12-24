@@ -94,6 +94,7 @@ impl Player {
             id: stored(0),
             status: signal(Status::default()),
             progress: stored(None),
+            rates: stored(prefs.rates.clone()),
             speed: signal(options.map_or(f64::from(prefs.rate_percent) / 100., |s| s.speed)),
             picture: signal(options.map_or_else(Picture::default, |s| s.picture)),
             source_aspect: signal(media_core::playback::ASPECT_RATIO),
@@ -309,14 +310,16 @@ impl Player {
             s.position_ms = position.as_millis() as u64;
         });
         self.story.resolving.replace(Some(clip.clone()));
-        let codecs = self.shell.codecs.get();
-        let quality = self.shell.preferences.get_untracked().quality;
+        let streams = self
+            .shell
+            .preferences
+            .with_untracked(|p| p.streams(&self.shell.codecs.get()));
         let choices = self.restore_choices.get();
         self.shell.load(
             self.request,
             Priority::Playback,
             move |app| {
-                let mut playback = Playback::open(app, &video, clip, &codecs, quality, choices)?;
+                let mut playback = Playback::open(app, &video, clip, streams, choices)?;
                 if choices.is_some_and(Choices::audio_only) && !playback.audio_only() {
                     return Ok(None);
                 }
@@ -830,6 +833,14 @@ impl Player {
         self.reveal();
     }
 
+    pub(super) fn seek_step(self, forward: bool) {
+        let delta = self
+            .shell
+            .preferences
+            .with_untracked(|p| 1000 * i64::from(p.skip_seconds));
+        self.seek(if forward { delta } else { -delta });
+    }
+
     pub(super) fn seek(self, delta: i64) {
         let duration = self.status.with_untracked(|s| s.duration_ms);
         if duration == 0 {
@@ -1285,7 +1296,9 @@ impl Player {
                 let index = self.item.get_untracked();
                 match key {
                     "left" | "up" | "shiftTab" => self.item.set(index.saturating_sub(1)),
-                    "right" | "down" | "tab" => self.item.set((index + 1).min(RATES.len() - 1)),
+                    "right" | "down" | "tab" => self
+                        .item
+                        .set((index + 1).min(self.rates.with(|rates| rates.len()) - 1)),
                     "ok" => self.choose(menu, index),
                     "back" | "menu" => self.menu_back(menu),
                     _ => {}
@@ -1388,13 +1401,9 @@ impl Player {
                 }
                 self.reveal();
             }
-            "left" | "rewind" => {
-                self.seek(-1000 * i64::from(self.shell.preferences.get_untracked().skip_seconds))
-            }
+            "left" | "rewind" => self.seek_step(false),
             "right" if self.right_down() => {}
-            "right" | "forward" => {
-                self.seek(1000 * i64::from(self.shell.preferences.get_untracked().skip_seconds))
-            }
+            "right" | "forward" => self.seek_step(true),
             "ok" => self.activate(self.tool.get_untracked().unwrap_or(Tool::Play)),
             "toggle" | "pause" | "play" => self.command(key, Value::Null),
             "menu" | "up"
@@ -1440,8 +1449,8 @@ impl Player {
         match tool {
             Tool::Play => self.command("toggle", Value::Null),
             Tool::Next => self.step(Move::Next),
-            Tool::Rewind => self.seek(-15_000),
-            Tool::Forward => self.seek(15_000),
+            Tool::Rewind => self.seek_step(false),
+            Tool::Forward => self.seek_step(true),
             Tool::Sound => self.toggle_mute(),
             Tool::Episodes => {
                 self.hide.cancel();
@@ -1585,10 +1594,12 @@ impl Player {
                 .map(|(_, label)| (*label).into())
                 .collect(),
             Menu::Sound => self.sound_labels(),
-            Menu::Speed => RATES
-                .iter()
-                .map(|&s| format!("{}×", f64::from(s) / 100.))
-                .collect(),
+            Menu::Speed => self.rates.with(|rates| {
+                rates
+                    .iter()
+                    .map(|&s| format!("{}×", f64::from(s) / 100.))
+                    .collect()
+            }),
             Menu::Fit => self.picture_labels(),
             Menu::Caption(panel) => self.captions.labels(panel),
             Menu::Comments(None) => Self::comment_labels(),
@@ -1669,9 +1680,9 @@ impl Player {
             return;
         }
         if menu == Menu::Speed && self.popover_tool(menu).is_some() {
-            if let Some(rate) = RATES.get(index) {
+            if let Some(rate) = self.rates.with(|rates| rates.get(index).copied()) {
                 self.item.set(index);
-                self.apply_rate(*rate);
+                self.apply_rate(rate);
             }
             return;
         }
@@ -1689,8 +1700,8 @@ impl Player {
             Menu::Order => self.choose_order(index),
             Menu::Sound => self.choose_level(index),
             Menu::Speed => {
-                if let Some(rate) = RATES.get(index) {
-                    self.apply_rate(*rate);
+                if let Some(rate) = self.rates.with(|rates| rates.get(index).copied()) {
+                    self.apply_rate(rate);
                 }
             }
             Menu::Fit => self.choose_picture(index),

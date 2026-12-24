@@ -185,11 +185,13 @@ impl Player {
 
     pub(super) fn rate_index(self) -> usize {
         let rate = (self.speed.get() * 100.).round() as u16;
-        RATES
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, r)| r.abs_diff(rate))
-            .map_or(0, |(i, _)| i)
+        self.rates.with(|rates| {
+            rates
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, r)| r.abs_diff(rate))
+                .map_or(0, |(i, _)| i)
+        })
     }
 
     fn speed_controls(self) -> View {
@@ -211,7 +213,7 @@ impl Player {
                 step_slider(
                     ctx,
                     "播放倍速",
-                    (RATES.len() - 1) as u16,
+                    (self.rates.with(|rates| rates.len()) - 1) as u16,
                     move || current() as u16,
                     move || format!("{}×", self.speed.get()),
                     || false,

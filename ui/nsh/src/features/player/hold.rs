@@ -77,9 +77,7 @@ impl Player {
                 if matches!(before, State::Waiting | State::Key(_)) {
                     self.cancel_hold();
                     if before == State::Waiting {
-                        self.seek(
-                            1000 * i64::from(self.shell.preferences.get_untracked().skip_seconds),
-                        );
+                        self.seek_step(true);
                     }
                 }
             }

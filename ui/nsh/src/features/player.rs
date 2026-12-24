@@ -41,7 +41,7 @@ use mobile_client::{
     comments::{Comments, Control},
     playback::{Choices, Playback, Source},
     playlist::{Move, Trail},
-    preferences::{CaptionPosition, RATES},
+    preferences::CaptionPosition,
 };
 use nsh_core::{TouchEvent, TouchPhase};
 use serde_json::json;
@@ -404,6 +404,7 @@ pub(super) struct Player {
     id: Stored<i64>,
     status: Signal<Status>,
     progress: Stored<Option<(u64, bool)>>,
+    rates: Stored<Vec<u16>>,
     speed: Signal<f64>,
     picture: Signal<Picture>,
     source_aspect: Signal<f32>,

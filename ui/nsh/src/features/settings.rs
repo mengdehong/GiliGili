@@ -13,11 +13,13 @@ use fields::{Field, Setting};
 
 use app_core::history::SearchHint;
 use app_core::segments::{PgcKind, Policy};
-use app_core::streams::{VideoQuality, VideoQualityPreference};
+use app_core::streams::{
+    AudioQuality, AudioQualityPreference, Codec, LiveQuality, LiveQualityPreference, VideoQuality,
+    VideoQualityPreference,
+};
 use mobile_client::comments::Control;
 use mobile_client::preferences::{
-    CAPTION_SCALES, CaptionPosition, CardDensity, HOLD_RATES, HistoryMode, Preferences, RATES,
-    SKIP_SECONDS,
+    CAPTION_SCALES, CaptionPosition, CardDensity, HistoryMode, Preferences, SKIP_SECONDS,
 };
 
 use super::feed::{Browser, PageRail};
@@ -81,7 +83,11 @@ impl Category {
             Self::Detail(page) => page.groups(),
             Self::Playback => &[
                 ("播放与画质", &[Autoplay, Muted, Quality]),
-                ("播放与交互", &[Rate, Hold, Skip]),
+                ("播放与交互", &[Rate, Hold, Skip, Rates]),
+                (
+                    "音画偏好",
+                    &[AudioQualityChoice, LiveQualityChoice, PreferredCodec],
+                ),
                 (
                     "连播与跳过",
                     &[
@@ -685,7 +691,7 @@ impl Editor {
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
             Setting::Width(side) => return self.open_width(side),
-            Setting::Filter(_) | Setting::CommentWords | Setting::PostWords => {
+            Setting::Filter(_) | Setting::CommentWords | Setting::PostWords | Setting::Rates => {
                 return self.edit_text(setting);
             }
             Setting::Hidden => {
@@ -997,7 +1003,16 @@ mod tests {
         assert!(Setting::Muted.apply(&original, 1).muted);
         assert_eq!(Setting::Rate.apply(&original, 7).rate_percent, 250);
         assert_eq!(
-            Setting::Quality.apply(&original, 2).quality,
+            Setting::Quality
+                .apply(
+                    &original,
+                    VideoQuality::ALL
+                        .iter()
+                        .position(|v| *v == VideoQuality::P720)
+                        .unwrap()
+                        + 1
+                )
+                .quality,
             VideoQualityPreference::Fixed(VideoQuality::P720)
         );
         let private = Setting::Remember.apply(&original, 1);

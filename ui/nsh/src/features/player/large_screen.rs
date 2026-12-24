@@ -24,8 +24,10 @@ impl Player {
                 move || bar.get().visible(Tool::Rewind),
                 move || {
                     [
-                        self.action_icon(Tool::Rewind, REWIND, "后退 15 秒", "player-rewind"),
-                        self.action_icon(Tool::Forward, SKIP, "前进 15 秒", "player-forward"),
+                        self.seek_button(Tool::Rewind, REWIND, "后退")
+                            .test_id("player-rewind"),
+                        self.seek_button(Tool::Forward, SKIP, "前进")
+                            .test_id("player-forward"),
                     ]
                 },
             ))

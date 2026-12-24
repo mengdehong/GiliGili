@@ -428,13 +428,17 @@ impl Default for PlayerOptions {
     }
 }
 
+pub fn normalize_rates(rates: &mut Vec<u16>) {
+    rates.retain(|rate| (25..=400).contains(rate));
+    rates.push(NORMAL_RATE);
+    rates.sort_unstable();
+    rates.dedup();
+}
+
 impl PlayerOptions {
     pub fn normalize(&mut self) {
         self.subtitles.normalize();
-        self.rates.retain(|rate| (25..=400).contains(rate));
-        self.rates.push(NORMAL_RATE);
-        self.rates.sort_unstable();
-        self.rates.dedup();
+        normalize_rates(&mut self.rates);
         if !self.rates.contains(&self.video.rate) {
             self.video.rate = NORMAL_RATE;
         }

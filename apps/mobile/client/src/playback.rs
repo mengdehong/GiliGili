@@ -22,6 +22,12 @@ use url::Url;
 
 use crate::catalog;
 
+pub struct StreamOptions {
+    pub video: VideoQualityPreference,
+    pub audio: AudioQualityPreference,
+    pub codecs: Vec<Codec>,
+}
+
 pub struct Playback {
     clip: catalog::Clip,
     catalog: StreamCatalog,
@@ -109,23 +115,22 @@ impl Playback {
         app: &Application,
         detail: &catalog::Detail,
         clip: impl Into<catalog::Clip>,
-        codecs: &[Codec],
-        quality: VideoQualityPreference,
+        options: StreamOptions,
         restored: Option<Choices>,
     ) -> Result<Self, RequestError> {
+        let StreamOptions {
+            video,
+            audio,
+            codecs,
+        } = options;
         let bandwidth = app.online_playback();
         let clip = clip.into().resolve(app, detail)?;
         let mut catalog = detail.stream_catalog(app, &clip)?;
         catalog
             .video
             .retain(|track| track.codec.is_none_or(|c| codecs.contains(&c)));
-        let selected = catalog::selection(
-            &catalog,
-            quality,
-            AudioQualityPreference::Fixed(30280),
-            codecs,
-        )?;
-        let mut plan = Plan::new(&catalog, selected, codecs, quality, restored);
+        let selected = catalog::selection(&catalog, video, audio, &codecs)?;
+        let mut plan = Plan::new(&catalog, selected, &codecs, video, restored);
         let interactive = detail.video.interactive || clip.scene().is_some();
         if interactive {
             plan.audio_only = false;
@@ -141,7 +146,7 @@ impl Playback {
             plan,
             interactive,
             catalog,
-            codecs: codecs.to_vec(),
+            codecs,
             routes: Routes::default(),
             bandwidth,
         })

@@ -88,7 +88,10 @@ impl Player {
                 } else {
                     Direction::Forward
                 };
-                if let Some(rate) = step_rate(RATES, current, direction) {
+                if let Some(rate) = self
+                    .rates
+                    .with(|rates| step_rate(rates, current, direction))
+                {
                     self.apply_rate(rate);
                 }
             }

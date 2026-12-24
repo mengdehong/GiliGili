@@ -161,7 +161,13 @@ pub(super) fn page(
         room,
         request: Task::new(),
         stall: Task::new(),
-        policy: stored(live::Quality::default()),
+        policy: stored(
+            saved
+                .live_quality
+                .code()
+                .map(live::Quality::fixed)
+                .unwrap_or_default(),
+        ),
         error: signal(None),
         loading: signal(true),
         playback: stored(None),
@@ -368,7 +374,9 @@ impl Room {
         self.playback.replace(None);
         let room = self.room;
         let shell = self.shell;
-        let codecs = shell.codecs.get();
+        let codecs = shell
+            .preferences
+            .with_untracked(|p| p.codecs(&shell.codecs.get()));
         let flv = shell.flv;
         shell.load(
             self.request,
@@ -452,7 +460,9 @@ impl Room {
         };
         self.policy.replace(next);
         let room = self.room;
-        let codecs = shell.codecs.get();
+        let codecs = shell
+            .preferences
+            .with_untracked(|p| p.codecs(&shell.codecs.get()));
         let flv = shell.flv;
         shell.load(
             self.request,

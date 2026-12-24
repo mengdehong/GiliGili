@@ -349,8 +349,10 @@ impl Player {
         };
         let origin = panel.session;
         let choices = self.choices();
-        let codecs = self.shell.codecs.get();
-        let quality = self.shell.preferences.with_untracked(|p| p.quality);
+        let streams = self
+            .shell
+            .preferences
+            .with_untracked(|p| p.streams(&self.shell.codecs.get()));
         let detail = self.detail.get();
         story.busy.set(true);
         story.error.set(None);
@@ -374,7 +376,7 @@ impl Player {
                     Pick::Replay => clip,
                     Pick::Restart => Clip::from(clip.number()),
                 };
-                let mut playback = Playback::open(app, &detail, next, &codecs, quality, choices)?;
+                let mut playback = Playback::open(app, &detail, next, streams, choices)?;
                 let source = playback.source(start)?;
                 if source.access.is_limited() {
                     return Err(RequestError::Unavailable("此剧情分支没有完整片源。".into()));

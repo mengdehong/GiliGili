@@ -50,18 +50,9 @@ impl Player {
                         if e.clicks == 2 {
                             let fraction = e.position.x.0 / width.get_untracked().max(1.);
                             if fraction < 0.35 {
-                                self.seek(
-                                    -1000
-                                        * i64::from(
-                                            self.shell.preferences.get_untracked().skip_seconds,
-                                        ),
-                                )
+                                self.seek_step(false)
                             } else if fraction > 0.65 {
-                                self.seek(
-                                    1000 * i64::from(
-                                        self.shell.preferences.get_untracked().skip_seconds,
-                                    ),
-                                )
+                                self.seek_step(true)
                             } else {
                                 self.command("toggle", Value::Null)
                             }

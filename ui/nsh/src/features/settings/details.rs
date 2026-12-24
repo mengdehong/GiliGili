@@ -243,6 +243,12 @@ impl Editor {
             .with_untracked(|prefs| match setting {
                 Setting::CommentWords => prefs.comments.keywords.join(","),
                 Setting::PostWords => prefs.dynamics.keywords.join(","),
+                Setting::Rates => prefs
+                    .rates
+                    .iter()
+                    .map(|v| (f64::from(*v) / 100.).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 Setting::Filter(field) => field.saved(&prefs.feed),
                 _ => String::new(),
             });
@@ -268,6 +274,13 @@ impl Editor {
         }
         let client = self.shell.client.get();
         let mut prefs = self.shell.preferences.get_untracked();
+        if setting == Setting::Rates {
+            match prefs.set_rates(value) {
+                Ok(()) => self.persist_then(prefs.normalized(), move || self.close_text()),
+                Err(error) => self.text.error.set(error.into()),
+            }
+            return;
+        }
         if matches!(setting, Setting::CommentWords | Setting::PostWords) {
             let mut keywords = Vec::new();
             app_core::feed::preferences::append_keywords(&mut keywords, value);
@@ -318,6 +331,11 @@ impl Editor {
                 "settings-words",
                 "多个词用逗号分隔，忽略大小写。留空可清除。",
                 MAX_INPUT,
+            ),
+            Setting::Rates => (
+                "settings-rates-input",
+                "用逗号分隔 0.25–4，如 0.75, 1, 1.5。始终保留 1×，留空恢复默认。",
+                2400,
             ),
             Setting::Filter(field) => ("feed-input", feed::hint(field), MAX_INPUT),
             _ => ("settings-input", "", MAX_INPUT),

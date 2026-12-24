@@ -186,6 +186,19 @@ impl Player {
             self.toolbar()
         })
     }
+    pub(super) fn seek_button(self, tool: Tool, glyph: &'static str, name: &'static str) -> View {
+        hud_action(
+            self.shell.ui_ctx,
+            move || {
+                let seconds = self.shell.preferences.with(|p| p.skip_seconds);
+                HudAction::new(glyph, format!("{name} {seconds} 秒"))
+            },
+            move || self.hud_focused(tool),
+            || false,
+            move || self.hud_press(tool),
+        )
+    }
+
     pub(super) fn action_icon(
         self,
         tool: Tool,

@@ -26,7 +26,9 @@ impl Hit {
             Setting::Remember => "无痕 隐私",
             Setting::ManageAccounts => "登录 用途 游客",
             Setting::More(Detail::Video) => "视频过滤规则 屏蔽",
-            Setting::Quality => "分辨率",
+            Setting::Quality => "分辨率 HDR 4K 8K 杜比",
+            Setting::AudioQualityChoice => "Hi-Res 杜比 声音 比特率 kbps",
+            Setting::PreferredCodec => "解码 HEVC AVC AV1 H264 H265",
             Setting::Hold => "加速",
             _ => "",
         };

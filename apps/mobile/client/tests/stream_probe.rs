@@ -1,7 +1,7 @@
 //! Inspect public stream metadata without retaining video, URL or account data.
 mod common;
 
-use app_core::streams::{Codec, VideoQualityPreference};
+use app_core::streams::Codec;
 use common::{guest, public};
 use mobile_client::{catalog, playback::Playback};
 
@@ -18,8 +18,7 @@ fn stream_shape() -> Result<(), &'static str> {
         &app,
         &detail,
         part,
-        &[Codec::Avc],
-        VideoQualityPreference::Automatic,
+        mobile_client::preferences::Preferences::default().streams(&[Codec::Avc]),
         None,
     ))?;
     let source = public(media.source(start))?;

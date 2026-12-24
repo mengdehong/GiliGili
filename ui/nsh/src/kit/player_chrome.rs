@@ -171,15 +171,17 @@ pub fn hud_icon_button(
     )
 }
 
-#[derive(Clone, Copy)]
 pub struct HudAction {
     glyph: &'static str,
-    name: &'static str,
+    name: SharedString,
 }
 
 impl HudAction {
-    pub const fn new(glyph: &'static str, name: &'static str) -> Self {
-        Self { glyph, name }
+    pub fn new(glyph: &'static str, name: impl Into<SharedString>) -> Self {
+        Self {
+            glyph,
+            name: name.into(),
+        }
     }
 
     pub fn playback(playing: bool) -> Self {
