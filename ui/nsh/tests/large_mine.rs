@@ -47,13 +47,16 @@ fn tablet_keeps_the_media_library_when_narrow_and_restores_it_from_history() -> 
     assert!(ui.screen().id("id:login-captcha").is_err());
     key(&mut ui, "right")?;
     key(&mut ui, "ok")?;
-    expect(&mut ui, "text:忘记密码")?;
+    expect(&mut ui, "id:login-reveal")?;
+    assert!(!ui.shows("忘记密码"));
     for k in ["down", "down", "right", "ok"] {
         key(&mut ui, k)?;
     }
     key(&mut ui, "down")?;
     assert!(ui.screen().accessibility_state("id:login-reveal")?.selected);
     assert!(ui.screen().accessibility_state("id:login-agree")?.selected);
+    key(&mut ui, "down")?;
+    assert!(ui.screen().accessibility_state("id:login-submit")?.selected);
     key(&mut ui, "down")?;
     assert!(ui.screen().accessibility_state("id:login-submit")?.selected);
     assert!(ui.screen().accessibility_state("id:rail-account")?.selected);

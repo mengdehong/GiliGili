@@ -68,6 +68,13 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
                 && field.bounds.origin.x.0 + field.bounds.size.width.0 <= 320.
         );
     }
+    let submit = ui
+        .screen()
+        .layout("id:login-submit")?
+        .ok_or("submit")?
+        .bounds;
+    assert!(submit.size.width.0 <= 220.);
+    assert!((submit.origin.x.0 + submit.size.width.0 / 2. - 160.).abs() < 1.);
     ui.press("id:login-send")?;
     expect(&mut ui, "text:请先阅读并同意用户协议和隐私政策。")?;
     ui.press("id:login-agree")?;

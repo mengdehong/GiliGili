@@ -33,7 +33,6 @@ enum Item {
     Submit,
     Terms,
     Privacy,
-    Recover,
     Refresh,
 }
 
@@ -327,11 +326,11 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     Err(error) => self.message.set(error),
                 }
             }
-            Item::Terms | Item::Privacy | Item::Recover => {
-                let url = match item {
-                    Item::Terms => "https://www.bilibili.com/blackboard/account-useragreement.html",
-                    Item::Privacy => "https://www.bilibili.com/blackboard/privacy-h5.html",
-                    _ => "https://passport.bilibili.com/pc/passport/findPassword",
+            Item::Terms | Item::Privacy => {
+                let url = if item == Item::Terms {
+                    "https://www.bilibili.com/blackboard/account-useragreement.html"
+                } else {
+                    "https://www.bilibili.com/blackboard/privacy-h5.html"
                 };
                 if self.shell.ui_ctx.get_untracked().is_tv() {
                     self.message.set(format!("请在手机浏览器打开 {url}"));
@@ -374,9 +373,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 Item::Privacy,
                 Item::Submit,
             ]);
-            if f.password() {
-                items.push(Item::Recover);
-            }
         }
         let at = items
             .iter()
@@ -414,7 +410,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         f.item.set(target);
         match target {
             Item::Qr | Item::Sms | Item::Password => f.scroll.scroll_to_offset(px(0.), false),
-            Item::Submit | Item::Recover => f.scroll.scroll_to_end(false),
+            Item::Submit => f.scroll.scroll_to_end(false),
             _ => {}
         }
     }
@@ -889,20 +885,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     },
                 )
                 .test_id("login-submit")
+                .self_center()
+                .w_full()
+                .max_w(move || px(if ctx.get().is_tv() { 240. } else { 200. }))
                 .h(move || px(if ctx.get().is_tv() { 58. } else { 50. }))
                 .rounded(px(tokens::radius::MD)),
             )
-            .child(when(password, move || {
-                self.control(Item::Recover, "忘记密码", || false)
-                    .h(px(42.))
-                    .child(
-                        text("忘记密码")
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).label),
-                            )
-                            .text_color(rgb(tokens::MUTED)),
-                    )
-            }))
     }
 
     fn login_header(self) -> View {
