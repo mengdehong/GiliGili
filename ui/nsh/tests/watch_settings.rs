@@ -33,5 +33,29 @@ fn watch_sync_is_explicit_and_independent_from_local_history() -> Result<(), Str
         assert_eq!(saved.watch_sync, enabled);
         assert!(saved.remember());
     }
+    ui.press("id:settings-remember-option-2")?;
+    wait_selected(&mut ui, "id:settings-remember-option-2")?;
+    let saved = Preferences::load().map_err(|_| "persistent privacy")?;
+    assert!(!saved.remember() && !saved.watch_sync);
+    ui.press("id:settings-cat-4")?;
+    wait_selected(&mut ui, "id:settings-remember-option-2")?;
+    ui.press("id:settings-remember-option-1")?;
+    wait_selected(&mut ui, "id:settings-remember-option-1")?;
+    assert!(
+        Preferences::load()
+            .map_err(|_| "session privacy")?
+            .remember()
+    );
+    ui.press("id:settings-search")?;
+    ui.type_text("id:settings-query", "启动 无痕")?;
+    let hit = "id:find-settings-remember";
+    ui.wait_for(hit)?;
+    assert_eq!(ui.screen().count(hit)?, 1);
+    ui.press(hit)?;
+    wait_selected(&mut ui, "id:settings-account")?;
+    wait_selected(&mut ui, "id:settings-remember-option-1")?;
+    ui.press("id:settings-remember-option-0")?;
+    wait_selected(&mut ui, "id:settings-remember-option-0")?;
+    assert!(Preferences::load().map_err(|_| "saved")?.remember());
     Ok(())
 }

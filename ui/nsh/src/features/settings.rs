@@ -266,7 +266,7 @@ impl Category {
             ],
             Self::Accounts => &[
                 ("账号与用途", &[ManageAccounts]),
-                ("记录与同步", &[WatchSync]),
+                ("记录与同步", &[Remember, WatchSync]),
                 (
                     "消息",
                     &[
@@ -940,6 +940,7 @@ impl Editor {
                     | Setting::CaptionPosition
                     | Setting::Skip
                     | Setting::TrackButtons
+                    | Setting::Remember
                     | Setting::ProgressStyle
                     | Setting::PreferredCodec
             )

@@ -35,7 +35,7 @@ impl Hit {
             Setting::OfflineMedia => "离线缓存 占用 大小 空间 下载管理 清空播放进度",
             Setting::LocalHistory => "管理 清空观看记录 历史 续播进度",
             Setting::ClearSearch => "清空搜索历史 删除记录",
-            Setting::Remember => "无痕 隐私",
+            Setting::Remember => "启动 开启 无痕模式 隐私 本次不记 始终不记",
             Setting::WatchSync => "历史 跨端 云端 续播 记录",
             Setting::More(Detail::Badges) | Setting::Badge(_) => "消息 未读 红点 标记 计数",
             Setting::ManageAccounts => "登录 用途 游客",
@@ -107,6 +107,7 @@ impl Editor {
     fn find(self, term: &str) {
         let q = term.trim().to_lowercase();
         let mut hits = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut pages = Vec::new();
         for section in Section::ALL {
             if section.tabs().is_empty() {
@@ -135,7 +136,7 @@ impl Editor {
                         group,
                         setting,
                     };
-                    if q.is_empty() || hit.matches(&q) {
+                    if (q.is_empty() || hit.matches(&q)) && seen.insert(setting.id()) {
                         hits.push(hit);
                     }
                 }
