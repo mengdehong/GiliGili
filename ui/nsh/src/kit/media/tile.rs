@@ -43,9 +43,7 @@ impl VideoTile {
             let p = ctx.get();
             geo.get().width < if p.is_tv() { 245. } else { 226. }
         };
-        let base = view()
-            .w_full()
-            .flex_col()
+        let base = ui_nsh_widgets::video_tile()
             .p(move || {
                 px(if large {
                     TileMetrics::INSET
@@ -60,7 +58,6 @@ impl VideoTile {
             })
             .on_press(open)
             .on_long_press(options)
-            .role(AccessibilityRole::Button)
             .bind_test_id(move || format!("video-card-{}", index()))
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .label(move || {
@@ -362,65 +359,62 @@ impl VideoTile {
                     .text_size(move || px(12. * geo.get().scale))
             })
         };
-        view()
-            .w_full()
-            .mt(move || px(design::TITLE_GAP * geo.get().scale))
-            .child(
-                text(move || data.get().title.clone())
-                    .number_of_lines(2)
-                    .h(move || px(line() * if state.get().single_line { 1. } else { 2. }))
-                    .line_height(move || px(line()))
-                    .font_weight(FontWeight(design::CARD_WEIGHT))
-                    .text_size(move || px(geo.get().title))
-                    .text_color(move || {
-                        rgb(if hovered.get() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    }),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(move || px(if geo.get().width < 210. { 2. } else { 4. }))
-                    .h(move || px(meta_height()))
-                    .pr(move || px(menu()))
-                    .child(
-                        when(
-                            move || state.get().creator,
-                            move || {
-                                view()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(move || px(meta_height()))
-                                    .justify_center()
-                                    .role(AccessibilityRole::Button)
-                                    .bind_test_id(move || format!("card-owner-{}", index()))
-                                    .label(move || format!("打开 {} 的主页", data.get().owner))
-                                    .tooltip(super::super::controls::icon_hint("打开 UP 主空间"))
-                                    .on_press(creator)
-                                    .hover(|v| v.bg(rgb(tokens::SELECTION)))
-                                    .child(owner())
-                            },
-                        )
-                        .otherwise(move || view().flex_1().min_w_0().child(owner())),
-                    )
-                    .child(when(
-                        move || data.get().views.is_some(),
-                        move || metric(geo, EYE, tokens::MUTED, move || data.get().views),
-                    ))
-                    .child(when(
-                        move || date.with(Option::is_some),
+        ui_nsh_widgets::tile_caption(
+            move || data.get().title.clone(),
+            move || ui_nsh_widgets::TitleMetrics {
+                size: geo.get().title,
+                line_height: line(),
+                single_line: state.get().single_line,
+            },
+            FontWeight(design::CARD_WEIGHT),
+            move || {
+                rgb(if hovered.get() {
+                    tokens::ACCENT
+                } else {
+                    tokens::INK
+                })
+            },
+            view()
+                .flex_row()
+                .items_center()
+                .gap(move || px(if geo.get().width < 210. { 2. } else { 4. }))
+                .h(move || px(meta_height()))
+                .pr(move || px(menu()))
+                .child(
+                    when(
+                        move || state.get().creator,
                         move || {
-                            text(move || date.get().unwrap_or_default())
-                                .number_of_lines(1)
-                                .text_color(rgb(tokens::MUTED))
-                                .text_size(move || px(geo.get().metadata))
+                            view()
+                                .flex_1()
+                                .min_w_0()
+                                .h(move || px(meta_height()))
+                                .justify_center()
+                                .role(AccessibilityRole::Button)
+                                .bind_test_id(move || format!("card-owner-{}", index()))
+                                .label(move || format!("打开 {} 的主页", data.get().owner))
+                                .tooltip(super::super::controls::icon_hint("打开 UP 主空间"))
+                                .on_press(creator)
+                                .hover(|v| v.bg(rgb(tokens::SELECTION)))
+                                .child(owner())
                         },
-                    )),
-            )
+                    )
+                    .otherwise(move || view().flex_1().min_w_0().child(owner())),
+                )
+                .child(when(
+                    move || data.get().views.is_some(),
+                    move || metric(geo, EYE, tokens::MUTED, move || data.get().views),
+                ))
+                .child(when(
+                    move || date.with(Option::is_some),
+                    move || {
+                        text(move || date.get().unwrap_or_default())
+                            .number_of_lines(1)
+                            .text_color(rgb(tokens::MUTED))
+                            .text_size(move || px(geo.get().metadata))
+                    },
+                )),
+        )
+        .mt(move || px(design::TITLE_GAP * geo.get().scale))
     }
 }
 

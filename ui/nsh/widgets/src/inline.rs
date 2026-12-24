@@ -1,3 +1,7 @@
+mod finished;
+
+pub use finished::{Card, finished_cards};
+
 use std::collections::HashMap;
 
 use nsh_core::{
@@ -89,8 +93,10 @@ struct Node {
     part: Option<Part>,
 }
 
+type Nodes = HashMap<NodeId, Node>;
+
 impl Node {
-    fn row(self, nodes: &mut HashMap<NodeId, Node>) -> Option<Row> {
+    fn parts(self, nodes: &mut Nodes) -> Option<(usize, Bounds<Points>, Node)> {
         let Part::Button = self.part? else {
             return None;
         };
@@ -102,12 +108,17 @@ impl Node {
         let Part::Cover(cover) = image.part? else {
             return None;
         };
+        Some((cover, image.frame, copy))
+    }
+
+    fn row(self, nodes: &mut Nodes) -> Option<Row> {
+        let (cover, image, copy) = self.parts(nodes)?;
         let [title, more @ ..] = copy.children.as_slice() else {
             return None;
         };
         let title = nodes.remove(title)?;
-        let inset = image.frame.origin.x.0;
-        let cover_gap = copy.frame.origin.x.0 - inset - image.frame.size.width.0;
+        let inset = image.origin.x.0;
+        let cover_gap = copy.frame.origin.x.0 - inset - image.size.width.0;
         let mut label_gap = 0.;
         let mut subtitle = None;
         let mut details = false;
@@ -128,7 +139,7 @@ impl Node {
         };
         Some(Row {
             cover,
-            cover_size: [image.frame.size.width.0, image.frame.size.height.0],
+            cover_size: [image.size.width.0, image.size.height.0],
             inset,
             cover_gap,
             label_gap,
@@ -140,7 +151,7 @@ impl Node {
 }
 
 pub fn related_rows(videos: impl Iterator<Item = (String, String)>) -> Option<Vec<Row>> {
-    mount(List {
+    mount_rows(List {
         items: videos
             .map(|(title, owner)| Item {
                 title,
@@ -155,7 +166,7 @@ pub fn related_rows(videos: impl Iterator<Item = (String, String)>) -> Option<Ve
 pub fn related_seasons(
     seasons: impl Iterator<Item = (String, Option<String>, bool)>,
 ) -> Option<Vec<Row>> {
-    mount(List {
+    mount_rows(List {
         items: seasons
             .map(|(title, subtitle, details)| Item {
                 title,
@@ -167,20 +178,42 @@ pub fn related_seasons(
     })
 }
 
-fn mount(list: List) -> Option<Vec<Row>> {
+fn mount_rows(list: List) -> Option<Vec<Row>> {
     if list.items.is_empty() {
         return Some(Vec::new());
     }
     let context = EngineContext::default().with(list);
     let _entered = context.enter();
     let source = engine_context::<List>()?;
-    let mut core = Core::new(ApproxTextEngine, Size::default());
+    let (children, mut nodes) = mount(
+        &Root::of::<Recommendations>(),
+        Size::default(),
+        source.items.len(),
+    )?;
+    children
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let row = nodes.remove(&id)?.row(&mut nodes)?;
+            let item = &source.items[index];
+            (row.cover == index
+                && row.cover_size == source.cover_size
+                && row.title.text == item.title
+                && row.subtitle.as_ref().map(|s| &s.text) == item.subtitle.as_ref()
+                && row.details == item.details)
+                .then_some(row)
+        })
+        .collect()
+}
+
+fn mount(root: &Root, viewport: Size<Points>, count: usize) -> Option<(Vec<NodeId>, Nodes)> {
+    let mut core = Core::new(ApproxTextEngine, viewport);
     core.set_environment(Environment {
         pixel_ratio: QUARTER_POINT_GRID,
         ..Default::default()
     });
-    core.mount_root(&Root::of::<Recommendations>());
-    let mut nodes = HashMap::<NodeId, Node>::new();
+    core.mount_root(root);
+    let mut nodes = Nodes::new();
     for item in core.commit()?.items {
         match item {
             MountItem::Insert {
@@ -224,23 +257,7 @@ fn mount(list: List) -> Option<Vec<Row>> {
         return None;
     };
     let list = nodes.remove(list)?;
-    if list.children.len() != source.items.len() {
-        return None;
-    }
-    list.children
-        .into_iter()
-        .enumerate()
-        .map(|(index, id)| {
-            let row = nodes.remove(&id)?.row(&mut nodes)?;
-            let item = &source.items[index];
-            (row.cover == index
-                && row.cover_size == source.cover_size
-                && row.title.text == item.title
-                && row.subtitle.as_ref().map(|s| &s.text) == item.subtitle.as_ref()
-                && row.details == item.details)
-                .then_some(row)
-        })
-        .collect()
+    (list.children.len() == count).then_some((list.children, nodes))
 }
 
 #[cfg(test)]
