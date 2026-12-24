@@ -14,6 +14,7 @@ use ui_model::design;
 #[derive(Clone, Copy)]
 pub struct RailItem<T> {
     pub value: T,
+    pub unread: Option<Memo<bool>>,
     pub id: &'static str,
     pub glyph: &'static str,
     pub label: &'static str,
@@ -64,6 +65,7 @@ pub fn destinations<T: Copy + 'static>(
                             glyph,
                             id,
                             label,
+                            ..
                         } = item;
                         let focused = move || focused(value);
                         let active = move || active(value);
@@ -131,6 +133,7 @@ pub fn destinations<T: Copy + 'static>(
     });
     let render_item = move |RailItem {
                                 value,
+                                unread,
                                 glyph,
                                 id,
                                 label,
@@ -170,6 +173,21 @@ pub fn destinations<T: Copy + 'static>(
                     tokens::MUTED
                 })
             }));
+        let base = base.child(unread.map(|visible| {
+            when(
+                move || visible.get(),
+                move || {
+                    view()
+                        .test_id("rail-unread")
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(4.))
+                        .size(px(8. * scale))
+                        .rounded(px(5.))
+                        .bg(rgb(tokens::status::DANGER))
+                },
+            )
+        }));
         let base = base.child(when(
             move || ctx.get().shows_rail_labels(),
             move || {

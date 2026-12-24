@@ -19,6 +19,8 @@ pub enum Primary {
     Film,
     #[serde(skip)]
     Mine,
+    #[serde(skip)]
+    Notifications,
 }
 
 impl Primary {
@@ -64,13 +66,14 @@ impl Primary {
             Self::Account => "账号管理",
             Self::Settings => "设置",
             Self::Mine => "我的",
+            Self::Notifications => "通知",
         }
     }
 
     pub fn movable(self) -> bool {
         !matches!(
             self,
-            Self::Home | Self::Settings | Self::Mine | Self::Account
+            Self::Home | Self::Settings | Self::Mine | Self::Notifications | Self::Account
         )
     }
 

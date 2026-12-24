@@ -25,6 +25,7 @@ fn NavigationFixture() -> impl IntoElement {
     .into_iter()
     .enumerate()
     .map(|(value, id)| RailItem {
+        unread: (value == 0).then(|| computed(move || current.get() == 0)),
         value,
         id,
         label: id,
@@ -116,7 +117,9 @@ fn full_width_toolbar_and_grouped_destinations_survive_resize() -> Result<(), St
         assert!(!row.hidden && !row.clipped, "{id}");
     }
     assert!(ui.screen().accessibility_state("id:prev")?.disabled);
+    assert!(ui.screen().id("id:rail-unread").is_ok());
     ui.press("id:five")?;
+    assert!(ui.screen().id("id:rail-unread").is_err());
     assert!(ui.screen().accessibility_state("id:five")?.selected);
     assert!(!ui.screen().accessibility_state("id:prev")?.disabled);
     ui.set_viewport(Size {
@@ -177,6 +180,7 @@ fn PhoneFixture() -> impl IntoElement {
         .into_iter()
         .enumerate()
         .map(|(value, id)| RailItem {
+            unread: None,
             value,
             id,
             label: id,

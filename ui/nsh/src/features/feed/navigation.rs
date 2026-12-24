@@ -92,7 +92,8 @@ impl PageRail {
             return;
         }
         self.focus.set(None);
-        if self.active == Primary::Settings && item == self.active {
+        if matches!(self.active, Primary::Settings | Primary::Notifications) && item == self.active
+        {
             return;
         }
         b.sheet.set(None);
@@ -128,10 +129,13 @@ impl Chrome {
                     .filter(|&item| {
                         !matches!(
                             item,
-                            Primary::Account | Primary::Downloads | Primary::History
+                            Primary::Account
+                                | Primary::Downloads
+                                | Primary::History
+                                | Primary::Settings
                         ) && supported(item)
                     })
-                    .chain([Primary::Mine])
+                    .chain([Primary::Notifications, Primary::Settings, Primary::Mine])
                     .collect(),
             )
         } else {
@@ -170,7 +174,7 @@ impl Chrome {
         while split > 0
             && matches!(
                 self.primary[split - 1],
-                Primary::Downloads | Primary::Settings | Primary::Mine
+                Primary::Downloads | Primary::Notifications | Primary::Settings | Primary::Mine
             )
         {
             split -= 1;
@@ -274,6 +278,7 @@ pub(super) fn short_label(item: Primary) -> &'static str {
         Primary::Mine => "我的",
         Primary::Downloads => "离线",
         Primary::Account => "账号",
+        Primary::Notifications => "通知",
         Primary::Settings => "设置",
     }
 }
@@ -290,6 +295,7 @@ pub(super) fn rail_icon(item: Primary) -> (&'static str, &'static str) {
         Primary::Mine => (PROFILE, "nav-mine"),
         Primary::Downloads => (DOWNLOAD, "rail-downloads"),
         Primary::Account => (PROFILE, "rail-account"),
+        Primary::Notifications => (BELL, "rail-notifications"),
         Primary::Settings => (SETTINGS, "rail-settings"),
     }
 }
@@ -357,6 +363,7 @@ impl Browser {
             Primary::Social => self.social_page(),
             Primary::Downloads => self.sheet.set(Some(Sheet::Downloads)),
             Primary::Account => self.sheet.set(Some(Sheet::Account)),
+            Primary::Notifications => self.sheet.set(Some(Sheet::Notifications)),
             Primary::Settings => self.sheet.set(Some(Sheet::Settings)),
         }
     }
@@ -500,6 +507,7 @@ impl Browser {
                 };
                 RailItem {
                     value,
+                    unread: (value == Primary::Notifications).then_some(self.notices.any),
                     id,
                     glyph,
                     label,
@@ -626,6 +634,7 @@ mod tests {
                 Primary::Live,
                 Primary::Anime,
                 Primary::Film,
+                Primary::Notifications,
                 Primary::Settings,
                 Primary::Mine
             ]
@@ -661,7 +670,10 @@ mod tests {
         let custom = desktop(&prefs);
         assert!(custom.uses_rail(full) && custom.uses_rail(split));
         assert_eq!(custom.primary, default.primary);
-        assert_eq!(custom.primary.len(), 7);
+        assert_eq!(
+            custom.side_rail_groups().1,
+            [Primary::Notifications, Primary::Settings, Primary::Mine]
+        );
     }
 
     #[test]

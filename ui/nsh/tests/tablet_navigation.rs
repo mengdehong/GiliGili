@@ -28,6 +28,7 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
         for id in [
             "id:rail-account",
             "id:rail-live",
+            "id:rail-notifications",
             "id:rail-settings",
             "id:search-open",
         ] {

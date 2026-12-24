@@ -15,6 +15,7 @@ mod library;
 mod listen_test;
 mod mine;
 mod navigation;
+mod notifications;
 mod phone;
 mod phone_tabs;
 mod travel;
@@ -71,6 +72,7 @@ enum Sheet {
     Areas,
     Downloads,
     Account,
+    Notifications,
     Settings,
     Feed,
     Recording,
@@ -368,6 +370,7 @@ pub(in crate::features) struct Browser {
     detail_focus: Signal<Option<Primary>>,
     gallery: gallery::Gallery,
     sheet: Signal<Option<Sheet>>,
+    notices: notifications::Badges,
     banner: Signal<Option<String>>,
     banner_timeout: Task,
     anchor: Stored<usize>,
@@ -484,6 +487,7 @@ pub(crate) fn page(shell: Shell) -> View {
         detail: detail::Navigation::new(),
         gallery: gallery::Gallery::new(shell),
         sheet: signal(None),
+        notices: notifications::Badges::new(shell),
         banner: signal(None),
         banner_timeout: Task::new(),
         anchor: stored(0),
@@ -717,6 +721,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         .into_element(),
                         Sheet::Recording => settings::recording(shell, close).into_element(),
                         Sheet::Feed => settings::feed::page(shell, close).into_element(),
+                        Sheet::Notifications => notifications::page(b, close).into_element(),
                         Sheet::Settings => settings::page(shell, b, close).into_element(),
                         Sheet::Shortcuts => super::shortcuts::help(shell, close).into_element(),
                         Sheet::Account => account::page(
@@ -733,7 +738,13 @@ pub(crate) fn page(shell: Shell) -> View {
                         .absolute()
                         .inset_0()
                         .when(
-                            matches!(sheet, Sheet::Downloads | Sheet::Settings | Sheet::Account),
+                            matches!(
+                                sheet,
+                                Sheet::Downloads
+                                    | Sheet::Settings
+                                    | Sheet::Account
+                                    | Sheet::Notifications
+                            ),
                             |v| v.bg(rgb(tokens::BG)),
                         )
                         .child(content)
@@ -1417,7 +1428,7 @@ impl Browser {
     fn page_open(self) -> bool {
         matches!(
             self.sheet.get(),
-            Some(Sheet::Downloads | Sheet::Settings | Sheet::Account)
+            Some(Sheet::Downloads | Sheet::Settings | Sheet::Account | Sheet::Notifications)
         )
     }
 

@@ -17,7 +17,7 @@ icons!(
     HOME: "home-simple", HISTORY: "clock-rotate-right", SEARCH: "search", REFRESH: "refresh",
     BACK: "nav-arrow-left", CLOSE: "xmark", PLAY: "play", PAUSE: "pause", BIG: "expand",
     SMALL: "collapse", CHAT: "chat-lines", CHAT_OFF: "chat-lines-off", SUBTITLE: "closed-captions-tag", EYE: "eye",
-    SETTINGS: "settings", DOWNLOAD: "download", PROFILE: "user-circle",
+    BELL: "bell", SETTINGS: "settings", DOWNLOAD: "download", PROFILE: "user-circle",
     COPY: "copy", EDIT: "edit-pencil", ERASE: "trash", DONE: "check",
     SAVE: "bookmark", LIST: "list", SHIELD: "shield",
     SOUND: "sound-high", MUTE: "sound-off",
