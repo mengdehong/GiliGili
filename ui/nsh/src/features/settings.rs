@@ -5,6 +5,7 @@ mod details;
 mod diagnostics;
 pub(crate) mod feed;
 mod fields;
+mod keyboard;
 mod large_screen;
 mod messages;
 mod navigation;
@@ -191,7 +192,7 @@ impl Category {
                     &[More(Detail::Diagnostics), Feedback, Repository],
                 ),
             ],
-            Self::Keys => &[("键盘操作", &[Shortcuts])],
+            Self::Keys => keyboard::GROUPS,
             Self::Data => &[(
                 "网络与数据",
                 &[
@@ -286,6 +287,7 @@ struct Editor {
     accounts: accounts::Panel,
     network: network::Panel,
     messages: messages::Panel,
+    keyboard: keyboard::Panel,
     backup: backup::Panel,
     cloud: cloud::Panel,
     confirm: Signal<Option<Confirm>>,
@@ -324,6 +326,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         accounts: accounts::Panel::new(shell),
         network: network::Panel::new(),
         messages: messages::Panel::new(shell),
+        keyboard: keyboard::Panel::new(shell),
         backup: backup::Panel::new(),
         cloud: cloud::Panel::new(shell),
         confirm: signal(None),
@@ -432,6 +435,11 @@ pub(super) fn page(
         true
     });
 
+    on_host_event("giligili.shortcut", move |event| {
+        if let Some(key) = event.as_str() {
+            editor.capture(key);
+        }
+    });
     editor.observe_messages();
     let ctx = shell.ui_ctx;
 
@@ -447,6 +455,7 @@ pub(super) fn page(
                     editor.account_open.get()
                         || editor.accounts.open.get()
                         || editor.messages.open.get().is_some()
+                        || editor.keyboard.open.get().is_some()
                         || editor.cloud.open.get()
                         || editor.confirm.get().is_some()
                         || editor.shortcuts_open.get()
@@ -534,6 +543,10 @@ pub(super) fn page(
             move || editor.messages.open.get().is_some(),
             move || editor.message_picker(),
         ))
+        .child(when(
+            move || editor.keyboard.open.get().is_some(),
+            move || editor.binding_picker(),
+        ))
         .child(when(editor.shortcuts_open, move || {
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
         }))
@@ -568,6 +581,10 @@ impl Editor {
             | Setting::ManageAccounts => self.shell.secure_storage,
             Setting::Feedback | Setting::Repository => !self.shell.tv,
             Setting::CopyInfo => self.shell.clipboard,
+            Setting::Binding(action, _) => {
+                !self.shell.tv && super::shortcuts::available(self.shell, action)
+            }
+            Setting::ResetKeys => !self.shell.tv,
             Setting::Message(item) => self.messages.available(item),
             Setting::Space(_) => {
                 self.shell.secure_storage && self.shell.policy_untracked().is_tablet()
@@ -765,6 +782,7 @@ impl Editor {
             && self.picker.get().is_none()
             && !self.accounts.open.get()
             && self.messages.open.get().is_none()
+            && self.keyboard.open.get().is_none()
             && !self.cloud.open.get()
             && self.confirm.get().is_none()
             && !self.shortcuts_open.get()
@@ -778,6 +796,10 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.keyboard.open.get_untracked().is_some() {
+            self.keyboard.open.set(None);
+            return;
+        }
         if self.messages.open.get_untracked().is_some() {
             return self.message_back();
         }
@@ -881,6 +903,8 @@ impl Editor {
             Setting::SponsorMinimum | Setting::SponsorServer => return self.edit_text(setting),
             Setting::ClearCache => return self.ask(Confirm::Cache),
             Setting::Reset => return self.ask(Confirm::Reset),
+            Setting::ResetKeys => return self.ask(Confirm::Bindings),
+            Setting::Binding(action, _) => return self.bind(action, None),
             Setting::Import | Setting::Export => return self.document(setting),
             Setting::WebCheck | Setting::WebUpload | Setting::WebRestore => {
                 return self.transfer(setting);
@@ -990,6 +1014,9 @@ impl Editor {
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
+        if self.keyboard.open.get_untracked().is_some() {
+            return self.binding_key(key);
+        }
         if self.messages.open.get_untracked().is_some() {
             return self.message_key(key);
         }

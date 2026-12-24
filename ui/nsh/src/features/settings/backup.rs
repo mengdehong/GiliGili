@@ -7,6 +7,7 @@ use nsh_core::picker::{FilePickRequest, PickedStatus};
 pub(super) enum Confirm {
     Cache,
     Reset,
+    Bindings,
     Upload,
     Restore,
 }
@@ -102,6 +103,12 @@ impl Editor {
                 "再次浏览时将重新加载内容。保留离线下载、账号、观看记录和设置。",
                 "清理",
             ),
+            Confirm::Bindings => (
+                "settings-confirm-keys",
+                "恢复默认快捷键？",
+                "移除自定义绑定，重新启用已解除的快捷键。",
+                "恢复",
+            ),
             Confirm::Reset => (
                 "settings-confirm-reset",
                 "恢复默认设置？",
@@ -143,6 +150,11 @@ impl Editor {
         }
         match action {
             Some(Confirm::Cache) => self.clear_cache(),
+            Some(Confirm::Bindings) => {
+                let mut next = self.shell.preferences.get_untracked();
+                next.shortcuts = Default::default();
+                self.persist_then(next, move || self.message.set("已恢复默认快捷键".into()));
+            }
             Some(Confirm::Reset) => {
                 let defaults = self.shell.preferences.with_untracked(backup::reset);
                 self.persist_then(defaults, move || self.message.set("已重置".into()));

@@ -1,5 +1,5 @@
 use super::*;
-use ui_model::shortcuts::{self, Shortcut};
+use ui_model::shortcuts::Shortcut;
 
 impl Browser {
     pub(super) fn listen_for_shortcuts(self) {
@@ -21,7 +21,11 @@ impl Browser {
                 self.travel(true);
                 return;
             }
-            let Some(action) = e.as_str().and_then(shortcuts::default_app) else {
+            let Some(action) = e.as_str().and_then(|key| {
+                self.shell
+                    .preferences
+                    .with_untracked(|p| p.shortcuts.resolve_app(key))
+            }) else {
                 return;
             };
             if let Some(sheet) = self.sheet.get_untracked() {

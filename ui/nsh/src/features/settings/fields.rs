@@ -78,6 +78,8 @@ pub(super) enum Setting {
     QuickFavorite,
     FavoriteFolder,
     Shortcuts,
+    Binding(ui_model::shortcuts::Shortcut, &'static str),
+    ResetKeys,
     Source,
     Keep,
     Search(Option<SearchHint>),
@@ -185,6 +187,8 @@ impl Setting {
             Self::Search(Some(SearchHint::Default)) => ("settings-search-default", "默认搜索词"),
             Self::ManageAccounts => ("settings-manage-accounts", "账号管理"),
             Self::Shortcuts => ("settings-shortcuts", "键盘快捷键"),
+            Self::ResetKeys => ("settings-reset-keys", "恢复所有默认快捷键"),
+            Self::Binding(action, id) => (id, keyboard::title(action)),
             Self::Muted => ("settings-muted", "默认静音"),
             Self::Autoplay => ("settings-autoplay", "自动播放"),
             Self::Comment(control) => (comment_setting(control).0, control.label()),
@@ -694,6 +698,15 @@ impl Setting {
             }
             Self::ManageAccounts | Self::FavoriteFolder => Link(String::new()),
             Self::Shortcuts => Link("查看".into()),
+            Self::ResetKeys => Link(
+                if p.shortcuts.is_default() {
+                    "默认"
+                } else {
+                    "自定义"
+                }
+                .into(),
+            ),
+            Self::Binding(action, _) => Link(keyboard::value(p, action)),
             Self::Feed => Link(feed::source_label(&p.feed).into()),
             Self::Navigation => Link(p.navigation.home_start.label().into()),
             Self::Rules => Link(format!("{} 条", p.danmaku.rules().len())),

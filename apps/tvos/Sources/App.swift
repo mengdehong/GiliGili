@@ -25,6 +25,63 @@ final class GiliGiliScene: UIResponder, UIWindowSceneDelegate {
 }
 
 final class GiliGiliWindow: UIWindow {
+    #if os(iOS)
+    private func keyboard(_ key: UIKey) -> String? {
+        let flags = key.modifierFlags.intersection([.control, .command, .alternate, .shift])
+        let character = key.charactersIgnoringModifiers.lowercased()
+        if flags == .alternate {
+            if key.keyCode == .keyboardLeftArrow { return "back" }
+            if key.keyCode == .keyboardRightArrow { return "shortcut:alt-right" }
+            return nil
+        }
+        if flags == .command || flags == .control {
+            switch character {
+            case "f", "o", "r", ",", "1", "2", "3", "4", "5":
+                return "shortcut:secondary-\(character)"
+            case "[", "]": return "shortcut:ctrl-\(character)"
+            default: return nil
+            }
+        }
+        let letter = character.count == 1 && "abcdefghijklmnopqrstuvwxyz".contains(character)
+        if flags == .shift {
+            if key.keyCode == .keyboardRightArrow { return "shortcut:shift-right" }
+            if key.keyCode == .keyboardTab { return "shiftTab" }
+            if key.keyCode == .keyboardSlash { return "shortcut:shift-/" }
+            return letter ? "shortcut:shift-\(character)" : nil
+        }
+        guard flags.isEmpty else { return nil }
+        switch key.keyCode {
+        case .keyboardUpArrow: return "up"
+        case .keyboardDownArrow: return "down"
+        case .keyboardLeftArrow: return "left"
+        case .keyboardRightArrow: return "right"
+        case .keyboardTab: return "tab"
+        case .keyboardEscape: return "back"
+        case .keyboardSpacebar: return "toggle"
+        case .keyboardReturnOrEnter, .keypadEnter: return "ok"
+        default:
+            guard letter || (character.count == 1 && "0123456789,.[]".contains(character)) else { return nil }
+            return "shortcut:\(character)"
+        }
+    }
+    #endif
+
+    private func action(_ press: UIPress, _ controller: GiliGiliController) -> String? {
+        #if os(iOS)
+        if let key = press.key { return keyboard(key) }
+        #endif
+        switch press.type {
+        case .upArrow: return "up"
+        case .downArrow: return "down"
+        case .leftArrow: return "left"
+        case .rightArrow: return "right"
+        case .select: return "ok"
+        case .menu where controller.handlesBack: return "back"
+        case .playPause: return "toggle"
+        default: return nil
+        }
+    }
+
     override func sendEvent(_ event: UIEvent) {
         guard let presses = event as? UIPressesEvent,
               let controller = rootViewController as? GiliGiliController,
@@ -34,17 +91,7 @@ final class GiliGiliWindow: UIWindow {
         }
         var handled = false
         for press in presses.allPresses {
-            let key: String
-            switch press.type {
-            case .upArrow: key = "up"
-            case .downArrow: key = "down"
-            case .leftArrow: key = "left"
-            case .rightArrow: key = "right"
-            case .select: key = "ok"
-            case .menu where controller.handlesBack: key = "back"
-            case .playPause: key = "toggle"
-            default: continue
-            }
+            guard let key = action(press, controller) else { continue }
             if press.phase == .began { controller.route(key) }
             if key == "right" || key == "ok" {
                 if press.phase == .ended { controller.route(key == "right" ? "rightUp" : "okUp") }

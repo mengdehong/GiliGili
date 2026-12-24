@@ -11,9 +11,11 @@ impl Player {
         blocked: impl FnOnce() -> bool,
         page: impl FnOnce(Shortcut) -> bool,
     ) {
-        if self.statistics.visible.get_untracked()
-            && shortcuts::default_player(key) == Some(Shortcut::Stats)
-        {
+        let action = self
+            .shell
+            .preferences
+            .with_untracked(|p| p.shortcuts.resolve(key));
+        if self.statistics.visible.get_untracked() && action == Some(Shortcut::Stats) {
             self.hide_statistics();
             return;
         }
@@ -27,7 +29,6 @@ impl Player {
         }) {
             return;
         }
-        let action = shortcuts::default_player(key);
         if self.lock.active.get_untracked() && !action.is_some_and(Shortcut::allowed_while_locked) {
             self.lock.reveal();
             return;
@@ -43,7 +44,7 @@ impl Player {
             }
             return;
         }
-        if shortcuts::default_app(key) == Some(Shortcut::Search) {
+        if action == Some(Shortcut::Search) {
             if !page(Shortcut::Search) && !self.audio_only() {
                 self.find_caption();
             }

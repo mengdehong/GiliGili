@@ -272,7 +272,7 @@ pub(super) fn page(
         true
     });
     on_host_event("giligili.shortcut", move |event| {
-        use ui_model::shortcuts::{self, Shortcut};
+        use ui_model::shortcuts::Shortcut;
         if shell.in_pip.get_untracked()
             || r.sleep_menu.active()
             || r.menu.get_untracked()
@@ -283,7 +283,9 @@ pub(super) fn page(
             return;
         }
         let Some(key) = event.as_str() else { return };
-        let action = shortcuts::default_player(key).or_else(|| shortcuts::default_app(key));
+        let action = shell
+            .preferences
+            .with_untracked(|p| p.shortcuts.resolve(key));
         if r.lock.active.get_untracked() && !action.is_some_and(Shortcut::allowed_while_locked) {
             r.lock.reveal();
             return;

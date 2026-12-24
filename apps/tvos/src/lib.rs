@@ -155,7 +155,10 @@ pub unsafe extern "C" fn giligili_key(host: *mut AppView, key: *const c_char) {
             "okUp" => ("giligili.keyUp", "ok"),
             "rightUp" => ("giligili.keyUp", "right"),
             "cancelKeys" => ("giligili.keyUp", "cancel"),
-            _ => ("giligili.key", key),
+            _ => match key.strip_prefix("shortcut:") {
+                Some(chord) => ("giligili.shortcut", chord),
+                None => ("giligili.key", key),
+            },
         };
         let _ = view.host().send(event, Value::String(value.to_owned()));
     }
