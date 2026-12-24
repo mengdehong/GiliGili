@@ -386,15 +386,22 @@ impl Details {
         let links = rich::Links::new(shell, data.get().is_upload(), move || {
             player.key("pause");
         });
+        let comments_enabled = phone.is_some()
+            || shell
+                .preferences
+                .with_untracked(|p| p.show_comments(data.get().series().is_some()));
         let discussion = Discussion::new(
             shell,
-            if workspace.actions().is_some() {
+            if !comments_enabled {
+                None
+            } else if workspace.actions().is_some() {
                 mobile_client::replies::Topic::phone_video(&data.get().video)
             } else {
                 mobile_client::replies::Topic::video(&data.get().video)
             },
             links,
-        );
+        )
+        .with_description(&data.get().video.description);
         let read_comments = signal(false);
         let about_expanded = signal(false);
         let inline = computed(move || {
@@ -448,6 +455,11 @@ impl Details {
                         !matches!(t, Tab::Comments | Tab::About | Tab::Related | Tab::Notes)
                     })
                     .chain([Tab::Danmaku])
+                    .collect()
+            } else if !comments_enabled {
+                tabs.iter()
+                    .copied()
+                    .filter(|t| *t != Tab::Comments)
                     .collect()
             } else {
                 tabs
@@ -533,7 +545,9 @@ impl Details {
         });
         if let Some(resume) = resume {
             this.restore(resume);
-        } else if let Some(Target::Comment(_, anchor)) = nav.current.get_untracked() {
+        } else if comments_enabled
+            && let Some(Target::Comment(_, anchor)) = nav.current.get_untracked()
+        {
             this.tab.set(Tab::Comments);
             this.focus.set(Focus::Row(0));
             this.discussion.anchor.replace(Some(anchor));
@@ -923,6 +937,16 @@ impl Details {
                 .with(|data| data.local().is_none() && !data.video.interactive)
     }
 
+    fn comments_enabled(self) -> bool {
+        self.data.with(|data| {
+            data.local().is_none()
+                && self
+                    .shell
+                    .preferences
+                    .with(|p| p.show_comments(data.series().is_some()))
+        })
+    }
+
     fn drawer_tabs(self) -> Vec<FullscreenDrawerTab> {
         let mut list = Vec::new();
         let data = self.data.get();
@@ -932,7 +956,7 @@ impl Details {
         if data.local().is_none() && data.series().is_none() {
             list.push(FullscreenDrawerTab::Related);
         }
-        if data.local().is_none() {
+        if self.comments_enabled() {
             list.push(FullscreenDrawerTab::Comments);
         }
         if self.shell.family == UiFamily::LargeScreen

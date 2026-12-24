@@ -145,7 +145,16 @@ impl Category {
                         Search(Some(SearchHint::Default)),
                     ],
                 ),
-                ("屏蔽与过滤", &[More(details::Detail::Video), Hidden]),
+                ("评论与互动", &[More(Detail::Discussion), RecordSent]),
+                (
+                    "屏蔽与过滤",
+                    &[
+                        More(Detail::Video),
+                        More(Detail::Comments),
+                        More(Detail::Posts),
+                        Hidden,
+                    ],
+                ),
             ],
             Self::Accounts => &[("账号与用途", &[ManageAccounts])],
         }
@@ -617,6 +626,9 @@ impl Editor {
                 Err(error) => {
                     self.shell.preferences.set(client.preferences());
                     self.picker.set(None);
+                    if self.text.setting.get_untracked().is_some() {
+                        self.text.error.set("保存失败，请重试".into())
+                    }
                     self.message.set(match error {
                         RequestError::Unavailable(_) => describe(&error),
                         _ => "保存失败，请重试".into(),
@@ -634,7 +646,9 @@ impl Editor {
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
             Setting::Width(side) => return self.open_width(side),
-            Setting::Filter(_) => return self.edit_text(setting),
+            Setting::Filter(_) | Setting::CommentWords | Setting::PostWords => {
+                return self.edit_text(setting);
+            }
             Setting::Hidden => {
                 self.feed.show_hidden();
                 self.feed_open.set(true);

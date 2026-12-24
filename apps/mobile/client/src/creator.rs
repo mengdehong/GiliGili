@@ -352,6 +352,15 @@ pub fn page(
     query: &Query,
     cursor: Option<&Position>,
 ) -> Result<Page, RequestError> {
+    filtered_page(app, query, cursor, &Default::default())
+}
+
+pub(crate) fn filtered_page(
+    app: &Application,
+    query: &Query,
+    cursor: Option<&Position>,
+    filters: &app_core::dynamics::Filters,
+) -> Result<Page, RequestError> {
     let space = app.space_client()?;
     let reader = space.uid();
     let cursor = cursor
@@ -380,11 +389,18 @@ pub fn page(
             )?;
             let identity = reader.map_or(Identity::Guest, Identity::Saved);
             app.verify_reader(Purpose::Main, identity)?;
+            let blocked = blocked(app)?;
             let items = dynamic
                 .items
                 .into_iter()
                 .filter_map(|item| match item {
-                    FeedItem::Post(post) => Some(crate::article::post_card(*post, identity, false)),
+                    FeedItem::Post(mut post) => {
+                        if !filters.allows(&post, &|id| blocked.contains_key(&id)) {
+                            return None;
+                        }
+                        crate::social::apply_cards(filters, &mut post);
+                        Some(crate::article::post_card(*post, identity, false))
+                    }
                     FeedItem::Folded(_) => None,
                 })
                 .collect();

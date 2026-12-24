@@ -106,10 +106,11 @@ pub(super) fn page(
     let job = Task::new();
     let load = move || {
         state.set(None);
+        let filters = shell.preferences.with_untracked(|p| p.dynamics.clone());
         shell.load(
             job,
             Priority::Interactive,
-            move |app| service::read(app, source),
+            move |app| service::read_filtered(app, source, &filters),
             move |result| {
                 state.set(Some(result.map(Location::start).map_err(|e| {
                     log::warn!("article: {}", e.diagnostic());

@@ -152,13 +152,22 @@ pub struct Reference {
 }
 
 pub fn read(app: &Application, source: Source) -> Result<Arc<Document>, RequestError> {
+    read_filtered(app, source, &Default::default())
+}
+
+pub fn read_filtered(
+    app: &Application,
+    source: Source,
+    filters: &app_core::dynamics::Filters,
+) -> Result<Arc<Document>, RequestError> {
     let account = app.playback_account_for(Purpose::Main)?;
     let identity = account.uid.map_or(Identity::Guest, Identity::Saved);
     let cookie = account.cookie.as_ref();
     let article = match source.kind {
         Kind::Article(article) => app.articles().article(article, cookie)?,
         Kind::Post(target) => {
-            let post = app.dynamic_feed().dynamic_detail(target, cookie)?;
+            let mut post = app.dynamic_feed().dynamic_detail(target, cookie)?;
+            crate::social::apply_cards(filters, &mut post);
             app.verify_reader(Purpose::Main, identity)?;
             return post::document(source, post, identity).map(Arc::new);
         }

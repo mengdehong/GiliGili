@@ -33,7 +33,7 @@ impl Details {
             let wide = self.inline.get().two_pane;
             let visible = !self.player.fills_window();
             untracked(|| {
-                if wide && visible {
+                if wide && visible && self.comments_enabled() {
                     self.discussion.show();
                 }
                 let focus = self.focus.get_untracked();
@@ -103,7 +103,7 @@ impl Details {
         }
         self.player.reload_video();
         self.focus.set(Focus::Refresh);
-        if self.data.get().local().is_none() {
+        if self.comments_enabled() {
             self.discussion
                 .activate(CommentTool::Refresh, self.main_comments);
         }
@@ -249,6 +249,11 @@ impl Details {
         let side = Focus::Tab(active);
         let actions = self.workspace_actions();
         let first = actions[0];
+        let bottom = if self.comments_enabled() {
+            Focus::CommentTool(self.discussion.selected())
+        } else {
+            side
+        };
         let comments = self.discussion.len();
         let related = self.count_for(Tab::Related);
         let next = match (focus, key) {
@@ -345,7 +350,13 @@ impl Details {
                 self.choose_in(Tab::Related, i);
                 return true;
             }
-            (Focus::Recommendation(_), "left") => Focus::CommentHeading,
+            (Focus::Recommendation(_), "left") => {
+                if self.comments_enabled() {
+                    Focus::CommentHeading
+                } else {
+                    first
+                }
+            }
             (Focus::Recommendation(i), "menu") | (Focus::Row(i), "menu")
                 if tab == Tab::Related || matches!(focus, Focus::Recommendation(_)) =>
             {
@@ -361,7 +372,7 @@ impl Details {
                 let delta = height * if key.starts_with("page") { 0.8 } else { 0.4 };
                 let forward = matches!(key, "down" | "pageDown");
                 if forward && offset >= end - 1. {
-                    Focus::CommentTool(self.discussion.selected())
+                    bottom
                 } else if !forward && offset <= 1. {
                     Focus::Player
                 } else {
@@ -380,7 +391,7 @@ impl Details {
                     "left" if i > 0 => actions[i - 1],
                     "left" | "up" => Focus::Player,
                     "right" => actions.get(i + 1).copied().unwrap_or(side),
-                    "down" => Focus::CommentTool(self.discussion.selected()),
+                    "down" => bottom,
                     "menu" if focus == Focus::Description => {
                         self.about_links();
                         return true;

@@ -36,6 +36,100 @@ pub struct DiscussionPage {
     pub unavailable: bool,
 }
 
+#[derive(Clone)]
+pub struct Display {
+    pub prefs: app_core::comments::Preferences,
+    pub description: Option<Arc<str>>,
+}
+
+impl Display {
+    fn allowed(&self, row: &Comment, blocked: &app_core::history::BlockedCreators) -> bool {
+        self.prefs.allows(row, self.description.as_deref(), |id| {
+            blocked.contains_key(&id)
+        })
+    }
+
+    fn prepare(&self, row: &mut Comment) {
+        if !self.prefs.show_ip_location {
+            row.ip_location = None
+        }
+        if !self.prefs.show_level {
+            row.author.level = None
+        }
+        row.author.vip &= self.prefs.show_vip;
+        row.author_liked &= self.prefs.show_author_liked;
+    }
+
+    fn filter(&self, rows: &mut Vec<Comment>, blocked: &app_core::history::BlockedCreators) {
+        rows.retain_mut(|row| {
+            if !self.allowed(row, blocked) {
+                return false;
+            }
+            self.prepare(row);
+            true
+        })
+    }
+
+    pub fn discussion(
+        &self,
+        app: &Application,
+        topic: Topic,
+        cursor: Cursor,
+        anchor: Option<CommentAnchor>,
+    ) -> Result<DiscussionPage, RequestError> {
+        let blocked = crate::creator::blocked(app)?;
+        let mut page = topic.discussion(app, cursor, anchor)?;
+        if page.located == Some(true)
+            && page
+                .items
+                .first()
+                .is_some_and(|row| !self.allowed(row, &blocked))
+        {
+            page.located = Some(false);
+        }
+        self.filter(&mut page.items, &blocked);
+        for _ in 0..2 {
+            if !page.items.is_empty() {
+                break;
+            }
+            let Some(cursor) = page.next.take() else {
+                break;
+            };
+            let mut more = topic.discussion(app, cursor, None)?;
+            self.filter(&mut more.items, &blocked);
+            page.items = more.items;
+            page.next = more.next;
+            page.unavailable |= more.unavailable;
+        }
+        Ok(page)
+    }
+
+    pub fn replies(
+        &self,
+        app: &Application,
+        topic: Topic,
+        root: NonZeroU64,
+        page: NonZeroU32,
+        target: Option<NonZeroU64>,
+    ) -> Result<Batch, RequestError> {
+        let blocked = crate::creator::blocked(app)?;
+        let mut batch = topic.replies(app, root, page, target)?;
+        for (_, data) in &mut batch.pages {
+            self.prepare(&mut data.root);
+            self.filter(&mut data.items, &blocked);
+        }
+        if let Location::Found(id) = batch.location
+            && !batch
+                .pages
+                .iter()
+                .any(|(_, r)| r.items.iter().any(|item| item.id == id))
+        {
+            batch.location = Location::Missing;
+        }
+        Ok(batch)
+    }
+}
+
 fn changed() -> RequestError {
     RequestError::Unavailable("阅读账号已变更，请重新打开。".into())
 }
@@ -425,6 +519,34 @@ mod tests {
     use super::*;
     use app_core::comments::{Author, Vote};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn display_filters_comments_and_metadata_without_losing_the_remaining_rows() {
+        let display = Display {
+            prefs: app_core::comments::Preferences {
+                keywords: vec!["spam".to_owned()],
+                hide_commercial: true,
+                hide_description: true,
+                show_ip_location: false,
+                show_level: false,
+                show_vip: false,
+                show_author_liked: false,
+                ..Default::default()
+            },
+            description: Some("video".into()),
+        };
+        let mut rows = (1..=5).map(comment).collect::<Vec<_>>();
+        rows[0].commercial = true;
+        rows[1].message = "SPAM".into();
+        rows[2].message = " video ".into();
+        rows[3].author.id = Some(id(100));
+        rows[4].ip_location = Some("location".into());
+        rows[4].author.vip = true;
+        rows[4].author.level = Some(4);
+        rows[4].author_liked = true;
+        display.filter(&mut rows, &[(id(100), String::new())].into_iter().collect());
+        assert_eq!(rows, [comment(5)]);
+    }
 
     pub(super) fn id(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()

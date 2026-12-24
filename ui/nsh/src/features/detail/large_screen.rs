@@ -376,10 +376,18 @@ impl Details {
             .w(move || px(g.get().player_w))
             .h(move || px(g.get().summary_h))
             .overflow_hidden()
-            .child(if data.local().is_none() {
+            .child(if self.comments_enabled() {
                 self.main_conversation(byline)
             } else {
-                byline
+                view().flex_1().child(
+                    scroll()
+                        .element_ref(&self.main_comments)
+                        .flex_1()
+                        .on_scroll(move |e: &ScrollEvent| {
+                            self.main_offset.replace(e.offset.y.0);
+                        })
+                        .child(byline),
+                )
             });
         view()
             .absolute()

@@ -564,14 +564,20 @@ pub(crate) fn page(shell: Shell) -> View {
             }
         }
     });
-    let feed = stored(shell.preferences.with_untracked(|p| p.feed.clone()));
+    let feed = stored(
+        shell
+            .preferences
+            .with_untracked(|p| (p.feed.clone(), p.dynamics.clone())),
+    );
     effect(move || {
         if b.sheet.get().is_none() {
             shell.preferences.with(|prefs| {
                 feed.with(|previous| {
-                    if *previous != prefs.feed {
-                        untracked(|| b.feed_changed(previous, &prefs.feed));
-                        *previous = prefs.feed.clone();
+                    if previous.0 != prefs.feed || previous.1 != prefs.dynamics {
+                        untracked(|| {
+                            b.feed_changed(&previous.0, &prefs.feed, previous.1 != prefs.dynamics)
+                        });
+                        *previous = (prefs.feed.clone(), prefs.dynamics.clone());
                     }
                 })
             });
@@ -834,8 +840,14 @@ impl Browser {
         self.list.scroll_to_offset(px(0.), false);
     }
 
-    fn feed_changed(self, before: &FeedPrefs, after: &FeedPrefs) {
+    fn feed_changed(self, before: &FeedPrefs, after: &FeedPrefs, dynamics: bool) {
         let changed = |route: &Browse| match route.tab() {
+            _ if dynamics
+                && (matches!(route, Browse::Social(_))
+                    || matches!(route,Browse::Creator(q) if q.at.shelf==mobile_client::creator::Shelf::Posts)) =>
+            {
+                true
+            }
             Some(Home::Recommended) => {
                 before.source != after.source || before.filters != after.filters
             }

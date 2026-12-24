@@ -556,6 +556,29 @@ mod tests {
     }
 
     #[test]
+    fn quoted_promotions_obey_post_filters_before_the_card_and_document_are_built() {
+        use app_core::dynamics::{AttachmentKind, Filters};
+        let mut outer = post(1);
+        let mut quoted = post(2);
+        quoted.media.as_mut().unwrap().kind = MediaKind::Attachment(AttachmentKind::Product);
+        quoted.title = "Special OFFER".into();
+        outer.original = Some(Box::new(quoted));
+        let mut filters = Filters {
+            keywords: vec!["offer".to_owned()],
+            ..Default::default()
+        };
+        assert!(!filters.allows(&outer, &|_| false));
+        filters.keywords.clear();
+        filters.hidden_cards.insert(AttachmentKind::Product);
+        assert!(filters.allows(&outer, &|_| false));
+        crate::social::apply_cards(&filters, &mut outer);
+        let preview = social_card(outer, Identity::Guest).post.unwrap();
+        assert!(preview.media.is_some());
+        assert!(preview.original.as_ref().unwrap().media.is_none());
+        assert_eq!(preview.original.as_ref().unwrap().title, "Special OFFER");
+    }
+
+    #[test]
     fn repost_keeps_distinct_discussions_and_direct_video_target() {
         let mut outer = post(1);
         outer.media = None;

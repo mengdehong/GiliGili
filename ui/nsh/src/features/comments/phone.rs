@@ -72,8 +72,9 @@ impl Discussion {
                 .element_ref(&panel)
                 .flex_1()
                 .estimated_item_size(px(154.))
-                .on_load_more(move || self.load(true)),
+                .on_load_more(move || self.more()),
             )
+            .child(self.continuation(focused))
             .child(when(self.loading, move || {
                 Notice::Loading.inline(self.shell.ui_ctx, "正在加载评论…")
             }))
@@ -87,7 +88,12 @@ impl Discussion {
                 )
             }))
             .child(when(
-                move || !self.loading.get() && !self.failed.get() && self.rows.with(Vec::is_empty),
+                move || {
+                    !self.loading.get()
+                        && !self.failed.get()
+                        && !self.paused.get()
+                        && self.rows.with(Vec::is_empty)
+                },
                 move || Notice::Empty.inline(self.shell.ui_ctx, "暂无评论"),
             ))
             .child(self.composer(None, login))
@@ -188,7 +194,7 @@ impl Discussion {
                                     .comment_text(row, 15.)
                                     .text_color(rgb(0xffffff))
                                     .line_height(px(21.75))
-                                    .number_of_lines(7),
+                                    .number_of_lines(self.lines()),
                             ),
                     )
                     .child((!photos.is_empty()).then(|| self.links.gallery_grid(&photos, 72.)))

@@ -34,6 +34,7 @@ struct Full {
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
     shell: Shell,
+    display: Stored<mobile_client::replies::Display>,
     sent: Signal<app_core::history::SentComments>,
     topic: Topic,
     root_id: NonZeroU64,
@@ -74,6 +75,7 @@ impl Panel {
         let this = Self {
             shell,
             sent: discussion.sent,
+            display: discussion.display,
             topic,
             root_id: parent.root.unwrap_or(parent.id),
             editor: stored(None),
@@ -167,10 +169,11 @@ impl Panel {
         let target = self.target.filter(|_| looking);
         self.loading.set(true);
         self.error.set(None);
+        let display = self.display.get();
         self.shell.load(
             self.request,
             Priority::Interactive,
-            move |app| self.topic.replies(app, self.root_id, request.page, target),
+            move |app| display.replies(app, self.topic, self.root_id, request.page, target),
             move |result| {
                 self.loading.set(false);
                 if self.closed.get_untracked()
@@ -727,7 +730,10 @@ impl Panel {
                                                     &row,
                                                     if self.shell.tv { 18. } else { 15. },
                                                 )
-                                                .number_of_lines(6),
+                                                .number_of_lines(
+                                                    self.display
+                                                        .with(|d| u32::from(d.prefs.fold_lines)),
+                                                ),
                                         )
                                     }))
                                     .child(when(
@@ -848,6 +854,10 @@ impl Panel {
             || (self.links.follow && row.author.id.is_some());
         let menu = full.clone();
         let mut meta = vec![];
+        let badges = super::badges(row);
+        if !badges.is_empty() {
+            meta.push(badges)
+        }
         let date = rich::posted(row.posted_at);
         if !date.is_empty() {
             meta.push(date);

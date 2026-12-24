@@ -382,12 +382,22 @@ fn directory_card(link: Link, title: &str, owner: &str, cover: Option<String>) -
     }
 }
 
+pub(crate) fn apply_cards(filters: &dynamics::Filters, post: &mut dynamics::Post) {
+    if filters.visible_media(post).is_none() {
+        post.media = None
+    }
+    if let Some(inner) = &mut post.original {
+        apply_cards(filters, inner)
+    }
+}
+
 /// The server can return a page containing only other content types.
 /// Follow at most three consecutive filtered pages per explicit read.
 pub fn load(
     app: &Application,
     query: &Query,
     position: Option<&Position>,
+    filters: &dynamics::Filters,
 ) -> Result<Loaded, RequestError> {
     let account = app.playback_account_for(Purpose::Main)?;
     let reader = account.uid;
@@ -396,6 +406,11 @@ pub fn load(
     let api = app.dynamic_feed();
     let cookie = account.cookie.as_ref();
     let identity = reader.map_or(Identity::Guest, Identity::Saved);
+    let blocked = if stream.directory() {
+        Default::default()
+    } else {
+        crate::creator::blocked(app)?
+    };
     let mut page_number = position.map_or(0, |p| p.page);
     let mut order = Order {
         selected: position.and_then(|p| p.effective_sort),
@@ -442,7 +457,12 @@ pub fn load(
                     }
                     for entry in page.items.into_iter().take(100) {
                         match entry {
-                            FeedItem::Post(post) => items.push(social_card(*post, identity)),
+                            FeedItem::Post(mut post) => {
+                                if filters.allows(&post, &|id| blocked.contains_key(&id)) {
+                                    apply_cards(filters, &mut post);
+                                    items.push(social_card(*post, identity));
+                                }
+                            }
                             FeedItem::Folded(_) => order.folded = true,
                         }
                     }

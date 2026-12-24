@@ -9,12 +9,18 @@ use mobile_client::preferences::feed::{Change, MAX_INPUT, TextField};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Detail {
     Video,
+    Discussion,
+    Comments,
+    Posts,
     Navigation,
 }
 
 impl Detail {
     pub(super) fn info(self) -> (&'static str, &'static str) {
         match self {
+            Self::Discussion => ("settings-discussion", "评论显示与阅读"),
+            Self::Comments => ("settings-comment-filter", "评论屏蔽"),
+            Self::Posts => ("settings-post-filter", "动态屏蔽"),
             Self::Video => ("settings-feed", "视频过滤"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
         }
@@ -22,7 +28,7 @@ impl Detail {
 
     pub(super) fn parent(self) -> Category {
         match self {
-            Self::Video => Category::Content,
+            Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
             Self::Navigation => Category::Appearance,
         }
     }
@@ -30,6 +36,33 @@ impl Detail {
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Discussion => &[
+                ("显示评论区", &[VideoComments, SeriesComments]),
+                ("评论信息", &[Location, Vip, Level, AuthorLiked]),
+                ("阅读", &[FoldLines]),
+            ],
+            Self::Comments => &[(
+                "评论过滤规则",
+                &[
+                    CommentWords,
+                    Commercial,
+                    Description,
+                    MentionLimit,
+                    MentionsOnly,
+                ],
+            )],
+            Self::Posts => &[
+                ("动态过滤规则", &[PostWords, CommercialPost]),
+                (
+                    "隐藏附加卡片",
+                    &[
+                        Attachment(app_core::dynamics::AttachmentKind::Game),
+                        Attachment(app_core::dynamics::AttachmentKind::Product),
+                        Attachment(app_core::dynamics::AttachmentKind::SupporterLottery),
+                        Attachment(app_core::dynamics::AttachmentKind::Common),
+                    ],
+                ),
+            ],
             Self::Video => &[
                 ("过滤范围", &[Exempt, Related]),
                 (
@@ -67,6 +100,30 @@ impl Detail {
 
     pub(super) fn summary(self, p: &Preferences) -> String {
         match self {
+            Self::Discussion => match (p.comments.show_video, p.comments.show_bangumi) {
+                (true, true) => "视频与番剧",
+                (true, false) => "仅视频",
+                (false, true) => "仅番剧",
+                _ => "已关闭",
+            }
+            .into(),
+            Self::Comments => {
+                let c = &p.comments;
+                let n = [
+                    c.hide_commercial,
+                    c.hide_description,
+                    c.hide_mentions_only,
+                    c.mention_limit > 0,
+                ]
+                .into_iter()
+                .filter(|v| *v)
+                .count();
+                summary(c.keywords.len(), n)
+            }
+            Self::Posts => summary(
+                p.dynamics.keywords.len(),
+                usize::from(p.dynamics.hide_commercial) + p.dynamics.hidden_cards.len(),
+            ),
             Self::Navigation => p.navigation.home_start.label().into(),
             Self::Video => {
                 let f = &p.feed.filters;
@@ -87,12 +144,21 @@ impl Detail {
     }
 }
 
+fn summary(words: usize, n: usize) -> String {
+    match (words, n) {
+        (0, 0) => "未开启屏蔽".into(),
+        (0, _) => format!("{n} 项规则"),
+        (_, 0) => format!("{words} 个关键词"),
+        _ => format!("{words} 个词 · {n} 项规则"),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TextEdit {
     pub(super) setting: Signal<Option<Setting>>,
     input: ElementRef,
     draft: Signal<String>,
-    error: Signal<String>,
+    pub(super) error: Signal<String>,
 }
 
 impl TextEdit {
@@ -111,6 +177,9 @@ impl Editor {
         let ctx = self.shell.ui_ctx;
         view()
             .test_id(match page {
+                Detail::Discussion => "discussion-settings",
+                Detail::Comments => "comment-filters",
+                Detail::Posts => "post-filters",
                 Detail::Video => "feed-settings",
                 Detail::Navigation => "navigation-settings",
             })
@@ -172,6 +241,8 @@ impl Editor {
             .shell
             .preferences
             .with_untracked(|prefs| match setting {
+                Setting::CommentWords => prefs.comments.keywords.join(","),
+                Setting::PostWords => prefs.dynamics.keywords.join(","),
                 Setting::Filter(field) => field.saved(&prefs.feed),
                 _ => String::new(),
             });
@@ -196,7 +267,22 @@ impl Editor {
             return;
         }
         let client = self.shell.client.get();
-        let prefs = self.shell.preferences.get_untracked();
+        let mut prefs = self.shell.preferences.get_untracked();
+        if matches!(setting, Setting::CommentWords | Setting::PostWords) {
+            let mut keywords = Vec::new();
+            app_core::feed::preferences::append_keywords(&mut keywords, value);
+            if keywords.join(",").chars().count() > MAX_INPUT as usize {
+                self.text.error.set("关键词过长，请缩短后再试".into());
+                return;
+            }
+            if setting == Setting::CommentWords {
+                prefs.comments.keywords = keywords
+            } else {
+                prefs.dynamics.keywords = keywords
+            }
+            self.persist_then(prefs, move || self.close_text());
+            return;
+        }
         let value = value.to_owned();
         if let Setting::Filter(field) = setting {
             self.busy.set(true);
@@ -228,6 +314,11 @@ impl Editor {
 
     pub(super) fn text_dialog(self, setting: Setting) -> View {
         let (id, hint, limit) = match setting {
+            Setting::CommentWords | Setting::PostWords => (
+                "settings-words",
+                "多个词用逗号分隔，忽略大小写。留空可清除。",
+                MAX_INPUT,
+            ),
             Setting::Filter(field) => ("feed-input", feed::hint(field), MAX_INPUT),
             _ => ("settings-input", "", MAX_INPUT),
         };

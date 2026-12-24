@@ -23,6 +23,20 @@ use std::{collections::HashSet, num::NonZeroU64, sync::Arc};
 
 use super::*;
 
+fn badges(row: &Comment) -> String {
+    let mut parts = Vec::new();
+    if let Some(level) = row.author.level {
+        parts.push(format!("Lv{level}"))
+    }
+    if row.author.vip {
+        parts.push("大会员".to_owned())
+    }
+    if let Some(ip) = row.ip_location.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(ip.to_owned())
+    }
+    parts.join(" · ")
+}
+
 fn comment_label(row: &Comment) -> &str {
     if row.folded {
         "评论已折叠"
@@ -47,6 +61,8 @@ impl Links {
 pub(super) struct Discussion {
     shell: Shell,
     topic: Option<Topic>,
+    display: Stored<mobile_client::replies::Display>,
+    paused: Signal<bool>,
     pub sort: Signal<Sort>,
     rows: Signal<Vec<Arc<Comment>>>,
     links: Links,
@@ -73,6 +89,13 @@ impl Discussion {
     pub(super) fn new(shell: Shell, topic: Option<Topic>, links: Links) -> Self {
         let this = Self {
             shell,
+            display: stored(mobile_client::replies::Display {
+                prefs: shell
+                    .preferences
+                    .with_untracked(|prefs| prefs.comments.clone()),
+                description: None,
+            }),
+            paused: signal(false),
             topic,
             links,
             anchor: stored(None),
@@ -117,6 +140,41 @@ impl Discussion {
         this
     }
 
+    pub(super) fn with_description(self, text: &str) -> Self {
+        self.display.with(|d| d.description = Some(Arc::from(text)));
+        self
+    }
+
+    fn lines(self) -> u32 {
+        self.display.with(|d| u32::from(d.prefs.fold_lines))
+    }
+
+    fn folded(self, row: &Comment) -> bool {
+        let lines = self.lines() as usize;
+        row.folded
+            || (lines > 0
+                && (row.message.chars().nth(lines * 12).is_some()
+                    || row.message.lines().count() > lines))
+    }
+
+    fn more(self) {
+        if !self.paused.get_untracked() {
+            self.load(true)
+        }
+    }
+
+    fn continuation(self, focused: impl Fn(usize) -> bool + Copy + 'static) -> impl IntoElement {
+        when(self.paused, move || {
+            Notice::Empty.action(
+                self.shell.ui_ctx,
+                "本页没有符合条件的评论",
+                "继续加载",
+                move || focused(self.rows.with_untracked(Vec::len)),
+                move || self.load(true),
+            )
+        })
+    }
+
     pub(super) fn row_anchor(self, index: usize) -> Option<CommentAnchor> {
         self.rows.with_untracked(|rows| {
             rows.get(index).map(|row| CommentAnchor {
@@ -134,11 +192,11 @@ impl Discussion {
     }
 
     pub(super) fn len(self) -> usize {
-        self.rows.with_untracked(Vec::len)
+        self.rows.with_untracked(Vec::len) + usize::from(self.paused.get_untracked())
     }
 
     pub(super) fn show(self) {
-        if self.len() == 0 && !self.loading.get_untracked() {
+        if self.len() == 0 && !self.loading.get_untracked() && !self.paused.get_untracked() {
             self.load(false);
         }
     }
@@ -199,6 +257,7 @@ impl Discussion {
             self.failed.set(true);
             return;
         }
+        self.paused.set(false);
         self.failed.set(false);
         self.loading.set(true);
         self.pending_append.replace(append);
@@ -224,13 +283,14 @@ impl Discussion {
             }
         });
         let anchor = self.anchor.get();
+        let display = self.display.get();
         self.shell.load(
             self.request,
             Priority::Interactive,
             move |app| {
                 let bound = topic.bind(app, reader)?;
-                bound
-                    .discussion(app, cursor, anchor)
+                display
+                    .discussion(app, bound, cursor, anchor)
                     .map(|page| (bound, page))
             },
             move |result| {
@@ -265,13 +325,9 @@ impl Discussion {
                             );
                         });
                         let count = self.len();
-                        self.next.replace(page.next.filter(|cursor| {
-                            count < 1000
-                                && (count > before || matches!(cursor, Cursor::Mine { .. }))
-                        }));
-                        if count == before && page.unavailable && self.next.get().is_some() {
-                            self.load(true);
-                        }
+                        self.next.replace(page.next.filter(|_| count < 1000));
+                        self.paused
+                            .set(count == before && self.next.get().is_some());
                         log::info!("comments loaded items={count}");
                     }
                     Err(error) => {
@@ -298,6 +354,10 @@ impl Discussion {
     }
 
     pub(super) fn open(self, index: usize) {
+        if index == self.rows.with_untracked(Vec::len) && self.paused.get_untracked() {
+            self.load(true);
+            return;
+        }
         if let Some(comment) = self.rows.with_untracked(|rows| rows.get(index).cloned()) {
             self.phone.back(false);
             self.replying.set(Some(comment));

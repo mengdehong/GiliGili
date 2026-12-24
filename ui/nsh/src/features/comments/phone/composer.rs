@@ -123,11 +123,15 @@ impl Discussion {
         let client = self.shell.client.get();
         self.phone.busy.set(true);
         self.phone.message.set(String::new());
+        let record_sent = self
+            .shell
+            .preferences
+            .with_untracked(|p| p.comments.record_sent);
         let version = draft.map(|d| (d, d.version.get()));
         Owner::detached().run(|| {
             spawn(async move {
                 let result = client
-                    .write(move |app| topic.write(app, reader, edit))
+                    .write(move |app| topic.write(app, reader, edit, record_sent))
                     .await;
                 if !self.phone.owner.is_live() || self.shell.identity_epoch.get_untracked() != epoch
                 {

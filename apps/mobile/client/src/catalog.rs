@@ -391,9 +391,15 @@ pub async fn load(
             })
             .await;
     }
+    let filters = client
+        .preferences
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .dynamics
+        .clone();
     client
         .read(app_core::network::Priority::Interactive, move |app| {
-            browse_with_feed(app, &route, cursor.as_ref(), &prefs)
+            browse_content(app, &route, cursor.as_ref(), &prefs, &filters)
         })
         .await
 }
@@ -403,6 +409,16 @@ pub fn browse_with_feed(
     route: &Browse,
     cursor: Option<&Cursor>,
     prefs: &FeedPrefs,
+) -> Result<Loaded, RequestError> {
+    browse_content(app, route, cursor, prefs, &Default::default())
+}
+
+fn browse_content(
+    app: &Application,
+    route: &Browse,
+    cursor: Option<&Cursor>,
+    prefs: &FeedPrefs,
+    filters: &app_core::dynamics::Filters,
 ) -> Result<Loaded, RequestError> {
     let mut issue = None;
     let mut identity = None;
@@ -424,7 +440,7 @@ pub fn browse_with_feed(
                 Some(Cursor::Uploads(cursor)) => Some(cursor),
                 _ => return Err(RequestError::Unavailable("投稿分页位置无效。".into())),
             };
-            creator::page(app, query, cursor)?
+            creator::filtered_page(app, query, cursor, filters)?
         }
         Browse::Social(query) => {
             let position = match cursor {
@@ -432,7 +448,7 @@ pub fn browse_with_feed(
                 None => None,
                 _ => return Err(RequestError::Unavailable("动态分页位置无效。".into())),
             };
-            return social::load(app, query, position);
+            return social::load(app, query, position, filters);
         }
         Browse::Mine => return Err(RequestError::Unavailable("个人页没有视频列表。".into())),
         Browse::Live(section, _) => {

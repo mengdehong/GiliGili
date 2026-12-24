@@ -80,8 +80,9 @@ impl Discussion {
                 .content_padding(px(tokens::space::SM))
                 .row_gap(px(tokens::space::XS))
                 .estimated_item_size(px(116.))
-                .on_load_more(move || self.load(true)),
+                .on_load_more(move || self.more()),
             )
+            .child(self.continuation(focused))
             .child(when(self.loading, move || {
                 Notice::Loading.inline(self.shell.ui_ctx, "正在加载评论…")
             }))
@@ -99,7 +100,12 @@ impl Discussion {
                 )
             }))
             .child(when(
-                move || !self.loading.get() && !self.failed.get() && self.rows.with(Vec::is_empty),
+                move || {
+                    !self.loading.get()
+                        && !self.failed.get()
+                        && !self.paused.get()
+                        && self.rows.with(Vec::is_empty)
+                },
                 move || Notice::Empty.inline(self.shell.ui_ctx, "暂无评论"),
             ))
     }
@@ -113,7 +119,11 @@ impl Discussion {
         press: impl Fn(usize) + Copy + 'static,
     ) -> View {
         let scale = tokens::TypeScale::for_distance(self.shell.policy_untracked().distance);
+        let badges = badges(&row);
         let mut meta = vec![];
+        if !badges.is_empty() {
+            meta.push(badges.as_str());
+        }
         if pinned {
             meta.push("指定评论");
         }
@@ -141,10 +151,7 @@ impl Discussion {
             Some("定位指定回复  ›".to_owned())
         } else if row.reply_count > 0 {
             Some(format!("{} 条回复  ›", number(row.reply_count)))
-        } else if row.folded
-            || row.message.chars().nth(80).is_some()
-            || row.message.lines().count() > 7
-        {
+        } else if self.folded(&row) {
             Some("查看全文  ›".to_owned())
         } else {
             None
@@ -219,7 +226,7 @@ impl Discussion {
                 self.links
                     .comment_text(&row, scale.body)
                     .line_height(px(scale.body * 1.47))
-                    .number_of_lines(7),
+                    .number_of_lines(self.lines()),
             )
             .child((!photos.is_empty()).then(|| self.links.gallery_grid(&photos, scale.body * 4.8)))
             .children(replies.map(|title| label(title, scale.label, ACCENT)))
@@ -264,7 +271,9 @@ impl Discussion {
         let writable = self.topic.is_some_and(Topic::phone_interactions);
         self.conversation(attach, focused, move |row, index, pinned| {
             let up = row.author.id.is_some() && row.author.id == self.topic.and_then(Topic::owner);
+            let badges = badges(&row);
             let meta = [
+                (!badges.is_empty()).then_some(badges.as_str()),
                 pinned.then_some("指定评论"),
                 row.pin.is_some().then_some("置顶"),
                 row.author_liked.then_some("UP 主觉得很赞"),
@@ -326,10 +335,7 @@ impl Discussion {
                 Some("定位指定回复".to_owned())
             } else if row.reply_count > 0 {
                 Some(format!("{} 条回复", number(row.reply_count)))
-            } else if row.folded
-                || row.message.chars().nth(80).is_some()
-                || row.message.lines().count() > 7
-            {
+            } else if self.folded(&row) {
                 Some("查看全文".to_owned())
             } else {
                 None
@@ -372,7 +378,7 @@ impl Discussion {
                                 self.links
                                     .comment_text(&row, scale.body)
                                     .line_height(px(scale.body * 1.45))
-                                    .number_of_lines(7),
+                                    .number_of_lines(self.lines()),
                             ),
                     )
                     .child(

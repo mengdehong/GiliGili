@@ -1011,7 +1011,11 @@ impl Player {
             wide: stage_w >= if policy.is_tv() { 920. } else { 740. },
             has_episodes: self.has_episodes(),
             has_related: detail.local().is_none() && detail.series().is_none(),
-            has_comments: detail.local().is_none(),
+            has_comments: detail.local().is_none()
+                && self
+                    .shell
+                    .preferences
+                    .with(|p| p.show_comments(detail.series().is_some())),
         }
     }
 

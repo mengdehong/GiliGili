@@ -1,5 +1,6 @@
 use super::*;
 use crate::sidebar::Sidebar;
+use app_core::dynamics::AttachmentKind;
 use app_core::feed::preferences::FilterField;
 use mobile_client::preferences::feed::TextField;
 
@@ -33,6 +34,22 @@ pub(super) enum Setting {
     Filter(TextField),
     Exempt,
     Related,
+    VideoComments,
+    SeriesComments,
+    Location,
+    Vip,
+    Level,
+    AuthorLiked,
+    RecordSent,
+    Commercial,
+    Description,
+    MentionsOnly,
+    CommercialPost,
+    CommentWords,
+    PostWords,
+    FoldLines,
+    MentionLimit,
+    Attachment(AttachmentKind),
     Hidden,
 }
 
@@ -47,6 +64,27 @@ impl Setting {
 
     fn info(self) -> (&'static str, &'static str) {
         match self {
+            Self::VideoComments => ("settings-video-comments", "视频评论区"),
+            Self::SeriesComments => ("settings-series-comments", "番剧与影视评论区"),
+            Self::Location => ("settings-ip-location", "IP 属地"),
+            Self::Vip => ("settings-vip", "大会员标识"),
+            Self::Level => ("settings-level", "用户等级"),
+            Self::AuthorLiked => ("settings-author-liked", "UP 主点赞"),
+            Self::RecordSent => ("settings-record-sent", "记录已发送评论"),
+            Self::Commercial => ("settings-commercial", "屏蔽带货评论"),
+            Self::Description => ("settings-description", "屏蔽复制视频简介的评论"),
+            Self::MentionsOnly => ("settings-mentions-only", "屏蔽只包含 @ 用户的评论"),
+            Self::CommercialPost => ("settings-commercial-post", "屏蔽带货动态"),
+            Self::FoldLines => ("settings-fold-lines", "长评论折叠行数"),
+            Self::MentionLimit => ("settings-mention-limit", "@ 人数过滤"),
+            Self::CommentWords => ("settings-comment-words", "评论关键词"),
+            Self::PostWords => ("settings-post-words", "动态关键词"),
+            Self::Attachment(kind) => match kind {
+                AttachmentKind::Game => ("settings-post-game", "游戏推广"),
+                AttachmentKind::Product => ("settings-post-product", "商品"),
+                AttachmentKind::SupporterLottery => ("settings-post-lottery", "充电抽奖"),
+                AttachmentKind::Common => ("settings-post-common", "其他通用卡片"),
+            },
             Self::More(detail) => detail.info(),
             Self::Order(group) => (group.id(), group.title()),
             Self::Width(side) => (
@@ -112,6 +150,10 @@ impl Setting {
     /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
     pub(super) fn description(self, input: InputMode) -> &'static str {
         match self {
+            Self::RecordSent => "在视频评论区的「我的」中查看。关闭后保留已记录的评论。",
+            Self::CommercialPost => "同时隐藏转发这些动态的内容。",
+            Self::PostWords => "检查标题、正文、附加卡片及转发原文。",
+            Self::MentionLimit => "达到所选人数时隐藏评论。",
             Self::Source => "自动模式下，推荐账号有 App 凭据时使用 App 端，否则使用 Web 端。",
             Self::Search(None) => "选择「本次不记」或「始终不记」时暂停保存，已有记录保留。",
             Self::Search(Some(SearchHint::Suggestions)) => {
@@ -141,6 +183,70 @@ impl Setting {
     pub(super) fn field(self, p: &Preferences) -> Field {
         use Field::*;
         match self {
+            Self::VideoComments => toggle(p.comments.show_video, |p, v| p.comments.show_video = v),
+            Self::SeriesComments => {
+                toggle(p.comments.show_bangumi, |p, v| p.comments.show_bangumi = v)
+            }
+            Self::Location => toggle(p.comments.show_ip_location, |p, v| {
+                p.comments.show_ip_location = v
+            }),
+            Self::Vip => toggle(p.comments.show_vip, |p, v| p.comments.show_vip = v),
+            Self::Level => toggle(p.comments.show_level, |p, v| p.comments.show_level = v),
+            Self::AuthorLiked => toggle(p.comments.show_author_liked, |p, v| {
+                p.comments.show_author_liked = v
+            }),
+            Self::RecordSent => toggle(p.comments.record_sent, |p, v| p.comments.record_sent = v),
+            Self::Commercial => toggle(p.comments.hide_commercial, |p, v| {
+                p.comments.hide_commercial = v
+            }),
+            Self::Description => toggle(p.comments.hide_description, |p, v| {
+                p.comments.hide_description = v
+            }),
+            Self::MentionsOnly => toggle(p.comments.hide_mentions_only, |p, v| {
+                p.comments.hide_mentions_only = v
+            }),
+            Self::CommercialPost => toggle(p.dynamics.hide_commercial, |p, v| {
+                p.dynamics.hide_commercial = v
+            }),
+            Self::FoldLines => choices(
+                p.comments.fold_lines,
+                (0..=30).map(|n| {
+                    (
+                        n,
+                        if n == 0 {
+                            "不折叠".into()
+                        } else {
+                            format!("{n} 行")
+                        },
+                    )
+                }),
+                |p, v| p.comments.fold_lines = v,
+            ),
+            Self::MentionLimit => choices(
+                p.comments.mention_limit,
+                (0..=30).map(|n| {
+                    (
+                        n,
+                        if n == 0 {
+                            "关闭".into()
+                        } else {
+                            format!("{n} 人")
+                        },
+                    )
+                }),
+                |p, v| p.comments.mention_limit = v,
+            ),
+            Self::CommentWords => Link(format!("{} 个", p.comments.keywords.len())),
+            Self::PostWords => Link(format!("{} 个", p.dynamics.keywords.len())),
+            Self::Attachment(kind) => {
+                toggle(p.dynamics.hidden_cards.contains(&kind), move |p, b| {
+                    if b {
+                        p.dynamics.hidden_cards.insert(kind);
+                    } else {
+                        p.dynamics.hidden_cards.remove(&kind);
+                    }
+                })
+            }
             Self::More(detail) => Link(detail.summary(p)),
             Self::Order(_) => Link(String::new()),
             Self::Width(side) => Link(navigation::width_label(side, side.value(p.sidebars))),

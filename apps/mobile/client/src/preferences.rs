@@ -181,6 +181,8 @@ impl GridWidths {
 pub struct Preferences {
     #[serde(skip)]
     pub search: Option<crate::search::hints::Options>,
+    pub comments: app_core::comments::Preferences,
+    pub dynamics: app_core::dynamics::Filters,
     pub feed: FeedPrefs,
     pub navigation: navigation::Navigation,
     pub card_density: CardDensity,
@@ -207,6 +209,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             search: None,
+            comments: Default::default(),
+            dynamics: Default::default(),
             feed: FeedPrefs::default(),
             navigation: navigation::Navigation::default(),
             card_density: CardDensity::default(),
@@ -270,6 +274,14 @@ impl Preferences {
         }
     }
 
+    pub fn show_comments(&self, series: bool) -> bool {
+        if series {
+            self.comments.show_bangumi
+        } else {
+            self.comments.show_video
+        }
+    }
+
     pub fn remember(&self) -> bool {
         self.history_mode == HistoryMode::Remember
     }
@@ -286,6 +298,7 @@ impl Preferences {
 
     pub fn normalized(mut self) -> Self {
         self.navigation.normalize();
+        self.comments.normalize();
         use ui_model::design;
         self.sidebars.navigation = self
             .sidebars
@@ -319,6 +332,8 @@ impl Preferences {
         let default = Self::default();
         Ok(Self {
             search: None,
+            comments: field(&map, "comments", default.comments),
+            dynamics: field(&map, "dynamics", default.dynamics),
             feed: field(&map, "feed", default.feed),
             navigation: field(&map, "navigation", default.navigation),
             card_density: field(&map, "card_density", default.card_density),

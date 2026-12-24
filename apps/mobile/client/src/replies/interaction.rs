@@ -65,6 +65,7 @@ impl Topic {
         app: &Application,
         reader: Identity,
         edit: Edit,
+        record_sent: bool,
     ) -> Result<Change, RequestError> {
         if !self.phone_interactions() {
             return Err(RequestError::PermissionDenied);
@@ -86,10 +87,11 @@ impl Topic {
             |draft| app.comments().post_comment(self.subject, draft, &writer),
         )?;
         app.verify_reader(Purpose::Main, reader)?;
-        if let Change::Posted {
-            row: Some(row),
-            root,
-        } = &change
+        if record_sent
+            && let Change::Posted {
+                row: Some(row),
+                root,
+            } = &change
         {
             let anchor = CommentAnchor {
                 id: row.id,
