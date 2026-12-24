@@ -212,7 +212,7 @@
  struct LaidOut(Mutex<Option<futures_channel::oneshot::Sender<()>>>);
  
  /// Ordinary NSH text inherits the host's foreground; the last line opts out.
-@@ -643,29 +655,86 @@
+@@ -643,29 +655,110 @@
      use nsh_core::prelude::*;
  
      let ready = nsh_core::element::engine_context::<LaidOut>().unwrap();
@@ -271,6 +271,30 @@
 -            text("An explicit muted color stays muted.")
 -                .text_sm()
 -                .text_color(rgb(0x778899)),
++    } else if sample.0 == "rail" {
++        let card = tile::RailStyle {
++            title_size: 12.25,
++            title_weight: Some(500),
++            subtitle_size: 10.5,
++            gap: 3.5,
++        };
++        let cover = || view().w_full().h(px(90.)).bg(rgb(0x335577));
++        let colors = [rgb(0x14233a), rgb(0x008351)];
++        view()
++            .size_full()
++            .flex_row()
++            .gap(px(12.))
++            .child(
++                card.tile(
++                    cover(),
++                    "横向卡片只显示一行标题，后续内容需要省略".repeat(3),
++                    "作者和进度".repeat(6),
++                    colors,
++                    Some(view().w(px(12.)).h(px(12.)).bg(rgb(0xee9900))),
++                )
++                .w(px(168.)),
++            )
++            .child(card.tile(cover(), "短标题", "", colors, None::<View>).w(px(168.)))
 +    } else if sample.0 == "finished" {
 +        let card = tile::FinishedStyle {
 +            max_width: 206.,
@@ -320,7 +344,7 @@
  }
  
  /// Save actual NSH embeddings in both host appearances.
-@@ -676,12 +745,19 @@
+@@ -676,12 +769,20 @@
          "light": { "background": "#f8fafc", "foreground": "#172033" },
          "dark": { "background": "#141821", "foreground": "#edf2f7" }
      } }"##;
@@ -332,6 +356,7 @@
 +        ("season", Appearance::Dark),
 +        ("finished", Appearance::Dark),
 +        ("home", Appearance::Light),
++        ("rail", Appearance::Light),
 +    ] {
          let (tx, rx) = futures_channel::oneshot::channel();
 -        let options = AppOptions {
@@ -345,7 +370,7 @@
          let window = cx
              .open_window(size(px(360.0), px(180.0)), |window, cx| {
                  cx.new(|cx| AppView::new(options, window, cx))
-@@ -708,10 +784,44 @@
+@@ -708,10 +809,70 @@
          });
          draw(cx, window);
          let path = output.join(format!("embedding-{name}.png"));
@@ -374,6 +399,32 @@
 +                        && p[0] < 100
 +                }));
 +            }
++        } else if name == "rail" {
++            for x in [80., 260.] {
++                assert!(near(pixel(&shot, scale, (x, 45.)), [0x33, 0x55, 0x77]));
++            }
++            let mut titles = [false; 2];
++            let mut subtitle = false;
++            let mut trailing = false;
++            for (x, y, p) in shot.enumerate_pixels() {
++                let x = x as f32 / scale;
++                let y = y as f32 / scale;
++                if y < 90. { continue; }
++                if p[0] < 80 && p[1] < 85 && p[2] < 100 {
++                    assert!((92.0..112.0).contains(&y));
++                    assert!(x < 168. || (180.0..348.0).contains(&x));
++                    titles[usize::from(x >= 180.)] = true;
++                }
++                if p[0] < 80 && p[1] > 100 && p[1] > p[2] {
++                    assert!(x < 154. && y > 108.);
++                    subtitle = true;
++                }
++                if near([p[0], p[1], p[2]], [0xee, 0x99, 0]) {
++                    assert!((155.0..169.0).contains(&x) && y > 108.);
++                    trailing = true;
++                }
++            }
++            assert!(titles == [true; 2] && subtitle && trailing);
 +        } else if name == "finished" {
 +            assert!(near(pixel(&shot, scale, (100., 55.)), [0x33, 0x55, 0x77]));
 +            for (top, bottom) in [(114., 130.), (131., 147.), (148., 164.)] {
