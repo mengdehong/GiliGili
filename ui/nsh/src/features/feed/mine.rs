@@ -147,18 +147,9 @@ impl Browser {
     pub(super) fn mine(self) -> View {
         let shell = self.shell;
         let ctx = shell.ui_ctx;
-        let list = element_ref();
-        effect(move || {
-            if shell.keys.get()
-                && let Focus::Mine(entry) = self.focus.get()
-            {
-                if HEADER.contains(&entry) {
-                    list.scroll_to_offset(px(0.), false);
-                } else if ROWS.contains(&entry) {
-                    list.scroll_to_end(false);
-                }
-            }
-        });
+        let reveal = move |entry| {
+            crate::kit::focus::reveal_focused(ctx, move || self.focused(Focus::Mine(entry)))
+        };
         let header = view()
             .flex_row()
             .items_center()
@@ -169,6 +160,7 @@ impl Browser {
                     .min_w_0()
                     .p(px(6.))
                     .test_id(Account.info().0)
+                    .element_ref(&reveal(Account))
                     .role(AccessibilityRole::Button)
                     .label("登录或管理账号")
                     .on_press(move || self.press_mine(Account))
@@ -195,7 +187,8 @@ impl Browser {
                     || false,
                     move || self.press_mine(Settings),
                 )
-                .test_id(Settings.info().0),
+                .test_id(Settings.info().0)
+                .element_ref(&reveal(Settings)),
             );
         let shortcuts = view().w_full().flex_row().children(
             SHORTCUTS
@@ -205,6 +198,7 @@ impl Browser {
                     let (id, title, glyph) = entry.info();
                     let button = view()
                         .test_id(id)
+                        .element_ref(&reveal(entry))
                         .flex_1()
                         .min_w_0()
                         .flex_col()
@@ -250,11 +244,11 @@ impl Browser {
                         move || self.press_mine(entry),
                     )
                     .test_id(id)
+                    .element_ref(&reveal(entry))
                 }),
         );
         view().test_id("mine-page").flex_1().w_full().child(
             scroll()
-                .element_ref(&list)
                 .flex_1()
                 .on_scroll_drag_start(move |_: &Point<Points>| shell.note_touch_input())
                 .child(

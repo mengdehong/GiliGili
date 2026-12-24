@@ -289,29 +289,6 @@ impl Browser {
             let ideal = 32. + 12. * gaps as f32 + if has_groups { 20. } else { 0. };
             (room / ideal).clamp(0.25, button / 40.)
         });
-        let list = element_ref();
-        let order = browse_items
-            .iter()
-            .chain(&utility_items)
-            .copied()
-            .collect::<Vec<_>>();
-        let main_count = browse_items.len();
-        effect(move || {
-            if self.shell.keys.get()
-                && let Focus::Rail(item) = self.focus.get()
-                && let Some(index) = order.iter().position(|&id| id == item)
-            {
-                let factor = spacing.get();
-                let offset = index as f32 * (button + 12. * factor);
-                let divider = if has_groups && index >= main_count {
-                    1. + 8. * factor
-                } else {
-                    0.
-                };
-                let center = 16. * factor + offset + divider + button * 0.5;
-                list.scroll_to_offset(px((center - measured.get() * 0.5).max(0.)), false);
-            }
-        });
         let render_item = move |item: Primary| {
             let (glyph, id) = rail_icon(item);
             let focused = move || self.focused(Focus::Rail(item));
@@ -321,6 +298,7 @@ impl Browser {
             };
             let base = view()
                 .test_id(id)
+                .element_ref(&crate::kit::focus::reveal_focused(ctx, focused))
                 .size(px(button))
                 .flex_none()
                 .items_center()
@@ -356,7 +334,6 @@ impl Browser {
             .pb(move || px(ctx.get().overscan_padding().bottom))
             .child(
                 scroll()
-                    .element_ref(&list)
                     .flex_1()
                     .w(move || px(ctx.get().rail_width()))
                     .on_layout(move |bounds: &Bounds<Points>| {
