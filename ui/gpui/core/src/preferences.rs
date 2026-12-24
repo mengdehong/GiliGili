@@ -2,7 +2,7 @@ pub mod changes;
 pub use danmaku_core::preferences as danmaku;
 pub use app_core::feed::preferences::{self as feed, append_keywords, contains_keyword, parse_keywords};
 pub mod media;
-pub mod message_badge;
+pub use ui_model::messages::{badge as message_badge, badge::MessagePrefs};
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -428,30 +428,6 @@ impl Default for InteractionPrefs {
 pub use app_core::comments::Preferences as CommentPrefs;
 
 pub use app_core::favorites::Preferences as VideoPrefs;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct MessagePrefs {
-    pub private: bool,
-    pub reply: bool,
-    pub mention: bool,
-    pub like: bool,
-    pub system: bool,
-    pub notification_preview: bool,
-}
-
-impl Default for MessagePrefs {
-    fn default() -> Self {
-        Self {
-            private: true,
-            reply: true,
-            mention: true,
-            like: true,
-            system: true,
-            notification_preview: false,
-        }
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]

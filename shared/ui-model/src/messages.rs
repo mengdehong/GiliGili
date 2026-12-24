@@ -1,3 +1,5 @@
+pub mod badge;
+
 use app_core::messages::{
     MessageAudience, MessageAudienceSetting, MessagePreference, MessageToggle, NoticeKind,
 };
