@@ -20,14 +20,23 @@ pub(crate) fn install(preferences: Signal<Preferences>) {
     });
     let scale = computed(move || settings.get().font_scale);
     effect(move || set_font_scale(scale.get().map(|value| f32::from(value) / 100.)));
+    let palette = computed(move || {
+        preferences.with(|p| {
+            let a = p.appearance;
+            (a.mode, a.light, a.dark, a.accent, a.active_seed(p.visuals))
+        })
+    });
     provide_context(Theme(computed(move || {
-        let s = settings.get();
-        let dark = match s.mode {
+        let (mode, light, night, accent, seed) = palette.get();
+        let dark = match mode {
             AppearanceMode::System => dark(),
             AppearanceMode::Light => false,
             AppearanceMode::Dark => true,
         };
-        Palette::new(s.light, s.dark, s.accent, dark)
+        match seed {
+            Some(seed) => Palette::generated(seed, dark),
+            None => Palette::new(light, night, accent, dark),
+        }
     })));
 }
 
@@ -62,7 +71,7 @@ pub enum Tone {
 impl Tone {
     fn resolve(self, palette: &Palette) -> Rgba {
         let base = &palette.base;
-        rgb(match self {
+        let color = rgb(match self {
             Self::Background => base.background,
             Self::Chrome => base.chrome,
             Self::Popover => base.popover,
@@ -87,7 +96,18 @@ impl Tone {
             Self::WarningTint => palette.status.warning.tint,
             Self::InfoTint => palette.status.info.tint,
             Self::Fixed(color) => color,
-        })
+        });
+        if matches!(self, Self::Surface | Self::Chrome)
+            && let Some(effect) = super::local::backdrop()
+        {
+            let opacity = if self == Self::Surface {
+                effect.surface
+            } else {
+                effect.chrome
+            };
+            return color.opacity(f32::from(opacity) / 100.);
+        }
+        color
     }
 
     fn fallback(self) -> Rgba {

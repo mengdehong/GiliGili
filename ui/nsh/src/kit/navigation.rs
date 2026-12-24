@@ -16,6 +16,9 @@ fn navigation_surface(ctx: Memo<UiContext>, vertical: bool) -> View {
         return view().bg(tokens::CHROME);
     }
     let colors = computed(|| {
+        if crate::theme::local::backdrop().is_some() {
+            return [rgb(0).opacity(0.); 2];
+        }
         let fill = tokens::CHROME.rgba();
         let [light, tint, shade] = design::mica_opacities(dark(), 1.);
         [

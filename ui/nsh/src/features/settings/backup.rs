@@ -8,6 +8,8 @@ pub(super) enum Confirm {
     Cache,
     Reset,
     Bindings,
+    Wallpaper,
+    Font,
     Upload,
     Restore,
 }
@@ -103,6 +105,18 @@ impl Editor {
                 "再次浏览时将重新加载内容。保留离线下载、账号、观看记录和设置。",
                 "清理",
             ),
+            Confirm::Wallpaper => (
+                "settings-confirm-wallpaper",
+                "移除壁纸？",
+                "仅移除应用内的副本，原图会保留。",
+                "移除",
+            ),
+            Confirm::Font => (
+                "settings-confirm-font",
+                "恢复系统字体？",
+                "将移除应用内的字体副本，保留文字大小设置。",
+                "恢复",
+            ),
             Confirm::Bindings => (
                 "settings-confirm-keys",
                 "恢复默认快捷键？",
@@ -112,7 +126,7 @@ impl Editor {
             Confirm::Reset => (
                 "settings-confirm-reset",
                 "恢复默认设置？",
-                "将重置外观、导航、播放、过滤规则和网络配置。保留账号、记录与同步偏好、收藏夹关联和离线下载。",
+                "将重置设置并移除应用内的字体和壁纸。保留账号、记录与同步偏好、收藏夹关联和离线下载。",
                 "重置",
             ),
             Confirm::Upload => (
@@ -150,6 +164,17 @@ impl Editor {
         }
         match action {
             Some(Confirm::Cache) => self.clear_cache(),
+            Some(Confirm::Wallpaper | Confirm::Font) => {
+                let mut next = self.shell.preferences.get_untracked();
+                if action == Some(Confirm::Wallpaper) {
+                    next.visuals.clear_wallpaper();
+                    self.focus_item(Setting::Visual(Visual::Wallpaper));
+                } else {
+                    next.visuals.clear_font();
+                    self.focus_item(Setting::Visual(Visual::Font));
+                }
+                self.persist(next);
+            }
             Some(Confirm::Bindings) => {
                 let mut next = self.shell.preferences.get_untracked();
                 next.shortcuts = Default::default();
@@ -218,15 +243,8 @@ impl Editor {
                     }
                     .into(),
                 ),
-                Err(e) => self.backup_error(e),
+                Err(e) => self.settings_error(e),
             }
-        });
-    }
-
-    fn backup_error(self, error: RequestError) {
-        self.message.set(match error {
-            RequestError::Unavailable(message) | RequestError::Retryable(message) => message,
-            _ => describe(&error),
         });
     }
 
@@ -241,7 +259,7 @@ impl Editor {
                     .read(Priority::Background, move |_| backup::export(&expected))
                     .await;
                 match text {
-                    Err(e) => self.backup_error(e),
+                    Err(e) => self.settings_error(e),
                     Ok(text) => {
                         match host_call_with(
                             "giligili.exportSettings",
@@ -270,7 +288,7 @@ impl Editor {
                             .await;
                         match result {
                             Ok(next) => self.prepared(expected, next),
-                            Err(error) => self.backup_error(error),
+                            Err(error) => self.settings_error(error),
                         }
                     } else {
                         self.message.set("请选择不超过 1 MiB 的设置文件".into());

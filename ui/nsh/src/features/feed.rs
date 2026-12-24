@@ -720,6 +720,7 @@ pub(crate) fn page(shell: Shell) -> View {
     view()
         .size_full()
         .bg(tokens::BG)
+        .child(crate::theme::local::wallpaper())
         .child(
             view()
                 .flex_1()

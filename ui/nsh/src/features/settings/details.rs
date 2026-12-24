@@ -21,6 +21,7 @@ pub(super) enum Detail {
     Cache,
     Backup,
     Diagnostics,
+    Personal,
     Sponsor,
 }
 
@@ -38,6 +39,7 @@ impl Detail {
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存管理"),
             Self::Backup => ("settings-backup", "备份与恢复"),
+            Self::Personal => ("settings-personal", "配色、壁纸与字体"),
             Self::Diagnostics => ("settings-diagnostics", "版本与诊断信息"),
             Self::Sponsor => ("settings-sponsor", "空降助手 · SponsorBlock"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
@@ -47,7 +49,7 @@ impl Detail {
     pub(super) fn parent(self) -> Category {
         match self {
             Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
-            Self::Navigation => Category::Appearance,
+            Self::Navigation | Self::Personal => Category::Appearance,
             Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
             Self::Inbox | Self::Keywords => Category::Accounts,
@@ -66,6 +68,7 @@ impl Detail {
                 ("管理规则", &[CloudCopy, CloudUpload, CloudRemove]),
             ],
             Self::Sponsor => sponsor::GROUPS,
+            Self::Personal => personal::GROUPS,
             Self::Diagnostics => &[("反馈问题", &[CopyInfo])],
             Self::Backup => &[
                 ("本地文件", &[Export, Import]),
@@ -196,6 +199,7 @@ impl Detail {
             Self::Network => network::proxy_name(&p.network.proxy).into(),
             Self::Cache => Setting::CacheLimit.value(p),
             Self::Backup => "WebDAV".into(),
+            Self::Personal => p.appearance.source.label().into(),
             Self::Diagnostics => env!("CARGO_PKG_VERSION").into(),
             Self::Sponsor => if p.sponsor.enabled() {
                 "已开启"
@@ -275,6 +279,7 @@ impl Editor {
                 Detail::Backup => "backup-settings",
                 Detail::Diagnostics => "diagnostic-settings",
                 Detail::Sponsor => "sponsor-settings",
+                Detail::Personal => "personal-settings",
             })
             .flex_none()
             .w_full()
@@ -344,6 +349,9 @@ impl Editor {
                 },
                 Setting::CommentWords => prefs.comments.keywords.join(","),
                 Setting::PostWords => prefs.dynamics.keywords.join(","),
+                Setting::Visual(Visual::Seed) => {
+                    prefs.appearance.seed.map(personal::hex).unwrap_or_default()
+                }
                 Setting::Rates => prefs
                     .rates
                     .iter()
@@ -372,6 +380,9 @@ impl Editor {
     fn submit(self, setting: Setting, value: &str) {
         if self.busy.get_untracked() {
             return;
+        }
+        if setting == Setting::Visual(Visual::Seed) {
+            return self.submit_seed(value);
         }
         if setting == Setting::Message(messages::Item::Add) {
             return self.add_word(value);
@@ -501,6 +512,11 @@ impl Editor {
                 "settings-proxy-input",
                 "输入地址和端口，如 http://127.0.0.1:7890。支持 HTTP、SOCKS5 和 SOCKS5H，不含账号密码。",
                 512,
+            ),
+            Setting::Visual(Visual::Seed) => (
+                "settings-color-input",
+                "输入六位十六进制颜色，如 #4385D9。",
+                7,
             ),
             Setting::Rates => (
                 "settings-rates-input",

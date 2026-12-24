@@ -62,7 +62,11 @@ impl Editor {
             self.picker.set(None);
             return self.edit_text(setting);
         }
-        self.persist(setting.apply(&self.shell.preferences.get_untracked(), index))
+        let next = setting.apply(&self.shell.preferences.get_untracked(), index);
+        if setting == Setting::Visual(Visual::Colors) {
+            return self.choose_colors(next);
+        }
+        self.persist(next)
     }
 
     pub(super) fn clear_cache(self) {

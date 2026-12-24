@@ -477,6 +477,9 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 let base = policy::reactive_context(device_kind, keys, smallest_width_dp);
                 let preferences = signal(client.preferences());
                 theme::install(preferences);
+                if !tv {
+                    theme::local::install(client.clone(), preferences);
+                }
                 let sidebars = sidebar::Sidebars::new();
                 let ui_ctx = computed(move || {
                     let mut ctx = base.get();

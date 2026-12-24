@@ -80,6 +80,7 @@ pub(super) enum Setting {
     Shortcuts,
     Binding(ui_model::shortcuts::Shortcut, &'static str),
     ResetKeys,
+    Visual(personal::Visual),
     Source,
     Keep,
     Search(Option<SearchHint>),
@@ -256,6 +257,7 @@ impl Setting {
             Self::DayTheme => ("settings-light-theme", "浅色主题"),
             Self::NightTheme => ("settings-dark-theme", "深色主题"),
             Self::AccentColor => ("settings-accent", "强调色"),
+            Self::Visual(item) => item.info(),
             Self::FontSize => ("settings-text-size", "文字大小"),
             Self::Density => ("settings-density", "卡片密度"),
         }
@@ -265,6 +267,7 @@ impl Setting {
     /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
     pub(super) fn description(self, input: InputMode) -> &'static str {
         match self {
+            Self::Visual(item) => item.description(),
             Self::QuickFavorite => {
                 "设置默认收藏夹后，点击收藏可直接加入或移出，长按可选择其他收藏夹。"
             }
@@ -456,21 +459,29 @@ impl Setting {
                     PgcKind::Ending => p.ending = v,
                 },
             ),
+            Self::Visual(item) => item.field(p),
             Self::ThemeMode => choices(p.appearance.mode, AppearanceMode::ALL, |p, v| {
                 p.appearance.mode = v
             }),
             Self::DayTheme => choices(
                 p.appearance.light,
                 LightTheme::ALL.map(|v| (v, v.label())),
-                |p, v| p.appearance.light = v,
+                |p, v| {
+                    p.appearance.light = v;
+                    p.appearance.source = Default::default();
+                },
             ),
             Self::NightTheme => choices(
                 p.appearance.dark,
                 DarkTheme::ALL.map(|v| (v, v.label())),
-                |p, v| p.appearance.dark = v,
+                |p, v| {
+                    p.appearance.dark = v;
+                    p.appearance.source = Default::default();
+                },
             ),
             Self::AccentColor => choices(p.appearance.accent, AccentChoice::ALL, |p, v| {
-                p.appearance.accent = v
+                p.appearance.accent = v;
+                p.appearance.source = Default::default();
             }),
             Self::FontSize => choices(
                 p.appearance.font_scale,
@@ -775,7 +786,7 @@ fn toggle(checked: bool, write: impl Fn(&mut Preferences, bool) + 'static) -> Fi
     Field::Switch(checked, Some(Box::new(write)))
 }
 
-fn choices<T: Copy + PartialEq + 'static>(
+pub(super) fn choices<T: Copy + PartialEq + 'static>(
     current: T,
     entries: impl IntoIterator<Item = (T, impl Into<String>)>,
     change: impl Fn(&mut Preferences, T) + 'static,

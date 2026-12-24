@@ -4856,6 +4856,7 @@ name = "ui-nsh"
 version = "0.2.0-dev"
 dependencies = [
  "app-core",
+ "image",
  "log",
  "media-core",
  "mobile-client",

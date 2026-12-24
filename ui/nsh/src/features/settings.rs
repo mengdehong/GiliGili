@@ -10,6 +10,7 @@ mod large_screen;
 mod messages;
 mod navigation;
 mod network;
+mod personal;
 mod phone;
 mod preview;
 mod rules;
@@ -19,6 +20,7 @@ mod sponsor;
 use backup::Confirm;
 use details::{Detail, TextEdit};
 use fields::{Field, Setting};
+use personal::Visual;
 
 use app_core::history::SearchHint;
 use app_core::segments::{PgcKind, Policy};
@@ -118,7 +120,13 @@ impl Category {
                 ),
                 (
                     "主题与颜色",
-                    &[ThemeMode, DayTheme, NightTheme, AccentColor],
+                    &[
+                        ThemeMode,
+                        DayTheme,
+                        NightTheme,
+                        AccentColor,
+                        More(Detail::Personal),
+                    ],
                 ),
             ],
             Self::Danmaku => &[
@@ -288,6 +296,7 @@ struct Editor {
     network: network::Panel,
     messages: messages::Panel,
     keyboard: keyboard::Panel,
+    visuals: Memo<mobile_client::preferences::appearance::Local>,
     backup: backup::Panel,
     cloud: cloud::Panel,
     confirm: Signal<Option<Confirm>>,
@@ -327,6 +336,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         network: network::Panel::new(),
         messages: messages::Panel::new(shell),
         keyboard: keyboard::Panel::new(shell),
+        visuals: computed(move || shell.preferences.with(|p| p.visuals)),
         backup: backup::Panel::new(),
         cloud: cloud::Panel::new(shell),
         confirm: signal(None),
@@ -447,6 +457,7 @@ pub(super) fn page(
         .test_id("settings")
         .size_full()
         .bg(tokens::BG)
+        .child(crate::theme::local::wallpaper())
         .child(
             view()
                 .flex_1()
@@ -585,6 +596,10 @@ impl Editor {
                 !self.shell.tv && super::shortcuts::available(self.shell, action)
             }
             Setting::ResetKeys => !self.shell.tv,
+            Setting::More(Detail::Personal) => self.shell.policy_untracked().is_tablet(),
+            Setting::Visual(item) => {
+                self.shell.policy_untracked().is_tablet() && item.available(self.visuals.get())
+            }
             Setting::Message(item) => self.messages.available(item),
             Setting::Space(_) => {
                 self.shell.secure_storage && self.shell.policy_untracked().is_tablet()
@@ -688,6 +703,12 @@ impl Editor {
                 self.shell.preferences.with(|prefs| match setting {
                     Setting::ManageAccounts => self.accounts.name(),
                     Setting::Message(item) => self.messages.summary(item),
+                    Setting::Visual(Visual::Font) => crate::theme::local::font_name(),
+                    Setting::Visual(Visual::Wallpaper)
+                        if crate::theme::local::wallpaper_error() =>
+                    {
+                        "无法读取，请更换".into()
+                    }
                     Setting::More(Detail::Inbox | Detail::Keywords) => {
                         if self.accounts.main().is_some() {
                             "主账号".into()
@@ -718,6 +739,17 @@ impl Editor {
             let mut trailing = value_indicator(ctx, value, selector);
             if selector && self.shell.family == UiFamily::LargeScreen {
                 trailing = trailing.element_ref(&anchor);
+            }
+            if personal::has_swatch(setting) {
+                trailing = view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::space::SM))
+                    .child(when(
+                        move || ctx.get().safe_width() >= 540.,
+                        move || self.swatch(setting, || None),
+                    ))
+                    .child(trailing);
             }
             if let Setting::Community(kind) = setting {
                 trailing = view()
@@ -843,6 +875,13 @@ impl Editor {
         }
     }
 
+    fn settings_error(self, error: RequestError) {
+        self.message.set(match error {
+            RequestError::Unavailable(message) | RequestError::Retryable(message) => message,
+            _ => describe(&error),
+        });
+    }
+
     fn persist(self, prefs: Preferences) {
         self.persist_then(prefs, move || self.picker.set(None));
     }
@@ -874,10 +913,7 @@ impl Editor {
                     if self.text.setting.get_untracked().is_some() {
                         self.text.error.set("保存失败，请重试".into())
                     }
-                    self.message.set(match error {
-                        RequestError::Unavailable(_) => describe(&error),
-                        _ => "保存失败，请重试".into(),
-                    });
+                    self.settings_error(error);
                 }
             }
         });
@@ -897,6 +933,7 @@ impl Editor {
             | Setting::CloudCopy
             | Setting::CloudRemove
             | Setting::CloudUpload => return self.open_cloud(setting),
+            Setting::Visual(item) if self.visual_action(item) => return,
             Setting::CopyInfo => return self.copy_info(),
             Setting::Repository | Setting::Feedback => return self.open_project(setting),
             Setting::SponsorCheck => return self.check_sponsor(),
@@ -1157,6 +1194,10 @@ impl Editor {
                 },
             )
             .h(move || px(ctx.get().sheet_row_height()))
+            .children(
+                personal::has_swatch(setting)
+                    .then(|| self.swatch(setting, move || Some(at.index()))),
+            )
             .bind_test_id(move || format!("setting-choice-{}", at.index()))
         })
         .initial_scroll_index(self.choice.get_untracked())
