@@ -17,7 +17,7 @@ impl Player {
         let visible = move || self.tools.get() || self.error.get().is_some();
         let overlay_open = move || {
             self.drawer.get().is_some()
-                || self.more_open.get()
+                || (self.more_open.get() && !self.use_popover())
                 || self
                     .menu
                     .get()

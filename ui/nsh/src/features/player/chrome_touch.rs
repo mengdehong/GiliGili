@@ -18,7 +18,7 @@ impl Player {
         let visible = move || {
             (self.tools.get() || self.error.get().is_some())
                 && self.drawer.get().is_none()
-                && !self.more_open.get()
+                && (!self.more_open.get() || self.use_popover())
                 && !(inline() && keyboard_height().0 > ctx.get().safe_area.bottom)
         };
         let touch = move |t: Tool| {
@@ -261,7 +261,11 @@ impl Player {
                     }))
                     // Portrait Phone Inline: Floating Back button (reclaims 54dp top Detail header!)
                     .child(when(
-                        move || !is_full.get(),
+                        move || {
+                            !is_full.get()
+                                && (self.shell.family == UiFamily::Phone
+                                    || !ctx.get().detail_two_pane())
+                        },
                         move || {
                             floating_back_button(
                                 ctx,

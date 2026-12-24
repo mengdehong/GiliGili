@@ -7,6 +7,7 @@ use crate::kit::{
 #[derive(Clone, Copy)]
 pub(super) struct Triggers {
     anchors: [ElementRef; 5],
+    pub(super) more: ElementRef,
     pub(super) hover: Stored<Option<Tool>>,
     pub(super) parent: Stored<usize>,
     leave: Task,
@@ -16,6 +17,7 @@ impl Triggers {
     pub(super) fn new() -> Self {
         Self {
             anchors: std::array::from_fn(|_| element_ref()),
+            more: element_ref(),
             hover: stored(None),
             parent: stored(0),
             leave: Task::new(),
@@ -40,6 +42,12 @@ impl Triggers {
 }
 
 impl Player {
+    pub(super) fn use_popover(self) -> bool {
+        self.shell.family == UiFamily::LargeScreen
+            && self.width.get() >= COMPACT_WIDTH
+            && (!self.shell.tv || self.full.get())
+    }
+
     pub(super) fn popover_tool(self, menu: Menu) -> Option<Tool> {
         let tool = match menu {
             Menu::Video | Menu::Audio => Tool::Video,
@@ -49,11 +57,7 @@ impl Player {
             Menu::Comments(_) => Tool::Danmaku,
             _ => return None,
         };
-        if self.shell.family != UiFamily::LargeScreen
-            || self.width.get() < COMPACT_WIDTH
-            || (self.shell.tv && !self.full.get())
-            || !self.toolbar().visible(tool)
-        {
+        if !self.use_popover() || !self.toolbar().visible(tool) {
             return None;
         }
         Some(tool)
@@ -161,7 +165,7 @@ impl Player {
         Popover {
             id: "player-options",
             anchor: self.triggers.anchor(tool),
-            title,
+            title: title.into(),
             back,
             width,
             rows: rows + 1,

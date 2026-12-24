@@ -1180,6 +1180,9 @@ impl Player {
         self.more_actions.replace(actions);
         self.more_entries.set(entries);
         self.more_focus.set(first);
+        if self.use_popover() {
+            self.tools.set(true);
+        }
         self.more_open.set(true);
     }
 

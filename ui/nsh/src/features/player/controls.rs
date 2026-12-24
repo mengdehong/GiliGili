@@ -59,10 +59,15 @@ impl Player {
             move || self.more_open.get(),
             move || self.hud_press(Tool::More),
         )
+        .element_ref(&self.triggers.more)
         .test_id("player-more")
     }
 
     pub(super) fn hud_press(self, tool: Tool) {
+        if tool == Tool::More && self.more_open.get_untracked() && self.use_popover() {
+            self.close_more_tools();
+            return;
+        }
         if self.menu.get_untracked().and_then(|m| self.popover_tool(m)) == Some(tool)
             && !matches!(tool, Tool::Sound | Tool::Danmaku)
         {

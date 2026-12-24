@@ -62,6 +62,17 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
         height: px(800.),
     })?;
     ui.wait_for("id:player-rate")?;
+    assert!(ui.screen().id("id:player-floating-back").is_err());
+    ui.press("id:player-more")?;
+    ui.wait_for("id:player-more-tools")?;
+    let tools = ui.screen().layout("id:player-more-tools")?.ok_or("tools")?;
+    assert!(!tools.hidden && !tools.clipped && tools.bounds.size.height.0 < 600.);
+    key(&mut ui, "back")?;
+    ui.press("id:player-tracks")?;
+    ui.wait_for("id:player-options")?;
+    let tracks = ui.screen().layout("id:player-options")?.ok_or("tracks")?;
+    assert!(!tracks.hidden && !tracks.clipped && tracks.bounds.size.width.0 < 360.);
+    key(&mut ui, "back")?;
     let mouse =
         |ui: &mut nsh_testing::Headless, selector: &str, event: EventKind| -> Result<(), String> {
             let target = ui.screen().id(selector)?;

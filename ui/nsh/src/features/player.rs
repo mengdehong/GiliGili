@@ -611,9 +611,10 @@ impl Player {
                 );
             }
             if self.more_open.get() {
-                return Some(kit::player_chrome::more_tools_sheet_with_quick_actions(
+                return Some(kit::player_chrome::tools_menu(
                     ctx,
                     "更多播放工具",
+                    self.use_popover().then_some(self.triggers.more),
                     self.more_quick_actions,
                     self.more_entries,
                     self.more_focus,
