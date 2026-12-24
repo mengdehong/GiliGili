@@ -25,7 +25,6 @@ fn configurable(category: Category) -> bool {
 
 fn quick(ctx: UiContext) -> bool {
     ctx.family() == UiFamily::LargeScreen
-        && ctx.content_width() - ctx.rail_width() >= if ctx.is_tv() { 820. } else { 760. }
 }
 pub(super) fn last(ctx: UiContext, category: Category) -> usize {
     CATEGORIES.len() - 1
@@ -38,6 +37,24 @@ pub(super) fn last(ctx: UiContext, category: Category) -> usize {
 
 pub(super) fn select(b: Browser, query: Query, index: usize) {
     if let Some(category) = CATEGORIES.get(index) {
+        if b.shell.family == UiFamily::LargeScreen {
+            if *category == query.category {
+                return;
+            }
+            if let Some(route) = b.previous.with(|pages| {
+                pages
+                    .iter()
+                    .map_while(|p| match &p.grid.route {
+                        Browse::Search(q) if q.term == query.term => Some(q),
+                        _ => None,
+                    })
+                    .find(|q| q.category == *category)
+                    .cloned()
+                    .map(Browse::Search)
+            }) {
+                return b.go(route);
+            }
+        }
         b.go(Browse::Search(query.category(*category)));
     } else if configurable(query.category) {
         let direct = quick(b.shell.policy_untracked()).then(|| index - CATEGORIES.len());
@@ -80,14 +97,15 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
             },
         )
     };
-    let desktop = b.shell.family == UiFamily::LargeScreen;
+    if b.shell.family == UiFamily::LargeScreen {
+        return large_toolbar(b);
+    }
     let tab_items = move || {
         CATEGORIES
             .into_iter()
             .enumerate()
             .map(|(i, tab)| {
                 let title = match tab {
-                    Category::Live if desktop => "直播间",
                     Category::Live => "直播",
                     Category::User => "用户",
                     _ => tab.label(),
@@ -103,7 +121,7 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
     };
 
     let tabs = tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter);
-    let row = view()
+    view()
         .test_id("search-categories")
         .flex_row()
         .flex_1()
@@ -133,76 +151,9 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
             },
         ))
         .child((b.shell.family == UiFamily::Phone).then(query_pill))
-        .child(tabs.when(desktop, |v| {
-            v.max_w(move || px(if ctx.get().is_tv() { 392. } else { 334. }))
-        }))
+        .child(tabs)
         .child(when(
-            move || quick(ctx.get()) && configurable(category()),
-            move || {
-                dynamic(move || {
-                    let Browse::Search(query) = b.route.get() else {
-                        return view();
-                    };
-                    let groups = Group::direct(query.category);
-                    view()
-                        .flex_1()
-                        .min_w_0()
-                        .flex_row()
-                        .items_center()
-                        .child(
-                            view()
-                                .w(px(1.))
-                                .h(px(16.))
-                                .mx(px(6.))
-                                .bg(rgb(tokens::BORDER)),
-                        )
-                        .children(groups.iter().enumerate().map(move |(i, &group)| {
-                            let current = group.current_label(&query);
-                            let compact = ctx.get().content_width() < 1050.;
-                            let label = match (group, current) {
-                                (Group::Duration, "不限") if compact => "时长",
-                                (Group::Published, "不限") if compact => "日期",
-                                (Group::Region | Group::ArticleRegion, "全部") if compact => {
-                                    "分区"
-                                }
-                                (Group::Duration, "10 分钟以内") => "10 分内",
-                                (Group::Duration, "10 至 30 分钟") => "10–30 分",
-                                (Group::Duration, "30 至 60 分钟") => "30–60 分",
-                                (Group::Duration, "60 分钟以上") => "60 分以上",
-                                (Group::Duration, "不限") => "全部时长",
-                                (Group::Published, "不限") => "全部日期",
-                                (Group::Region | Group::ArticleRegion, "全部") => "全部分区",
-                                (Group::UserKind, "全部") => "全部类型",
-                                (_, "综合排序") => "默认排序",
-                                _ => current,
-                            };
-                            let index = CATEGORIES.len() + i;
-                            let sort = i + 1 == groups.len();
-                            let chosen = group.selected(&query) != group.values()[0].1;
-                            let button = crate::kit::controls::pill_button(
-                                ctx,
-                                None,
-                                label,
-                                move || b.focused(Focus::Filter(index)),
-                                move || chosen,
-                                move || press_filter(index),
-                            )
-                            .element_ref(&b.filter_anchors[i])
-                            .test_id(&format!("search-filter-{i}"))
-                            .px(px(if compact { 3. } else { 6. }))
-                            .gap(px(4.))
-                            .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)));
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .when(sort, |v| v.flex_1().justify_end())
-                                .child(button)
-                        }))
-                })
-            },
-        ))
-        .child(when(
-            move || !quick(ctx.get()) && configurable(category()),
+            move || configurable(category()),
             move || {
                 crate::kit::navigation::toolbar_button(
                     b.shell.ui_ctx,
@@ -217,26 +168,108 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                 )
                 .test_id("search-filters")
             },
-        ));
-    if !desktop {
-        return row;
-    }
-    view()
-        .w_full()
-        .items_center()
-        .flex_none()
-        .px(px(tokens::space::MD))
-        .child(
-            view()
-                .w_full()
-                .max_w(px(1120.))
-                .flex_row()
-                .items_center()
-                .h(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
-                .border_b_1()
-                .border_color(rgb(tokens::BORDER))
-                .child(row),
-        )
+        ))
+}
+
+fn large_toolbar(b: Browser) -> View {
+    use crate::kit::{
+        controls::{ButtonVariant, button},
+        navigation::SectionBar,
+    };
+    let ctx = b.shell.ui_ctx;
+    let bar = SectionBar::new(b.shell);
+    bar.view(
+        move || b.geometry.get().margin + TileMetrics::INSET,
+        dynamic(move || {
+            let Browse::Search(query) = b.route.get() else {
+                return view();
+            };
+            let press = move |i| {
+                b.shell.note_touch_input();
+                if let Browse::Search(q) = b.route.get_untracked() {
+                    select(b, q, i);
+                }
+            };
+            let mut line = bar.line();
+            for (i, category) in CATEGORIES.iter().copied().enumerate() {
+                let title = match category {
+                    Category::Live => "直播间",
+                    Category::User => "用户",
+                    _ => category.label(),
+                };
+                line = line.child(bar.tab(
+                    &format!("category-{i}"),
+                    title,
+                    query.category == category,
+                    move || b.focused(Focus::Filter(i)),
+                    move || press(i),
+                ));
+            }
+            let groups = Group::direct(query.category);
+            if !groups.is_empty() {
+                line = line.child(bar.divider());
+            }
+            for (i, group) in groups.iter().copied().enumerate() {
+                let current = group.current_label(&query);
+                let compact = ctx.get().content_width() < 1050.;
+                let label = match (group, current) {
+                    (Group::Duration, "不限") if compact => "时长",
+                    (Group::Published, "不限") if compact => "日期",
+                    (Group::Region | Group::ArticleRegion, "全部") if compact => "分区",
+                    (Group::Duration, "10 分钟以内") => "10 分内",
+                    (Group::Duration, "10 至 30 分钟") => "10–30 分",
+                    (Group::Duration, "30 至 60 分钟") => "30–60 分",
+                    (Group::Duration, "60 分钟以上") => "60 分以上",
+                    (Group::Duration, "不限") => "全部时长",
+                    (Group::Published, "不限") => "全部日期",
+                    (Group::Region | Group::ArticleRegion, "全部") => "全部分区",
+                    (Group::UserKind, "全部") => "全部类型",
+                    (_, "综合排序") => "默认排序",
+                    _ => current,
+                };
+                let idx = CATEGORIES.len() + i;
+                let focused = move || b.focused(Focus::Filter(idx));
+                let anchor = b.filter_anchors[i];
+                effect(move || {
+                    if focused() {
+                        anchor.reveal(
+                            RevealOptions::default()
+                                .horizontal(ScrollAlignment::Nearest)
+                                .vertical(ScrollAlignment::Nearest)
+                                .animated(false),
+                        );
+                    }
+                });
+                let sort = i + 1 == groups.len();
+                if sort {
+                    line = line.child(view().flex_1());
+                }
+                let chosen = group.selected(&query) != group.values()[0].1;
+                let control = button(
+                    ctx,
+                    None,
+                    label,
+                    if sort {
+                        ButtonVariant::Ghost
+                    } else {
+                        ButtonVariant::Subtle
+                    },
+                    focused,
+                    move || chosen,
+                    || true,
+                    move || press(idx),
+                )
+                .element_ref(&anchor)
+                .test_id(&format!("search-filter-{i}"))
+                .px(px(if compact { 3. } else { 6. }))
+                .gap(px(4.))
+                .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)));
+                line = line.child(control);
+            }
+            line
+        }),
+    )
+    .test_id("search-categories")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -526,10 +559,11 @@ fn quick_options(browser: Browser, query: Query, index: usize, group: Group) -> 
         .unwrap_or_default();
     let focus = signal(selected);
     let close = move || browser.sheet.set(None);
+    let viewport = ctx.get_untracked().viewport;
     effect(move || {
-        if !quick(ctx.get()) {
+        if ctx.get().viewport != viewport {
             close();
-            browser.focus.set(Focus::Filter(CATEGORIES.len()));
+            browser.focus.set(Focus::Filter(CATEGORIES.len() + index));
         }
     });
     let draft = stored(query);

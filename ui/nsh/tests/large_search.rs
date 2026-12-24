@@ -3,7 +3,7 @@ use common::*;
 use nsh_core::prelude::{Size, px};
 
 #[test]
-fn search_directory_direct_filters_and_compact_fallback() -> Result<(), String> {
+fn search_directory_keeps_direct_filters_in_compact_windows() -> Result<(), String> {
     let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
     let viewport = |width| Size {
         width: px(width),
@@ -34,12 +34,14 @@ fn search_directory_direct_filters_and_compact_fallback() -> Result<(), String> 
     ui.press("id:search-filter-3")?;
     ui.wait_for("text:最多播放")?;
     ui.set_viewport(viewport(390.))?;
-    ui.wait_for("id:search-filters")?;
+    ui.wait_for("id:search-filter-3")?;
     assert!(ui.screen().id("id:search-options").is_err());
-    ui.press("id:search-filters")?;
-    ui.wait_for("id:choices")?;
+    key(&mut ui, "ok")?;
+    ui.wait_for("id:search-options")?;
     key(&mut ui, "back")?;
     ui.set_viewport(viewport(1280.))?;
+    ui.press("id:category-4")?;
+    ui.press("id:category-0")?;
     ui.wait_for("text:10 分内")?;
     Ok(())
 }
