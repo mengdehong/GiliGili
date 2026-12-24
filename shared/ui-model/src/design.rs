@@ -73,3 +73,36 @@ pub fn browse_tile_width(
     }
     low.round().max(minimum)
 }
+
+pub const SETTINGS_WIDTH: f32 = 720.;
+
+pub mod status {
+    pub const DANGER: u32 = 0xf39c9d;
+    pub const DANGER_TINT: u32 = 0x3b282d;
+    pub const DANGER_ON_FILL: u32 = 0x291316;
+
+    pub const WARNING: u32 = 0xe9bd73;
+    pub const WARNING_TINT: u32 = 0x392f21;
+    pub const WARNING_ON_FILL: u32 = 0x2b2012;
+
+    pub const SUCCESS: u32 = 0x90c5a1;
+    pub const SUCCESS_TINT: u32 = 0x26382f;
+    pub const SUCCESS_ON_FILL: u32 = 0x12261a;
+
+    pub const INFO: u32 = 0x96bede;
+    pub const INFO_TINT: u32 = 0x253644;
+    pub const INFO_ON_FILL: u32 = 0x142331;
+}
+
+pub mod player {
+    pub const CANVAS: u32 = 0x0d0f11;
+    pub const STRIP: u32 = 0x14171b;
+    pub const OVERLAY: u32 = 0x14171bdb;
+    pub const INK: u32 = 0xf7f7f8;
+    pub const TRACK: u32 = 0x484f59;
+    pub const HOVER: u32 = 0x424852;
+    pub const PRESSED: u32 = 0x515963;
+    pub const BORDER: u32 = 0x363d44;
+}
+
+pub const COVER_TIME: u32 = 0x111315d9;

@@ -20,6 +20,7 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
     ui.wait_for("id:player-exit-fullscreen")?;
     ui.clear_commands();
     ui.press("id:player-rate")?;
+    assert!(ui.screen().accessibility_state("id:player-rate")?.selected);
     for index in [3, 4] {
         let choice = format!("id:player-choice-{index}");
         ui.press(&choice)?;
@@ -35,6 +36,7 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
     );
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:player-options").is_err());
+    assert!(!ui.screen().accessibility_state("id:player-rate")?.selected);
     ui.wait_for("id:player-exit-fullscreen")?;
     ui.long_press("id:player-mute")?;
     ui.wait_for("id:player-volume")?;

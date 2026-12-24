@@ -274,10 +274,26 @@ impl StatusColors {
         info: StatusColor::new(0x2a5e83, 0xe6eff5, 0xf7fbff),
     };
     const DARK: Self = Self {
-        danger: StatusColor::new(0xf39c9d, 0x3b282d, 0x291316),
-        warning: StatusColor::new(0xe9bd73, 0x392f21, 0x2b2012),
-        success: StatusColor::new(0x90c5a1, 0x26382f, 0x12261a),
-        info: StatusColor::new(0x96bede, 0x253644, 0x142331),
+        danger: StatusColor::new(
+            design::status::DANGER,
+            design::status::DANGER_TINT,
+            design::status::DANGER_ON_FILL,
+        ),
+        warning: StatusColor::new(
+            design::status::WARNING,
+            design::status::WARNING_TINT,
+            design::status::WARNING_ON_FILL,
+        ),
+        success: StatusColor::new(
+            design::status::SUCCESS,
+            design::status::SUCCESS_TINT,
+            design::status::SUCCESS_ON_FILL,
+        ),
+        info: StatusColor::new(
+            design::status::INFO,
+            design::status::INFO_TINT,
+            design::status::INFO_ON_FILL,
+        ),
     };
 }
 

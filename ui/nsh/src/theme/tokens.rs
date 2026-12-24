@@ -55,41 +55,19 @@ pub mod focus {
 }
 
 /// Semantic status colors (matching desktop `StatusColors::DARK`).
-pub mod status {
-    pub const DANGER: u32 = 0xf39c9d;
-    pub const DANGER_TINT: u32 = 0x3b282d;
-    pub const DANGER_ON_FILL: u32 = 0x291316;
-
-    pub const WARNING: u32 = 0xe9bd73;
-    pub const WARNING_TINT: u32 = 0x392f21;
-    pub const WARNING_ON_FILL: u32 = 0x2b2012;
-
-    pub const SUCCESS: u32 = 0x90c5a1;
-    pub const SUCCESS_TINT: u32 = 0x26382f;
-    pub const SUCCESS_ON_FILL: u32 = 0x12261a;
-
-    pub const INFO: u32 = 0x96bede;
-    pub const INFO_TINT: u32 = 0x253644;
-    pub const INFO_ON_FILL: u32 = 0x142331;
-}
+pub use ui_model::design::status;
 
 /// Shared VOD and Live player surfaces, scrims, pills, and track tokens.
 pub mod player {
     use nsh_core::prelude::{Rgba, rgb};
 
-    pub const CANVAS: u32 = 0x090b0e;
-    pub const STRIP: u32 = 0x101318;
+    pub use ui_model::design::player::{BORDER, CANVAS, HOVER, INK, PRESSED, STRIP, TRACK};
     pub const SCRIM: u32 = 0x080a0d;
-    pub const INK: u32 = 0xf7f8fa;
     pub const MUTED: u32 = 0xa8b2bf;
-    pub const TRACK: u32 = 0x434a55;
     pub const BUFFERED: u32 = 0x677180;
-    pub const HOVER: u32 = 0x3b424d;
-    pub const PRESSED: u32 = 0x495260;
-    pub const BORDER: u32 = 0x252b35;
     /// Cover duration badge backing.
-    pub const COVER_BADGE: u32 = 0x0d1014;
-    pub const COVER_BADGE_ALPHA: f32 = 0.82;
+    pub const COVER_BADGE: u32 = ui_model::design::COVER_TIME >> 8;
+    pub const COVER_BADGE_ALPHA: f32 = (ui_model::design::COVER_TIME & 255) as f32 / 255.;
     /// Deep edge opacity for top/bottom video scrims so white text stays crisp over white frames.
     pub const HUD_BAR_ALPHA: f32 = 0.83;
     /// Smooth mid-stop opacity for multi-layer top/bottom player scrims.
@@ -136,7 +114,7 @@ pub mod space {
     pub const XL: f32 = 20.;
     pub const XXL: f32 = ui_model::design::PAGE_INSET;
     /// Comfortable max reading width for grouped settings cards.
-    pub const SETTINGS_MAX_WIDTH: f32 = 720.;
+    pub const SETTINGS_MAX_WIDTH: f32 = ui_model::design::SETTINGS_WIDTH;
 }
 
 /// Corner radius scale (dp).

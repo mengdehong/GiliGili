@@ -156,6 +156,10 @@ fn browser_player_and_modal_focus_use_shared_shortcuts() -> Result<(), &'static 
     chord(&mut ui, "o")?;
     assert!(ui.screen().id("id:player-exit-fullscreen").is_err());
     assert_eq!(media_id(ui.screen()), Some(id));
+    expect(&mut ui, "id:detail-inline-description")?;
+    key(&mut ui, "back")?;
+    assert!(ui.screen().id("id:detail-inline-description").is_err());
+    assert_eq!(media_id(ui.screen()), Some(id));
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:detail").is_err());
     Ok(())

@@ -124,13 +124,13 @@ fn hud_target(
     )
     .bg(move || {
         if shows_focus(ctx.get(), focused()) {
-            rgb(tokens::FOCUS_SURFACE)
+            rgb(tokens::player::HOVER)
         } else {
             tokens::transparent()
         }
     })
-    .hover(|s| s.bg(rgb(0xffffff).opacity(0.13)))
-    .active(|s| s.opacity(0.72))
+    .hover(|s| s.bg(rgb(tokens::player::HOVER)))
+    .active(|s| s.bg(rgb(tokens::player::PRESSED)))
     .role(AccessibilityRole::Button)
     .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
     .on_press(on_press)
@@ -224,7 +224,11 @@ pub fn hud_action(
                     }
                 })
                 .child(icon(action().glyph, size, move || {
-                    rgb(if active() { tokens::ACCENT } else { 0xffffff })
+                    rgb(if active() {
+                        tokens::ACCENT
+                    } else {
+                        tokens::player::INK
+                    })
                 }))
         }))
 }
@@ -258,7 +262,13 @@ pub fn hud_chip(
         .child(
             text(caption)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(move || rgb(if active() { tokens::ACCENT } else { 0xffffff }))
+                .text_color(move || {
+                    rgb(if active() {
+                        tokens::ACCENT
+                    } else {
+                        tokens::player::INK
+                    })
+                })
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         )

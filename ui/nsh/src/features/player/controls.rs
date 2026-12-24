@@ -44,6 +44,10 @@ impl Player {
         )
     }
 
+    fn menu_active(self, tool: Tool) -> bool {
+        self.menu.get().and_then(|menu| self.popover_tool(menu)) == Some(tool)
+    }
+
     fn hud_focused(self, tool: Tool) -> bool {
         self.tool.get() == Some(tool)
             && (self.shell.family == UiFamily::Phone
@@ -110,7 +114,8 @@ impl Player {
         view()
             .test_id("player-time")
             .role(AccessibilityRole::Button)
-            .label("时间与分享")
+            .label(Menu::Time.title())
+            .tooltip(crate::kit::controls::icon_hint(Menu::Time.title()))
             .flex_1()
             .basis(move || {
                 px(
@@ -149,7 +154,7 @@ impl Player {
                 text(move || clock(elapsed.get()))
                     .text_size(size)
                     .number_of_lines(1)
-                    .text_color(rgb(0xffffff)),
+                    .text_color(rgb(tokens::player::INK)),
             )
             .child(when(
                 move || {
@@ -160,11 +165,11 @@ impl Player {
                     [
                         text("/")
                             .text_size(size)
-                            .text_color(rgb(0xffffff).opacity(0.4)),
+                            .text_color(rgb(tokens::player::INK).opacity(0.4)),
                         text(move || clock(total.get()))
                             .text_size(size)
                             .number_of_lines(1)
-                            .text_color(rgb(0xffffff).opacity(0.7)),
+                            .text_color(rgb(tokens::player::INK).opacity(0.7)),
                     ]
                 },
             ))
@@ -194,9 +199,9 @@ impl Player {
             glyph,
             name,
             move || self.hud_focused(tool),
-            move || match tool {
-                Tool::Subtitles => self.captions.active.get().is_some(),
-                _ => false,
+            move || {
+                self.menu_active(tool)
+                    || (tool == Tool::Subtitles && self.captions.active.get().is_some())
             },
             move || self.hud_press(tool),
         )
@@ -347,10 +352,11 @@ impl Player {
                             }
                         },
                         move || self.hud_focused(Tool::Video),
-                        || false,
+                        move || self.menu_active(Tool::Video),
                         move || self.hud_press(Tool::Video),
                     )
                     .max_w(px(if tv { 110. } else { 72. }))
+                    .tooltip(crate::kit::controls::icon_hint(Menu::Video.title()))
                     .test_id("player-tracks"),
                     Tool::Video,
                     Menu::Video,
@@ -365,9 +371,10 @@ impl Player {
                         ctx,
                         move || format!("{}×", self.speed.get()),
                         move || self.hud_focused(Tool::Rate),
-                        || false,
+                        move || self.menu_active(Tool::Rate),
                         move || self.hud_press(Tool::Rate),
                     )
+                    .tooltip(crate::kit::controls::icon_hint(Menu::Speed.title()))
                     .test_id("player-rate"),
                     Tool::Rate,
                     Menu::Speed,
