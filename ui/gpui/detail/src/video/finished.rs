@@ -18,6 +18,7 @@ use ui_kit::ui::{self, Palette};
 
 pub(super) const MAX_FINISHED_RECOMMENDATIONS: usize = 3;
 const CARD_GAP: f32 = 12.;
+const WINDOWED_MAX_CARD_WIDTH: f32 = 206.;
 const HEADER_HEIGHT: f32 = 32.;
 const TITLE_LINE_HEIGHT: f32 = 17.;
 const META_LINE_HEIGHT: f32 = 16.;
@@ -30,7 +31,6 @@ struct RecommendationRow {
 impl RecommendationRow {
     fn fit([width, height]: [f32; 2], fullscreen: bool, available: usize) -> Option<Self> {
         const MIN_CARD_WIDTH: f32 = 128.;
-        const WINDOWED_MAX_CARD_WIDTH: f32 = 206.;
         const FULLSCREEN_MAX_CARD_WIDTH: f32 = 240.;
         const VIEWPORT_INSETS: f32 = 40.;
         const VERTICAL_INSETS: f32 =
@@ -58,6 +58,10 @@ impl DetailView {
     pub(crate) fn playback_finished(&self, layout: PlayerLayout, cx: &Context<Self>) -> Div {
         let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
         let cards = self.related_cards();
+        #[cfg(feature = "nsh")]
+        let prepared = self
+            .related_videos()
+            .and_then(|related| super::active_layout(&related.finished, cx));
         let [width, height] = layout.stage();
         let fullscreen = layout.fullscreen();
         let sidebar_inset = layout.overlay_inset();
@@ -89,38 +93,112 @@ impl DetailView {
             .flex()
             .items_center()
             .justify_center();
-        let Some(RecommendationRow { count, card_width }) = RecommendationRow::fit(
+        let row = RecommendationRow::fit(
             [(width - sidebar_inset) / scale, height / scale],
             fullscreen.is_some(),
             cards.len(),
-        ) else {
+        );
+        #[cfg(feature = "playback-test")]
+        let overlay = {
+            let replay_only = row.is_none();
+            overlay.on_children_prepainted(move |bounds, _, cx| {
+                if cx.has_global::<crate::playback_test::RelatedRows>() {
+                    let sample = cx.global_mut::<crate::playback_test::RelatedRows>();
+                    sample.overlay = bounds.first().copied();
+                    if replay_only {
+                        sample.replay = sample.overlay;
+                    }
+                }
+            })
+        };
+        let Some(RecommendationRow { count, card_width }) = row else {
             return overlay.child(replay);
         };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("相关推荐"))
+            .child(replay);
+        #[cfg(feature = "playback-test")]
+        let header = header.on_children_prepainted(|bounds, _, cx| {
+            if cx.has_global::<crate::playback_test::RelatedRows>() {
+                cx.global_mut::<crate::playback_test::RelatedRows>().replay = bounds.get(1).copied();
+            }
+        });
         overlay.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(ui::rem(CARD_GAP))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("相关推荐"))
-                        .child(replay),
-                )
-                .child(
-                    div().flex().gap(ui::rem(CARD_GAP)).children(
-                        cards.iter().take(count).map(|card| {
-                            finished_card(card, card_width * scale, scale, self.palette, cx)
-                        }),
-                    ),
-                ),
+            div().flex().flex_col().gap(ui::rem(CARD_GAP)).child(header).child(
+                div()
+                    .flex()
+                    .gap(ui::rem(CARD_GAP))
+                    .children(cards.iter().take(count).enumerate().map(|(index, card)| {
+                        finished_card(
+                            index,
+                            #[cfg(feature = "nsh")]
+                            prepared,
+                            card,
+                            card_width * scale,
+                            scale,
+                            self.palette,
+                            cx,
+                        )
+                    })),
+            ),
         )
     }
 }
 
+#[cfg(feature = "nsh")]
+pub(super) fn mount(cards: &[VideoCard]) -> Option<ui::nsh::FinishedCards> {
+    ui::nsh::FinishedCards::mount(
+        ui::nsh::FinishedStyle {
+            max_width: WINDOWED_MAX_CARD_WIDTH,
+            title_line: TITLE_LINE_HEIGHT,
+            metadata_line: META_LINE_HEIGHT,
+        },
+        cards
+            .iter()
+            .take(MAX_FINISHED_RECOMMENDATIONS)
+            .map(|card| (card.title.clone(), metadata(card))),
+    )
+}
+
+fn metadata(card: &VideoCard) -> String {
+    let views = card.views.map(ui::abbreviated_count);
+    match (card.owner.is_empty(), views) {
+        (true, views) => views.unwrap_or_default(),
+        (false, Some(views)) => format!("{} · {views}", card.owner),
+        (false, None) => card.owner.clone(),
+    }
+}
+
+fn caption(card: &VideoCard) -> Div {
+    div()
+        .px_2()
+        .py_1()
+        .child(
+            div()
+                .h(ui::rem(2. * TITLE_LINE_HEIGHT))
+                .text_sm()
+                .line_height(ui::rem(TITLE_LINE_HEIGHT))
+                .line_clamp(2)
+                .child(card.title.clone()),
+        )
+        .child(
+            div()
+                .h(ui::rem(META_LINE_HEIGHT))
+                .text_xs()
+                .pr(ui::rem(20.))
+                .line_height(ui::rem(META_LINE_HEIGHT))
+                .text_color(white().opacity(0.66))
+                .truncate()
+                .child(metadata(card)),
+        )
+}
+
 fn finished_card(
+    _index: usize,
+    #[cfg(feature = "nsh")] prepared: Option<&ui::nsh::FinishedCards>,
     card: &VideoCard,
     card_width: f32,
     scale: f32,
@@ -147,12 +225,10 @@ fn finished_card(
         });
     }));
     let opener = video.window_opener();
-    let views = card.views.map(ui::abbreviated_count);
-    let metadata = match (card.owner.is_empty(), views) {
-        (true, views) => views.unwrap_or_default(),
-        (false, Some(views)) => format!("{} · {views}", card.owner),
-        (false, None) => card.owner.clone(),
-    };
+    #[cfg(feature = "nsh")]
+    let copy = prepared.map_or_else(|| caption(card), |items| items.caption(_index));
+    #[cfg(not(feature = "nsh"))]
+    let copy = caption(card);
     let element = div()
         .id(format!("after-play-{}", card.bvid))
         .w(px(card_width))
@@ -175,29 +251,7 @@ fn finished_card(
                 .h(px((card_width - 2.) / ui::player::ASPECT_RATIO))
                 .child(ui::finished_recommendation_cover(card.cover.as_ref(), card.duration, palette)),
         )
-        .child(
-            div()
-                .px_2()
-                .py_1()
-                .child(
-                    div()
-                        .h(ui::rem(2. * TITLE_LINE_HEIGHT))
-                        .text_sm()
-                        .line_height(ui::rem(TITLE_LINE_HEIGHT))
-                        .line_clamp(2)
-                        .child(card.title.clone()),
-                )
-                .child(
-                    div()
-                        .h(ui::rem(META_LINE_HEIGHT))
-                        .text_xs()
-                        .pr(ui::rem(20.))
-                        .line_height(ui::rem(META_LINE_HEIGHT))
-                        .text_color(white().opacity(0.66))
-                        .truncate()
-                        .child(metadata),
-                ),
-        )
+        .child(copy)
         .on_click(cx.listener(move |_, event, window, cx| {
             if opener.handle_click(event, window, cx) {
                 return;
@@ -207,6 +261,15 @@ fn finished_card(
                 action: RelatedAction::ContinueInPlayer,
             });
         }));
+    #[cfg(feature = "playback-test")]
+    let element = crate::playback_test::track_related(
+        element,
+        _index,
+        crate::playback_test::RelatedTarget::Finished(card.bvid.clone()),
+        #[cfg(feature = "nsh")]
+        prepared.is_some(),
+        cx,
+    );
     video.attach(element, scale, cx)
 }
 

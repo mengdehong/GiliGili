@@ -189,6 +189,7 @@ impl DetailView {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RelatedTarget {
     Video(app_core::links::Bvid),
+    Finished(app_core::links::Bvid),
     Season(std::num::NonZeroU64),
 }
 
@@ -198,6 +199,9 @@ pub struct RelatedRows {
     pub wrong_renderer: bool,
     pub rows: Vec<(RelatedTarget, Bounds<Pixels>)>,
     pub player_tab: Option<Bounds<Pixels>>,
+    pub expected_cards: Option<usize>,
+    pub overlay: Option<Bounds<Pixels>>,
+    pub replay: Option<Bounds<Pixels>>,
 }
 impl gpui_kit::Global for RelatedRows {}
 
@@ -217,7 +221,9 @@ pub(super) fn track_related(
     #[cfg(feature = "nsh")] mounted: bool,
     cx: &gpui_kit::App,
 ) -> Stateful<Div> {
-    if !cx.has_global::<RelatedRows>() {
+    if !cx.try_global::<RelatedRows>().is_some_and(|sample| {
+        sample.expected_cards.is_some() == matches!(id, RelatedTarget::Finished(_))
+    }) {
         return tile;
     }
     #[cfg(not(feature = "nsh"))]
@@ -241,6 +247,24 @@ pub(super) fn track_related(
 }
 
 impl DetailView {
+    pub fn seek_to_last_second(&mut self, replay: Option<u64>, cx: &mut Context<Self>) -> bool {
+        let Some(status) = self.sample_status() else {
+            return false;
+        };
+        if let Some(revision) = replay
+            && (status.seek_revision <= revision
+                || status.confirmed_position.is_none_or(|p| p > Duration::from_secs(3)))
+        {
+            return false;
+        }
+        let target = status.duration - 1.;
+        if status.phase != Phase::Playing || target <= 0. || self.seek_to(target).is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     pub fn sampled_season(&self, link: SeasonLink) -> Option<SeasonKind> {
         let season = self.mode.season()?;
         (link == SeasonLink::Season(season.work.id) || link == SeasonLink::Episode(season.episode().id))

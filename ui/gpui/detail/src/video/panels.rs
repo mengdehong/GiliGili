@@ -161,21 +161,6 @@ fn related_loading(site: RelatedCardSite, cover: impl Fn() -> Div, cx: &Context<
     })
 }
 
-#[cfg(feature = "nsh")]
-fn active_rows<'a>(
-    rows: &'a Option<ui::nsh::RelatedRows>,
-    _cx: &gpui_kit::App,
-) -> Option<&'a ui::nsh::RelatedRows> {
-    #[cfg(feature = "playback-test")]
-    if _cx
-        .try_global::<crate::playback_test::RelatedRows>()
-        .is_some_and(|sample| sample.reference)
-    {
-        return None;
-    }
-    rows.as_ref()
-}
-
 fn related_tile(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -666,11 +651,15 @@ impl DetailView {
     }
 
     pub(crate) fn related_cards(&self) -> &[VideoCard] {
+        self.related_videos().map_or(&[], |related| &related.cards)
+    }
+
+    pub(super) fn related_videos(&self) -> Option<&super::RelatedVideos> {
         match &self.tools.related {
             Some(Load::Ready(related)) if self.playback_kind() == crate::PlaybackKind::Vod => {
-                &related.cards
+                Some(related)
             }
-            _ => &[],
+            _ => None,
         }
     }
 
@@ -802,7 +791,7 @@ impl DetailView {
                 rows,
             } => {
                 #[cfg(feature = "nsh")]
-                let rows = active_rows(rows, cx);
+                let rows = super::active_layout(rows, cx);
                 related_grid(related_list(), cards, columns, |_index, card| {
                     let id = card.season_id;
                     let rating = card.rating_score.map(|score| format!("{score:.1} 分"));
@@ -898,7 +887,7 @@ impl DetailView {
         };
         let columns = site.columns();
         #[cfg(feature = "nsh")]
-        let rows = active_rows(&related.rows, cx);
+        let rows = super::active_layout(&related.rows, cx);
         let render_card = |index: usize, card: &VideoCard| {
             let data = card.clone();
             let target = VideoLink {

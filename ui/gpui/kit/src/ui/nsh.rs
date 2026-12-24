@@ -1,10 +1,59 @@
 use app_core::{VideoCard, pgc::RelatedSeason};
-use gpui_kit::{Div, FontWeight, Pixels, Stateful, Window, div, prelude::*, rgb};
-use ui_nsh_widgets::inline::{Row, related_rows, related_seasons};
+use gpui_kit::{Div, FontWeight, Pixels, Stateful, Window, div, prelude::*, rgb, white};
+pub use ui_nsh_widgets::FinishedStyle;
+use ui_nsh_widgets::inline::{Card, Row, finished_cards, related_rows, related_seasons};
 
 use super::{Palette, caption, rem, tabular_numbers};
 
 pub struct RelatedRows(Vec<Row>);
+
+pub struct FinishedCards(Vec<Card>);
+
+impl FinishedCards {
+    pub fn mount(style: FinishedStyle, cards: impl Iterator<Item = (String, String)>) -> Option<Self> {
+        let cards = finished_cards(style, cards);
+        if cards.is_none() {
+            eprintln!("NSH 片尾卡的布局或内容不匹配，已使用原生 GPUI 片尾卡。");
+        }
+        cards.map(Self)
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        std::mem::size_of_val(self.0.as_slice())
+            + self
+                .0
+                .iter()
+                .map(|card| card.title.text.len() + card.metadata.text.len())
+                .sum::<usize>()
+    }
+
+    pub fn caption(&self, index: usize) -> Div {
+        let card = &self.0[index];
+        let title = &card.title;
+        let meta = &card.metadata;
+        div()
+            .px(rem(card.inset[0]))
+            .py(rem(card.inset[1]))
+            .child(
+                div()
+                    .h(rem(title.max_lines as f32 * title.line_height))
+                    .text_size(rem(title.size))
+                    .line_height(rem(title.line_height))
+                    .line_clamp(title.max_lines)
+                    .child(title.text.clone()),
+            )
+            .child(
+                div()
+                    .h(rem(meta.line_height))
+                    .text_size(rem(meta.size))
+                    .pr(rem(card.menu))
+                    .line_height(rem(meta.line_height))
+                    .text_color(white().opacity(0.66))
+                    .truncate()
+                    .child(meta.text.clone()),
+            )
+    }
+}
 
 impl RelatedRows {
     pub fn mount(cards: &[VideoCard]) -> Option<Self> {

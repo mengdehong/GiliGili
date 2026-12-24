@@ -7,6 +7,7 @@ use app_core::links::{Bvid, VideoId, VideoLink};
 use app_core::pgc::SeasonLink;
 use gpui::{Bounds, MouseButton, Pixels, ScrollHandle, point, px, size};
 use gpui_kit::{AsyncWindowContext, Result, WeakEntity};
+use media_core::{playback::Phase, playlist::EndBehavior};
 use ui_core::{content_links::SeasonOpen, preferences::AppearanceMode};
 use ui_detail::playback_test::{RelatedRows, RelatedTarget};
 
@@ -18,11 +19,12 @@ use super::{
 type Row = (RelatedTarget, Bounds<Pixels>);
 type Rows = Vec<Row>;
 
-pub(super) async fn run(
-    main: WeakEntity<MainView>,
+fn open_video(
+    main: &WeakEntity<MainView>,
     id: Bvid,
+    play_now: bool,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
+) -> Result<Detail> {
     main.update_in(cx, |main, window, cx| {
         let api = ui_core::services::application(cx);
         if !ui_core::feed::BrowseIdentity::recommendations(cx)
@@ -31,15 +33,35 @@ pub(super) async fn run(
         {
             return Err(io::Error::other("推荐读取未使用已登录账号"));
         }
+        if play_now {
+            if !api.playback_account().is_ok_and(|account| account.uid.is_some()) {
+                return Err(io::Error::other("片尾测试未使用已登录的播放账号"));
+            }
+            cx.global::<ui_core::services::LocalHistory>()
+                .update_player_options(|options| options.end_behavior = Some(EndBehavior::Stop))
+                .map_err(io::Error::other)?;
+        }
         main.open_detail(
             VideoLink { id: VideoId::Bv(id), part: None, start: None },
-            VideoOpen::default(),
+            VideoOpen { play_now, ..Default::default() },
             window,
             cx,
         );
         Ok(())
     })??;
-    let detail = current(&main, cx)?;
+    if play_now {
+        super::current(main, cx)
+    } else {
+        current(main, cx)
+    }
+}
+
+pub(super) async fn run(
+    main: WeakEntity<MainView>,
+    id: Bvid,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let detail = open_video(&main, id, false, cx)?;
     let rows = compare(&detail, "default", cx).await?;
     let scroll = scroll(&detail, cx)?;
     let (_, first) = visible(&rows, &scroll)?;
@@ -64,6 +86,95 @@ pub(super) async fn run(
     block_creator(&restored, &after, cx).await?;
     resize(&main, &restored, cx).await?;
     theater(&main, &restored, cx).await
+}
+
+pub(super) async fn finished(
+    main: WeakEntity<MainView>,
+    id: Bvid,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let detail = open_video(&main, id, true, cx)?;
+    finish(&detail, None, cx).await?;
+    cx.update(|_, cx| cx.set_global(RelatedRows { expected_cards: Some(3), ..Default::default() }))?;
+    let cards = compare(&detail, "finished", cx).await?;
+    let position = cards[0].1.center();
+    hover(position, cx)?;
+    compare(&detail, "finished-hover", cx).await?;
+    context_menu(&detail, position, "finished-menu", cx).await?;
+    let focus = cx.update(|window, cx| window.focused(cx))?;
+    key("tab", cx)?;
+    compare(&detail, "finished-keyboard", cx).await?;
+    if cx.update(|window, cx| window.focused(cx))? == focus {
+        return Err(io::Error::other("Tab 未移动片尾推荐焦点").into());
+    }
+    open_windows(&main, &detail, &cards[0], cx).await?;
+    let initial = cx.update(|window, _| window.viewport_size())?;
+    let narrow = size(px(560.), initial.height);
+    panel_size(&main, narrow, 200, 0, cx).await?;
+    compare(&detail, "finished-compact", cx).await?;
+    let replay = cx
+        .update(|_, cx| cx.global::<RelatedRows>().replay)?
+        .ok_or_else(|| io::Error::other("未找到重播按钮"))?;
+    let previous = detail
+        .read_with(cx, |view, _| view.sample_status().map(|s| s.seek_revision))?
+        .ok_or_else(|| io::Error::other("重播前播放状态已丢失"))?;
+    click(replay.center(), cx)?;
+    finish(&detail, Some(previous), cx).await?;
+    panel_size(&main, initial, 100, 3, cx).await?;
+    compare(&detail, "finished-replay", cx).await?;
+    panel_size(&main, initial, 120, 3, cx).await?;
+    compare(&detail, "finished-120", cx).await?;
+    enter_theater(&detail, cx).await?;
+    panel_size(&main, narrow, 130, 2, cx).await?;
+    compare(&detail, "finished-two", cx).await?;
+    panel_size(&main, narrow, 200, 1, cx).await?;
+    compare(&detail, "finished-one", cx).await?;
+    panel_size(&main, initial, 100, 3, cx).await?;
+    let cards = compare(&detail, "finished-theater", cx).await?;
+    open(&main, &cards[1], true, cx).await?;
+    println!("已验证从头重播、再次播完、0 到 3 张片尾推荐和影院模式续播");
+    Ok(())
+}
+
+async fn panel_size(
+    main: &WeakEntity<MainView>,
+    size: gpui::Size<Pixels>,
+    scale: u16,
+    count: usize,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    main.update_in(cx, |main, window, cx| {
+        window.resize(size);
+        main.edit_settings(window, cx, |settings| settings.scale = scale);
+        cx.global_mut::<RelatedRows>().expected_cards = Some(count);
+    })?;
+    settle(cx).await
+}
+
+async fn finish(detail: &Detail, replay: Option<u64>, cx: &mut AsyncWindowContext) -> Result<()> {
+    let start = Instant::now();
+    let mut sought = false;
+    loop {
+        frame(cx).await?;
+        if !sought {
+            sought = detail.update_in(cx, |view, _, cx| view.seek_to_last_second(replay, cx))?;
+        } else if detail
+            .read_with(cx, |view, _| view.sample_status().is_some_and(|s| s.phase == Phase::Ended))?
+        {
+            println!("已验证播放器实际到达片尾");
+            return settle(cx).await;
+        }
+        if start.elapsed() > Duration::from_secs(22) {
+            return Err(io::Error::other(if sought {
+                "跳转后未到达片尾"
+            } else if replay.is_some() {
+                "重播未从开头恢复"
+            } else {
+                "未能播放并跳转到片尾"
+            })
+            .into());
+        }
+    }
 }
 
 pub(super) async fn season(
@@ -163,7 +274,7 @@ async fn open(
 ) -> Result<()> {
     click(bounds.center(), cx)?;
     let target = match target {
-        RelatedTarget::Video(target) => target,
+        RelatedTarget::Video(target) | RelatedTarget::Finished(target) => target,
         RelatedTarget::Season(id) => {
             wait_season(main, SeasonLink::Season(*id), cx).await?;
             return Ok(());
@@ -197,7 +308,7 @@ async fn open_windows(
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let secondary = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx))?;
-    let RelatedTarget::Video(id) = id else {
+    let (RelatedTarget::Video(id) | RelatedTarget::Finished(id)) = id else {
         return Err(io::Error::other("新窗口测试需要普通视频").into());
     };
     let target = VideoId::Bv(id.clone());
@@ -246,6 +357,18 @@ async fn pointer(
     let position = row.center();
     hover(position, cx)?;
     compare(detail, "hover", cx).await?;
+    context_menu(detail, position, "context-menu", cx).await?;
+    scroll_list(scroll, position, cx).await?;
+    println!("已验证悬停、右键菜单、Escape 焦点恢复、滚轮与触控板");
+    Ok(())
+}
+
+async fn context_menu(
+    detail: &Detail,
+    position: gpui::Point<Pixels>,
+    name: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
     let focus = cx.update(|window, cx| window.focused(cx))?;
     let mut original = None;
     for reference in [true, false] {
@@ -261,7 +384,7 @@ async fn pointer(
             return Err(io::Error::other("右键未打开菜单").into());
         }
         if !reference {
-            compare(detail, "context-menu", cx).await?;
+            compare(detail, name, cx).await?;
         }
         key("escape", cx)?;
         settle(cx).await?;
@@ -275,8 +398,6 @@ async fn pointer(
             return Err(io::Error::other("Escape 关闭菜单后焦点落点与迁移前不同").into());
         }
     }
-    scroll_list(scroll, position, cx).await?;
-    println!("已验证悬停、右键菜单、Escape 焦点恢复、滚轮与触控板");
     Ok(())
 }
 
@@ -398,7 +519,7 @@ async fn resize(
         cx.update(|window, _| window.resize(size(px(width), initial.height)))?;
         detail.update_in(cx, |view, window, cx| view.narrow_recommendations(window, cx))?;
         settle(cx).await?;
-        let first = capture(detail, false, cx).await?[0].1;
+        let first = capture(detail, false, cx).await?.rows[0].1;
         detail.update_in(cx, |view, _, cx| {
             let (_, scroll) = view.sampled_related(cx);
             let offset = scroll.offset();
@@ -459,11 +580,7 @@ async fn resize(
     Ok(())
 }
 
-async fn theater(
-    main: &WeakEntity<MainView>,
-    detail: &Detail,
-    cx: &mut AsyncWindowContext,
-) -> Result<()> {
+async fn enter_theater(detail: &Detail, cx: &mut AsyncWindowContext) -> Result<()> {
     detail.update_in(cx, |view, window, cx| window.focus(view.keyboard_focus(), cx))?;
     frame(cx).await?;
     key("t", cx)?;
@@ -471,6 +588,15 @@ async fn theater(
     if !detail.update_in(cx, |view, window, _| view.is_theater(window))? {
         return Err(io::Error::other("未进入影院模式").into());
     }
+    Ok(())
+}
+
+async fn theater(
+    main: &WeakEntity<MainView>,
+    detail: &Detail,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    enter_theater(detail, cx).await?;
     key("b", cx)?;
     settle(cx).await?;
     let tab = cx
@@ -484,9 +610,10 @@ async fn theater(
     Ok(())
 }
 
-async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) -> Result<Rows> {
+async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) -> Result<RelatedRows> {
     detail.update_in(cx, |_, _, cx| {
-        cx.set_global(RelatedRows { reference, ..Default::default() });
+        let expected_cards = cx.try_global::<RelatedRows>().and_then(|sample| sample.expected_cards);
+        cx.set_global(RelatedRows { reference, expected_cards, ..Default::default() });
         cx.notify();
     })?;
     let start = Instant::now();
@@ -495,7 +622,8 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
         let (count, sample) = detail.read_with(cx, |view, cx| {
             (view.sampled_recommendation_count(), cx.global::<RelatedRows>().clone())
         })?;
-        if count >= 2 && sample.rows.len() == count {
+        let count = sample.expected_cards.unwrap_or(count);
+        if (sample.expected_cards.is_some() || count >= 2) && sample.rows.len() == count {
             if sample.wrong_renderer {
                 return Err(io::Error::other(if reference {
                     "未渲染旧版推荐行"
@@ -504,7 +632,22 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
                 })
                 .into());
             }
-            return Ok(sample.rows);
+            if sample.expected_cards.is_some()
+                && !detail.read_with(cx, |view, cx| {
+                    sample.overlay.is_some()
+                        && sample.replay.is_some()
+                        && view
+                            .sampled_related(cx)
+                            .0
+                            .iter()
+                            .take(count)
+                            .map(|card| RelatedTarget::Finished(card.bvid.clone()))
+                            .eq(sample.rows.iter().map(|row| row.0.clone()))
+                })?
+            {
+                return Err(io::Error::other("片尾面板不完整或推荐顺序错误").into());
+            }
+            return Ok(sample);
         }
         if start.elapsed() > Duration::from_secs(12) {
             return Err(io::Error::other(format!(
@@ -519,27 +662,32 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
 async fn compare(detail: &Detail, name: &str, cx: &mut AsyncWindowContext) -> Result<Rows> {
     for _ in 0..5 {
         let before = capture(detail, true, cx).await?;
-        let scroll = scroll(detail, cx)?;
-        let area = scroll.bounds();
-        visible(&before, &scroll)?;
+        let area = if let Some(overlay) = before.overlay {
+            overlay
+        } else {
+            let scroll = scroll(detail, cx)?;
+            visible(&before.rows, &scroll)?;
+            scroll.bounds()
+        };
         let old = screenshot(area, name, "gpui", cx).await?;
         let after = capture(detail, false, cx).await?;
-        if before != after {
+        if before.rows != after.rows || before.overlay != after.overlay || before.replay != after.replay
+        {
             return Err(io::Error::other(format!("{name} 迁移前后推荐项或逐行位置不同")).into());
         }
         let Some(old) = old else {
-            println!("已验证 {name} 的 {} 行布局相同，未截图", after.len());
-            return Ok(after);
+            println!("已验证 {name} 的 {} 行布局相同，未截图", after.rows.len());
+            return Ok(after.rows);
         };
         let new = screenshot(area, name, "nsh", cx).await?;
         if new.as_ref() == Some(&old) {
             println!(
                 "已验证 {name} 的 {} 行布局和 {} × {} 像素完全相同",
-                after.len(),
+                after.rows.len(),
                 old.width(),
                 old.height()
             );
-            return Ok(after);
+            return Ok(after.rows);
         }
         capture(detail, true, cx).await?;
         if screenshot(area, name, "gpui", cx).await?.as_ref() == Some(&old) {

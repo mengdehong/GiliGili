@@ -122,10 +122,24 @@ struct OnlineViewers {
     _refresh: Task<()>,
 }
 
+#[cfg(feature = "nsh")]
+fn active_layout<'a, T>(layout: &'a Option<T>, _cx: &App) -> Option<&'a T> {
+    #[cfg(feature = "playback-test")]
+    if _cx
+        .try_global::<crate::playback_test::RelatedRows>()
+        .is_some_and(|sample| sample.reference)
+    {
+        return None;
+    }
+    layout.as_ref()
+}
+
 pub(super) struct RelatedVideos {
     pub(super) cards: Vec<VideoCard>,
     #[cfg(feature = "nsh")]
     rows: Option<ui::nsh::RelatedRows>,
+    #[cfg(feature = "nsh")]
+    finished: Option<ui::nsh::FinishedCards>,
 }
 
 impl RelatedVideos {
@@ -133,16 +147,25 @@ impl RelatedVideos {
         Self {
             #[cfg(feature = "nsh")]
             rows: ui::nsh::RelatedRows::mount(&cards),
+            #[cfg(feature = "nsh")]
+            finished: finished::mount(&cards),
             cards,
         }
     }
 
     pub(super) fn presentation_bytes(&self) -> usize {
         #[cfg(feature = "nsh")]
-        if let Some(rows) = &self.rows {
-            return rows.estimated_bytes();
+        {
+            self.rows.as_ref().map_or(0, ui::nsh::RelatedRows::estimated_bytes)
+                + self
+                    .finished
+                    .as_ref()
+                    .map_or(0, ui::nsh::FinishedCards::estimated_bytes)
         }
-        0
+        #[cfg(not(feature = "nsh"))]
+        {
+            0
+        }
     }
 }
 
