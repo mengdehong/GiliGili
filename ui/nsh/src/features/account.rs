@@ -94,9 +94,7 @@ pub(super) fn page(
     let form = Form::new();
     let page = AccountPage {
         form,
-        rail: PageRail::new(browser, Primary::Mine, move || {
-            phase.get() == Phase::Saving || form.open.get()
-        }),
+        rail: PageRail::new(browser, Primary::Mine, move || phase.get() == Phase::Saving),
         shell,
         close,
         from_prompt: stored(false),

@@ -62,5 +62,20 @@ fn tablet_keeps_the_media_library_when_narrow_and_restores_it_from_history() -> 
     assert!(ui.screen().accessibility_state("id:rail-account")?.selected);
     key(&mut ui, "back")?;
     expect(&mut ui, "id:media-library")?;
+    ui.press("id:mine-account")?;
+    expect(&mut ui, "id:login-qr")?;
+    ui.press("id:rail-home")?;
+    assert!(ui.screen().id("id:login-qr").is_err());
+    expect(&mut ui, "id:home-tab-0")?;
+    ui.set_viewport(Size {
+        width: px(1280.),
+        height: px(800.),
+    })?;
+    ui.press("id:rail-account")?;
+    ui.press("id:mine-account")?;
+    expect(&mut ui, "id:login-qr")?;
+    ui.press("id:rail-settings")?;
+    expect(&mut ui, "id:settings")?;
+    assert!(ui.screen().id("id:login-qr").is_err());
     Ok(())
 }
