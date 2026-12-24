@@ -12,14 +12,8 @@ use gpui_kit::{
     rgb, size,
 };
 use image::{RgbaImage, imageops::fast_blur};
-use material_colors::{
-    color::Rgb,
-    dislike::is_disliked,
-    hct::Hct,
-    quantize::{Quantizer, QuantizerCelebi},
-    score::Score,
-    theme::Schemes,
-};
+use material_colors::theme::Schemes;
+use ui_core::design::theme::generated;
 use ui_core::{
     design::{GRAIN_EDGE, GRAIN_OPACITY, grain_pixels},
     preferences::WallpaperAdjustments,
@@ -220,23 +214,13 @@ impl Tones {
 }
 
 fn wallpaper_schemes(thumbnail: &RenderImage) -> Option<Schemes> {
-    let pixels: Vec<_> = thumbnail
+    let samples = thumbnail
         .as_bytes(0)?
         .as_chunks::<4>()
         .0
         .iter()
-        .filter_map(|&[b, g, r, a]| (a == 255).then_some(Rgb::new(r, g, b)))
-        .collect();
-    if pixels.is_empty() {
-        return None;
-    }
-    let quantized = QuantizerCelebi::quantize(&pixels, 128);
-    let ranked = Score::score(&quantized.color_to_count, None, Some(Rgb::default()), None);
-    let seed = ranked.into_iter().find(|color| {
-        let hct: Hct = (*color).into();
-        hct.get_chroma() >= 12. && !is_disliked(&hct)
-    })?;
-    Some(Palette::schemes(seed))
+        .filter_map(|&[b, g, r, a]| (a == 255).then_some([r, g, b]));
+    generated::wallpaper_seed(samples).map(generated::schemes)
 }
 
 struct WallpaperFile {

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 app-core.workspace = true
 media-core.workspace = true
+material-colors.workspace = true
 chrono.workspace = true
 qrcode.workspace = true
 regex.workspace = true

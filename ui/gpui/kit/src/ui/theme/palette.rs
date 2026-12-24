@@ -1,19 +1,10 @@
-use std::{
-    cell::Cell,
-    hash::{BuildHasher, RandomState},
-};
+use std::cell::Cell;
 
 use gpui_kit::{
     App, Axis, Background, linear_color_stop, linear_gradient, FontWeight, Rgba, Window,
     component::ThemeMode, rgb,
 };
-use material_colors::{
-    color::Rgb,
-    dislike::is_disliked,
-    hct::Hct,
-    scheme::Scheme,
-    theme::{Schemes, ThemeBuilder},
-};
+use material_colors::scheme::Scheme;
 use ui_core::{
     preferences::{
         DarkTheme, LightTheme, ThemeColors, ThemePreset, ThemeSettings, WallpaperAdjustments,
@@ -124,18 +115,7 @@ impl Palette {
     }
 
     pub fn random_seed(previous: u32) -> [u8; 3] {
-        let hue = Hct::new(Rgb::from_u32(previous)).get_hue();
-        let offset = 60 + RandomState::new().hash_one(previous) % 241;
-        let mut color = Hct::from((hue + offset as f64) % 360., 54., 55.);
-        if is_disliked(&color) {
-            color.set_tone(72.);
-        }
-        let rgb = Rgb::from(color);
-        [rgb.red, rgb.green, rgb.blue]
-    }
-
-    pub(in crate::ui) fn schemes(seed: Rgb) -> Schemes {
-        ThemeBuilder::with_source(seed).build().schemes
+        design::theme::generated::random_seed(previous)
     }
 
     pub fn generated([r, g, b]: [u8; 3], mode: ThemeMode) -> Self {
@@ -144,7 +124,7 @@ impl Palette {
         }
         let seed = [r, g, b];
         let (_, light, dark) = PAIR.get().filter(|(key, ..)| *key == seed).unwrap_or_else(|| {
-            let schemes = Self::schemes(Rgb::new(r, g, b));
+            let schemes = design::theme::generated::schemes(seed);
             let make = |base: Self, scheme: &Scheme| {
                 let palette = base.with_scheme(scheme);
                 palette.customized(ThemeColors {
@@ -163,22 +143,19 @@ impl Palette {
     }
 
     fn with_scheme(mut self, scheme: &Scheme) -> Self {
-        self.background = scheme.surface.as_u32();
-        self.chrome = scheme.surface_container.as_u32();
-        self.surface = scheme.surface_container_low.as_u32();
-        self.popover = if self.is_dark() {
-            scheme.surface_container_high.as_u32()
-        } else {
-            scheme.surface_container_lowest.as_u32()
-        };
-        self.ink = scheme.on_surface.as_u32();
-        self.muted = scheme.on_surface_variant.as_u32();
-        self.meta = shade(self.muted, self.background, 15);
-        self.border = scheme.outline_variant.as_u32();
-        self.input = scheme.outline.as_u32();
-        self.scrollbar_hover = self.muted;
-        self.hover = shade(self.background, self.ink, 8);
-        self.pressed = shade(self.background, self.ink, 13);
+        let base = Base::from_scheme(scheme, self.is_dark());
+        self.background = base.background;
+        self.chrome = base.chrome;
+        self.surface = base.surface;
+        self.popover = base.popover;
+        self.ink = base.ink;
+        self.muted = base.muted;
+        self.meta = base.meta;
+        self.border = base.border;
+        self.input = base.input;
+        self.scrollbar_hover = base.scrollbar_hover;
+        self.hover = base.hover;
+        self.pressed = base.pressed;
         self.accent = scheme.primary.as_u32();
         self
     }

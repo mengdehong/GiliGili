@@ -1,3 +1,5 @@
+pub mod generated;
+
 use app_core::segments::Category;
 use serde::{Deserialize, Serialize};
 use crate::design;
