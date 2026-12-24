@@ -60,6 +60,55 @@ pub fn tile_metadata(
 }
 
 #[derive(Clone, Copy)]
+pub struct RailStyle {
+    pub title_size: f32,
+    pub title_weight: Option<u16>,
+    pub subtitle_size: f32,
+    pub gap: f32,
+}
+
+impl RailStyle {
+    pub fn tile<T: IntoReactive<AdaptiveColor>>(
+        self,
+        cover: impl IntoElement,
+        title: impl IntoReactive<SharedString>,
+        subtitle: impl IntoReactive<SharedString>,
+        [ink, muted]: [T; 2],
+        details: Option<impl IntoElement>,
+    ) -> View {
+        let title = text(title)
+            .text_size(px(self.title_size))
+            .text_color(ink)
+            .number_of_lines(1);
+        let title = match self.title_weight {
+            Some(weight) => title.font_weight(FontWeight(weight)),
+            None => title,
+        };
+        view()
+            .role(AccessibilityRole::Button)
+            .flex_none()
+            .gap(px(self.gap))
+            .child(cover)
+            .child(title)
+            .child(
+                view()
+                    .flex_row()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(
+                        text(subtitle)
+                            .text_size(px(self.subtitle_size))
+                            .text_color(muted)
+                            .number_of_lines(1)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .children(details),
+            )
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct GridStyle {
     pub title_size: f32,
     pub title_line: f32,

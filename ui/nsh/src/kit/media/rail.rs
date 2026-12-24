@@ -108,17 +108,14 @@ impl MediaRail {
             ctx,
             data: computed(move || video.clone()),
         };
-        let base = view()
-            .test_id(id)
-            .element_ref(&reveal_focused(ctx, focused))
-            .role(AccessibilityRole::Button)
-            .label(summary)
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .on_press(press)
-            .w(move || px(self.item_width()))
-            .flex_none()
-            .gap(px(if large { design::TITLE_GAP } else { 4. }))
-            .child(
+        let style = ui_nsh_widgets::RailStyle {
+            title_size: if large { scale.card_title } else { 13. },
+            title_weight: large.then_some(design::CARD_WEIGHT),
+            subtitle_size: if large { scale.meta } else { 11. },
+            gap: if large { design::TITLE_GAP } else { 4. },
+        };
+        let base = style
+            .tile(
                 cover
                     .render(
                         Format::Rail,
@@ -126,38 +123,24 @@ impl MediaRail {
                         || false,
                     )
                     .w_full(),
+                title,
+                secondary,
+                [tokens::INK, tokens::MUTED],
+                views.filter(|_| large).map(|count| {
+                    view()
+                        .flex_row()
+                        .gap(px(3.))
+                        .items_center()
+                        .child(icon(EYE, scale.meta, || tokens::MUTED.rgba()))
+                        .child(label(number(count), scale.meta, tokens::MUTED))
+                }),
             )
-            .child(
-                label(
-                    title,
-                    if large { scale.card_title } else { 13. },
-                    tokens::INK,
-                )
-                .when(large, |t| t.font_weight(FontWeight(design::CARD_WEIGHT))),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .gap(px(4.))
-                    .items_center()
-                    .child(
-                        label(
-                            secondary,
-                            if large { scale.meta } else { 11. },
-                            tokens::MUTED,
-                        )
-                        .flex_1()
-                        .min_w_0(),
-                    )
-                    .child(views.filter(|_| large).map(|count| {
-                        view()
-                            .flex_row()
-                            .gap(px(3.))
-                            .items_center()
-                            .child(icon(EYE, scale.meta, || tokens::MUTED.rgba()))
-                            .child(label(number(count), scale.meta, tokens::MUTED))
-                    })),
-            );
+            .test_id(id)
+            .element_ref(&reveal_focused(ctx, focused))
+            .label(summary)
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+            .on_press(press)
+            .w(move || px(self.item_width()));
         focus_chrome(base, ctx, focused, || false, tokens::radius::MD)
     }
 }

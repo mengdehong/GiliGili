@@ -1,5 +1,5 @@
 use super::*;
-use crate::GridStyle;
+use crate::{GridStyle, RailStyle};
 
 pub struct GridCard {
     pub title: Label,
@@ -10,7 +10,13 @@ pub struct GridCard {
 
 struct Feed {
     items: Vec<(String, String)>,
-    style: GridStyle,
+    style: Style,
+}
+
+#[derive(Clone, Copy)]
+enum Style {
+    Grid(GridStyle),
+    Rail(RailStyle),
 }
 
 #[component]
@@ -23,31 +29,61 @@ fn VideoGrid() -> impl IntoElement {
             .iter()
             .enumerate()
             .map(|(index, (title, owner))| {
-                feed.style.tile(
-                    native(COVER).prop("index", JsonValue::from(index)).w_full(),
-                    title.clone(),
-                    owner.clone(),
-                    native(DETAILS),
-                )
+                let cover = native(COVER).prop("index", JsonValue::from(index)).w_full();
+                let details = native(DETAILS);
+                match feed.style {
+                    Style::Grid(style) => style.tile(cover, title.clone(), owner.clone(), details),
+                    Style::Rail(style) => style.tile(
+                        cover,
+                        title.clone(),
+                        owner.clone(),
+                        [rgb(0); 2],
+                        Some(details),
+                    ),
+                }
             }),
     )
 }
 
 impl Node {
-    fn grid_item(self, index: usize, nodes: &mut Nodes) -> Option<GridCard> {
-        let (cover, frame, copy) = self.parts(nodes)?;
+    fn grid_item(self, style: Style, index: usize, nodes: &mut Nodes) -> Option<GridCard> {
+        let (cover, frame, top, title, details) = match style {
+            Style::Grid(_) => {
+                let (cover, frame, copy) = self.parts(nodes)?;
+                let [title, details] = copy.children.as_slice() else {
+                    return None;
+                };
+                (cover, frame, copy.frame.origin.y.0, *title, *details)
+            }
+            Style::Rail(_) => {
+                let Part::Button = self.part? else {
+                    return None;
+                };
+                let [cover, title, details] = self.children.as_slice() else {
+                    return None;
+                };
+                let image = nodes.remove(cover)?;
+                let Part::Cover(cover) = image.part? else {
+                    return None;
+                };
+                (
+                    cover,
+                    image.frame,
+                    nodes.get(title)?.frame.origin.y.0,
+                    *title,
+                    *details,
+                )
+            }
+        };
         if cover != index {
             return None;
         }
-        let [title, details] = copy.children.as_slice() else {
-            return None;
-        };
-        let details = nodes.remove(details)?;
+        let details = nodes.remove(&details)?;
         let [owner, slot] = details.children.as_slice() else {
             return None;
         };
         let (Part::Label(title), Part::Label(owner), Part::Details) = (
-            nodes.remove(title)?.part?,
+            nodes.remove(&title)?.part?,
             nodes.remove(owner)?.part?,
             nodes.remove(slot)?.part?,
         ) else {
@@ -56,7 +92,7 @@ impl Node {
         Some(GridCard {
             title,
             owner,
-            title_gap: copy.frame.origin.y.0 - frame.origin.y.0 - frame.size.height.0,
+            title_gap: top - frame.origin.y.0 - frame.size.height.0,
             metadata_height: details.frame.size.height.0,
         })
     }
@@ -66,6 +102,17 @@ pub fn grid_cards(
     style: GridStyle,
     items: impl Iterator<Item = (String, String)>,
 ) -> Option<Vec<GridCard>> {
+    cards(Style::Grid(style), items)
+}
+
+pub fn rail_cards(
+    style: RailStyle,
+    items: impl Iterator<Item = (String, String)>,
+) -> Option<Vec<GridCard>> {
+    cards(Style::Rail(style), items)
+}
+
+fn cards(style: Style, items: impl Iterator<Item = (String, String)>) -> Option<Vec<GridCard>> {
     let feed = Feed {
         items: items.collect(),
         style,
@@ -85,7 +132,7 @@ pub fn grid_cards(
         .into_iter()
         .enumerate()
         .map(|(index, id)| {
-            let card = nodes.remove(&id)?.grid_item(index, &mut nodes)?;
+            let card = nodes.remove(&id)?.grid_item(style, index, &mut nodes)?;
             let (title, owner) = &source.items[index];
             (card.title.text == *title && card.owner.text == *owner).then_some(card)
         })
@@ -95,6 +142,42 @@ pub fn grid_cards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_rail_keeps_single_line_labels_in_cover_order() {
+        let labels = [
+            ("同名", "作者"),
+            ("同名", "作者 · 看到 01:23"),
+            ("带换行的长标题\n第二行", ""),
+            ("", "已看完"),
+        ];
+        let style = crate::RailStyle {
+            title_size: 12.25,
+            title_weight: Some(500),
+            subtitle_size: 10.5,
+            gap: 3.5,
+        };
+        for count in [0, 1, 20, 80, 2] {
+            let input = labels
+                .iter()
+                .cycle()
+                .take(count)
+                .map(|(a, b)| (a.to_string(), b.to_string()));
+            let cards = rail_cards(style, input).unwrap();
+            assert_eq!(cards.len(), count);
+            for (index, card) in cards.iter().enumerate() {
+                let (title, owner) = labels[index % labels.len()];
+                assert_eq!(card.title.text, title);
+                assert_eq!(card.owner.text, owner);
+                assert_eq!(card.title.max_lines, 1);
+                assert_eq!(card.owner.max_lines, 1);
+                assert_eq!(card.title.weight, 500);
+                assert_eq!(card.title.size, style.title_size);
+                assert_eq!(card.owner.size, style.subtitle_size);
+                assert_eq!(card.title_gap, style.gap);
+            }
+        }
+    }
 
     #[test]
     fn grid_labels_keep_data_and_desktop_style_across_page_sizes() {
