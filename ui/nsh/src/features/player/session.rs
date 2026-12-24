@@ -1608,7 +1608,7 @@ impl Player {
             Menu::Fit => self.picture_labels(),
             Menu::Caption(panel) => self.captions.labels(panel),
             Menu::Comments(None) => Self::comment_labels(),
-            Menu::Comments(Some(c)) => c.labels(),
+            Menu::Comments(Some(c)) => self.danmaku.with_untracked(|p| c.labels(p)),
         }
     }
 

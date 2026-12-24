@@ -5,6 +5,7 @@ mod fields;
 mod large_screen;
 mod navigation;
 mod phone;
+mod preview;
 mod rules;
 mod search;
 
@@ -114,6 +115,7 @@ impl Category {
                     "显示效果",
                     &[
                         Comment(Control::Style),
+                        More(Detail::Typeface),
                         Comment(Control::Opacity),
                         Comment(Control::Area),
                         Comment(Control::Subjects),
@@ -208,6 +210,7 @@ impl Category {
         self.groups(phone)
             .iter()
             .flat_map(|(_, items)| items.iter().copied())
+            .filter(move |item| !phone || !matches!(item, Setting::More(Detail::Typeface)))
     }
 }
 
@@ -516,6 +519,11 @@ impl Editor {
         };
         if phone {
             return group(cat.title(), &cat.items(true).collect::<Vec<_>>());
+        }
+        match cat {
+            Category::Detail(Detail::Typeface) => content = content.child(self.preview(false)),
+            Category::Subtitles => content = content.child(self.preview(true)),
+            _ => {}
         }
         for &(title, items) in cat.groups(false) {
             let visible = items

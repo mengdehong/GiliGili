@@ -38,15 +38,15 @@ pub struct Comment {
     own: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Style {
-    scale: u16,
-    weight: u16,
-    line_height: u16,
-    outline: u16,
-    opacity: u16,
-    area: u16,
+pub struct Style {
+    pub scale: u16,
+    pub weight: u16,
+    pub line_height: u16,
+    pub outline: u16,
+    pub opacity: u16,
+    pub area: u16,
     scroll_ms: u16,
     fixed_ms: u16,
     fixed_speed: bool,
@@ -54,7 +54,7 @@ struct Style {
 }
 
 impl Style {
-    fn new(settings: &Comments, fullscreen: bool) -> Self {
+    pub fn new(settings: &Comments, fullscreen: bool) -> Self {
         let p = settings.prefs();
         let standard = danmaku_core::preferences::Prefs::default();
         let (size, default) = if fullscreen {

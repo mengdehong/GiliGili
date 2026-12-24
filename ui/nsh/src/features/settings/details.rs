@@ -13,6 +13,7 @@ pub(super) enum Detail {
     Comments,
     Posts,
     Navigation,
+    Typeface,
 }
 
 impl Detail {
@@ -22,6 +23,7 @@ impl Detail {
             Self::Comments => ("settings-comment-filter", "评论屏蔽"),
             Self::Posts => ("settings-post-filter", "动态屏蔽"),
             Self::Video => ("settings-feed", "视频过滤"),
+            Self::Typeface => ("settings-danmaku-style", "弹幕字号与样式"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
         }
     }
@@ -30,12 +32,30 @@ impl Detail {
         match self {
             Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
             Self::Navigation => Category::Appearance,
+            Self::Typeface => Category::Danmaku,
         }
     }
 
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Typeface => &[
+                (
+                    "弹幕字号",
+                    &[
+                        Comment(Control::WindowSize),
+                        Comment(Control::FullscreenSize),
+                    ],
+                ),
+                (
+                    "字体与间距",
+                    &[
+                        Comment(Control::FontWeight),
+                        Comment(Control::Outline),
+                        Comment(Control::LineHeight),
+                    ],
+                ),
+            ],
             Self::Discussion => &[
                 ("显示评论区", &[VideoComments, SeriesComments]),
                 ("评论信息", &[Location, Vip, Level, AuthorLiked]),
@@ -125,6 +145,11 @@ impl Detail {
                 usize::from(p.dynamics.hide_commercial) + p.dynamics.hidden_cards.len(),
             ),
             Self::Navigation => p.navigation.home_start.label().into(),
+            Self::Typeface => format!(
+                "{} / {}",
+                Control::WindowSize.value(&p.danmaku),
+                Control::FullscreenSize.value(&p.danmaku)
+            ),
             Self::Video => {
                 let f = &p.feed.filters;
                 let count =
@@ -182,6 +207,7 @@ impl Editor {
                 Detail::Posts => "post-filters",
                 Detail::Video => "feed-settings",
                 Detail::Navigation => "navigation-settings",
+                Detail::Typeface => "danmaku-settings",
             })
             .flex_none()
             .w_full()

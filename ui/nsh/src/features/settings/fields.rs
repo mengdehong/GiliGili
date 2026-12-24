@@ -319,7 +319,7 @@ impl Setting {
             }
             Self::Comment(control) => Menu {
                 selected: control.selected(&p.danmaku),
-                labels: control.labels(),
+                labels: control.labels(&p.danmaku),
                 write: Box::new(move |p, i| control.apply(&mut p.danmaku, i)),
             },
             Self::Credits(kind) => choices(
@@ -588,6 +588,11 @@ fn comment_setting(control: Control) -> (&'static str, &'static str) {
     match control {
         Control::Enabled => ("settings-danmaku", ""),
         Control::Style => ("settings-dm-style", "同时调整字号、字重、描边和行距。"),
+        Control::WindowSize => ("settings-dm-window-size", ""),
+        Control::FullscreenSize => ("settings-dm-fullscreen-size", ""),
+        Control::FontWeight => ("settings-dm-font-weight", ""),
+        Control::Outline => ("settings-dm-outline", "以标准预设的描边为 100%。"),
+        Control::LineHeight => ("settings-dm-line-height", ""),
         Control::Opacity => ("settings-dm-opacity", ""),
         Control::Area => ("settings-dm-area", "从画面顶部起算，另留字幕区域。"),
         Control::Subjects => ("settings-dm-subjects", "下载在线遮罩会额外消耗流量。"),
