@@ -410,7 +410,7 @@ impl Details {
                     if locator.failed.get() {
                         "暂时无法查找，请重试"
                     } else {
-                        "输入编号或标题 · 例如 #12 或多个关键词"
+                        "支持 #12 或多个关键词"
                     }
                 },
                 back,

@@ -515,11 +515,11 @@ impl Panel {
             }
             if s.count() == 0 {
                 return if self.detail.shell.policy_untracked().is_siri_remote() {
-                    "点按勾选，右移到下载按钮".into()
+                    "右移到下载按钮".into()
                 } else if self.detail.shell.policy_untracked().is_remote() {
-                    "确认键勾选，菜单键连选，向右到下载按钮".into()
+                    "菜单键连选，右移到下载按钮".into()
                 } else {
-                    "点按选择，长按另一集可连续选择".into()
+                    "长按另一集可连续选择".into()
                 };
             }
             format!(

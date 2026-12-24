@@ -50,7 +50,20 @@ fn room_controls_keep_the_stream_and_ignore_horizontal_seek() -> Result<(), &'st
         }),
     )
     .map_err(|_| "frame")?;
-    ui.press("id:lock-controls").map_err(|_| "live lock")?;
+    ui.press("id:live-more").map_err(|_| "more")?;
+    let chat = |ui: &Headless| {
+        ui.screen()
+            .accessibility_state("id:live-more-chat")
+            .ok()
+            .and_then(|state| state.checked)
+            .ok_or("chat switch")
+    };
+    let before = chat(&ui)?;
+    ui.press("id:live-more-chat")
+        .map_err(|_| "toggle messages")?;
+    ui.press("id:live-more").map_err(|_| "more")?;
+    assert_ne!(chat(&ui)?, before);
+    ui.press("id:live-more-lock").map_err(|_| "live lock")?;
     expect(&mut ui, "id:locked-stage")?;
     assert!(ui.screen().id("id:live-mute").is_err());
     ui.clear_commands();
@@ -88,7 +101,8 @@ fn room_controls_keep_the_stream_and_ignore_horizontal_seek() -> Result<(), &'st
     key(&mut ui, "ok")?;
     assert_eq!(volume(&ui)?, 0.25);
     expect(&mut ui, "id:live-mute")?;
-    ui.press("id:live-statistics").map_err(|_| "stats")?;
+    ui.press("id:live-more").map_err(|_| "more")?;
+    ui.press("id:live-more-stats").map_err(|_| "stats")?;
     expect(&mut ui, "id:media-statistics")?;
     key(&mut ui, "down")?;
     key(&mut ui, "ok")?;

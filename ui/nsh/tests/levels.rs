@@ -99,6 +99,14 @@ fn vertical_adjustments_cancel_restore_and_never_clear_mute_or_seek() -> Result<
         key(&mut ui, "pageUp")?;
     }
     expect(&mut ui, "text:亮度恢复跟随系统")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:player-choice-0")
+            .map_err(|_| "mute switch")?
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
+    key(&mut ui, "down")?;
     key(&mut ui, "ok")?;
     assert_eq!(read(&ui, "windowBrightness")?, 0.);
     assert_eq!(read(&ui, "volume")?, volume);

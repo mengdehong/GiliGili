@@ -11,17 +11,6 @@ impl Player {
             .collect()
     }
 
-    pub(super) fn comment_label(self, index: usize) -> String {
-        let Some(c) = Control::ALL.get(index) else {
-            return "恢复默认弹幕设置".into();
-        };
-        let settings = self.danmaku.get();
-        if *c == Control::Subjects && settings.avoid_subjects() {
-            return format!("{}  ·  {}", c.label(), self.layers.subjects.label());
-        }
-        format!("{}  ·  {}", c.label(), c.value(&settings))
-    }
-
     pub(super) fn menu_back(self, menu: Menu) {
         if menu == Menu::Time && self.time.close() {
             self.reveal();

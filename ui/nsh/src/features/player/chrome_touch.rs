@@ -12,6 +12,7 @@
 //!   `kit::sheet::sheet_row` (`shows_focus_ring()` guarded — zero stuck touch rings).
 
 use super::*;
+use crate::kit::controls::switch_row;
 use crate::kit::player_chrome::{
     bottom_scrim, floating_back_button, floating_pill_button, hud_bar_container, hud_chip,
     hud_icon_button, status_overlay, top_scrim,
@@ -785,7 +786,6 @@ impl Player {
             Menu::Sound if self.levels.light.get_untracked().is_some() && !self.audio_only() => {
                 "声音与亮度"
             }
-            Menu::Sound if self.levels.muted.get_untracked() => "播放器音量 · 已静音",
             _ => menu.title(),
         };
         let is_sub = matches!(menu, Menu::Audio | Menu::Order | Menu::Comments(Some(_)));
@@ -797,43 +797,75 @@ impl Player {
             self.menu_back(menu);
         };
         let body = list(options.with(|o| o.len()), move |at| {
-            let label_fn = move || {
-                let i = at.index();
-                if menu == Menu::Comments(None) {
-                    self.comment_label(i)
-                } else {
-                    options.with(|list| list.get(i).cloned().unwrap_or_default())
-                }
-            };
-            let checked = move || {
-                let i = at.index();
-                if menu == Menu::Comments(None) {
-                    Control::ALL
-                        .get(i)
-                        .is_some_and(|c| c.toggle() && c.selected(&self.danmaku.get()) == 1)
-                } else if menu == Menu::Fit {
-                    self.picture_checked(i, selected)
-                } else {
-                    menu != Menu::Time && i == selected
-                }
-            };
-            let has_submenu = menu == Menu::Comments(None)
-                && Control::ALL.get(at.index()).is_some_and(|c| !c.toggle());
-            sheet_row(
-                ctx,
-                None,
-                label_fn,
-                None,
-                move || self.item.get() == at.index(),
-                checked,
-                has_submenu,
-                true,
-                move || {
+            dynamic(move || {
+                let index = at.index();
+                let focused = move || self.item.get() == index;
+                let press = move || {
                     self.shell.note_touch_input();
-                    self.choose(menu, at.index());
-                },
-            )
-            .bind_test_id(move || format!("player-choice-{}", at.index()))
+                    self.choose(menu, index);
+                };
+                let title = options.with(|rows| rows.get(index).cloned().unwrap_or_default());
+                let control = if menu == Menu::Comments(None) {
+                    Control::ALL.get(index).copied()
+                } else {
+                    None
+                };
+                let row = if let Some(c) = control.filter(|c| c.toggle()) {
+                    let status = if c == Control::Subjects && self.danmaku.get().avoid_subjects() {
+                        self.layers.subjects.status().map(SharedString::from)
+                    } else {
+                        None
+                    };
+                    switch_row(
+                        ctx,
+                        None,
+                        title,
+                        status,
+                        focused,
+                        move || c.selected(&self.danmaku.get()) == 1,
+                        || true,
+                        press,
+                    )
+                } else if menu == Menu::Fit && index == picture::MIRROR {
+                    switch_row(
+                        ctx,
+                        None,
+                        title,
+                        None,
+                        focused,
+                        move || self.picture.get().mirrored(),
+                        || true,
+                        press,
+                    )
+                } else if menu == Menu::Sound && index == 0 {
+                    switch_row(
+                        ctx,
+                        None,
+                        title,
+                        None,
+                        focused,
+                        move || self.silent(),
+                        || true,
+                        press,
+                    )
+                } else {
+                    let detail = control.map(|c| SharedString::from(c.value(&self.danmaku.get())));
+                    sheet_row(
+                        ctx,
+                        None,
+                        title,
+                        detail,
+                        focused,
+                        move || {
+                            !matches!(menu, Menu::Comments(None) | Menu::Time) && index == selected
+                        },
+                        control.is_some(),
+                        true,
+                        press,
+                    )
+                };
+                row.test_id(&format!("player-choice-{index}"))
+            })
         })
         .flex_1()
         .element_ref(&self.menu_list)

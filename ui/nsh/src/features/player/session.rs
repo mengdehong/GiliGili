@@ -1030,16 +1030,7 @@ impl Player {
         }
         if self.offline.is_none() && (self.can_listen() || audio) {
             push(
-                ToolEntry::toggle(
-                    "more-audio-only",
-                    SOUND,
-                    if audio {
-                        "恢复视频画面"
-                    } else {
-                        "仅播放音频"
-                    },
-                    audio,
-                ),
+                ToolEntry::toggle("more-audio-only", SOUND, "仅播放音频", audio),
                 Some(MoreToolAction::AudioOnly),
             );
         }
@@ -1073,7 +1064,7 @@ impl Player {
                 ToolEntry::submenu(
                     "more-captions",
                     SUBTITLE,
-                    "字幕 CC",
+                    "字幕",
                     Some(
                         if self.captions.active.get_untracked().is_some() {
                             "已开启"
@@ -1120,7 +1111,7 @@ impl Player {
             );
         }
         push(
-            ToolEntry::submenu("more-end", tokens::icons::REPEAT, "播完后行为", None),
+            ToolEntry::submenu("more-end", tokens::icons::REPEAT, "播完后", None),
             Some(MoreToolAction::EndBehavior),
         );
         push(
@@ -1143,7 +1134,7 @@ impl Player {
         }
         if policy.is_tv() && self.full.get_untracked() {
             push(
-                ToolEntry::action("more-exit-full", SMALL, "退出全屏（查看详情）"),
+                ToolEntry::action("more-exit-full", SMALL, "退出全屏"),
                 Some(MoreToolAction::ExitFullscreen),
             );
         }

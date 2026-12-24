@@ -298,11 +298,16 @@ impl Discussion {
             prose::pictures(&row)
         };
         let replies = if pinned && self.anchor.get().is_some_and(|a| a.id != row.id) {
-            "定位指定回复  ›".to_owned()
+            Some("定位指定回复  ›".to_owned())
         } else if row.reply_count > 0 {
-            format!("查看 {} 条回复  ›", number(row.reply_count))
+            Some(format!("{} 条回复  ›", number(row.reply_count)))
+        } else if row.folded
+            || row.message.chars().nth(80).is_some()
+            || row.message.lines().count() > 7
+        {
+            Some("查看全文  ›".to_owned())
         } else {
-            "查看全文  ›".to_owned()
+            None
         };
         let ctx = self.shell.ui_ctx;
         let is_focused = move || kit::focus::shows_focus(ctx.get(), focused(index));
@@ -374,7 +379,7 @@ impl Discussion {
             )
             .child(
                 text(if row.folded {
-                    "评论已折叠，打开查看".to_owned()
+                    "评论已折叠".to_owned()
                 } else {
                     row.message.clone()
                 })
@@ -387,6 +392,6 @@ impl Discussion {
                 (!photos.is_empty())
                     .then(|| self.links.gallery_grid(&photos, if tv { 87. } else { 72. })),
             )
-            .child(label(replies, if tv { 16. } else { 14. }, ACCENT))
+            .children(replies.map(|title| label(title, if tv { 16. } else { 14. }, ACCENT)))
     }
 }

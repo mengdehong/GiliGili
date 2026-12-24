@@ -166,7 +166,7 @@ fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
     ui.wait_for("text:2 / 2")?;
     keys(&mut ui, "back menu down down down ok")?;
     ui.wait_for(&format!("text:{}", "段落 60。".repeat(12)))?;
-    ui.wait_for("text:按确定键打开  ›")?;
+    assert!(ui.screen().accessibility_state("id:post-media-0")?.selected);
     assert!(ui.screen().id("id:post-selected").is_err());
     keys(&mut ui, "ok")?;
     ui.wait_for("id:post-selected")?;

@@ -49,7 +49,6 @@ impl Status {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Setting {
     Automatic,
-    Messages,
     Volume(u16),
     Quality(u32),
     Format(Transport),
@@ -198,7 +197,7 @@ pub(super) fn page(
         visible: signal(true),
         hide: Task::new(),
         menu: signal(false),
-        menu_title: signal(SharedString::from("直播画质与线路")),
+        menu_title: signal(SharedString::from("画质与线路")),
         menu_rows: stored(Vec::new()),
         menu_focus: signal(0),
         menu_list: element_ref(),
@@ -694,17 +693,13 @@ impl Room {
                         self.active.get_untracked() == Some(format),
                     ));
                 }
-                if self.chat.enabled.get_untracked() {
-                    settings.push(Setting::Messages);
-                    rows.push(("最近消息".into(), "暂停滚动并查看".into(), false));
-                }
             }
         });
         if rows.is_empty() {
             self.notify("暂时没有可切换的画质或线路".into());
             return;
         }
-        self.open_menu("直播画质与线路", rows, settings);
+        self.open_menu("画质与线路", rows, settings);
     }
 
     fn open_more_tools(self) {
@@ -754,7 +749,7 @@ impl Room {
         );
         if self.chat.enabled.get_untracked() {
             push(
-                ToolEntry::action("live-more-transcript", LIST, "查看最近消息"),
+                ToolEntry::action("live-more-transcript", LIST, "最近消息"),
                 Some(MoreAction::ChatTranscript),
             );
         }
@@ -862,7 +857,6 @@ impl Room {
             .status
             .with_untracked(|s| s.requested || s.phase == "error");
         match setting {
-            Setting::Messages => self.chat.open(),
             Setting::Volume(level) => {
                 self.levels.set_level(level);
                 self.levels.flash_volume();
@@ -1107,7 +1101,7 @@ impl Room {
             return hint;
         }
         self.status.with(|s| match s.phase.as_str() {
-            "paused" => "已暂停 · 播放回到直播".into(),
+            "paused" => "已暂停，继续播放将回到直播".into(),
             "ended" => "直播已结束".into(),
             "buffering" => "正在缓冲…".into(),
             _ if !s.first_frame && s.retries > 0 => {

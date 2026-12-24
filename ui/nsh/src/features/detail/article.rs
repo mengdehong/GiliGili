@@ -779,29 +779,16 @@ impl Reader {
                             .rounded(px(5.))
                     }))
                     .child(
-                        view()
+                        text(label.clone())
                             .flex_1()
-                            .gap(px(7.))
-                            .child(
-                                text(label.clone())
-                                    .text_color(rgb(PRIMARY))
-                                    .text_size(px(if tv { 20. } else { 16. }))
-                                    .number_of_lines(3),
-                            )
-                            .child(crate::style::label(
-                                move || {
-                                    if selected() {
-                                        "按确定键打开  ›"
-                                    } else if tv {
-                                        "从目录打开  ›"
-                                    } else {
-                                        "打开  ›"
-                                    }
-                                },
-                                if tv { 17. } else { 14. },
-                                ACCENT,
-                            )),
+                            .min_w_0()
+                            .text_color(rgb(PRIMARY))
+                            .text_size(px(if tv { 20. } else { 16. }))
+                            .number_of_lines(3),
                     )
+                    .child(icon(CHEVRON_RIGHT, if tv { 22. } else { 18. }, || {
+                        rgb(MUTED)
+                    }))
             }
             Some(Block::Rule) => view().h(px(1.)).bg(rgb(DIVIDER)),
             Some(&Block::Image(i)) => {
@@ -883,7 +870,7 @@ impl Reader {
                         },
                     ))
                     .child(when(
-                        move || (long.get() || selected()) && !failed.get(),
+                        move || long.get() && !failed.get(),
                         move || {
                             view()
                                 .absolute()
@@ -895,12 +882,7 @@ impl Reader {
                                 .bg(rgb(0x05090d).opacity(0.84))
                                 .pointer_events(PointerEvents::None)
                                 .child(label(
-                                    move || match (long.get(), selected()) {
-                                        (true, true) => "长图  ·  按确定键展开",
-                                        (false, true) => "按确定键查看",
-                                        (true, false) => "长图  ·  展开阅读",
-                                        _ => "",
-                                    },
+                                    "长图",
                                     if self.shell.tv { 17. } else { 14. },
                                     PRIMARY,
                                 ))

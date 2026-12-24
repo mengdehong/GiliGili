@@ -239,14 +239,14 @@ impl SubjectMask {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
-        match self.stage.get() {
-            Stage::Idle | Stage::Ready => "开启",
+    pub(super) fn status(self) -> Option<&'static str> {
+        Some(match self.stage.get() {
+            Stage::Idle | Stage::Ready => return None,
             Stage::Loading => "正在读取遮罩",
             Stage::Missing => "此视频没有遮罩",
             Stage::Failed | Stage::Unavailable => "暂不可用",
             Stage::Offline => "离线不可用",
-        }
+        })
     }
 }
 

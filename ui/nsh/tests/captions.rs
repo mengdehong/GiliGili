@@ -63,14 +63,19 @@ fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
     )
     .map_err(|_| "first frame")?;
     assert!(selecting(ui.screen(), false));
-    press(&mut ui, "id:player-mute")?;
+    press(&mut ui, "id:player-more")?;
+    press(&mut ui, "id:more-sound")?;
+    press(&mut ui, "id:player-choice-0")?;
     ui.wait_until("automatic captions", Duration::from_secs(16), |s| {
         selecting(s, true) && with_cues(s)
     })
     .map_err(|_| "AI track absent or not selected when muted")?;
-    press(&mut ui, "id:player-unmute")?;
+    press(&mut ui, "id:player-more")?;
+    press(&mut ui, "id:more-sound")?;
+    press(&mut ui, "id:player-choice-0")?;
     assert!(selecting(ui.screen(), false));
-    press(&mut ui, "id:player-captions")?;
+    press(&mut ui, "id:player-more")?;
+    press(&mut ui, "id:more-captions")?;
     expect(&mut ui, "text:字幕文本与搜索")?;
     for step in ["down", "down", "down", "ok"] {
         key(&mut ui, step)?;
@@ -90,14 +95,14 @@ fn mute_policy_transcript_search_and_return() -> Result<(), &'static str> {
     ui.type_text(filter, "NoMatchingCue007")
         .map_err(|_| "empty filter")?;
     ui.submit(filter).map_err(|_| "empty submit")?;
-    expect(&mut ui, "text:没有匹配的字幕，换个词或清除筛选")?;
+    expect(&mut ui, "text:没有匹配的字幕")?;
     key(&mut ui, "ok")?;
     ui.wait_until("unfiltered", Duration::from_secs(3), |s| {
         s.texts().iter().any(|v| v.ends_with("跟随播放"))
     })
     .map_err(|_| "follow")?;
     key(&mut ui, "back")?;
-    expect(&mut ui, "id:player-exit-fullscreen")?;
+    assert_eq!(stage_size(&ui)?.width.0, 960.);
     assert!(ui.screen().id("id:transcript").is_err());
     assert_eq!(media_id(ui.screen()), Some(id));
     key(&mut ui, "back")?;

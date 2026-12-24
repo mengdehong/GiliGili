@@ -342,7 +342,7 @@ impl Player {
                                     transparent()
                                 }
                             })
-                            .placeholder("搜索本条视频的字幕")
+                            .placeholder("搜索字幕")
                             .placeholder_color(Hsla::from(rgb(MUTED)))
                             .text_size(px(if tv { 16. } else { 14. }))
                             .text_color(rgb(PRIMARY))
@@ -376,16 +376,13 @@ impl Player {
                         .results
                         .with(|v| v.as_ref().is_some_and(|v| v.is_empty()))
                     {
-                        "没有匹配的字幕，换个词或清除筛选".to_string()
+                        "没有匹配的字幕".to_string()
                     } else if reader.results.with(Option::is_some) {
-                        format!("匹配 {} 条   ·   选择字幕跳转", self.count_lines())
+                        format!("匹配 {} 条", self.count_lines())
+                    } else if reader.following.get() {
+                        format!("{} 条字幕 · 跟随播放", self.count_lines())
                     } else {
-                        let status = if reader.following.get() {
-                            "跟随播放"
-                        } else {
-                            "选择字幕跳转"
-                        };
-                        format!("{} 条字幕   ·   {status}", self.count_lines())
+                        format!("{} 条字幕", self.count_lines())
                     }
                 },
                 if tv { 15. } else { 13. },
