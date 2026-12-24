@@ -340,7 +340,15 @@ impl Details {
         self.tab.set(resume.tab);
         self.discussion.sort.set(resume.sort);
         self.focus.set(resume.focus);
-        if resume.tab == Tab::Related && self.related.with_untracked(Vec::is_empty) {
+        if (resume.tab == Tab::Related
+            || (self
+                .shell
+                .policy_untracked()
+                .detail_embeds_info_in_overview()
+                && resume.tab == Tab::About
+                && self.data.get().is_upload()))
+            && self.related.with_untracked(Vec::is_empty)
+        {
             self.load_related();
         }
         self.notes.restore(resume.notes);

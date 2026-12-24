@@ -1020,7 +1020,7 @@ impl Player {
         push(
             ToolEntry::submenu(
                 "more-speed",
-                CLOCK,
+                tokens::icons::SPEED,
                 "播放速度",
                 Some(format!("{}×", self.speed.get_untracked())),
             ),
@@ -1111,7 +1111,7 @@ impl Player {
         );
         if self.full.get_untracked() && !audio {
             push(
-                ToolEntry::action("more-lock", SHIELD, "锁定控件"),
+                ToolEntry::action("more-lock", tokens::icons::LOCK, "锁定控件"),
                 Some(MoreToolAction::Lock),
             );
         }
@@ -1136,7 +1136,7 @@ impl Player {
         let sleep_summary = self.shell.sleep.summary();
         let sleep_active = sleep_summary.is_some();
         let quick_tiles = vec![
-            QuickActionTile::new("more-speed", CLOCK, "倍速")
+            QuickActionTile::new("more-speed", tokens::icons::SPEED, "倍速")
                 .with_value(format!("{speed}×"))
                 .active((speed - 1.0).abs() > 0.01),
             QuickActionTile::new("more-quality", SETTINGS, "清晰度")

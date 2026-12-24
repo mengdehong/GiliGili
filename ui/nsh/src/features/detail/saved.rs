@@ -152,12 +152,12 @@ impl Button {
         let ctx = d.shell.ui_ctx;
         let saved = move || self.state.get().is_some_and(|s| s.present);
         let focused = move || d.focus.get() == Focus::Save;
-        kit::controls::pill_button(
+        kit::controls::action_pill(
             ctx,
-            Some(SAVE),
+            SAVE,
             move || SharedString::from(if saved() { "已收藏" } else { "收藏" }),
-            focused,
             saved,
+            focused,
             move || {
                 d.shell.note_touch_input();
                 self.activate(d);

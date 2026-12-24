@@ -630,7 +630,8 @@ pub(crate) fn page(shell: Shell) -> View {
                 untracked(|| match link {
                     Target::Live(room) => live::page(
                         shell,
-                        b.detail,
+                        move || b.detail.pop(),
+                        |leave| b.detail.on_leave(move || leave()),
                         room,
                         b.adjacent(room, false).is_some(),
                         b.adjacent(room, true).is_some(),

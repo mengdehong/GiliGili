@@ -149,7 +149,7 @@ impl Player {
                     stage_side(true).child(
                         floating_pill_button(
                             ctx,
-                            SHIELD,
+                            tokens::icons::LOCK,
                             "锁定控件",
                             move || focused(Tool::Lock),
                             move || touch(Tool::Lock),

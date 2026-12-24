@@ -17,7 +17,7 @@ use super::*;
 use crate::layouts::detail::Layout;
 use comments::Discussion;
 use kit::{
-    controls::{cover_scrim, icon_button, pill_button},
+    controls::{action_pill, cover_scrim, divider, icon_button},
     focus::{focus_border_width, focus_ring_only, shows_focus},
     sheet::{SheetConfig, adaptive_sheet},
     tabs::{ScrollableTabs, TabItem},
@@ -80,6 +80,7 @@ struct Details {
     tab_strip: ScrollableTabs,
     drawer_strip: ScrollableTabs,
     tab: Signal<Tab>,
+    about_expanded: Signal<bool>,
     focus: Signal<Focus>,
     drawer_focus: Signal<usize>,
     drawer_panel: ElementRef,
@@ -283,11 +284,17 @@ impl Details {
             }
         });
         let queued = nav.playlist.queued();
-        // Reactive tabs: hide empty `章节` tab when chapter_count() == 0 (#9).
         let tabs = computed(move || {
             let has_chapters = player.chapter_count() > 0;
-            Self::tabs_for(&data.get(), queued, has_chapters)
+            let embeds_overview = shell.policy().detail_embeds_info_in_overview();
+            Self::tabs_for(&data.get(), queued, has_chapters, embeds_overview)
         });
+        let embeds_overview = shell.policy_untracked().detail_embeds_info_in_overview();
+        let initial_tab = if embeds_overview {
+            Tab::About
+        } else {
+            Tab::Related
+        };
         let links = rich::Links::new(shell, data.get().is_upload(), move || {
             player.key("pause");
         });
@@ -302,7 +309,8 @@ impl Details {
             tabs,
             tab_strip: ScrollableTabs::new(),
             drawer_strip: ScrollableTabs::new(),
-            tab: signal(Tab::Related),
+            tab: signal(initial_tab),
+            about_expanded: signal(false),
             focus: signal(Focus::Player),
             drawer_focus: signal(0),
             drawer_panel: element_ref(),
@@ -384,6 +392,8 @@ impl Details {
             this.discussion.show();
         } else if nav.playlist.queued() {
             this.tab.set(Tab::Queue);
+        } else if embeds_overview {
+            this.tab.set(Tab::About);
         } else if this.data.get().series().is_some() {
             this.tab.set(Tab::Parts);
         } else if this.data.get().local().is_some() {
@@ -391,7 +401,12 @@ impl Details {
         }
         if this.data.get().is_upload() {
             effect(move || {
-                if (this.tab.get() == Tab::Related || player.needs_recommendations())
+                let embeds = this.shell.policy().detail_embeds_info_in_overview();
+                let tab = this.tab.get();
+                let wants_related = tab == Tab::Related
+                    || (embeds && tab == Tab::About)
+                    || player.needs_recommendations();
+                if wants_related
                     && !this.related_started.get()
                     && this.related.with_untracked(Vec::is_empty)
                 {
@@ -414,49 +429,132 @@ impl Details {
         this
     }
 
-    fn tabs_for(detail: &Detail, queue: bool, has_chapters: bool) -> Arc<[Tab]> {
+    fn tabs_for(
+        detail: &Detail,
+        queue: bool,
+        has_chapters: bool,
+        embeds_overview: bool,
+    ) -> Arc<[Tab]> {
         if let Some(local) = detail.local() {
-            if local.key.kind == app_core::offline::Kind::Audio || !has_chapters {
-                return if queue {
-                    Arc::from([Tab::Queue, Tab::About])
-                } else {
-                    Arc::from([Tab::About])
-                };
-            }
-            return if queue {
-                Arc::from([Tab::Queue, Tab::Chapters, Tab::About])
-            } else {
-                Arc::from([Tab::Chapters, Tab::About])
-            };
+            return Self::local_tabs(
+                local.key.kind != app_core::offline::Kind::Audio,
+                queue,
+                has_chapters,
+                embeds_overview,
+            );
         }
+        let is_series = detail.series().is_some();
+        let has_seasons = detail
+            .series()
+            .is_some_and(|s| s.info.seasons.iter().any(|item| item.id != s.info.id));
+        let has_parts = !is_series && !detail.video.interactive && detail.video.parts.len() > 1;
+        let has_collection = !is_series
+            && detail
+                .video
+                .collection
+                .as_ref()
+                .is_some_and(|c| c.episodes.len() > 1);
+        let has_notes = detail.is_upload() && detail.video.aid().is_some();
+        Self::remote_tabs(
+            is_series,
+            has_seasons,
+            has_parts,
+            has_collection,
+            !detail.video.interactive && has_chapters,
+            has_notes,
+            queue,
+            embeds_overview,
+        )
+    }
+
+    fn local_tabs(
+        is_video: bool,
+        queue: bool,
+        has_chapters: bool,
+        embeds_overview: bool,
+    ) -> Arc<[Tab]> {
+        let mut tabs = Vec::with_capacity(3);
+        if embeds_overview {
+            tabs.push(Tab::About);
+            if queue {
+                tabs.push(Tab::Queue);
+            }
+            if is_video && has_chapters {
+                tabs.push(Tab::Chapters);
+            }
+        } else {
+            if queue {
+                tabs.push(Tab::Queue);
+            }
+            if is_video && has_chapters {
+                tabs.push(Tab::Chapters);
+            }
+            tabs.push(Tab::About);
+        }
+        tabs.into()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remote_tabs(
+        is_series: bool,
+        has_seasons: bool,
+        has_parts: bool,
+        has_collection: bool,
+        has_chapters: bool,
+        has_notes: bool,
+        queue: bool,
+        embeds_overview: bool,
+    ) -> Arc<[Tab]> {
         let mut tabs = Vec::with_capacity(8);
+        if embeds_overview {
+            tabs.push(Tab::About);
+            if queue {
+                tabs.push(Tab::Queue);
+            }
+            if is_series {
+                tabs.push(Tab::Parts);
+                if has_seasons {
+                    tabs.push(Tab::Seasons);
+                }
+            } else {
+                if has_parts {
+                    tabs.push(Tab::Parts);
+                }
+                if has_collection {
+                    tabs.push(Tab::Collection);
+                }
+                if has_chapters {
+                    tabs.push(Tab::Chapters);
+                }
+            }
+            tabs.push(Tab::Comments);
+            if has_notes {
+                tabs.push(Tab::Notes);
+            }
+            return tabs.into();
+        }
         if queue {
             tabs.push(Tab::Queue);
         }
-        if let Some(series) = detail.series() {
+        if is_series {
             tabs.push(Tab::Parts);
-            if series.info.seasons.iter().any(|s| s.id != series.info.id) {
+            if has_seasons {
                 tabs.push(Tab::Seasons);
             }
         } else {
             tabs.push(Tab::Related);
-            if !detail.video.interactive && detail.video.parts.len() > 1 {
+            if has_parts {
                 tabs.push(Tab::Parts);
             }
-            if detail
-                .video
-                .collection
-                .as_ref()
-                .is_some_and(|c| c.episodes.len() > 1)
-            {
+            if has_collection {
                 tabs.push(Tab::Collection);
             }
-            if !detail.video.interactive && has_chapters {
+            if has_chapters {
                 tabs.push(Tab::Chapters);
             }
         }
         tabs.extend([Tab::Comments, Tab::About]);
-        if detail.is_upload() && detail.video.aid().is_some() {
+        if has_notes {
             tabs.push(Tab::Notes);
         }
         tabs.into()
@@ -485,7 +583,11 @@ impl Details {
         if tab == Tab::Chapters {
             self.player.retry_chapters();
         }
-        if tab == Tab::Related
+        let embeds = self
+            .shell
+            .policy_untracked()
+            .detail_embeds_info_in_overview();
+        if (tab == Tab::Related || (embeds && tab == Tab::About && self.data.get().is_upload()))
             && self.tab.get_untracked() != tab
             && self.related.with_untracked(Vec::is_empty)
         {
@@ -1183,12 +1285,12 @@ impl Details {
         };
 
         let download_pill = move || {
-            pill_button(
+            action_pill(
                 ctx,
-                Some(DOWNLOAD),
+                DOWNLOAD,
                 "下载",
-                move || self.focus.get() == Focus::Download,
                 || false,
+                move || self.focus.get() == Focus::Download,
                 move || {
                     self.shell.note_touch_input();
                     self.player.request_download();
@@ -1198,9 +1300,9 @@ impl Details {
         };
 
         let share_pill = move || {
-            pill_button(
+            action_pill(
                 ctx,
-                Some(COPY),
+                COPY,
                 "分享",
                 || false,
                 || false,
@@ -1213,12 +1315,12 @@ impl Details {
         };
 
         let author_pill = move || {
-            pill_button(
+            action_pill(
                 ctx,
-                Some(PROFILE),
+                PROFILE,
                 "UP主页",
-                move || self.focus.get() == Focus::Author,
                 || false,
+                move || self.focus.get() == Focus::Author,
                 move || {
                     self.shell.note_touch_input();
                     self.open_author();
@@ -1226,6 +1328,7 @@ impl Details {
             )
             .test_id("detail-creator")
         };
+        let intro_snippet = intro_preview(&v.description);
 
         view()
             .test_id("detail-left-info")
@@ -1311,13 +1414,12 @@ impl Details {
                         )
                 }
             }))
-            // Landscape Tablet: Author row with labeled action pills right beside author,
-            // followed by complete stats line (`播放 · 赞 · 收藏 · 弹幕`).
             .child(when(move || !ctx.get().is_tv(), {
                 let avatar_url = v.owner_avatar.clone();
                 let is_local = data.local().is_some();
                 let owner = owner_text.clone();
                 let stats = stats_line.clone();
+                let intro = intro_snippet.clone();
                 move || {
                     view()
                         .flex_col()
@@ -1326,12 +1428,13 @@ impl Details {
                             view()
                                 .test_id("detail-action-bar")
                                 .flex_row()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(tokens::space::SM))
                                 .child(
                                     view()
                                         .flex_1()
-                                        .min_w_0()
+                                        .min_w(px(120.))
                                         .flex_row()
                                         .items_center()
                                         .gap(px(tokens::space::SM))
@@ -1364,124 +1467,21 @@ impl Details {
                         )
                         .child((!stats.is_empty()).then(|| {
                             text(stats.clone())
+                                .test_id("detail-stats-line")
                                 .text_size(px(TypeScale::ARMS_LENGTH.meta))
                                 .text_color(rgb(tokens::MUTED))
                                 .number_of_lines(1)
                         }))
+                        .child((!intro.is_empty()).then(|| {
+                            text(intro.clone())
+                                .test_id("detail-intro-preview")
+                                .text_size(px(TypeScale::ARMS_LENGTH.meta))
+                                .line_height(px(TypeScale::ARMS_LENGTH.meta * 1.45))
+                                .text_color(rgb(tokens::MUTED))
+                                .number_of_lines(2)
+                        }))
                 }
             }))
-    }
-
-    /// Unified stacked info block rendered directly below the player on Phone Portrait,
-    /// Portrait Tablet, AND Split-Screen Tablet (reclaims 54dp top header while showing
-    /// Title, complete Stats line, Author, and labeled action pills!).
-    fn stacked_info_strip(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        let data = self.data.get();
-        let v = &data.video;
-        let stats_line = format_stats_line(v.stats.as_ref());
-        let owner_text = if data.local().is_some() {
-            "离线播放".to_owned()
-        } else {
-            v.owner.clone()
-        };
-        view()
-            .test_id("detail-info-strip")
-            .flex_none()
-            .flex_col()
-            .gap(px(tokens::space::SM - 2.))
-            .px(move || {
-                px(if ctx.get().is_tablet() {
-                    tokens::space::LG
-                } else {
-                    tokens::space::MD
-                })
-            })
-            .pt(px(tokens::space::MD))
-            .pb(px(tokens::space::SM))
-            .bg(rgb(tokens::BG))
-            .child(
-                text(move || self.player.display_title())
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                    .text_color(rgb(tokens::INK))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .number_of_lines(2),
-            )
-            .child((!stats_line.is_empty()).then(|| {
-                text(stats_line)
-                    .test_id("detail-stats-line")
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(tokens::META))
-                    .number_of_lines(1)
-            }))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::space::SM))
-                    .pt(px(2.))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(tokens::space::SM))
-                            .when(self.author().is_some(), |el| {
-                                el.test_id("detail-creator")
-                                    .role(AccessibilityRole::Button)
-                                    .label("UP 主空间")
-                                    .on_press(move || {
-                                        self.shell.note_touch_input();
-                                        self.open_author();
-                                    })
-                            })
-                            .child(
-                                (data.local().is_none())
-                                    .then(|| rich::avatar(v.owner_avatar.as_deref(), 26.)),
-                            )
-                            .child(
-                                text(owner_text)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).label)
-                                    })
-                                    .text_color(rgb(tokens::ACCENT))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .number_of_lines(1),
-                            ),
-                    )
-                    .child(data.is_upload().then(|| self.saved.view(self)))
-                    .child(self.can_download().then(|| {
-                        pill_button(
-                            ctx,
-                            Some(DOWNLOAD),
-                            "下载",
-                            move || self.focus.get() == Focus::Download,
-                            || false,
-                            move || {
-                                self.shell.note_touch_input();
-                                self.player.request_download();
-                            },
-                        )
-                        .test_id("download-open")
-                    }))
-                    .child(
-                        pill_button(
-                            ctx,
-                            Some(COPY),
-                            "分享",
-                            || false,
-                            || false,
-                            move || {
-                                self.shell.note_touch_input();
-                                self.player.open_time_menu();
-                            },
-                        )
-                        .test_id("detail-share"),
-                    ),
-            )
     }
 
     fn sidebar(self) -> View {
@@ -1525,10 +1525,6 @@ impl Details {
                     .accessibility_elements_hidden(move || {
                         self.discussion.in_replies() || self.player.reading()
                     })
-                    .child(when(
-                        move || shows_stacked_info_strip(g.get()),
-                        move || self.stacked_info_strip(),
-                    ))
                     .child(
                         view()
                             .flex_none()
@@ -1604,7 +1600,7 @@ impl Details {
                             )
                             .into_element(),
                         Tab::Notes => self.note_view().into_element(),
-                        Tab::About => self.about().into_element(),
+                        Tab::About => self.about(g).into_element(),
                     })),
             )
             .child(self.discussion.replies())
@@ -1861,6 +1857,25 @@ impl Details {
         )
     }
 
+    fn related_row(self, index: usize) -> View {
+        let ctx = self.shell.ui_ctx;
+        let base = view()
+            .w_full()
+            .rounded(px(tokens::radius::MD))
+            .p(px(tokens::space::SM - 2.))
+            .hover(|s| s.bg(rgb(tokens::HOVER)))
+            .on_press(move || {
+                self.shell.note_touch_input();
+                self.choose_in(Tab::Related, index);
+            });
+        focus_ring_only(
+            base,
+            ctx,
+            move || self.tab.get() == Tab::Related && self.focus.get() == Focus::Row(index),
+            tokens::radius::MD,
+        )
+    }
+
     fn chapters(self) -> View {
         let ctx = self.shell.ui_ctx;
         view()
@@ -1900,7 +1915,7 @@ impl Details {
         let item = move || self.related.with(|rows| rows.get(index).cloned());
         if grid_tile {
             // Portrait Tablet 2-column related card: vertical thumbnail-on-top tile.
-            self.row_indexed(index)
+            self.related_row(index)
                 .flex_1()
                 .min_w_0()
                 .flex_col()
@@ -1961,7 +1976,7 @@ impl Details {
         } else {
             // Single-column horizontal related row (Phone & Two-Pane Right Column):
             // 132dp crisp 16:9 thumbnail + 2-line title + `UP主 · 播放量` metadata.
-            self.row_indexed(index)
+            self.related_row(index)
                 .flex_row()
                 .gap(px(tokens::space::MD))
                 .child(
@@ -2193,7 +2208,348 @@ impl Details {
         );
     }
 
-    fn about(self) -> impl IntoElement {
+    fn about(self, g: Memo<Layout>) -> impl IntoElement {
+        let ctx = self.shell.ui_ctx;
+        dynamic(move || {
+            if ctx.get().detail_embeds_info_in_overview() {
+                self.overview_feed(g).into_element()
+            } else {
+                self.about_detail().into_element()
+            }
+        })
+    }
+
+    fn overview_feed(self, g: Memo<Layout>) -> impl IntoElement {
+        let ctx = self.shell.ui_ctx;
+        let data = self.data.get();
+        let v = &data.video;
+        let stats_line = format_stats_line(v.stats.as_ref());
+        let owner_text = if data.local().is_some() {
+            "离线播放".to_owned()
+        } else {
+            v.owner.clone()
+        };
+        let mut meta = vec![v.bvid.to_string()];
+        if let Some(date) = v
+            .published_at
+            .map(mobile_client::rich::posted)
+            .filter(|date| !date.is_empty())
+        {
+            meta.push(date);
+        }
+        let meta_line = meta.join("  ·  ");
+        let snippet = intro_preview(&v.description);
+        let has_choices = !data.description.choices.is_empty();
+        let has_desc = !snippet.is_empty() || has_choices;
+        let collapsible = needs_intro_toggle(&v.description, has_choices);
+        let is_upload = data.is_upload();
+        let has_local = data.local().is_some();
+        let owner_avatar = v.owner_avatar.clone();
+        let desc_for_full = data.clone();
+        let body_size = TypeScale::for_distance(ctx.get_untracked().distance).body;
+        let meta_size = TypeScale::for_distance(ctx.get_untracked().distance).meta;
+        let pad_x = move || {
+            px(if ctx.get().is_tablet() {
+                tokens::space::LG
+            } else {
+                tokens::space::MD
+            })
+        };
+
+        let related_cols = computed(move || ctx.get().detail_related_columns(g.get().w));
+
+        scroll()
+            .test_id("detail-overview-feed")
+            .flex_1()
+            .element_ref(&self.panel)
+            .on_scroll(move |event: &ScrollEvent| {
+                self.scroll.replace(*event);
+            })
+            .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+            .child(
+                view()
+                    .w_full()
+                    .flex_col()
+                    .pb(px(tokens::space::XL))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_col()
+                            .gap(px(tokens::space::SM + 2.))
+                            .px(pad_x)
+                            .pt(px(tokens::space::MD))
+                            .pb(px(tokens::space::MD))
+                            .child(
+                                text(move || self.player.display_title())
+                                    .test_id("detail-overview-title")
+                                    .text_size(move || {
+                                        px(TypeScale::for_distance(ctx.get().distance).section)
+                                    })
+                                    .line_height(move || {
+                                        px(TypeScale::for_distance(ctx.get().distance).section
+                                            * 1.32)
+                                    })
+                                    .text_color(rgb(tokens::INK))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child((!stats_line.is_empty()).then(|| {
+                                text(stats_line)
+                                    .test_id("detail-stats-line")
+                                    .text_size(px(meta_size))
+                                    .text_color(rgb(tokens::META))
+                                    .number_of_lines(1)
+                            }))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(tokens::space::SM))
+                                    .pt(px(2.))
+                                    .when(self.author().is_some(), |el| {
+                                        el.test_id("detail-creator")
+                                            .role(AccessibilityRole::Button)
+                                            .label("UP 主空间")
+                                            .on_press(move || {
+                                                self.shell.note_touch_input();
+                                                self.open_author();
+                                            })
+                                    })
+                                    .child(
+                                        (!has_local)
+                                            .then(|| rich::avatar(owner_avatar.as_deref(), 28.)),
+                                    )
+                                    .child(
+                                        text(owner_text)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(move || {
+                                                px(TypeScale::for_distance(ctx.get().distance)
+                                                    .label)
+                                            })
+                                            .text_color(rgb(tokens::ACCENT))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .number_of_lines(1),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .test_id("detail-action-bar")
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(tokens::space::SM))
+                                    .child(is_upload.then(|| self.saved.view(self)))
+                                    .child(self.can_download().then(|| {
+                                        action_pill(
+                                            ctx,
+                                            DOWNLOAD,
+                                            "下载",
+                                            || false,
+                                            move || self.focus.get() == Focus::Download,
+                                            move || {
+                                                self.shell.note_touch_input();
+                                                self.player.request_download();
+                                            },
+                                        )
+                                        .test_id("download-open")
+                                    }))
+                                    .child(
+                                        action_pill(
+                                            ctx,
+                                            COPY,
+                                            "分享",
+                                            || false,
+                                            || false,
+                                            move || {
+                                                self.shell.note_touch_input();
+                                                self.player.open_time_menu();
+                                            },
+                                        )
+                                        .test_id("detail-share"),
+                                    ),
+                            )
+                            .child(has_desc.then(|| {
+                                view()
+                                    .flex_col()
+                                    .gap(px(tokens::space::XS + 2.))
+                                    .pt(px(2.))
+                                    .child(dynamic(move || {
+                                        let expanded = self.about_expanded.get();
+                                        if !collapsible {
+                                            return text(snippet.clone())
+                                                .text_size(px(meta_size))
+                                                .line_height(px(meta_size * 1.5))
+                                                .text_color(rgb(tokens::MUTED))
+                                                .into_element();
+                                        }
+                                        if expanded {
+                                            view()
+                                                .flex_col()
+                                                .gap(px(tokens::space::SM))
+                                                .child(
+                                                    text(meta_line.clone())
+                                                        .text_size(px(meta_size))
+                                                        .text_color(rgb(tokens::META))
+                                                        .number_of_lines(1),
+                                                )
+                                                .child(
+                                                    self.links.prose(
+                                                        &desc_for_full.description,
+                                                        body_size,
+                                                    ),
+                                                )
+                                                .child(has_choices.then(|| {
+                                                    view()
+                                                        .h(px(ControlScale::for_distance(
+                                                            ctx.get_untracked().distance,
+                                                        )
+                                                        .button))
+                                                        .justify_center()
+                                                        .role(AccessibilityRole::Button)
+                                                        .label("打开简介中的时间点和链接")
+                                                        .test_id("description-links")
+                                                        .on_press(move || {
+                                                            self.shell.note_touch_input();
+                                                            self.about_links();
+                                                        })
+                                                        .child(label(
+                                                            format!(
+                                                                "相关内容  ·  {} 项  ›",
+                                                                desc_for_full
+                                                                    .description
+                                                                    .choices
+                                                                    .len()
+                                                            ),
+                                                            meta_size,
+                                                            tokens::ACCENT,
+                                                        ))
+                                                }))
+                                                .child(
+                                                    view()
+                                                        .test_id("detail-intro-toggle")
+                                                        .role(AccessibilityRole::Button)
+                                                        .label("收起简介")
+                                                        .on_press(move || {
+                                                            self.shell.note_touch_input();
+                                                            self.about_expanded.set(false);
+                                                        })
+                                                        .child(label(
+                                                            "收起",
+                                                            meta_size,
+                                                            tokens::ACCENT,
+                                                        )),
+                                                )
+                                                .into_element()
+                                        } else {
+                                            view()
+                                                .flex_col()
+                                                .gap(px(tokens::space::XS))
+                                                .child(
+                                                    text(snippet.clone())
+                                                        .text_size(px(meta_size))
+                                                        .line_height(px(meta_size * 1.48))
+                                                        .text_color(rgb(tokens::MUTED))
+                                                        .number_of_lines(2),
+                                                )
+                                                .child(
+                                                    view()
+                                                        .test_id("detail-intro-toggle")
+                                                        .role(AccessibilityRole::Button)
+                                                        .label("展开简介")
+                                                        .on_press(move || {
+                                                            self.shell.note_touch_input();
+                                                            self.about_expanded.set(true);
+                                                        })
+                                                        .child(label(
+                                                            "展开简介",
+                                                            meta_size,
+                                                            tokens::ACCENT,
+                                                        )),
+                                                )
+                                                .into_element()
+                                        }
+                                    }))
+                                    .into_element()
+                            })),
+                    )
+                    .child(is_upload.then(|| {
+                        view()
+                            .flex_col()
+                            .child(divider())
+                            .child(
+                                view()
+                                    .px(pad_x)
+                                    .pt(px(tokens::space::MD))
+                                    .pb(px(tokens::space::SM))
+                                    .child(
+                                        text("相关推荐")
+                                            .test_id("detail-related-header")
+                                            .text_size(move || {
+                                                px(TypeScale::for_distance(ctx.get().distance)
+                                                    .label)
+                                            })
+                                            .text_color(rgb(tokens::INK))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .number_of_lines(1),
+                                    ),
+                            )
+                            .child(dynamic(move || {
+                                if self.related_error.get() {
+                                    return notice(
+                                        "推荐加载失败".to_owned(),
+                                        Some(("重试", move || self.load_related())),
+                                    )
+                                    .into_element();
+                                }
+                                let count = self.related.with(Vec::len);
+                                if count == 0 {
+                                    return view().into_element();
+                                }
+                                let cols = related_cols.get();
+                                let pad = if ctx.get().is_tablet() {
+                                    tokens::space::LG
+                                } else {
+                                    tokens::space::SM
+                                };
+                                if cols == 2 {
+                                    let rows = count.div_ceil(2);
+                                    view()
+                                        .w_full()
+                                        .flex_col()
+                                        .px(px(pad))
+                                        .gap(px(tokens::space::MD))
+                                        .children((0..rows).map(move |r| {
+                                            let left = r * 2;
+                                            let right = left + 1;
+                                            view()
+                                                .w_full()
+                                                .flex_row()
+                                                .gap(px(tokens::space::MD))
+                                                .child(self.related_card(left, true))
+                                                .child(if right < count {
+                                                    self.related_card(right, true).into_element()
+                                                } else {
+                                                    view().flex_1().into_element()
+                                                })
+                                        }))
+                                        .into_element()
+                                } else {
+                                    view()
+                                        .w_full()
+                                        .flex_col()
+                                        .px(px(pad))
+                                        .gap(px(tokens::space::XS + 2.))
+                                        .children(
+                                            (0..count).map(move |i| self.related_card(i, false)),
+                                        )
+                                        .into_element()
+                                }
+                            }))
+                    })),
+            )
+    }
+
+    fn about_detail(self) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
         let data = self.data.get();
         let v = &data.video;
@@ -2345,15 +2701,27 @@ fn format_related_meta(owner: &str, views: Option<u64>) -> String {
     }
 }
 
-/// Stacked info block renders on Phone Portrait, Portrait Tablet, and Split-Screen Tablet
-/// (all non-two-pane modes without a top header).
-const fn shows_stacked_info_strip(layout: Layout) -> bool {
-    !layout.shows_top_header && !layout.two_pane
+fn intro_preview(description: &str) -> String {
+    description
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn needs_intro_toggle(description: &str, has_choices: bool) -> bool {
+    has_choices
+        || description.lines().filter(|l| !l.trim().is_empty()).count() > 1
+        || description.trim().chars().count() > 60
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, format_related_meta, format_stats_line, shows_stacked_info_strip};
+    use super::{
+        Details, Layout, Tab, format_related_meta, format_stats_line, intro_preview,
+        needs_intro_toggle,
+    };
     use crate::policy::{DeviceKind, InputMode, Inset, UiContext};
     use nsh_core::prelude::{Size, px};
 
@@ -2407,6 +2775,7 @@ mod tests {
         assert!(!l_phone.two_pane);
         assert!(!l_phone.shows_top_header);
         assert_eq!(l_phone.header, 0.);
+        assert!(phone_p.detail_embeds_info_in_overview());
         assert_eq!(l_phone.player_w, 412.);
 
         // 2. Portrait Tablet Split-Screen (800x600): stacked, NO top header, WITH info strip
@@ -2422,7 +2791,7 @@ mod tests {
         assert!(!l_split.two_pane);
         assert!(!l_split.shows_top_header);
         assert_eq!(l_split.header, 0.);
-        assert!(shows_stacked_info_strip(l_split));
+        assert!(split.detail_embeds_info_in_overview());
         assert_eq!(l_split.player_w, 800.);
 
         // 2b. Portrait Tablet (800x1280): stacked, NO top header, WITH info strip
@@ -2437,7 +2806,8 @@ mod tests {
         let l_tab_p = Layout::read(tab_p, false, 16. / 9.);
         assert!(!l_tab_p.two_pane);
         assert!(!l_tab_p.shows_top_header);
-        assert!(shows_stacked_info_strip(l_tab_p));
+        assert!(tab_p.detail_embeds_info_in_overview());
+        assert_eq!(tab_p.detail_related_columns(l_tab_p.w), 2);
 
         // 3. Landscape Tablet (1280x800): 62/38 two-pane with NO top header and info pane below 16:9 canvas
         let tab_l = make_ctx(
@@ -2452,7 +2822,7 @@ mod tests {
         assert!(l_tab.two_pane);
         assert!(!l_tab.shows_top_header);
         assert_eq!(l_tab.header, 0.);
-        assert!(!shows_stacked_info_strip(l_tab));
+        assert!(!tab_l.detail_embeds_info_in_overview());
         assert!(l_tab.left_info_h > 150.);
         assert!((l_tab.player_h - l_tab.player_w * 9. / 16.).abs() < 1.);
         // Portrait video in two-pane keeps identical stage height
@@ -2474,11 +2844,57 @@ mod tests {
         assert!(l_tv.two_pane);
         assert!(!l_tv.shows_top_header);
         assert_eq!(l_tv.header, 0.);
-        assert!(!shows_stacked_info_strip(l_tv));
+        assert!(!tv.detail_embeds_info_in_overview());
         assert_eq!(l_tv.x, 24.);
         assert_eq!(l_tv.y, 20.);
         assert!(l_tv.left_info_h > 150.);
         assert!(l_tv.player_w < 560.);
+    }
+
+    #[test]
+    fn stacked_detail_tabs_put_overview_first_and_omit_separate_related_tab() {
+        let stacked_single =
+            Details::remote_tabs(false, false, false, false, false, true, false, true);
+        assert!(stacked_single.as_ref() == [Tab::About, Tab::Comments, Tab::Notes]);
+
+        let stacked_multi =
+            Details::remote_tabs(false, false, true, false, false, true, false, true);
+        assert!(stacked_multi.as_ref() == [Tab::About, Tab::Parts, Tab::Comments, Tab::Notes]);
+
+        let stacked_series =
+            Details::remote_tabs(true, true, false, false, false, false, false, true);
+        assert!(stacked_series.as_ref() == [Tab::About, Tab::Parts, Tab::Seasons, Tab::Comments]);
+
+        let stacked_local = Details::local_tabs(true, true, true, true);
+        assert!(stacked_local.as_ref() == [Tab::About, Tab::Queue, Tab::Chapters]);
+
+        let two_pane_multi =
+            Details::remote_tabs(false, false, true, false, false, true, false, false);
+        assert!(
+            two_pane_multi.as_ref()
+                == [
+                    Tab::Related,
+                    Tab::Parts,
+                    Tab::Comments,
+                    Tab::About,
+                    Tab::Notes
+                ]
+        );
+        let two_pane_local = Details::local_tabs(true, true, true, false);
+        assert!(two_pane_local.as_ref() == [Tab::Queue, Tab::Chapters, Tab::About]);
+    }
+
+    #[test]
+    fn intro_preview_and_toggle_rules_are_clean() {
+        assert_eq!(
+            intro_preview("  \n\n第一行  \n  \n第二行\n"),
+            "第一行 第二行"
+        );
+        assert_eq!(intro_preview("   \n  "), "");
+        assert!(!needs_intro_toggle("简短介绍", false));
+        assert!(needs_intro_toggle("第一行\n第二行", false));
+        assert!(needs_intro_toggle("简短介绍", true));
+        assert!(needs_intro_toggle(&"字".repeat(61), false));
     }
 
     #[test]
