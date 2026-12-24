@@ -32,6 +32,11 @@ fn follows_stay_account_bound_under_the_active_catalog() -> Result<(), String> {
                 .selected
         );
         assert!(ui.screen().accessibility_state(home)?.selected);
+        ui.press("id:channel-option-1")?;
+        ui.wait_for("text:在看")?;
+        assert!(ui.shows("想看") && ui.shows("已看"));
+        ui.press("text:在看")?;
+        ui.wait_for("id:library-sign-in")?;
         ui.press("id:channel-option-2")?;
         assert!(
             ui.screen()

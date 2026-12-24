@@ -3,12 +3,19 @@
 use super::*;
 use app_core::{
     feed::WeeklyIssue,
+    pgc::FollowStatus,
     pgc_browse::{IndexCategory, IndexFilters},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FollowQuery {
+    pub kind: BrowseKind,
+    pub status: Option<FollowStatus>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Channel {
-    Following(BrowseKind),
+    Following(FollowQuery),
     Rank(RankCategory),
     Weekly(WeeklyIssue),
     Today,
@@ -19,8 +26,10 @@ pub enum Channel {
 impl Channel {
     pub fn tab(&self) -> Home {
         match self {
-            Self::Following(BrowseKind::Anime) => Home::Anime,
-            Self::Following(BrowseKind::Film) => Home::Film,
+            Self::Following(query) => match query.kind {
+                BrowseKind::Anime => Home::Anime,
+                BrowseKind::Film => Home::Film,
+            },
             Self::Rank(_) => Home::Ranking,
             Self::Weekly(_) => Home::Weekly,
             Self::Today | Self::Schedule { .. } | Self::Index(IndexCategory::Anime, _) => {
@@ -41,8 +50,8 @@ impl Channel {
             return Err(RequestError::Unavailable("此列表没有下一页。".into()));
         }
         let page = match self {
-            Self::Following(kind) => {
-                let (page, identity) = series::following(app, *kind, number)?;
+            Self::Following(query) => {
+                let (page, identity) = series::following(app, query.kind, query.status, number)?;
                 return Ok(Loaded::owned(seasons(page), identity));
             }
             Self::Rank(category) => {

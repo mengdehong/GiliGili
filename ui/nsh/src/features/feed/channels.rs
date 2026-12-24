@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use app_core::{
     feed::RankCategory,
+    pgc::FollowStatus,
     pgc_browse::{BrowseKind, FilmCategory, IndexCategory, IndexFilters},
 };
 use mobile_client::{
-    catalog::channels::{self as directory, BroadcastDay, Year},
+    catalog::channels::{self as directory, BroadcastDay, FollowQuery, Year},
     series,
 };
 
@@ -21,6 +22,7 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Directory {
+    Following(FollowQuery),
     Ranks,
     Weeks,
     Calendar,
@@ -71,7 +73,15 @@ pub(super) fn activate(b: Browser, tab: Home, index: usize) {
             } else {
                 BrowseKind::Film
             };
-            b.go(Browse::Channel(Channel::Following(kind)));
+            if let Browse::Channel(Channel::Following(query)) = b.route.get_untracked() {
+                b.sheet
+                    .set(Some(Sheet::Channels(Directory::Following(query))));
+            } else {
+                b.go(Browse::Channel(Channel::Following(FollowQuery {
+                    kind,
+                    status: None,
+                })));
+            }
             return;
         }
         if b.route
@@ -108,6 +118,11 @@ fn select(b: Browser, tab: Home, index: usize) {
 
 pub(super) fn open(b: Browser) {
     let route = b.route.get_untracked();
+    if let Browse::Channel(Channel::Following(query)) = route {
+        b.sheet
+            .set(Some(Sheet::Channels(Directory::Following(query))));
+        return;
+    }
     if let Some((active, _)) = controls(&route)
         && let Some(tab) = route.tab()
     {
@@ -224,7 +239,7 @@ pub(super) fn large_toolbar(b: Browser) -> View {
                     let current = b
                         .route
                         .with(|r| focus_range(b, r).is_some_and(|(idx, _)| idx == i));
-                    let label = if i >= 2 && current {
+                    let label = if i > 0 && current {
                         format!("{title} ▾")
                     } else {
                         title.to_string()
@@ -433,7 +448,7 @@ impl Panel {
         self.error.set(None);
         let shell = self.browser.shell;
         match directory {
-            Directory::Ranks => self.root(None),
+            Directory::Ranks | Directory::Following(_) => self.root(None),
             Directory::Weeks => shell.load(
                 self.request,
                 Priority::Interactive,
@@ -499,6 +514,33 @@ impl Panel {
     fn root(self, focus: Option<usize>) {
         let route = self.browser.route.get_untracked();
         match self.directory.get() {
+            Directory::Following(query) => {
+                let rows = std::iter::once(None)
+                    .chain(FollowStatus::FOLLOWING.into_iter().map(Some))
+                    .map(|status| {
+                        (
+                            Choice::new(
+                                status.map_or("全部", FollowStatus::label),
+                                "",
+                                query.status == status,
+                            ),
+                            Action::Visit(Browse::Channel(Channel::Following(FollowQuery {
+                                status,
+                                ..query
+                            }))),
+                        )
+                    })
+                    .collect();
+                self.show(
+                    match query.kind {
+                        BrowseKind::Anime => "我的追番",
+                        BrowseKind::Film => "我的追剧",
+                    },
+                    rows,
+                    None,
+                    focus,
+                );
+            }
             Directory::Ranks => {
                 let active = if let Browse::Channel(Channel::Rank(c)) = route {
                     c

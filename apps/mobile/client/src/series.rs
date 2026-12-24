@@ -4,7 +4,7 @@ use app_core::{
     Application, RequestError, VideoDetail,
     accounts::{Identity, PlaybackAccount, Purpose},
     feed::Reader,
-    pgc::{Season, SeasonEpisode, SeasonKind, SeasonLink},
+    pgc::{FollowStatus, Season, SeasonEpisode, SeasonKind, SeasonLink},
     pgc_browse::{AirDay, BrowseKind, CardPage, IndexCategory, IndexFilters, PgcCard},
     streams::{CatalogRequest, StreamCatalog},
 };
@@ -48,6 +48,7 @@ pub fn recommendations(
 pub(crate) fn following(
     app: &Application,
     kind: BrowseKind,
+    status: Option<FollowStatus>,
     number: NonZeroU32,
 ) -> Result<(Page, Identity), RequestError> {
     let reader = Reader::selected(app, Purpose::Main)?;
@@ -56,7 +57,7 @@ pub(crate) fn following(
     };
     let result =
         app.season_directory()
-            .pgc_follows(kind, u64::from(number.get()), uid, &cookie, None)?;
+            .pgc_follows(kind, u64::from(number.get()), uid, &cookie, status)?;
     let identity = Identity::Saved(uid);
     app.verify_reader(Purpose::Main, identity)?;
     let cards = result
