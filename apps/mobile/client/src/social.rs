@@ -458,6 +458,7 @@ pub fn load(
         }))
     });
     Ok(Loaded {
+        issue: None,
         page: Page { items, next },
         identity: Some(identity),
         order: matches!(stream, Stream::Topic { .. }).then_some(order),

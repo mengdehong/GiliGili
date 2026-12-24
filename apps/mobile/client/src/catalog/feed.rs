@@ -8,7 +8,7 @@ pub(crate) fn home_page(
     cursor: Option<&Cursor>,
     prefs: &FeedPrefs,
     refresh: Option<u32>,
-) -> Result<Page, RequestError> {
+) -> Result<Loaded, RequestError> {
     if let Home::Anime | Home::Film = home {
         let kind = if home == Home::Anime {
             BrowseKind::Anime
@@ -16,10 +16,11 @@ pub(crate) fn home_page(
             BrowseKind::Film
         };
         let page = series::recommendations(app, kind, page_number(cursor)?)?;
-        return Ok(channels::seasons(page));
+        return Ok(channels::seasons(page).into());
     }
     let request = request(home, cursor, refresh)?;
     let reader = Reader::selected(app, Purpose::Recommendations)?;
+    let mut issue = None;
     let listing = match home {
         Home::Recommended => {
             Listing::Recommended(prefs.source_for(reader.session.as_ref().map(|s| s.account())))
@@ -27,11 +28,13 @@ pub(crate) fn home_page(
         Home::Popular => Listing::Popular,
         Home::Ranking => Listing::Ranking(RankCategory::All),
         Home::Weekly => {
-            let Some(issue) = channels::issues_for(app, &reader)?.into_iter().next() else {
+            issue = channels::issues_for(app, &reader)?.into_iter().next();
+            let Some(issue) = issue.as_ref() else {
                 return Ok(Page {
                     items: vec![],
                     next: None,
-                });
+                }
+                .into());
             };
             Listing::Weekly {
                 number: issue.number,
@@ -41,7 +44,11 @@ pub(crate) fn home_page(
         Home::Classics => Listing::Classics,
         Home::Anime | Home::Film => return Err(invalid()),
     };
-    list(app, listing, &reader, request, &prefs.filters)
+    let page = list(app, listing, &reader, request, &prefs.filters)?;
+    Ok(Loaded {
+        issue,
+        ..page.into()
+    })
 }
 
 fn invalid() -> RequestError {

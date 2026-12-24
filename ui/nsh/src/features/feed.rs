@@ -33,7 +33,7 @@ use nsh_core::element::ImageSrc;
 
 use super::*;
 use crate::{
-    kit::tabs::{ScrollableTabs, Swipe, swipe_tabs},
+    kit::tabs::{ScrollableTabs, Swipe, swipe_from},
     layouts::feed::Geometry,
     policy::UiContext,
     tokens::{self, TypeScale},
@@ -80,6 +80,7 @@ enum Focus {
 
 #[derive(Default)]
 struct Rows {
+    issue: Option<app_core::feed::WeeklyIssue>,
     order: Option<mobile_client::social::Order>,
     paused: bool,
     documents: mobile_client::article::PostCache,
@@ -159,11 +160,10 @@ const PHONE_TABS: [Tab; 5] = [
     Tab::Feed(Home::Anime),
     Tab::Feed(Home::Film),
 ];
-const POPULAR_TABS: [Home; 4] = [Home::Popular, Home::Ranking, Home::Weekly, Home::Classics];
+const CHARTS: [Home; 3] = [Home::Ranking, Home::Weekly, Home::Classics];
 
-fn popular_index(route: &Browse) -> Option<usize> {
-    let tab = route.tab()?;
-    POPULAR_TABS.iter().position(|&t| t == tab)
+fn chart(route: &Browse) -> bool {
+    route.tab().is_some_and(|tab| CHARTS.contains(&tab))
 }
 
 impl Tab {
@@ -176,7 +176,7 @@ impl Tab {
 
     fn primary(self) -> Self {
         match self {
-            Self::Feed(home) if POPULAR_TABS.contains(&home) => Self::Feed(Home::Popular),
+            Self::Feed(home) if CHARTS.contains(&home) => Self::Feed(Home::Popular),
             _ => self,
         }
     }
@@ -206,7 +206,6 @@ impl Default for Tab {
 struct Tabs {
     active: Tab,
     last_feed: Home,
-    popular: Option<Home>,
     social: Option<mobile_client::social::Filter>,
     saved: VecDeque<SavedTab>,
 }
@@ -244,9 +243,6 @@ impl Tabs {
         }
         if let Some(Tab::Feed(home)) = Tab::of(route) {
             self.last_feed = home;
-            if POPULAR_TABS.contains(&home) {
-                self.popular = Some(home);
-            }
         }
         let index = self.saved.iter().position(|entry| entry.route == *route)?;
         self.saved.remove(index)
@@ -313,6 +309,7 @@ pub(crate) fn page(shell: Shell) -> View {
     });
     let start = chrome.with_untracked(|c| c.start);
     let route = signal(Browse::Home(start));
+    let in_chart = computed(move || shell.phone_navigation && route.with(chart));
     let b = Browser {
         shell,
         route,
@@ -320,7 +317,6 @@ pub(crate) fn page(shell: Shell) -> View {
         tabs: stored(Tabs {
             active: Tab::Feed(start),
             last_feed: start,
-            popular: POPULAR_TABS.contains(&start).then_some(start),
             ..Default::default()
         }),
         home_tabs: ScrollableTabs::new(),
@@ -353,7 +349,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 ctx,
                 route.with(Browse::portrait),
                 layout,
-                primary_count,
+                if in_chart.get() { 0 } else { primary_count },
                 density,
             );
             if shell.phone_navigation && route.with(social::posts) {
@@ -479,7 +475,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 || b.sheet.get().is_some()
                 || b.search.get()
                 || b.away.get()
-                || (shell.phone_navigation && b.route.with(popular_index).is_some_and(|i| i > 0))
+                || in_chart.get()
                 || !matches!(b.route.get(), Browse::Home(_))
         });
         effect(move || host_post("lab.canBack", Value::Bool(can_back.get())));
@@ -556,7 +552,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         .min_h_0()
                         .flex_row()
                         .child(when(
-                            move || !b.geometry.get().bottom,
+                            move || !b.geometry.get().bottom && !in_chart.get(),
                             move || dynamic(move || b.rail(false)),
                         ))
                         .child(
@@ -572,7 +568,7 @@ pub(crate) fn page(shell: Shell) -> View {
                                     })
                                 })
                                 .child(when(
-                                    move || route.get() != Browse::Mine,
+                                    move || route.get() != Browse::Mine && !in_chart.get(),
                                     move || {
                                         when(
                                             move || {
@@ -597,13 +593,7 @@ pub(crate) fn page(shell: Shell) -> View {
                                         )
                                     },
                                 ))
-                                .child(when(
-                                    move || {
-                                        shell.phone_navigation
-                                            && route.with(popular_index).is_some()
-                                    },
-                                    move || b.popular_chips(),
-                                ))
+                                .child(when(in_chart, move || b.chart_header()))
                                 .child(when(
                                     move || {
                                         !inline.get()
@@ -612,7 +602,10 @@ pub(crate) fn page(shell: Shell) -> View {
                                     move || library::bar(b, false),
                                 ))
                                 .child(when(
-                                    move || route.with(|r| channels::controls(r).is_some()),
+                                    move || {
+                                        !in_chart.get()
+                                            && route.with(|r| channels::controls(r).is_some())
+                                    },
                                     move || channels::bar(b),
                                 ))
                                 .child(when(
@@ -690,7 +683,7 @@ pub(crate) fn page(shell: Shell) -> View {
                                         .min_w_0()
                                         .min_h_0()
                                         .pl(move || {
-                                            if b.geometry.get().bottom {
+                                            if b.geometry.get().bottom || in_chart.get() {
                                                 px(ctx.get().overscan_padding().left)
                                             } else {
                                                 px(0.)
@@ -710,7 +703,7 @@ pub(crate) fn page(shell: Shell) -> View {
                                                 move || b.mine(),
                                             )
                                             .otherwise(move || {
-                                                swipe_tabs(shell, move |swipe| b.swipe(swipe))
+                                                swipe_from(shell, move |swipe, x| b.swipe(swipe, x))
                                                     .flex_1()
                                                     .min_w_0()
                                                     .min_h_0()
@@ -971,10 +964,7 @@ impl Browser {
             .with_untracked(|prefs| prefs.feed.clone());
         self.request.start(async move {
             let result = match route {
-                Browse::Home(tab) if !append => self
-                    .load_home(&client, tab, mode, prefs)
-                    .await
-                    .map(|p| p.map(catalog::Loaded::from)),
+                Browse::Home(tab) if !append => self.load_home(&client, tab, mode, prefs).await,
                 _ => catalog::load(&client, route, cursor, prefs)
                     .await
                     .and_then(|loaded| {
@@ -1024,7 +1014,7 @@ impl Browser {
         tab: Home,
         mode: Load,
         prefs: FeedPrefs,
-    ) -> Result<Option<catalog::Page>, RequestError> {
+    ) -> Result<Option<catalog::Loaded>, RequestError> {
         let refresh = (mode == Load::Refresh).then(|| {
             self.rows.with(|rows| match rows.next {
                 Some(Cursor::Recommendation(index)) => index,
@@ -1048,7 +1038,7 @@ impl Browser {
                 let source = if opening.stale { "stale" } else { "snapshot" };
                 self.shell.initial_page.replace(Some(source));
             }
-            self.display(page.into(), Load::Open);
+            self.display(page, Load::Open);
         }
         if !opening.refresh {
             return Ok(None);
@@ -1089,6 +1079,7 @@ impl Browser {
             }
             if !append {
                 *rows = Rows::default();
+                rows.issue = loaded.issue;
             }
             if let Some(order) = loaded.order {
                 if let Some(previous) = rows.order.as_mut() {
@@ -1174,15 +1165,23 @@ impl Browser {
             || self.history.confirming()
     }
 
-    fn swipe(self, swipe: Swipe) {
+    fn swipe(self, swipe: Swipe, x: f32) {
         if self.covered() {
             return;
         }
         let route = self.route.get_untracked();
+        if self.shell.phone_navigation && chart(&route) {
+            if swipe == Swipe::Previous
+                && x <= self.shell.policy_untracked().overscan_padding().left + 24.
+            {
+                self.back();
+            }
+            return;
+        }
         if let Some(tab) = Tab::of(&route) {
             let nav = self.chrome.get_untracked();
             if let Some(index) = swipe.index(&nav.tabs, nav.primary_tab(tab)) {
-                self.select_home(nav.tabs[index]);
+                self.home(nav.tabs[index]);
             }
         } else if let Some((current, _)) = library::controls(&route, self.shell.secure_storage) {
             if let Some(index) =
@@ -1210,19 +1209,6 @@ impl Browser {
         }
     }
 
-    fn select_home(self, tab: Tab) {
-        if self.shell.phone_navigation && tab == Tab::Feed(Home::Popular) {
-            if self.route.with_untracked(popular_index).is_some() {
-                return;
-            }
-            self.home(Tab::Feed(
-                self.tabs.with(|tabs| tabs.popular.unwrap_or(Home::Popular)),
-            ));
-        } else {
-            self.home(tab);
-        }
-    }
-
     fn home(self, tab: Tab) {
         let route = if self.route.with_untracked(Tab::of) == Some(tab) {
             tab.root()
@@ -1247,6 +1233,12 @@ impl Browser {
             } else {
                 self.fetch(Load::Refresh);
             }
+            return;
+        }
+        if self.shell.phone_navigation && chart(&route) && chart(&old) {
+            self.reset_grid();
+            self.route.set(route);
+            self.fetch(Load::Open);
             return;
         }
         self.previous.with(VecDeque::clear);
@@ -1448,15 +1440,10 @@ impl Browser {
             if let Some(path) = previous.video {
                 self.detail.restore(path);
             }
+        } else if self.shell.phone_navigation && self.route.with_untracked(chart) {
+            self.home(Tab::Feed(Home::Popular));
         } else if let Browse::Channel(channel) = self.route.get_untracked() {
             self.go(Browse::Home(channel.tab()));
-        } else if self.shell.phone_navigation
-            && self
-                .route
-                .with_untracked(popular_index)
-                .is_some_and(|i| i > 0)
-        {
-            self.home(Tab::Feed(Home::Popular));
         } else if self.shell.phone_navigation
             && self
                 .route
@@ -1520,7 +1507,7 @@ impl Browser {
             }
             _ => {
                 if let Some(home) = Home::ALL.get(index) {
-                    self.select_home(Tab::Feed(*home));
+                    self.home(Tab::Feed(*home));
                 }
             }
         }
@@ -1577,7 +1564,8 @@ impl Browser {
             }
             return;
         }
-        let popular = popular_index(&route).filter(|_| self.shell.phone_navigation);
+        let popular =
+            (self.shell.phone_navigation && route == Browse::Home(Home::Popular)).then_some(0);
         let is_search_results = matches!(route, Browse::Search(_));
         let filter = match &route {
             Browse::Search(query) => Some((
@@ -1650,7 +1638,7 @@ impl Browser {
         let toolbar = || {
             let mut row: Vec<_> = tools.iter().copied().map(Focus::Tool).collect();
             if popular.is_some() {
-                row.extend((0..POPULAR_TABS.len()).map(Focus::Popular));
+                row.extend((0..CHARTS.len()).map(Focus::Popular));
             }
             if let Some((_, last)) = filter {
                 let index = if timeline_tab.is_some() {
@@ -1665,6 +1653,12 @@ impl Browser {
             row
         };
         let next = match (current, key) {
+            _ if self.shell.phone_navigation && chart(&route) => {
+                let Some(next) = self.chart_key(key, &route, current, restore()) else {
+                    return;
+                };
+                next
+            }
             (_, "tab" | "shiftTab") if !had_keys => restore(),
             (_, "tab" | "shiftTab") => {
                 let mut chrome: Vec<_> = if is_search_results {
@@ -1740,9 +1734,9 @@ impl Browser {
             (Focus::Card(i), "ok") => return self.confirm.down(self, i),
             (Focus::Card(i), "toggle") => return self.show(i),
             (Focus::Tool(i), "ok") => return self.select_tool(i),
-            (Focus::Popular(i), "ok") => return self.home(Tab::Feed(POPULAR_TABS[i])),
+            (Focus::Popular(i), "ok") => return self.open_grid(Browse::Home(CHARTS[i]), None),
             (Focus::Popular(i), "left") => Focus::Popular(i.saturating_sub(1)),
-            (Focus::Popular(i), "right") => Focus::Popular((i + 1).min(POPULAR_TABS.len() - 1)),
+            (Focus::Popular(i), "right") => Focus::Popular((i + 1).min(CHARTS.len() - 1)),
             (Focus::Popular(_), "up") => Focus::Tool(top),
             (Focus::Popular(_), "down") => filter.map_or_else(restore, |(i, _)| Focus::Filter(i)),
             (Focus::Tool(_), "down") if popular.is_some() => {
@@ -1867,6 +1861,9 @@ impl Browser {
             (Focus::Card(i), _) if n > 0 => Focus::Card(grid_move(i, n, columns, key)),
             _ => return,
         };
+        if matches!(next, Focus::Popular(_)) {
+            self.list.scroll_to_offset(px(0.), false);
+        }
         if let Focus::Card(i) = current {
             self.anchor.replace(i);
         }
@@ -2471,6 +2468,14 @@ impl Browser {
                 self.fetch(Load::More);
             }
         })
+        .header(when(
+            move || {
+                self.shell.phone_navigation
+                    && self.route.get() == Browse::Home(Home::Popular)
+                    && self.count.get() > 0
+            },
+            move || self.popular_entries(),
+        ))
         .footer(dynamic(move || {
             if self.count.get() == 0 {
                 return None;
@@ -2511,6 +2516,18 @@ impl Browser {
                     .absolute()
                     .inset_0()
                     .bg(rgb(tokens::BG))
+                    .child(when(
+                        move || {
+                            self.shell.phone_navigation
+                                && self.route.get() == Browse::Home(Home::Popular)
+                        },
+                        move || {
+                            view()
+                                .px(move || px(geo.get().margin))
+                                .pt(px(10.))
+                                .child(self.popular_entries())
+                        },
+                    ))
                     .child(dynamic(move || {
                         if self.loading.get() {
                             return waiting("正在加载…").into_element();

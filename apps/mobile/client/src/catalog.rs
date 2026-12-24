@@ -313,6 +313,7 @@ impl Browse {
 }
 
 pub struct Loaded {
+    pub issue: Option<app_core::feed::WeeklyIssue>,
     pub page: Page,
     pub identity: Option<Identity>,
     pub order: Option<social::Order>,
@@ -323,6 +324,7 @@ impl From<Page> for Loaded {
         Self {
             page,
             identity: None,
+            issue: None,
             order: None,
         }
     }
@@ -388,8 +390,13 @@ pub fn browse_with_feed(
     cursor: Option<&Cursor>,
     prefs: &FeedPrefs,
 ) -> Result<Loaded, RequestError> {
+    let mut issue = None;
     let mut page = match route {
-        Browse::Home(home) => home_page(app, *home, cursor, prefs, None)?,
+        Browse::Home(home) => {
+            let loaded = home_page(app, *home, cursor, prefs, None)?;
+            issue = loaded.issue;
+            loaded.page
+        }
         Browse::Channel(channel) => channel.page(app, cursor, &prefs.filters)?,
         Browse::Search(query) => search::results(app, query, page_number(cursor)?)?,
         Browse::Creator(query) => {
@@ -448,7 +455,10 @@ pub fn browse_with_feed(
     if route.filters_creators() {
         page.hide_blocked(app)?;
     }
-    Ok(page.into())
+    Ok(Loaded {
+        issue,
+        ..page.into()
+    })
 }
 
 pub fn direct(input: &str) -> Option<VideoLink> {

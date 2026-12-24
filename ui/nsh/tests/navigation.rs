@@ -152,20 +152,44 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     ui.drop_held()?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
 
-    for i in [1, 2, 3] {
-        let id = format!("id:popular-chip-{i}");
+    assert!(ui.screen().id("id:popular-chips").is_err());
+    let mut widths = Vec::new();
+    for i in 0..3 {
+        let id = format!("id:popular-entry-{i}");
         assert!(position(ui.screen(), &id).is_some());
+        widths.push(ui.screen().layout(&id)?.unwrap().bounds.size.width.0);
         ui.press(&id)?;
+        ui.wait_for("id:chart-title")?;
+        for hidden in [
+            "id:home-tab-1",
+            "id:channel-bar",
+            "id:bottom-nav",
+            "id:search-open",
+        ] {
+            assert!(ui.screen().id(hidden).is_err(), "{hidden}");
+        }
+        ui.wait_for("id:play-list")?;
+        ui.drag("id:videos", left, DragOptions::default())?;
+        ui.drag("id:videos", right, DragOptions::default())?;
+        assert!(position(ui.screen(), "id:chart-title").is_some());
+        if i == 0 {
+            ui.press("id:chart-title")?;
+            ui.wait_for("text:排行榜分区")?;
+            key(&mut ui, "back")?;
+            assert!(position(ui.screen(), "id:chart-title").is_some());
+            ui.press("id:chart-back")?;
+        } else {
+            key(&mut ui, "back")?;
+        }
         assert!(selected(ui.screen(), "id:home-tab-1"));
-        assert!(selected(ui.screen(), &id));
-        assert_eq!(ui.screen().id("id:channel-bar").is_ok(), i != 3);
+        ui.wait_for("id:bottom-nav")?;
     }
+    assert!(widths.iter().all(|w| (*w - widths[0]).abs() <= 1.));
     ui.drag("id:videos", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-5"));
     ui.drag("id:videos", right, DragOptions::default())?;
-    assert!(selected(ui.screen(), "id:popular-chip-3"));
-    key(&mut ui, "back")?;
-    assert!(selected(ui.screen(), "id:popular-chip-0"));
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+    ui.wait_for("id:popular-entries")?;
     ui.set_viewport(Size {
         width: px(412.),
         height: px(915.),

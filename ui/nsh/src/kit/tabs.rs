@@ -301,25 +301,30 @@ impl Swipe {
 }
 
 pub(crate) fn swipe_tabs(shell: crate::Shell, on_swipe: impl Fn(Swipe) + 'static) -> View {
+    swipe_from(shell, move |swipe, _| on_swipe(swipe))
+}
+
+pub(crate) fn swipe_from(shell: crate::Shell, on_swipe: impl Fn(Swipe, f32) + 'static) -> View {
     if shell.device_kind.is_tv() {
         return view();
     }
-    let single = stored(false);
+    let start = stored(None);
     view()
         .pan_activation(PanActivation::horizontal(px(14.), px(10.)))
         .on_touch(move |event: &TouchEvent| {
             if event.phase == TouchPhase::Cancel || event.points.len() != 1 {
-                single.replace(false);
+                start.replace(None);
             } else if event.phase == TouchPhase::Start {
-                single.replace(event.points[0].pointer_type == PointerType::Touch);
+                let point = &event.points[0];
+                start.replace((point.pointer_type == PointerType::Touch).then_some(point.page.x.0));
             }
         })
         .on_pan_end(move |event: &PanEvent| {
-            if single.get()
+            if let Some(x) = start.get()
                 && let Some(swipe) = Swipe::from_pan(event)
             {
                 shell.note_touch_input();
-                on_swipe(swipe);
+                on_swipe(swipe, x);
             }
         })
 }

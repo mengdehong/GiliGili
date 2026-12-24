@@ -35,7 +35,11 @@ impl Chrome {
             )
         };
         Self {
-            start: prefs.home_start,
+            start: if !desktop && CHARTS.contains(&prefs.home_start) {
+                Home::Popular
+            } else {
+                prefs.home_start
+            },
             layout: prefs.layout,
             primary,
             tabs,
@@ -696,6 +700,11 @@ mod tests {
             home_start: Home::Popular,
             ..Default::default()
         };
+        for chart in CHARTS {
+            prefs.home_start = chart;
+            assert_eq!(Chrome::new(&prefs, false, |_| true).start, Home::Popular);
+            assert_eq!(Chrome::new(&prefs, true, |_| true).start, chart);
+        }
         prefs.toggle_destination(Primary::Social);
         prefs.move_home(Home::Film, Home::Recommended);
         prefs.toggle_home(Home::Weekly);

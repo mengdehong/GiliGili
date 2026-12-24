@@ -26,9 +26,13 @@ impl Geometry {
         primary_count: usize,
         density: CardDensity,
     ) -> Self {
-        let bottom = ctx.uses_bottom_nav(layout, primary_count);
+        let bottom = primary_count > 0 && ctx.uses_bottom_nav(layout, primary_count);
         let compact = ctx.window == WindowClass::Compact;
-        let rail = if bottom { 0. } else { ctx.rail_width() };
+        let rail = if bottom || primary_count == 0 {
+            0.
+        } else {
+            ctx.rail_width()
+        };
         let margin = ctx.grid_margin();
         let spacing = ctx.grid_spacing();
         let usable = (ctx.content_width() - rail - 2. * margin).max(1.);
