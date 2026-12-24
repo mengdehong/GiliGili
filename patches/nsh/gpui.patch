@@ -1,0 +1,1874 @@
+--- a/crates/gpui/Cargo.toml
++++ b/crates/gpui/Cargo.toml
+@@ -54,10 +54,8 @@
+ 
+ futures-channel = "0.3"
+ futures-util = { version = "0.3", default-features = false, features = ["std"] }
+-# GPUI Fast (Zed's GPUI with retained rendering), the renderer; the published
+-# crates under GPUI's library names, as GPUI Kit apps use them.
+-gpui = { package = "gpui-fast", version = "0.1.23", default-features = false, features = ["font-kit", "wayland", "x11"] }
+-gpui_platform = { package = "gpui-fast-platform", version = "0.1.23", default-features = false, features = ["font-kit", "wayland", "x11"] }
++gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "0a5d28df1431053dfa886e947fd540310be54c2f", default-features = false, features = ["font-kit", "wayland", "x11"] }
++gpui_platform = { git = "https://github.com/mengdehong/gpui.git", rev = "0a5d28df1431053dfa886e947fd540310be54c2f", default-features = false, features = ["font-kit", "wayland", "x11"] }
+ # Tests check the accessibility tree as the platforms' adapters do (the
+ # version GPUI's adapters use).
+ accesskit_consumer = "0.39"
+@@ -132,3 +130,8 @@
+ # The Editor's search (`regex`'s engine reading its rope).
+ [profile.dev.package.regex-cursor]
+ opt-level = 3
++
++[patch.crates-io]
++cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
++khronos-egl = { path = "../../vendor/khronos-egl" }
++png = { git = "https://github.com/image-rs/image-png.git", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
+--- a/crates/gpui/nsh-platform-gpui/src/chrome.rs
++++ b/crates/gpui/nsh-platform-gpui/src/chrome.rs
+@@ -1727,6 +1727,7 @@
+                 name: label.clone().into(),
+                 items: native_items(surface, items, entries, bindings, cx),
+                 disabled: !enabled,
++                window_menu: false,
+             }),
+         })
+         .collect()
+@@ -1789,6 +1790,7 @@
+                 name: label.clone().into(),
+                 items: native_items(surface.key(), items, &mut entries, &mut bindings, cx),
+                 disabled: !enabled,
++                window_menu: false,
+             }),
+             _ => None,
+         })
+--- a/crates/gpui/nsh-platform-gpui/src/events.rs
++++ b/crates/gpui/nsh-platform-gpui/src/events.rs
+@@ -385,13 +385,6 @@
+         let (dx, dy, precise) = match e.delta {
+             ScrollDelta::Pixels(p) => (-f32::from(p.x), -f32::from(p.y), true),
+             ScrollDelta::Lines(l) => (-l.x * LINE, -l.y * LINE, false),
+-            // Pages (a wheel set to scroll one screen at a time) are the
+-            // viewport's width and height; the surface's size stands for
+-            // it, as a page is on the web backend. Steps, like lines.
+-            ScrollDelta::Pages(p) => {
+-                let (width, height) = s.size();
+-                (-p.x * width, -p.y * height, false)
+-            }
+         };
+         let event = WheelEvent {
+             x,
+@@ -403,10 +396,8 @@
+             time: s.clock(),
+         };
+         let phase = gesture_phase(e.touch_phase);
+-        // `onWheel` keeps GPUI's unit, pages in points; positive toward the
+-        // end, as `dx`.
+         let delta = match e.delta {
+-            ScrollDelta::Pixels(_) | ScrollDelta::Pages(_) => nsh_core::WheelDelta::Points(
++            ScrollDelta::Pixels(_) => nsh_core::WheelDelta::Points(
+                 nsh_core::geometry::point(nsh_core::Points(dx), nsh_core::Points(dy)),
+             ),
+             ScrollDelta::Lines(l) => {
+--- a/crates/gpui/nsh-platform-gpui/src/headless.rs
++++ b/crates/gpui/nsh-platform-gpui/src/headless.rs
+@@ -50,7 +50,7 @@
+     };
+ 
+     /// The class of the windows GPUI draws.
+-    const GPUI_WINDOW: &str = "GpuiFast::Window";
++    const GPUI_WINDOW: &str = "Zed::Window";
+ 
+     /// A window that never shows, the owner of the app's windows. Null: the
+     /// app does not run headless.
+--- a/crates/gpui/nsh-platform-gpui/src/text.rs
++++ b/crates/gpui/nsh-platform-gpui/src/text.rs
+@@ -44,8 +44,8 @@
+ };
+ 
+ use gpui::{
+-    Font, FontFeatureTag, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, LineLayout,
+-    SharedString, TextRun, TextSystem, WindowTextSystem, px,
++    Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, LineLayout, SharedString, TextRun,
++    TextSystem, WindowTextSystem, px,
+ };
+ use nsh_core::{
+     ATTACHMENT_CHAR, Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode,
+@@ -559,14 +559,15 @@
+         let mut features = style
+             .font_feature_settings
+             .effective(style.font_variant)
+-            .filter_map(|(tag, value)| Some((FontFeatureTag::new(tag)?, value)))
++            .filter(|(tag, _)| tag.iter().all(u8::is_ascii_alphanumeric))
++            .map(|(tag, value)| (String::from_iter(tag.map(char::from)), value))
+             .peekable();
+         let font = Font {
+             family,
+             features: if features.peek().is_none() {
+                 FontFeatures::default()
+             } else {
+-                FontFeatures::new(features)
++                FontFeatures(Arc::new(features.collect()))
+             },
+             fallbacks,
+             weight: FontWeight(f32::from(style.font_weight)),
+@@ -4621,10 +4622,7 @@
+         };
+         assert_eq!(
+             engine.font(&featured).features.tag_value_list(),
+-            &[
+-                (FontFeatureTag::expect_valid(*b"ss01"), 3),
+-                (FontFeatureTag::expect_valid(*b"tnum"), 0)
+-            ]
++            &[("ss01".to_owned(), 3), ("tnum".to_owned(), 0)]
+         );
+         assert!(engine.font(&style).features.tag_value_list().is_empty());
+         // Pacifico is tall: its lines are more than 1.5 ems.
+--- a/crates/gpui/nsh-platform-gpui/src/tests.rs
++++ b/crates/gpui/nsh-platform-gpui/src/tests.rs
+@@ -1355,6 +1355,9 @@
+                     .h(px(40.0))
+                     // Leaves the field reporting focused.
+                     .focusable(false)
++                    .on_wheel(move |e: &WheelEvent| {
++                        report.set(format!("wheel {} {}", e.delta.xy().1, e.delta.precise()));
++                    })
+                     .on(EventKind::Press, move |p: &EventPayload| {
+                         let EventPayload::Press(e) = p else {
+                             report.set("no position".into());
+@@ -1632,6 +1635,53 @@
+         gpui::Modifiers::default(),
+     );
+     wait_for(&view, cx, "at 10 12 in 18 20");
++    use gpui::{InputEvent, ScrollDelta, ScrollSource, TouchPhase, point, px};
++    let position = point(px(28.), px(24.));
++    for phase in [TouchPhase::Started, TouchPhase::Ended] {
++        cx.update(|window, cx| {
++            let touch = gpui::TouchEvent {
++                id: gpui::TouchId(1),
++                phase,
++                position,
++                ..Default::default()
++            };
++            window.dispatch_event(touch.to_platform_input(), cx);
++        });
++    }
++    wait_for(&view, cx, "at 20 16 in 28 24");
++    for (source, delta, expected) in [
++        (
++            ScrollSource::Wheel,
++            ScrollDelta::Lines(point(0., -3.)),
++            "wheel 3 false",
++        ),
++        (
++            ScrollSource::Trackpad,
++            ScrollDelta::Pixels(point(px(0.), px(-9.))),
++            "wheel 9 true",
++        ),
++        (
++            ScrollSource::TrackpadMomentum,
++            ScrollDelta::Pixels(point(px(0.), px(-4.))),
++            "wheel 4 true",
++        ),
++        (
++            ScrollSource::Touch,
++            ScrollDelta::Pixels(point(px(0.), px(-5.))),
++            "wheel 5 true",
++        ),
++    ] {
++        cx.update(|window, cx| {
++            let scroll = gpui::ScrollEvent {
++                position,
++                delta,
++                source,
++                ..Default::default()
++            };
++            window.dispatch_event(scroll.to_platform_input(), cx);
++        });
++        wait_for(&view, cx, expected);
++    }
+ }
+ 
+ /// Runs the window until the engine has run everything sent to it so far
+--- a/crates/gpui/nsh-platform-gpui/tests/render/main.rs
++++ b/crates/gpui/nsh-platform-gpui/tests/render/main.rs
+@@ -635,6 +635,13 @@
+     }
+ }
+ 
++#[expect(missing_docs)]
++pub mod giligili {
++    include!(concat!(env!("ROOT"), "/ui/nsh/widgets/src/related.rs"));
++}
++
++struct Related;
++
+ struct LaidOut(Mutex<Option<futures_channel::oneshot::Sender<()>>>);
+ 
+ /// Ordinary NSH text inherits the host's foreground; the last line opts out.
+@@ -643,29 +650,42 @@
+     use nsh_core::prelude::*;
+ 
+     let ready = nsh_core::element::engine_context::<LaidOut>().unwrap();
+-    view()
+-        .size_full()
+-        .p(Points(20.0))
+-        .gap(Points(12.0))
+-        .child(
+-            text("Embedded section")
+-                .text_size(Points(20.0))
+-                .font_weight(FontWeight::SEMIBOLD),
+-        )
+-        .child(text("Text follows the host theme."))
+-        .child(
+-            text("An explicit muted color stays muted.")
+-                .text_sm()
+-                .text_color(rgb(0x778899)),
+-        )
+-        .on_layout(move |_: &Bounds<Points>| {
+-            if let Some(ready) = ready.0.lock().unwrap().take() {
+-                // This acknowledgement follows the commit on GPUI's own queue.
+-                drop(nsh_core::element::run_on_main_thread(move || {
+-                    let _ = ready.send(());
+-                }));
+-            }
+-        })
++    let content = if engine_context::<Related>().is_some() {
++        let style = giligili::RelatedStyle::desktop(0xedf2f7, 0x99aabb);
++        let cover = || view().w(px(96.)).h(px(54.)).flex_none().bg(rgb(0x335577));
++        view()
++            .size_full()
++            .gap(px(7.))
++            .child(style.row(cover(), "短标题", "作者"))
++            .child(style.row(
++                cover(),
++                "混排 GPUI 123 与足够长的标题，换行并验证省略号。".repeat(3),
++                "作者",
++            ))
++    } else {
++        view()
++            .size_full()
++            .p(Points(20.0))
++            .gap(Points(12.0))
++            .child(
++                text("Embedded section")
++                    .text_size(Points(20.0))
++                    .font_weight(FontWeight::SEMIBOLD),
++            )
++            .child(text("Text follows the host theme."))
++            .child(
++                text("An explicit muted color stays muted.")
++                    .text_sm()
++                    .text_color(rgb(0x778899)),
++            )
++    };
++    content.on_layout(move |_: &Bounds<Points>| {
++        if let Some(ready) = ready.0.lock().unwrap().take() {
++            drop(nsh_core::element::run_on_main_thread(move || {
++                let _ = ready.send(());
++            }));
++        }
++    })
+ }
+ 
+ /// Save actual NSH embeddings in both host appearances.
+@@ -676,10 +696,18 @@
+         "light": { "background": "#f8fafc", "foreground": "#172033" },
+         "dark": { "background": "#141821", "foreground": "#edf2f7" }
+     } }"##;
+-    for (name, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
++    for (name, appearance) in [
++        ("light", Appearance::Light),
++        ("dark", Appearance::Dark),
++        ("related", Appearance::Dark),
++    ] {
+         let (tx, rx) = futures_channel::oneshot::channel();
++        let mut context = nsh_engine::EngineContext::default().with(LaidOut(Mutex::new(Some(tx))));
++        if name == "related" {
++            context = context.with(Related);
++        }
+         let options = AppOptions {
+-            context: nsh_engine::EngineContext::default().with(LaidOut(Mutex::new(Some(tx)))),
++            context,
+             ..render_options()
+         };
+         let window = cx
+@@ -708,10 +736,18 @@
+         });
+         draw(cx, window);
+         let path = output.join(format!("embedding-{name}.png"));
+-        cx.capture_screenshot(window.into())
+-            .unwrap()
+-            .save(&path)
+-            .unwrap();
++        let shot = cx.capture_screenshot(window.into()).unwrap();
++        if name == "related" {
++            let scale = shot.width() as f32 / 360.;
++            for y in [30., 99.] {
++                assert!(near(pixel(&shot, scale, (52., y)), [0x33, 0x55, 0x77]));
++            }
++            assert!(
++                shot.enumerate_pixels()
++                    .any(|(x, _, p)| x as f32 > 112. * scale && p[0] > 180)
++            );
++        }
++        shot.save(&path).unwrap();
+         println!("render: embedding screenshot: {}", path.display());
+         cx.update(|cx| window.update(cx, |view, _, _| view.stop()).unwrap());
+     }
+--- a/crates/gpui/Cargo.lock
++++ b/crates/gpui/Cargo.lock
+@@ -165,24 +165,6 @@
+ ]
+ 
+ [[package]]
+-name = "aligned"
+-version = "0.4.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ee4508988c62edf04abd8d92897fca0c2995d907ce1dfeaf369dac3716a40685"
+-dependencies = [
+- "as-slice",
+-]
+-
+-[[package]]
+-name = "aligned-vec"
+-version = "0.6.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "dc890384c8602f339876ded803c97ad529f3842aba97f6392b3dba0dd171769b"
+-dependencies = [
+- "equator",
+-]
+-
+-[[package]]
+ name = "alloc-no-stdlib"
+ version = "3.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -301,12 +283,6 @@
+ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+ 
+ [[package]]
+-name = "arbitrary"
+-version = "1.5.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+-
+-[[package]]
+ name = "arc-swap"
+ version = "1.9.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -316,17 +292,6 @@
+ ]
+ 
+ [[package]]
+-name = "arg_enum_proc_macro"
+-version = "0.3.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0ae92a5119aa49cdbcf6b9f893fe4e1d98b04ccbf82ee0584ad948a44a734dea"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+-]
+-
+-[[package]]
+ name = "arraydeque"
+ version = "0.5.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -349,15 +314,6 @@
+ version = "1.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
+-
+-[[package]]
+-name = "as-slice"
+-version = "0.2.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "516b6b4f0e40d50dcda9365d53964ec74560ad4284da2e7fc97122cd83174516"
+-dependencies = [
+- "stable_deref_trait",
+-]
+ 
+ [[package]]
+ name = "ash"
+@@ -611,49 +567,6 @@
+ version = "1.5.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+-
+-[[package]]
+-name = "av-scenechange"
+-version = "0.14.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0f321d77c20e19b92c39e7471cf986812cbb46659d2af674adc4331ef3f18394"
+-dependencies = [
+- "aligned",
+- "anyhow",
+- "arg_enum_proc_macro",
+- "arrayvec",
+- "log",
+- "num-rational",
+- "num-traits",
+- "pastey 0.1.1",
+- "rayon",
+- "thiserror 2.0.21",
+- "v_frame",
+- "y4m",
+-]
+-
+-[[package]]
+-name = "av1-grain"
+-version = "0.2.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8cfddb07216410377231960af4fcab838eaa12e013417781b78bd95ee22077f8"
+-dependencies = [
+- "anyhow",
+- "arrayvec",
+- "log",
+- "nom 8.0.0",
+- "num-rational",
+- "v_frame",
+-]
+-
+-[[package]]
+-name = "avif-serialize"
+-version = "0.8.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e7178fe5f7d460b13895ebb9dcb28a3a6216d2df2574a0806cb51b555d297f38"
+-dependencies = [
+- "arrayvec",
+-]
+ 
+ [[package]]
+ name = "backtrace"
+@@ -789,12 +702,6 @@
+ ]
+ 
+ [[package]]
+-name = "bit_field"
+-version = "0.10.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1e4b40c7323adcfc0a41c4b88143ed58346ff65a288fc144329c5c45e05d70c6"
+-
+-[[package]]
+ name = "bitflags"
+ version = "1.3.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -805,15 +712,6 @@
+ version = "2.13.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+-
+-[[package]]
+-name = "bitstream-io"
+-version = "4.10.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7eff00be299a18769011411c9def0d827e8f2d7bf0c3dbf53633147a8867fd1f"
+-dependencies = [
+- "no_std_io2",
+-]
+ 
+ [[package]]
+ name = "block-buffer"
+@@ -928,12 +826,6 @@
+  "memchr",
+  "serde_core",
+ ]
+-
+-[[package]]
+-name = "built"
+-version = "0.8.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5c0e531d93d39c34eef561e929e8a7f86d77a5af08aac4f6d6e39976c51858e9"
+ 
+ [[package]]
+ name = "bumpalo"
+@@ -1136,7 +1028,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+ dependencies = [
+- "nom 7.1.3",
++ "nom",
+ ]
+ 
+ [[package]]
+@@ -1500,18 +1392,17 @@
+ [[package]]
+ name = "cosmic-text"
+ version = "0.19.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
++source = "git+https://github.com/pop-os/cosmic-text.git?rev=8195b1160ea3aaa7c0fd1b079158de808dc027fb#8195b1160ea3aaa7c0fd1b079158de808dc027fb"
+ dependencies = [
+  "bitflags 2.13.2",
+- "fontdb 0.23.0",
+- "harfrust 0.5.2",
++ "fontdb 0.24.0",
++ "harfrust",
+  "linebender_resource_handle",
+  "log",
+  "rangemap",
+  "rustc-hash 2.1.3",
+  "self_cell",
+- "skrifa 0.40.0",
++ "skrifa",
+  "smol_str",
+  "swash",
+  "sys-locale",
+@@ -1894,43 +1785,22 @@
+ 
+ [[package]]
+ name = "dirs"
+-version = "5.0.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "44c45a9d03d6676652bcb5e724c7e988de1acad23a711b5217ab9cbecbec2225"
+-dependencies = [
+- "dirs-sys 0.4.1",
+-]
+-
+-[[package]]
+-name = "dirs"
+ version = "6.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
+ dependencies = [
+- "dirs-sys 0.5.0",
++ "dirs-sys",
+ ]
+ 
+ [[package]]
+ name = "dirs-sys"
+-version = "0.4.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "520f05a5cbd335fae5a99ff7a6ab8627577660ee5cfd6a94a6a929b52ff0321c"
++version = "0.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
+ dependencies = [
+  "libc",
+  "option-ext",
+- "redox_users 0.4.6",
+- "windows-sys 0.48.0",
+-]
+-
+-[[package]]
+-name = "dirs-sys"
+-version = "0.5.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
+-dependencies = [
+- "libc",
+- "option-ext",
+- "redox_users 0.5.3",
++ "redox_users",
+  "windows-sys 0.61.2",
+ ]
+ 
+@@ -1992,6 +1862,12 @@
+ version = "0.1.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "fd8e701084c37e7ef62d3f9e453b618130cbc0ef3573847785952a3ac3f746bf"
++
++[[package]]
++name = "drm-fourcc"
++version = "2.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
+ 
+ [[package]]
+ name = "dtoa"
+@@ -2211,26 +2087,6 @@
+ ]
+ 
+ [[package]]
+-name = "equator"
+-version = "0.4.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4711b213838dfee0117e3be6ac926007d7f433d7bbe33595975d4190cb07e6fc"
+-dependencies = [
+- "equator-macro",
+-]
+-
+-[[package]]
+-name = "equator-macro"
+-version = "0.4.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "44f23cf4b44bfce11a86ace86f8a73ffdec849c9fd00a386a53d278bd9e81fb3"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+-]
+-
+-[[package]]
+ name = "equivalent"
+ version = "1.0.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -2288,23 +2144,6 @@
+ dependencies = [
+  "event-listener",
+  "pin-project-lite",
+-]
+-
+-[[package]]
+-name = "exr"
+-version = "1.74.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "711fe42c9964295e01ee3fba3f9fe0e1d24b98886950d68efe81b1c76e21adf3"
+-dependencies = [
+- "bit_field",
+- "half",
+- "lebe",
+- "miniz_oxide 0.8.9",
+- "num-complex",
+- "pulp",
+- "rayon-core",
+- "smallvec",
+- "zune-inflate",
+ ]
+ 
+ [[package]]
+@@ -2481,15 +2320,6 @@
+ version = "0.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+-
+-[[package]]
+-name = "font-types"
+-version = "0.11.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5b38ad915f6dadd993ced50848a8291a543bd41ca62bc10740d5e64e2ab4cfd7"
+-dependencies = [
+- "bytemuck",
+-]
+ 
+ [[package]]
+ name = "font-types"
+@@ -3155,10 +2985,9 @@
+ ]
+ 
+ [[package]]
+-name = "gpui-fast"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39"
++name = "gpui"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "accesskit",
+  "anyhow",
+@@ -3167,19 +2996,21 @@
+  "backtrace",
+  "bitflags 2.13.2",
+  "derive_more 2.1.1",
++ "embed-resource",
+  "env_logger",
+  "etagere",
+  "futures",
+  "futures-concurrency",
+  "getrandom 0.3.4",
+- "gpui-fast-macros",
+- "gpui-fast-scheduler",
++ "gpui-macros",
+  "gpui_bench_metrics",
+  "gpui_http_client",
+  "gpui_refineable",
++ "gpui_scheduler",
+  "gpui_shared_string",
+  "gpui_sum_tree",
+  "gpui_util",
++ "gpui_video_frame",
+  "heapless",
+  "icu_properties",
+  "icu_segmenter",
+@@ -3225,10 +3056,76 @@
+ ]
+ 
+ [[package]]
+-name = "gpui-fast-apple"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f02857bf7e02597504f9439e4c2ee462140eccd5a30cbfcb4cdfff572373286e"
++name = "gpui-macros"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "heck 0.5.0",
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "gpui_bench_metrics"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "anyhow",
++ "criterion",
++ "libc",
++ "perf-event2",
++ "windows 0.62.2",
++]
++
++[[package]]
++name = "gpui_derive_refineable"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "gpui_http_client"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "anyhow",
++ "bytes",
++ "futures",
++ "http",
++ "http-body",
++ "log",
++ "parking_lot",
++ "serde",
++ "serde_json",
++ "serde_urlencoded",
++ "url",
++]
++
++[[package]]
++name = "gpui_platform"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "anyhow",
++ "console_error_panic_hook",
++ "gpui",
++ "gpui_platform_ios",
++ "gpui_platform_linux",
++ "gpui_platform_macos",
++ "gpui_platform_web",
++ "gpui_platform_windows",
++ "gpui_renderer_wgpu",
++]
++
++[[package]]
++name = "gpui_platform_apple"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "anyhow",
+  "async-task",
+@@ -3241,8 +3138,9 @@
+  "dispatch2",
+  "etagere",
+  "futures",
+- "gpui-fast",
++ "gpui",
+  "gpui_util",
++ "gpui_video_frame",
+  "image",
+  "libc",
+  "log",
+@@ -3258,41 +3156,22 @@
+  "objc2-security",
+  "parking_lot",
+  "pathfinder_geometry",
++ "serde_json",
+  "smallvec",
+  "thiserror 2.0.21",
+  "zed-font-kit",
+ ]
+ 
+ [[package]]
+-name = "gpui-fast-d3d11"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9bc27ced73eaaed02d6285aac2e3790e2d190fa40281aacc0e128707df40bdf7"
+-dependencies = [
+- "anyhow",
+- "etagere",
+- "find-msvc-tools",
+- "gpui-fast",
+- "gpui_util",
+- "image",
+- "itertools 0.14.0",
+- "log",
+- "parking_lot",
+- "windows 0.62.2",
+- "windows-core 0.62.2",
+-]
+-
+-[[package]]
+-name = "gpui-fast-ios"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "573196ed10ad6c128c83685ef5eafa60165762289d015f1b94cb5ea44f3aac1d"
++name = "gpui_platform_ios"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "anyhow",
+  "block2 0.6.2",
+  "futures",
+- "gpui-fast",
+- "gpui-fast-apple",
++ "gpui",
++ "gpui_platform_apple",
+  "log",
+  "objc2 0.6.5",
+  "objc2-core-foundation",
+@@ -3305,10 +3184,9 @@
+ ]
+ 
+ [[package]]
+-name = "gpui-fast-linux"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d70b560ad4935053b3846294c408b65441a04ea501d1a3aaa3a22ae075a09199"
++name = "gpui_platform_linux"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "accesskit",
+  "accesskit_unix",
+@@ -3321,13 +3199,12 @@
+  "calloop-wayland-source",
+  "filedescriptor",
+  "futures",
+- "gpui-fast",
+- "gpui-fast-wgpu",
++ "gpui",
+  "gpui_http_client",
++ "gpui_renderer_wgpu",
+  "gpui_util",
+  "libc",
+  "log",
+- "memmap2",
+  "notify-rust",
+  "oo7",
+  "open",
+@@ -3349,10 +3226,9 @@
+ ]
+ 
+ [[package]]
+-name = "gpui-fast-macos"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f5c6dbbe6012cd4cd0645f846b522a6ca65ebb434d0fdac8e31a9965c6b3d90e"
++name = "gpui_platform_macos"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "accesskit",
+  "accesskit_macos",
+@@ -3365,9 +3241,9 @@
+  "dispatch2",
+  "foreign-types",
+  "futures",
+- "gpui-fast",
+- "gpui-fast-apple",
+- "gpui-fast-scheduler",
++ "gpui",
++ "gpui_platform_apple",
++ "gpui_scheduler",
+  "gpui_util",
+  "image",
+  "itertools 0.14.0",
+@@ -3389,63 +3265,18 @@
+ ]
+ 
+ [[package]]
+-name = "gpui-fast-macros"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "dda06254962656340b520a1063619dc58df3b15a80f9afc4f88cd48b10ee253e"
+-dependencies = [
+- "heck 0.5.0",
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+-]
+-
+-[[package]]
+-name = "gpui-fast-platform"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c76174fd190eac7ae476fc2ae20fc39f431dbc2f45f61e4d18860a9829e4ce6b"
+-dependencies = [
+- "anyhow",
+- "console_error_panic_hook",
+- "gpui-fast",
+- "gpui-fast-ios",
+- "gpui-fast-linux",
+- "gpui-fast-macos",
+- "gpui-fast-web",
+- "gpui-fast-wgpu",
+- "gpui-fast-windows",
+-]
+-
+-[[package]]
+-name = "gpui-fast-scheduler"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fee2319abae6f68438f86f421ea51d54b8eacfe5c1e334a9fc94e3c6e3f82385"
+-dependencies = [
+- "async-task",
+- "backtrace",
+- "flume 0.12.0",
+- "futures",
+- "parking_lot",
+- "rand 0.9.5",
+- "web-time",
+-]
+-
+-[[package]]
+-name = "gpui-fast-web"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7df2e8b81e9fe258a7e24d0ddf12d585380a0d740b8847afa3ab2cb6aef21c65"
++name = "gpui_platform_web"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "anyhow",
+  "async-channel",
+  "console_error_panic_hook",
+  "futures",
+- "gpui-fast",
+- "gpui-fast-scheduler",
+- "gpui-fast-wgpu",
++ "gpui",
+  "gpui_http_client",
++ "gpui_renderer_wgpu",
++ "gpui_scheduler",
+  "gpui_util",
+  "js-sys",
+  "log",
+@@ -3463,50 +3294,18 @@
+ ]
+ 
+ [[package]]
+-name = "gpui-fast-wgpu"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e885157c304d7c41a92b4f3e48bb7c178645e14b0c1025ca37a27414957eb96e"
+-dependencies = [
+- "anyhow",
+- "bytemuck",
+- "cosmic-text",
+- "etagere",
+- "gpui-fast",
+- "gpui_util",
+- "image",
+- "itertools 0.14.0",
+- "js-sys",
+- "log",
+- "parking_lot",
+- "profiling",
+- "raw-window-handle",
+- "skrifa 0.40.0",
+- "smallvec",
+- "swash",
+- "tiny-skia 0.12.0",
+- "unicode-bidi",
+- "unicode-segmentation",
+- "web-sys",
+- "wgpu 31.0.1",
+- "zed-font-kit",
+-]
+-
+-[[package]]
+-name = "gpui-fast-windows"
+-version = "0.1.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "990758fb623aff96f8d097d103cd41e6ad1c6538ae9399c8d3346b0b99a703ab"
++name = "gpui_platform_windows"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "accesskit",
+  "accesskit_windows",
+  "anyhow",
+  "dunce",
+- "embed-resource",
+  "futures",
+- "gpui-fast",
+- "gpui-fast-d3d11",
+- "gpui-fast-scheduler",
++ "gpui",
++ "gpui_renderer_d3d11",
++ "gpui_scheduler",
+  "gpui_util",
+  "image",
+  "itertools 0.14.0",
+@@ -3515,7 +3314,6 @@
+  "rand 0.9.5",
+  "raw-window-handle",
+  "smallvec",
+- "unicode-bidi",
+  "uuid",
+  "windows 0.62.2",
+  "windows-core 0.62.2",
+@@ -3524,61 +3322,82 @@
+ ]
+ 
+ [[package]]
+-name = "gpui_bench_metrics"
++name = "gpui_refineable"
+ version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "89df62468082126ca5285a4dfe8c4ede72be81cb344f64c78b2a8827d7273123"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "gpui_derive_refineable",
++]
++
++[[package]]
++name = "gpui_renderer_d3d11"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "anyhow",
+- "criterion",
+- "libc",
+- "perf-event2",
+-]
+-
+-[[package]]
+-name = "gpui_derive_refineable"
+-version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f0b133cb9d3240776386a31856e5d91c719bad71decc729a76a5ff71082aa902"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+-]
+-
+-[[package]]
+-name = "gpui_http_client"
+-version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2d2edae5a297bdf0a19a91d7d6ec370d85ae18cd966690c3aa004d5578b4c85b"
+-dependencies = [
+- "anyhow",
+- "bytes",
+- "futures",
+- "http",
+- "http-body",
++ "etagere",
++ "find-msvc-tools",
++ "gpui",
++ "gpui_util",
++ "gpui_video_frame",
++ "image",
++ "itertools 0.14.0",
+  "log",
+  "parking_lot",
+- "serde",
+- "serde_json",
+- "serde_urlencoded",
+- "url",
+-]
+-
+-[[package]]
+-name = "gpui_refineable"
++ "windows 0.62.2",
++]
++
++[[package]]
++name = "gpui_renderer_wgpu"
+ version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "924741e3deba138f55e8801224f068d6a9c9c5241f05b641d29e1a5589f9c40f"
+-dependencies = [
+- "gpui_derive_refineable",
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "anyhow",
++ "ash",
++ "bytemuck",
++ "cosmic-text",
++ "etagere",
++ "glow 0.18.0",
++ "gpui",
++ "gpui_util",
++ "gpui_video_frame",
++ "icu_properties",
++ "image",
++ "itertools 0.14.0",
++ "js-sys",
++ "libc",
++ "log",
++ "parking_lot",
++ "profiling",
++ "raw-window-handle",
++ "smallvec",
++ "swash",
++ "ttf-parser",
++ "unicode-bidi",
++ "unicode-segmentation",
++ "web-sys",
++ "wgpu 31.0.1",
++ "zed-font-kit",
++]
++
++[[package]]
++name = "gpui_scheduler"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "async-task",
++ "backtrace",
++ "flume 0.12.0",
++ "futures",
++ "parking_lot",
++ "rand 0.9.5",
++ "web-time",
+ ]
+ 
+ [[package]]
+ name = "gpui_shared_string"
+ version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4c978d41b4790e369ce7b8162a99d4a37eca58e289058caeef73f3d5fe1a2d4c"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "schemars",
+  "serde",
+@@ -3588,8 +3407,7 @@
+ [[package]]
+ name = "gpui_sum_tree"
+ version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5cdf681a11f7069d6824434fc2a8e58fb24b3f65e69a1ffdc74142536e70d986"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "heapless",
+  "rayon",
+@@ -3598,13 +3416,24 @@
+ [[package]]
+ name = "gpui_util"
+ version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a095d367b36e56d5923ca5fbae008dc35a9b59d18469e00b5847a1a1ca5d90aa"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
+ dependencies = [
+  "anyhow",
+  "log",
+  "rustc-hash 2.1.3",
+  "which",
++]
++
++[[package]]
++name = "gpui_video_frame"
++version = "0.3.0"
++source = "git+https://github.com/mengdehong/gpui.git?rev=0a5d28df1431053dfa886e947fd540310be54c2f#0a5d28df1431053dfa886e947fd540310be54c2f"
++dependencies = [
++ "drm-fourcc",
++ "image",
++ "objc2-core-foundation",
++ "objc2-core-video",
++ "windows 0.62.2",
+ ]
+ 
+ [[package]]
+@@ -3647,7 +3476,7 @@
+  "num-integer",
+  "num-rational",
+  "option-operations",
+- "pastey 0.2.3",
++ "pastey",
+  "pin-project-lite",
+  "smallvec",
+  "thiserror 2.0.21",
+@@ -3826,26 +3655,13 @@
+ 
+ [[package]]
+ name = "harfrust"
+-version = "0.5.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9da2e5ae821f6e96664977bf974d6d6a2d6682f9ccee23e62ec1d134246845f9"
++version = "0.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+ dependencies = [
+  "bitflags 2.13.2",
+  "bytemuck",
+- "core_maths",
+- "read-fonts 0.37.0",
+- "smallvec",
+-]
+-
+-[[package]]
+-name = "harfrust"
+-version = "0.12.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+-dependencies = [
+- "bitflags 2.13.2",
+- "bytemuck",
+- "read-fonts 0.41.0",
++ "read-fonts",
+  "smallvec",
+ ]
+ 
+@@ -4231,15 +4047,11 @@
+  "bytemuck",
+  "byteorder-lite",
+  "color_quant",
+- "exr",
+  "gif",
+  "image-webp",
+  "moxcms",
+  "num-traits",
+  "png",
+- "qoi",
+- "ravif",
+- "rayon",
+  "tiff",
+  "zune-core",
+  "zune-jpeg",
+@@ -4272,12 +4084,6 @@
+ ]
+ 
+ [[package]]
+-name = "imgref"
+-version = "1.12.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
+-
+-[[package]]
+ name = "indexmap"
+ version = "2.14.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -4295,17 +4101,6 @@
+ dependencies = [
+  "block-padding",
+  "hybrid-array",
+-]
+-
+-[[package]]
+-name = "interpolate_name"
+-version = "0.2.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c34819042dc3d3971c46c2190835914dfbe0c3c13f61449b2997f4e9722dfa60"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+ ]
+ 
+ [[package]]
+@@ -4606,8 +4401,6 @@
+ [[package]]
+ name = "khronos-egl"
+ version = "6.0.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+ dependencies = [
+  "libc",
+  "libloading",
+@@ -4669,7 +4462,7 @@
+  "block2 0.6.2",
+  "cookie",
+  "crossbeam-channel",
+- "dirs 6.0.0",
++ "dirs",
+  "dpi",
+  "dunce",
+  "flume 0.11.1",
+@@ -4706,28 +4499,12 @@
+ ]
+ 
+ [[package]]
+-name = "lebe"
+-version = "0.5.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+-
+-[[package]]
+ name = "libc"
+ version = "0.2.190"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
+ 
+ [[package]]
+-name = "libfuzzer-sys"
+-version = "0.4.13"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2"
+-dependencies = [
+- "arbitrary",
+- "cc",
+-]
+-
+-[[package]]
+ name = "libloading"
+ version = "0.8.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -4804,15 +4581,6 @@
+ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+ dependencies = [
+  "serde_core",
+-]
+-
+-[[package]]
+-name = "loop9"
+-version = "0.1.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0fae87c125b03c1d2c0150c90365d7d6bcc53fb73a9acaef207d2d065860f062"
+-dependencies = [
+- "imgref",
+ ]
+ 
+ [[package]]
+@@ -4869,7 +4637,7 @@
+ checksum = "b3ae8f6d608c795738406608304d30a2dfbdc8e58e44f7ba43236da5208ded3c"
+ dependencies = [
+  "macro_rules_attribute-proc_macro",
+- "pastey 0.2.3",
++ "pastey",
+ ]
+ 
+ [[package]]
+@@ -4951,16 +4719,6 @@
+ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
+ 
+ [[package]]
+-name = "maybe-rayon"
+-version = "0.1.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8ea1f30cedd69f0a2954655f7188c6a834246d2bcf1e315e2ac40c4b24dc9519"
+-dependencies = [
+- "cfg-if",
+- "rayon",
+-]
+-
+-[[package]]
+ name = "md-5"
+ version = "0.11.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -5007,7 +4765,6 @@
+ checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+ dependencies = [
+  "adler2",
+- "simd-adler32",
+ ]
+ 
+ [[package]]
+@@ -5181,15 +4938,6 @@
+ ]
+ 
+ [[package]]
+-name = "no_std_io2"
+-version = "0.9.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "418abd1b6d34fbf6cae440dc874771b0525a604428704c76e48b29a5e67b8003"
+-dependencies = [
+- "memchr",
+-]
+-
+-[[package]]
+ name = "nodrop"
+ version = "0.1.14"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -5212,25 +4960,10 @@
+ ]
+ 
+ [[package]]
+-name = "nom"
+-version = "8.0.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
+-dependencies = [
+- "memchr",
+-]
+-
+-[[package]]
+ name = "nonmax"
+ version = "0.5.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
+-
+-[[package]]
+-name = "noop_proc_macro"
+-version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
+ 
+ [[package]]
+ name = "normpath"
+@@ -5277,7 +5010,7 @@
+  "rustc-hash 2.1.3",
+  "serde",
+  "serde_json",
+- "skrifa 0.44.0",
++ "skrifa",
+  "syntect",
+  "two-face",
+  "unicode-linebreak",
+@@ -5328,7 +5061,7 @@
+  "serde_json",
+  "sha2 0.11.1",
+  "simplecss",
+- "skrifa 0.44.0",
++ "skrifa",
+  "taffy 0.17.0",
+  "tokio",
+  "tokio-tungstenite",
+@@ -5442,7 +5175,7 @@
+  "imagesize",
+  "proc-macro2",
+  "quote",
+- "skrifa 0.44.0",
++ "skrifa",
+  "syn 2.0.119",
+  "wuff",
+ ]
+@@ -5498,8 +5231,8 @@
+  "fontdb 0.23.0",
+  "futures-channel",
+  "futures-util",
+- "gpui-fast",
+- "gpui-fast-platform",
++ "gpui",
++ "gpui_platform",
+  "gstreamer",
+  "gstreamer-app",
+  "gstreamer-video",
+@@ -5623,7 +5356,6 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+ dependencies = [
+- "bytemuck",
+  "num-traits",
+ ]
+ 
+@@ -5632,17 +5364,6 @@
+ version = "0.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
+-
+-[[package]]
+-name = "num-derive"
+-version = "0.4.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+-]
+ 
+ [[package]]
+ name = "num-integer"
+@@ -6134,7 +5855,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "aca39cf52b03268400c16eeb9b56382ea3c3353409309b63f5c8f0b1faf42754"
+ dependencies = [
+- "pastey 0.2.3",
++ "pastey",
+ ]
+ 
+ [[package]]
+@@ -6646,18 +6367,6 @@
+ ]
+ 
+ [[package]]
+-name = "paste"
+-version = "1.0.15"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+-
+-[[package]]
+-name = "pastey"
+-version = "0.1.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
+-
+-[[package]]
+ name = "pastey"
+ version = "0.2.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -7019,14 +6728,12 @@
+ [[package]]
+ name = "png"
+ version = "0.18.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
++source = "git+https://github.com/image-rs/image-png.git?rev=b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc#b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc"
+ dependencies = [
+  "bitflags 2.13.2",
+  "crc32fast",
+  "fdeflate",
+  "flate2",
+- "miniz_oxide 0.8.9",
+ ]
+ 
+ [[package]]
+@@ -7327,42 +7034,10 @@
+ ]
+ 
+ [[package]]
+-name = "pulp"
+-version = "0.22.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "046aa45b989642ec2e4717c8e72d677b13edd831a4d3b6cf37d9a3e54912496a"
+-dependencies = [
+- "bytemuck",
+- "cfg-if",
+- "libm",
+- "num-complex",
+- "paste",
+- "pulp-wasm-simd-flag",
+- "raw-cpuid",
+- "reborrow",
+- "version_check",
+-]
+-
+-[[package]]
+-name = "pulp-wasm-simd-flag"
+-version = "0.1.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
+-
+-[[package]]
+ name = "pxfm"
+ version = "0.1.30"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+-
+-[[package]]
+-name = "qoi"
+-version = "0.4.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
+-dependencies = [
+- "bytemuck",
+-]
+ 
+ [[package]]
+ name = "quick-error"
+@@ -7722,65 +7397,6 @@
+ ]
+ 
+ [[package]]
+-name = "rav1e"
+-version = "0.8.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "43b6dd56e85d9483277cde964fd1bdb0428de4fec5ebba7540995639a21cb32b"
+-dependencies = [
+- "aligned-vec",
+- "arbitrary",
+- "arg_enum_proc_macro",
+- "arrayvec",
+- "av-scenechange",
+- "av1-grain",
+- "bitstream-io",
+- "built",
+- "cfg-if",
+- "interpolate_name",
+- "itertools 0.14.0",
+- "libc",
+- "libfuzzer-sys",
+- "log",
+- "maybe-rayon",
+- "new_debug_unreachable",
+- "noop_proc_macro",
+- "num-derive",
+- "num-traits",
+- "paste",
+- "profiling",
+- "rand 0.9.5",
+- "rand_chacha 0.9.0",
+- "simd_helpers",
+- "thiserror 2.0.21",
+- "v_frame",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+-name = "ravif"
+-version = "0.13.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e52310197d971b0f5be7fe6b57530dcd27beb35c1b013f29d66c1ad73fbbcc45"
+-dependencies = [
+- "avif-serialize",
+- "imgref",
+- "loop9",
+- "quick-error 2.0.1",
+- "rav1e",
+- "rayon",
+- "rgb",
+-]
+-
+-[[package]]
+-name = "raw-cpuid"
+-version = "11.6.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
+-dependencies = [
+- "bitflags 2.13.2",
+-]
+-
+-[[package]]
+ name = "raw-window-handle"
+ version = "0.6.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -7820,31 +7436,14 @@
+ 
+ [[package]]
+ name = "read-fonts"
+-version = "0.37.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7b634fabf032fab15307ffd272149b622260f55974d9fad689292a5d33df02e5"
++version = "0.41.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+ dependencies = [
+  "bytemuck",
+- "core_maths",
+- "font-types 0.11.3",
+-]
+-
+-[[package]]
+-name = "read-fonts"
+-version = "0.41.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+-dependencies = [
+- "bytemuck",
+- "font-types 0.12.7",
++ "font-types",
+  "once_cell",
+ ]
+-
+-[[package]]
+-name = "reborrow"
+-version = "0.5.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
+ 
+ [[package]]
+ name = "redox_syscall"
+@@ -7853,17 +7452,6 @@
+ checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+ dependencies = [
+  "bitflags 2.13.2",
+-]
+-
+-[[package]]
+-name = "redox_users"
+-version = "0.4.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ba009ff324d1fc1b900bd1fdb31564febe58a8ccc8a6fdbb93b543d33b13ca43"
+-dependencies = [
+- "getrandom 0.2.17",
+- "libredox",
+- "thiserror 1.0.69",
+ ]
+ 
+ [[package]]
+@@ -8684,15 +8272,6 @@
+ ]
+ 
+ [[package]]
+-name = "simd_helpers"
+-version = "0.1.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "95890f873bec569a0362c235787f3aca6e1e887302ba4840839bcc6459c42da6"
+-dependencies = [
+- "quote",
+-]
+-
+-[[package]]
+ name = "simdutf8"
+ version = "0.1.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -8721,22 +8300,12 @@
+ 
+ [[package]]
+ name = "skrifa"
+-version = "0.40.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7fbdfe3d2475fbd7ddd1f3e5cf8288a30eb3e5f95832829570cd88115a7434ac"
++version = "0.44.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+ dependencies = [
+  "bytemuck",
+- "read-fonts 0.37.0",
+-]
+-
+-[[package]]
+-name = "skrifa"
+-version = "0.44.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+-dependencies = [
+- "bytemuck",
+- "read-fonts 0.41.0",
++ "read-fonts",
+ ]
+ 
+ [[package]]
+@@ -8952,7 +8521,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
+ dependencies = [
+- "skrifa 0.44.0",
++ "skrifa",
+  "yazi",
+  "zeno",
+ ]
+@@ -9792,7 +9361,7 @@
+  "base64 0.23.1",
+  "data-url",
+  "fontdb 0.24.0",
+- "harfrust 0.12.0",
++ "harfrust",
+  "imagesize",
+  "kurbo",
+  "log",
+@@ -9800,7 +9369,7 @@
+  "roxmltree 0.21.1",
+  "simplecss",
+  "siphasher 1.0.4",
+- "skrifa 0.44.0",
++ "skrifa",
+  "strict-num",
+  "svgtypes",
+  "tiny-skia-path 0.12.0",
+@@ -9820,7 +9389,7 @@
+  "data-url",
+  "flate2",
+  "fontdb 0.24.0",
+- "harfrust 0.12.0",
++ "harfrust",
+  "imagesize",
+  "kurbo",
+  "log",
+@@ -9828,7 +9397,7 @@
+  "roxmltree 0.21.1",
+  "simplecss",
+  "siphasher 1.0.4",
+- "skrifa 0.44.0",
++ "skrifa",
+  "strict-num",
+  "svgtypes",
+  "tiny-skia-path 0.12.0",
+@@ -9876,17 +9445,6 @@
+ ]
+ 
+ [[package]]
+-name = "v_frame"
+-version = "0.3.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "666b7727c8875d6ab5db9533418d7c764233ac9c0cff1d469aec8fa127597be2"
+-dependencies = [
+- "aligned-vec",
+- "num-traits",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+ name = "value-trait"
+ version = "0.12.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -10057,6 +9615,7 @@
+  "cc",
+  "downcast-rs",
+  "log",
++ "raw-window-handle",
+  "rustix",
+  "scoped-tls",
+  "smallvec",
+@@ -11284,17 +10843,15 @@
+ [[package]]
+ name = "xim-ctext"
+ version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2ac61a7062c40f3c37b6e82eeeef835d5cc7824b632a72784a89b3963c33284c"
++source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+ dependencies = [
+  "encoding_rs",
+ ]
+ 
+ [[package]]
+ name = "xim-parser"
+-version = "0.2.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5dcee45f89572d5a65180af3a84e7ddb24f5ea690a6d3aa9de231281544dd7b7"
++version = "0.2.1"
++source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+ dependencies = [
+  "bitflags 2.13.2",
+ ]
+@@ -11307,6 +10864,7 @@
+ dependencies = [
+  "as-raw-xcb-connection",
+  "libc",
++ "memmap2",
+  "xkeysym",
+ ]
+ 
+@@ -11338,12 +10896,6 @@
+ version = "0.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+-
+-[[package]]
+-name = "y4m"
+-version = "0.8.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
+ 
+ [[package]]
+ name = "yazi"
+@@ -11548,15 +11100,14 @@
+ [[package]]
+ name = "zed-font-kit"
+ version = "0.14.1-zed"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a3898e450f36f852edda72e3f985c34426042c4951790b23b107f93394f9bff5"
++source = "git+https://github.com/zed-industries/font-kit?rev=94b0f28166665e8fd2f53ff6d268a14955c82269#94b0f28166665e8fd2f53ff6d268a14955c82269"
+ dependencies = [
+  "bitflags 2.13.2",
+  "byteorder",
+  "core-foundation",
+  "core-graphics",
+  "core-text",
+- "dirs 5.0.1",
++ "dirs",
+  "dwrote",
+  "float-ord",
+  "freetype-sys",
+@@ -11573,8 +11124,7 @@
+ [[package]]
+ name = "zed-xim"
+ version = "0.4.0-zed"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0c0b46ed118eba34d9ba53d94ddc0b665e0e06a2cf874cfa2dd5dec278148642"
++source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+ dependencies = [
+  "ahash",
+  "hashbrown 0.14.5",
+@@ -11804,15 +11354,6 @@
+ checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+ 
+ [[package]]
+-name = "zune-inflate"
+-version = "0.2.54"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02"
+-dependencies = [
+- "simd-adler32",
+-]
+-
+-[[package]]
+ name = "zune-jpeg"
+ version = "0.5.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"

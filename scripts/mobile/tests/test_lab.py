@@ -67,3 +67,24 @@ class LabEmulator(unittest.TestCase):
         for key in ("LAB_AVD_WINDOW", "LAB_AVD_AUDIO"):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.options(**{key: "bad-argument"})
+
+    def test_related_comparison_requires_an_explicit_account_and_isolated_display(self):
+        lab = self.script.parents[2] / ".lab"
+        account = lab / "accounts.sqlite3"
+        account.touch()
+        launcher = lab / "toolchains/sdk/emulator/xvfb-run"
+        launcher.write_text(
+            "#!/bin/sh\nset -e\ntest -z \"$WAYLAND_DISPLAY$DISPLAY\"\n"
+            'test -d "$GILIGILI_PLAYBACK_OUTPUT"\n'
+            'printf "%s\\n" "$GILIGILI_PLAYBACK_OUTPUT" "$@"\n'
+        )
+        launcher.chmod(0o700)
+        args = [self.script, "nsh-related", "x11", "BV1GJ411x7h7"]
+        env = {"PATH": "/usr/bin:/bin", "DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-0"}
+        self.assertNotEqual(subprocess.run(args, capture_output=True, env=env).returncode, 0)
+        env["GILIGILI_TEST_ACCOUNTS"] = str(account)
+        result = subprocess.run(args, capture_output=True, text=True, check=True, env=env)
+        lines = result.stdout.splitlines()
+        self.assertTrue(Path(lines[0]).is_relative_to(lab / "build"))
+        self.assertIn("playback-test,nsh", lines)
+        self.assertEqual(lines[-2:], ["--related", "BV1GJ411x7h7"])
