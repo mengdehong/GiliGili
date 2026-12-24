@@ -288,7 +288,7 @@ impl GridFit {
 
     fn fit(self, width: f32, minimum: f32, gap: f32, previous: Option<u16>) -> CardGrid {
         let stride = minimum + gap;
-        let columns = ((width + gap) / stride).floor().clamp(1., f32::from(u16::MAX)) as u16;
+        let columns = ui_core::design::grid_columns(width, minimum, gap);
         let columns = if previous.is_some_and(|count| count > columns)
             && width > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
         {

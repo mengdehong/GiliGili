@@ -40,3 +40,7 @@ pub fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
     let growth = (width / (280. * scale)).sqrt().clamp(1., 1.65) - 1.;
     (scale * (1. + 0.75 * growth), scale * (1. + growth))
 }
+
+pub fn grid_columns(width: f32, minimum: f32, gap: f32) -> u16 {
+    ((width + gap) / (minimum + gap)).floor().clamp(1., f32::from(u16::MAX)) as u16
+}

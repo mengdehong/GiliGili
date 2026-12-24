@@ -453,7 +453,7 @@ impl UiContext {
         let scale = f32::from(density.width_percent()) / 100.;
         let grid = self.grid(portrait_cover, usable);
         let preferred = grid.card_width * scale;
-        let raw = ((usable + spacing) / (preferred + spacing)).floor() as usize;
+        let raw = usize::from(ui_model::design::grid_columns(usable, preferred, spacing));
         raw.clamp(grid.min_columns, grid.max_columns)
     }
 

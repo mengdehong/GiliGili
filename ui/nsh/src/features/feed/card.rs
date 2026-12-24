@@ -7,10 +7,12 @@ use crate::{
     tokens::{self, TypeScale},
 };
 use app_core::list::Progress;
+use ui_model::design;
 
 impl Browser {
     pub(super) fn card(self, at: Position, directory: bool) -> View {
         let ctx = self.shell.ui_ctx;
+        let large = self.shell.family == UiFamily::LargeScreen;
         let focused = move || self.focused(Focus::Card(at.index()));
         let ranked = move || self.route.with(Browse::tab) == Some(Home::Ranking);
         let read = move || {
@@ -57,7 +59,7 @@ impl Browser {
         let base = view()
             .w_full()
             .flex_col()
-            .p(px(3.))
+            .p(px(if large { 0. } else { 3. }))
             .on_press(move || {
                 self.shell.note_touch_input();
                 self.show(at.index())
@@ -95,7 +97,11 @@ impl Browser {
                         }
                     })
                     .overflow_hidden()
-                    .rounded(px(tokens::radius::MD))
+                    .rounded(px(if large {
+                        design::COVER_RADIUS
+                    } else {
+                        tokens::radius::MD
+                    }))
                     .bg(rgb(tokens::RAISED))
                     .child(when(
                         move || cover.with(Option::is_some),
@@ -164,9 +170,12 @@ impl Browser {
                     ))
                     // Soft bottom vignette ensures the duration pill stays crisp on
                     // bright thumbnails while keeping covers free of play-count clutter.
-                    .child(when(has_bottom_badge, move || {
-                        dynamic(move || cover_scrim(if ctx.get().is_tv() { 44. } else { 34. }))
-                    }))
+                    .child(when(
+                        move || !large && has_bottom_badge(),
+                        move || {
+                            dynamic(move || cover_scrim(if ctx.get().is_tv() { 44. } else { 34. }))
+                        },
+                    ))
                     .child(when(ranked, move || {
                         view()
                             .absolute()
@@ -231,12 +240,19 @@ impl Browser {
                                 .bottom(px(6.))
                                 .px(px(6.))
                                 .py(px(2.))
-                                .rounded(px(tokens::radius::SM))
+                                .rounded(px(if large {
+                                    design::COVER_RADIUS
+                                } else {
+                                    tokens::radius::SM
+                                }))
                                 .bg(rgb(tokens::player::COVER_BADGE)
                                     .opacity(tokens::player::COVER_BADGE_ALPHA))
                                 .child(
                                     text(move || {
                                         read().map_or_else(String::new, |card| {
+                                            if large && let Some(duration) = card.duration {
+                                                return clock(duration.as_secs());
+                                            }
                                             match card.progress {
                                                 Some(Progress::Completed) => "已看完".into(),
                                                 Some(Progress::Elapsed(t)) => {
@@ -268,8 +284,11 @@ impl Browser {
                     .justify_center()
                     .bg(rgb(tokens::status::DANGER_TINT).opacity(0.92))
                     .child(icon(ERASE, 20., || rgb(tokens::status::DANGER)))
-            }))
-            .child(
+            }));
+        let base = if large {
+            base.child(self.large_caption(read, has_menu))
+        } else {
+            base.child(
                 text(move || read().map_or_else(String::new, |c| c.display_title().into_owned()))
                     .mt(px(8.))
                     .number_of_lines(2)
@@ -323,9 +342,18 @@ impl Browser {
                             })
                         },
                     )),
-            );
-
-        let primary = focus_card_chrome(base, ctx, focused, tokens::radius::LG);
+            )
+        };
+        let primary = focus_card_chrome(
+            base,
+            ctx,
+            focused,
+            if large {
+                tokens::radius::SM
+            } else {
+                tokens::radius::LG
+            },
+        );
 
         // Siblings keep the two accessibility targets independent. The menu's
         // hit area is larger than the painted dots, and hidden on TV.
@@ -379,6 +407,79 @@ impl Browser {
                         .child(icon(MORE, 19., || rgb(tokens::MUTED)))
                 })
             }))
+    }
+    fn large_caption(
+        self,
+        read: impl Fn() -> Option<Rc<Card>> + Copy + 'static,
+        menu: impl Fn() -> bool + Copy + 'static,
+    ) -> View {
+        let geo = self.geometry;
+        let published = computed(move || read().and_then(|card| card.published_label()));
+        let title_height = move || geo.get().title * design::TITLE_LINE / design::CARD_TITLE;
+        let metadata_scale = move || geo.get().title / design::CARD_TITLE;
+        let owner = move || read().map_or_else(String::new, |c| c.owner.clone());
+        view()
+            .w_full()
+            .mt(move || px(design::TITLE_GAP * metadata_scale()))
+            .child(
+                text(move || read().map_or_else(String::new, |c| c.display_title().into_owned()))
+                    .number_of_lines(2)
+                    .h(move || px(2. * title_height()))
+                    .line_height(move || px(title_height()))
+                    .font_weight(FontWeight(design::CARD_WEIGHT))
+                    .text_size(move || px(geo.get().title))
+                    .text_color(rgb(tokens::INK)),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(move || px(design::METADATA_HEIGHT * metadata_scale()))
+                    .pr(move || {
+                        px(if menu() {
+                            if geo.get().width < 210. { 22. } else { 36. }
+                        } else {
+                            0.
+                        })
+                    })
+                    .child(
+                        view().flex_1().min_w_0().child(
+                            text(owner)
+                                .number_of_lines(1)
+                                .font_weight(tokens::TITLE_WEIGHT)
+                                .text_color(rgb(tokens::INK))
+                                .text_size(move || px(geo.get().metadata)),
+                        ),
+                    )
+                    .child(when(
+                        move || read().is_some_and(|c| c.views.is_some()),
+                        move || {
+                            metric(geo, EYE, tokens::MUTED, move || {
+                                read().and_then(|c| c.views)
+                            })
+                        },
+                    ))
+                    .child(when(
+                        move || {
+                            geo.get().width >= 240. * metadata_scale() && published.get().is_some()
+                        },
+                        move || {
+                            text(move || {
+                                published.get().map_or_else(String::new, |date| {
+                                    if read().is_some_and(|c| c.views.is_some()) {
+                                        format!("· {date}")
+                                    } else {
+                                        date
+                                    }
+                                })
+                            })
+                            .number_of_lines(1)
+                            .text_color(rgb(tokens::MUTED))
+                            .text_size(move || px(geo.get().metadata))
+                        },
+                    )),
+            )
     }
 }
 

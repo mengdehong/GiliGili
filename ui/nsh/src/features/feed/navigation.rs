@@ -61,6 +61,7 @@ impl Chrome {
         ctx.uses_bottom_nav(self.layout, self.primary.len())
     }
 
+    #[cfg(test)]
     pub(super) fn uses_rail(&self, ctx: crate::policy::UiContext) -> bool {
         ctx.uses_side_rail(self.layout, self.primary.len())
     }
@@ -560,13 +561,13 @@ impl Browser {
     ) -> View {
         let ctx = self.shell.ui_ctx;
         let full_pill = move || {
-            let p = ctx.get();
-            p.content_width() >= 900.
-                && self
-                    .route
-                    .with(|r| matches!(r, Browse::Home(_) | Browse::Channel(_) | Browse::Search(_)))
+            let w = ctx.get().content_width();
+            self.route.with(|r| match r {
+                Browse::Search(_) => w >= 480.,
+                Browse::Home(_) | Browse::Channel(_) => w >= 840.,
+                _ => false,
+            })
         };
-        let show_short_label = move || full_pill();
         view()
             .test_id("search-open")
             .h(move || {
@@ -579,19 +580,15 @@ impl Browser {
             .flex_none()
             .flex_row()
             .items_center()
-            .justify_start()
+            .justify_center()
             .gap(px(tokens::space::XS + 2.))
             .w(move || {
-                if full_pill() {
-                    let p = ctx.get();
-                    Length::from(px(if self.chrome.with(|nav| nav.uses_rail(p)) {
-                        236.
-                    } else {
-                        212.
-                    }))
+                let p = ctx.get();
+                px(if full_pill() {
+                    (p.content_width() * 0.20).clamp(112., 236.)
                 } else {
-                    auto()
-                }
+                    ControlScale::for_distance(p.distance).button
+                })
             })
             .px(move || {
                 px(if full_pill() {
@@ -611,23 +608,19 @@ impl Browser {
             .border_color(move || {
                 if shows_focus(ctx.get(), focused()) {
                     rgb(tokens::FOCUS_RING)
+                } else if full_pill() {
+                    rgb(tokens::INPUT).opacity(0.55)
                 } else {
-                    if full_pill() {
-                        tokens::hairline()
-                    } else {
-                        tokens::transparent()
-                    }
+                    tokens::transparent()
                 }
             })
             .bg(move || {
                 if shows_focus(ctx.get(), focused()) {
                     rgb(tokens::FOCUS_SURFACE)
+                } else if full_pill() {
+                    rgb(tokens::SURFACE)
                 } else {
-                    if full_pill() {
-                        rgb(tokens::SURFACE)
-                    } else {
-                        tokens::transparent()
-                    }
+                    tokens::transparent()
                 }
             })
             .hover(|s| s.bg(rgb(tokens::RAISED)))
@@ -650,10 +643,11 @@ impl Browser {
                     })
                 })
             }))
-            .child(when(show_short_label, move || {
+            .child(when(full_pill, move || {
                 text(move || {
                     self.route.with(|r| match r {
                         Browse::Search(q) => q.term.clone(),
+                        _ if ctx.get().content_width() < 980. => "搜索".to_owned(),
                         _ => "搜索视频、番剧、UP主".to_owned(),
                     })
                 })

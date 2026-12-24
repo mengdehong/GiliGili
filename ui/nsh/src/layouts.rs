@@ -1,10 +1,9 @@
 pub(crate) mod detail;
 pub(crate) mod feed;
+mod large_screen;
 mod phone;
-mod tablet;
-mod tv;
 
-use crate::policy::{Experience, UiContext, WindowClass};
+use crate::policy::{UiContext, UiFamily, WindowClass};
 use ui_model::navigation::NavigationLayout;
 
 pub(crate) struct Metrics {
@@ -26,18 +25,16 @@ pub(crate) struct Grid {
 
 impl UiContext {
     pub(crate) const fn metrics(self) -> Metrics {
-        match self.experience {
-            Experience::Phone => phone::metrics(self.window),
-            Experience::Tablet => tablet::metrics(self.window),
-            Experience::Tv => tv::METRICS,
+        match self.family() {
+            UiFamily::Phone => phone::metrics(self.window),
+            UiFamily::LargeScreen => large_screen::metrics(self),
         }
     }
 
     pub(crate) fn grid(self, portrait: bool, usable: f32) -> Grid {
-        match self.experience {
-            Experience::Phone => phone::grid(self.window, portrait, usable),
-            Experience::Tablet => tablet::grid(portrait),
-            Experience::Tv => tv::grid(portrait),
+        match self.family() {
+            UiFamily::Phone => phone::grid(self.window, portrait, usable),
+            UiFamily::LargeScreen => large_screen::grid(portrait),
         }
     }
 
