@@ -12,6 +12,9 @@ use mobile_client::preferences::subtitles::CaptionStyle;
 pub(super) enum Setting {
     Muted,
     Autoplay,
+    EnterFullscreen,
+    ExitFullscreen,
+    ProgressStyle,
     PauseDisconnect,
     SystemControls,
     PrivateTitle,
@@ -205,6 +208,9 @@ impl Setting {
             Self::Binding(action, id) => (id, keyboard::title(action)),
             Self::Muted => ("settings-muted", "默认静音"),
             Self::Autoplay => ("settings-autoplay", "自动播放"),
+            Self::EnterFullscreen => ("settings-enter-fullscreen", "开始播放时进入全屏"),
+            Self::ExitFullscreen => ("settings-exit-fullscreen", "播放结束时退出全屏"),
+            Self::ProgressStyle => ("settings-progress-style", "控件收起时的进度条"),
             Self::PauseDisconnect => ("settings-pause-disconnect", "音频设备断开时自动暂停"),
             Self::SystemControls => ("settings-system-media", "接入系统媒体控制"),
             Self::PrivateTitle => ("settings-private-title", "隐藏锁屏和通知中的标题"),
@@ -464,6 +470,13 @@ impl Setting {
             Self::Keep => toggle(p.feed.keep_on_refresh, |p, b| p.feed.keep_on_refresh = b),
             Self::Search(hint) => Switch(p.search.is_some_and(|o| o.get(hint)), None),
             Self::Autoplay => toggle(p.autoplay, |p, b| p.autoplay = b),
+            Self::EnterFullscreen => toggle(p.enter_fullscreen, |p, b| p.enter_fullscreen = b),
+            Self::ExitFullscreen => toggle(p.exit_fullscreen, |p, b| p.exit_fullscreen = b),
+            Self::ProgressStyle => choices(
+                p.progress_style,
+                ui_model::playlist::PROGRESS_STYLES,
+                |p, v| p.progress_style = v,
+            ),
             Self::Muted => toggle(p.muted, |p, b| p.muted = b),
             Self::PauseDisconnect => toggle(p.system_media.pause_on_disconnect, |p, b| {
                 p.system_media.pause_on_disconnect = b

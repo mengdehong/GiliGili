@@ -114,6 +114,10 @@ impl Category {
                     ],
                 ),
                 (
+                    "全屏与控件",
+                    &[EnterFullscreen, ExitFullscreen, ProgressStyle],
+                ),
+                (
                     "系统媒体控制",
                     &[PauseDisconnect, SystemControls, PrivateTitle, TrackButtons],
                 ),
@@ -616,7 +620,10 @@ impl Editor {
             | Setting::ManageAccounts => self.shell.secure_storage,
             Setting::Feedback | Setting::Repository => !self.shell.tv,
             Setting::CopyInfo => self.shell.clipboard,
-            Setting::CardWidth(_) => self.shell.policy_untracked().is_tablet(),
+            Setting::CardWidth(_)
+            | Setting::EnterFullscreen
+            | Setting::ExitFullscreen
+            | Setting::ProgressStyle => self.shell.policy_untracked().is_tablet(),
             Setting::PauseDisconnect => self.shell.audio_disconnect,
             Setting::SystemControls => self.shell.system_media,
             Setting::PrivateTitle | Setting::TrackButtons => {
@@ -920,6 +927,7 @@ impl Editor {
                     | Setting::CaptionPosition
                     | Setting::Skip
                     | Setting::TrackButtons
+                    | Setting::ProgressStyle
                     | Setting::PreferredCodec
             )
     }

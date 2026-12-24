@@ -18,6 +18,9 @@ const PORTABLE: &[&str] = &[
     "dynamics",
     "danmaku",
     "autoplay",
+    "enter_fullscreen",
+    "exit_fullscreen",
+    "progress_style",
     "muted",
     "subtitle_policy",
     "caption_position",
@@ -239,6 +242,9 @@ mod tests {
         let mut source = private();
         source.dynamics.keywords.push("review".into());
         source.skip_seconds = 30;
+        source.enter_fullscreen = true;
+        source.exit_fullscreen = false;
+        source.progress_style = media_core::playback::ProgressStyle::Thin;
         let text = export(&source).unwrap();
         let doc: Document = serde_json::from_str(&text).unwrap();
         for key in [
@@ -257,6 +263,8 @@ mod tests {
         let current = Preferences::default();
         let copy = restore(text.as_bytes(), &current).unwrap();
         assert_eq!(copy.skip_seconds, 30);
+        assert!(copy.enter_fullscreen && !copy.exit_fullscreen);
+        assert_eq!(copy.progress_style, source.progress_style);
         assert_eq!(copy.dynamics, source.dynamics);
         assert_eq!(copy.video, current.video);
         assert_eq!(copy.network, current.network);

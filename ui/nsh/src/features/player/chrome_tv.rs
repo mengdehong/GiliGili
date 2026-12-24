@@ -129,12 +129,6 @@ impl Player {
     /// Minimalist inline TV video preview chrome: only a 3dp bottom progress hairline
     /// and a subtle `按确认全屏` badge when the preview canvas holds remote focus.
     fn tv_inline_preview_chrome(self) -> View {
-        let progress = move || {
-            self.status.with(|s| {
-                self.scrub.get().unwrap_or(s.position_ms).min(s.duration_ms) as f32
-                    / s.duration_ms.max(1) as f32
-            })
-        };
         view()
             .absolute()
             .inset_0()
@@ -176,7 +170,7 @@ impl Player {
                         view()
                             .h_full()
                             .bg(tokens::ACCENT)
-                            .w(move || relative(progress().clamp(0., 1.))),
+                            .w(move || relative(self.played_fraction())),
                     ),
             )
     }

@@ -150,7 +150,7 @@ impl Player {
             })
         });
         match finished {
-            Finish::Stop => self.set_locked(false),
+            Finish::Stop => self.stop_at_end(),
             Finish::Replay => self.command("play", Value::Null),
             Finish::Local(next) => self.go_to(next, Intent::Advance),
             Finish::Queue(target) => self.transfer_to(target, Intent::Advance),
@@ -159,7 +159,7 @@ impl Player {
                 self.transfer_to(target, Intent::Advance);
             }
             Finish::NoRecommendation => {
-                self.set_locked(false);
+                self.stop_at_end();
                 self.message("暂无可连播的推荐视频");
             }
         }

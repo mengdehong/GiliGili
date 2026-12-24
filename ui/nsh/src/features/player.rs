@@ -400,6 +400,7 @@ pub(super) struct Player {
     mode: Signal<Mode>,
     catalog: Stored<Option<Playback>>,
     restore_choices: Stored<Option<Choices>>,
+    on_start: Stored<media_core::playback::AutoFullscreen>,
     auto_transfer: Stored<bool>,
     behavior: Signal<Option<EndBehavior>>,
     before_repeat: Stored<Option<EndBehavior>>,

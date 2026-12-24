@@ -14,7 +14,9 @@ use app_core::{
     },
 };
 use media_core::{
-    playback::{DEFAULT_RATES, HoldRate, SubtitlePolicy, normalize_rates},
+    playback::{
+        DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle, SubtitlePolicy, normalize_rates,
+    },
     playlist::EndBehavior,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -239,6 +241,9 @@ pub struct Preferences {
     pub sidebars: SidebarWidths,
     pub grid_widths: GridWidths,
     pub autoplay: bool,
+    pub enter_fullscreen: bool,
+    pub exit_fullscreen: bool,
+    pub progress_style: ProgressStyle,
     pub muted: bool,
     pub system_media: app_core::system_media::SystemMedia,
     pub danmaku: crate::comments::Comments,
@@ -266,6 +271,7 @@ pub struct Preferences {
 
 impl Default for Preferences {
     fn default() -> Self {
+        let player = PlayerOptions::default();
         Self {
             search: None,
             video: Default::default(),
@@ -285,7 +291,10 @@ impl Default for Preferences {
             card_widths: CardWidths::default(),
             sidebars: SidebarWidths::default(),
             grid_widths: GridWidths::default(),
-            autoplay: true,
+            autoplay: player.autoplay,
+            enter_fullscreen: player.enter_fullscreen,
+            exit_fullscreen: player.exit_fullscreen,
+            progress_style: player.progress_style,
             muted: false,
             system_media: Default::default(),
             danmaku: crate::comments::Comments::default(),
@@ -294,9 +303,9 @@ impl Default for Preferences {
             caption_scale: 100,
             fullscreen_caption_scale: None,
             caption_style: Default::default(),
-            rates: DEFAULT_RATES.to_vec(),
-            rate_percent: 100,
-            hold_rate: HoldRate::Fixed(200),
+            rates: player.rates,
+            rate_percent: player.video.rate,
+            hold_rate: player.hold_rate,
             quality: VideoQualityPreference::Automatic,
             audio_quality: AudioQualityPreference::Fixed(AudioQuality::Kbps192.code()),
             live_quality: LiveQualityPreference::Automatic,
@@ -307,7 +316,7 @@ impl Default for Preferences {
             sponsor: Default::default(),
             opening: Policy::Manual,
             ending: Policy::Manual,
-            end_behavior: None,
+            end_behavior: player.end_behavior,
         }
     }
 }
@@ -540,6 +549,9 @@ impl Preferences {
             sidebars: field(&map, "sidebars", default.sidebars),
             grid_widths: field(&map, "grid_widths", default.grid_widths),
             autoplay: field(&map, "autoplay", default.autoplay),
+            enter_fullscreen: field(&map, "enter_fullscreen", default.enter_fullscreen),
+            exit_fullscreen: field(&map, "exit_fullscreen", default.exit_fullscreen),
+            progress_style: field(&map, "progress_style", default.progress_style),
             muted: field(&map, "muted", default.muted),
             badges: field(&map, "badges", default.badges),
             system_media: field(&map, "system_media", default.system_media),
@@ -614,6 +626,25 @@ mod tests {
     use super::*;
     use app_core::streams::VideoQuality;
     use serde_json::json;
+
+    #[test]
+    fn fullscreen_and_progress_settings_keep_shared_defaults_for_old_or_invalid_fields() {
+        let desktop = PlayerOptions::default();
+        let stored =
+            Preferences::decode(json!({"exit_fullscreen": 1, "progress_style": "invalid"}))
+                .unwrap();
+        assert_eq!(stored.enter_fullscreen, desktop.enter_fullscreen);
+        assert_eq!(stored.exit_fullscreen, desktop.exit_fullscreen);
+        assert_eq!(stored.progress_style, desktop.progress_style);
+        let stored = Preferences::decode(json!({
+            "enter_fullscreen":true, "exit_fullscreen":false, "progress_style":"hidden"
+        }))
+        .unwrap();
+        assert!(stored.enter_fullscreen && !stored.exit_fullscreen);
+        assert_eq!(stored.progress_style, ProgressStyle::Hidden);
+        let saved = stored.encode(json!({})).unwrap();
+        assert_eq!(Preferences::decode(saved).unwrap(), stored);
+    }
 
     #[test]
     fn system_media_controls_preserve_privacy_for_unrecorded_playback() {

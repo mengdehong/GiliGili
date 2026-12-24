@@ -446,18 +446,45 @@ impl Player {
             },
         ))
     }
-    fn progress_bar(self) -> View {
-        let bar = stored(1.0_f32);
-        let play = move || {
-            self.status.with(|s| {
-                self.scrub.get().unwrap_or(s.position_ms).min(s.duration_ms) as f32
-                    / s.duration_ms.max(1) as f32
-            })
-        };
+
+    pub(super) fn played_fraction(self) -> f32 {
+        self.status.with(|s| {
+            self.scrub.get().unwrap_or(s.position_ms).min(s.duration_ms) as f32
+                / s.duration_ms.max(1) as f32
+        })
+    }
+
+    pub(super) fn progress_track(self) -> View {
         let buffer = move || {
             self.status
                 .with(|s| s.buffered_ms.min(s.duration_ms) as f32 / s.duration_ms.max(1) as f32)
         };
+        view()
+            .rounded_full()
+            .bg(rgb(tokens::player::TRACK))
+            .child(
+                view()
+                    .absolute()
+                    .left_0()
+                    .h_full()
+                    .w(move || relative(buffer()))
+                    .bg(rgb(tokens::player::BUFFERED))
+                    .rounded_full(),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .left_0()
+                    .h_full()
+                    .w(move || relative(self.played_fraction()))
+                    .test_id("player-progress-played")
+                    .bg(tokens::ACCENT)
+                    .rounded_full(),
+            )
+    }
+
+    fn progress_bar(self) -> View {
+        let bar = stored(1.0_f32);
         view()
             .w_full()
             .h(px(44.))
@@ -474,34 +501,14 @@ impl Player {
                 move || self.heat_strip(8.),
             ))
             .child(
-                view()
+                self.progress_track()
                     .h(px(3.))
-                    .rounded_full()
-                    .bg(rgb(tokens::player::TRACK))
-                    .child(
-                        view()
-                            .absolute()
-                            .left_0()
-                            .h_full()
-                            .w(move || relative(buffer()))
-                            .bg(rgb(tokens::player::BUFFERED))
-                            .rounded_full(),
-                    )
-                    .child(
-                        view()
-                            .absolute()
-                            .left_0()
-                            .h_full()
-                            .w(move || relative(play()))
-                            .bg(tokens::ACCENT)
-                            .rounded_full(),
-                    )
                     .child(self.credit_marks())
                     .child(self.chapter_ticks())
                     .child(
                         view()
                             .absolute()
-                            .left(move || relative(play()))
+                            .left(move || relative(self.played_fraction()))
                             .opacity(move || {
                                 if self.scrub.with(Option::is_some) {
                                     1.

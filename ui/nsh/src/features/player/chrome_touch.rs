@@ -6,6 +6,43 @@ use crate::kit::player_chrome::{
 use crate::tokens::TypeScale;
 
 impl Player {
+    fn progress_meter(self) -> impl IntoElement {
+        let height = computed(move || {
+            if !self.shell.policy().is_tablet()
+                || self.tools.get()
+                || self.audio_only()
+                || self.shell.in_pip.get()
+                || self.error.with(Option::is_some)
+                || self.lock.active.get()
+                || self.drawer.with(Option::is_some)
+                || self.more_open.get()
+                || self.menu.with(Option::is_some)
+            {
+                return None;
+            }
+            let height = self
+                .shell
+                .preferences
+                .with(|p| ui_model::playlist::progress_height(p.progress_style))?;
+            self.status.with(|s| {
+                (s.foreground && !s.released && s.first_frame && s.duration_ms > 0)
+                    .then_some(height)
+            })
+        });
+        dynamic(move || {
+            height.get().map(|h| {
+                self.progress_track()
+                    .test_id("player-progress-meter")
+                    .pointer_events(PointerEvents::None)
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .w_full()
+                    .h(px(h))
+            })
+        })
+    }
+
     pub(super) fn chrome_touch(
         self,
         height: Signal<f32>,
@@ -80,6 +117,7 @@ impl Player {
                 ))
             }))
             .child(when(visible, bars))
+            .child(self.progress_meter())
             .child(self.skip_button())
             // Fullscreen edge Lock (left) and Rotate (right) inside cutout-safe insets.
             .child(when(

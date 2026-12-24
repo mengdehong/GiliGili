@@ -48,6 +48,13 @@ impl Player {
                 .get()
                 .local()
                 .is_some_and(|l| l.key.kind == Kind::Audio);
+        let on_start = media_core::playback::AutoFullscreen::new(
+            prefs.enter_fullscreen
+                && shell.policy_untracked().is_tablet()
+                && options.is_none()
+                && !listen
+                && !full,
+        );
         let full = signal(full);
         let p = Self {
             shell,
@@ -62,6 +69,7 @@ impl Player {
                     .map_or(Mode::Video, |l| l.source.mode()),
             ),
             catalog: stored(None),
+            on_start: stored(on_start),
             restore_choices: stored(
                 options
                     .and_then(|s| s.choices)
@@ -169,6 +177,7 @@ impl Player {
         });
         effect(move || {
             if lifecycle() == Lifecycle::Background || p.shell.in_pip.get() {
+                p.on_start.with(|start| start.cancel());
                 p.credits.release();
             }
         });
@@ -304,6 +313,10 @@ impl Player {
         if let Some(mut watch) = self.watch.replace(None) {
             watch.flush();
         }
+        let changed = self.part.get_untracked() != part;
+        if changed && self.id.get() != 0 {
+            self.on_start.with(|start| start.cancel());
+        }
         self.id.replace(0);
         self.source.set(Value::Null);
         self.stall.cancel();
@@ -314,7 +327,7 @@ impl Player {
         self.error.set(None);
         self.status.set(Status::default());
         self.access.set(PlaybackAccess::Full);
-        self.credits.reset(self.part.get_untracked() != part);
+        self.credits.reset(changed);
         self.part.set(part);
         self.downloading.set(false);
         self.menu.set(None);
@@ -395,6 +408,7 @@ impl Player {
             self.tool.set(None);
             self.tools.set(true);
             if mode.audio_only() {
+                self.on_start.with(|start| start.cancel());
                 self.lock.set(false);
                 if self.full.get_untracked() && !self.shell.policy_untracked().is_tv() {
                     self.set_full(false);
@@ -671,7 +685,16 @@ impl Player {
                 watch.flush();
             }
         });
+        let fullscreen = ready
+            && !released
+            && visible
+            && self
+                .on_start
+                .with(|start| start.take_on_start(&next.playback_phase()));
         self.status.set(next);
+        if fullscreen && self.can_auto_fullscreen() {
+            self.set_full(true);
+        }
         if old_phase == "ended" && !ended {
             self.credits.seek_started();
         }
@@ -698,7 +721,7 @@ impl Player {
             let stop =
                 ended && old_phase != "ended" && !interaction && self.shell.sleep.stop_at_end();
             if stop {
-                self.set_locked(false);
+                self.stop_at_end();
                 self.message("本集已播完，定时结束");
             }
             if ended
@@ -920,7 +943,30 @@ impl Player {
         self.show_sample(target, true);
     }
 
+    fn can_auto_fullscreen(self) -> bool {
+        self.shell.policy_untracked().is_tablet()
+            && !self.audio_only()
+            && !self.shell.in_pip.get_untracked()
+            && untracked(lifecycle) != Lifecycle::Background
+            && !self.downloading.get_untracked()
+            && !self.selecting()
+            && self.error.get_untracked().is_none()
+    }
+
+    pub(super) fn stop_at_end(self) {
+        if self.full.get_untracked()
+            && self.shell.preferences.with_untracked(|p| p.exit_fullscreen)
+            && self.status.with_untracked(|s| s.foreground && !s.released)
+            && self.can_auto_fullscreen()
+        {
+            self.set_full(false);
+        } else {
+            self.set_locked(false);
+        }
+    }
+
     pub(in crate::features) fn set_full(self, yes: bool) {
+        self.on_start.with(|start| start.cancel());
         self.lock.set(false);
         self.cancel_hold();
         self.drawer.set(None);
