@@ -1,0 +1,28 @@
+//! Shared UI building blocks built on [`crate::policy`] and [`crate::tokens`].
+//!
+//! All primitives in `kit` are parameterized by [`crate::policy::UiContext`] /
+//! `Memo<UiContext>` and never perform network, storage, or DTO logic.
+
+pub mod controls;
+pub mod focus;
+pub(crate) mod picker;
+pub mod player_chrome;
+pub mod sheet;
+pub(crate) mod style;
+pub mod tabs;
+
+pub use controls::{
+    action_pill, cover_scrim, divider, grouped_row, grouped_surface, icon_button, inset_divider,
+    pill_button, section_header,
+};
+pub use focus::{
+    active_bottom_dot, active_dot, focus_border_width, focus_card_chrome, focus_chrome,
+    focus_ring_only, nav_icon_pill, shows_focus,
+};
+pub use player_chrome::{
+    QuickActionTile, ToolEntry, ToolEntryKind, bottom_scrim, floating_back_button,
+    floating_pill_button, hud_bar_container, hud_chip, hud_icon_button, more_tools_key,
+    more_tools_sheet, more_tools_sheet_with_quick_actions, progress_bar, status_overlay, top_scrim,
+};
+pub use sheet::{SheetConfig, SheetPresentation, adaptive_sheet, sheet_key, sheet_row};
+pub use tabs::{ScrollableTabs, TabItem};

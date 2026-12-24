@@ -1,0 +1,376 @@
+//! Preserve navigation state without retaining a view, decoder, task or signed stream.
+use std::{collections::VecDeque, num::NonZeroU64, rc::Rc};
+
+use mobile_client::playlist::Queue;
+
+use super::*;
+
+const MAX_PARENTS: usize = 5;
+
+pub(super) struct Bookmark {
+    pub target: Target,
+    pub data: Arc<Detail>,
+    pub player: player::Checkpoint,
+    pub queue: Option<Queue>,
+    pub tab: Tab,
+    pub focus: Focus,
+    pub related: Vec<Card>,
+    pub sort: Sort,
+    pub notes: Option<notes::Saved>,
+    pub offset: f32,
+    pub anchor: Option<app_core::links::CommentAnchor>,
+}
+
+pub(super) enum Previous {
+    Video(Box<Bookmark>),
+    Article(article::Location),
+}
+
+#[derive(Default)]
+pub(crate) struct ReturnPath {
+    parents: VecDeque<Previous>,
+    skip_progress: bool,
+    start_audio: bool,
+}
+
+impl ReturnPath {
+    fn push(&mut self, next: Previous) {
+        if self.parents.len() == MAX_PARENTS {
+            self.parents.pop_front();
+        }
+        self.parents.push_back(next);
+    }
+}
+
+type Departure = Stored<Box<dyn Fn() -> Option<Previous>>>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Navigation {
+    departure: Stored<Option<Departure>>,
+    pub current: Signal<Option<Target>>,
+    path: Stored<ReturnPath>,
+    restoring: Stored<Option<Previous>>,
+    pub(super) playlist: player::Playlist,
+}
+
+impl Navigation {
+    pub fn new() -> Self {
+        Self {
+            current: signal_with(None, SignalEquals::Never),
+            departure: stored(None),
+            path: stored(ReturnPath::default()),
+            restoring: stored(None),
+            playlist: player::Playlist::new(),
+        }
+    }
+
+    // A page owns this hook. During a load or after disposal try_with
+    // deliberately produces no bookmark and retains no prior view.
+    fn on_departure(self, capture: impl Fn() -> Option<Previous> + 'static) {
+        self.departure.replace(Some(stored(Box::new(capture))));
+    }
+
+    pub fn on_leave(self, leave: impl Fn() + 'static) {
+        self.on_departure(move || {
+            leave();
+            None
+        });
+    }
+
+    pub(super) fn article_departure(self, capture: impl Fn() -> article::Location + 'static) {
+        self.on_departure(move || Some(Previous::Article(capture())));
+    }
+
+    pub fn follow_incoming(
+        self,
+        target: Target,
+        grid: impl FnOnce(catalog::Browse, Option<ReturnPath>),
+    ) {
+        self.path.with(|p| p.start_audio = false);
+        if let Some(hook) = self.departure.replace(None)
+            && let Some(Some(previous)) = hook.try_with(|f| f())
+        {
+            self.path.with(|path| path.push(previous));
+        }
+        if self.playlist.transfer.replace(None).is_some_and(|t| t.full) {
+            host_post("lab.fullscreen", Value::Bool(false));
+        }
+        self.playlist.queue.replace(None);
+        self.restoring.replace(None);
+        if let Some(route) = target.grid() {
+            let path = self.path.replace(ReturnPath::default());
+            self.current.set(None);
+            grid(route, (!path.parents.is_empty()).then_some(path));
+        } else {
+            self.replace(target);
+        }
+    }
+
+    pub fn start(self, target: Target) {
+        self.begin(target, ReturnPath::default(), None);
+    }
+
+    pub fn listen(self, target: Target) {
+        self.begin(
+            target,
+            ReturnPath {
+                start_audio: true,
+                ..Default::default()
+            },
+            None,
+        );
+    }
+
+    pub(super) fn take_audio_start(self) -> bool {
+        self.path.with(|path| std::mem::take(&mut path.start_audio))
+    }
+
+    /// The whole detail path, including re-tries, next episodes, related
+    /// links and returning from an author page, shares the launch choice.
+    pub fn without_progress(self, target: Target) {
+        self.begin(
+            target,
+            ReturnPath {
+                skip_progress: true,
+                ..Default::default()
+            },
+            None,
+        );
+    }
+
+    pub(super) fn skip_progress(self) -> bool {
+        self.path.with(|path| path.skip_progress)
+    }
+
+    fn begin(self, target: Target, path: ReturnPath, queue: Option<Queue>) {
+        self.playlist.queue.replace(queue);
+        self.playlist.transfer.replace(None);
+        self.path.replace(path);
+        self.replace(target);
+    }
+
+    pub fn read(self, document: Arc<mobile_client::article::Document>) {
+        let source = document.source;
+        self.playlist.queue.replace(None);
+        self.playlist.transfer.replace(None);
+        self.path.replace(ReturnPath::default());
+        self.restoring
+            .replace(Some(Previous::Article(article::Location::start(document))));
+        self.current.set(Some(Target::Reading(source)));
+    }
+
+    pub fn start_queue(self, queue: Queue) {
+        let path = ReturnPath {
+            start_audio: queue.start_audio(),
+            ..Default::default()
+        };
+        self.begin(queue.target(), path, Some(queue));
+    }
+
+    pub(super) fn take(self) -> Option<Previous> {
+        self.restoring.replace(None)
+    }
+
+    pub(super) fn replace(self, target: Target) {
+        self.restoring.replace(None);
+        self.current.set(Some(target));
+    }
+
+    pub(super) fn follow_article(
+        self,
+        location: article::Location,
+        target: Target,
+        grid_link: GridLink,
+    ) {
+        self.path
+            .with(|path| path.push(Previous::Article(location)));
+        self.follow_target(target, grid_link);
+    }
+
+    fn follow_target(self, target: Target, grid_link: GridLink) {
+        if let Some(route) = target.grid() {
+            let path = self.path.replace(ReturnPath::default());
+            self.current.set(None);
+            grid_link.get()(route, path);
+        } else {
+            self.replace(target);
+        }
+    }
+
+    pub fn restore(self, path: ReturnPath) {
+        self.path.replace(path);
+        self.pop();
+    }
+
+    pub fn pop(self) {
+        if self.playlist.transfer.replace(None).is_some_and(|t| t.full) {
+            host_post("lab.fullscreen", Value::Bool(false));
+        }
+        let mut resume = self.path.with(|history| {
+            let item = history.parents.pop_back();
+            if item.is_none() {
+                history.skip_progress = false;
+                history.start_audio = false;
+            }
+            item
+        });
+        let (target, queue) = match &mut resume {
+            Some(Previous::Video(bookmark)) => {
+                (Some(bookmark.target.clone()), bookmark.queue.take())
+            }
+            Some(Previous::Article(location)) => {
+                (Some(Target::Reading(location.document.source)), None)
+            }
+            None => (None, None),
+        };
+        self.playlist.queue.replace(queue);
+        self.restoring.replace(resume);
+        self.current.set(target);
+    }
+}
+
+pub(super) type GridLink = Stored<Rc<dyn Fn(catalog::Browse, ReturnPath)>>;
+
+impl Details {
+    pub(super) fn bind_departure(self) {
+        self.nav.on_departure(move || {
+            if let Some(bookmark) = self.bookmark(self.focus.get_untracked()) {
+                Some(Previous::Video(Box::new(bookmark)))
+            } else {
+                self.player.leave();
+                None
+            }
+        });
+    }
+
+    fn bookmark(self, focus: Focus) -> Option<Bookmark> {
+        let target = self.nav.current.get_untracked()?;
+        let data = self.data.get();
+        // Only UGC can open an author or a related video. Offline routes
+        // include private file sources and never enter this path.
+        if !data.is_upload() {
+            return None;
+        }
+        let state = Bookmark {
+            target,
+            data,
+            player: self.player.checkpoint(),
+            queue: self.nav.playlist.queue.replace(None),
+            tab: self.tab.get_untracked(),
+            focus,
+            related: self
+                .related
+                .with_untracked(|rows| rows.iter().take(128).cloned().collect()),
+            sort: self.discussion.sort.get_untracked(),
+            notes: self.notes.save(),
+            offset: self.scroll.get().offset.y.0,
+            anchor: self.discussion.current_anchor(),
+        };
+        self.player.leave();
+        Some(state)
+    }
+
+    pub(super) fn play_collection(self, queue: Queue) {
+        if let Some(previous) = self.bookmark(Focus::Row(0)) {
+            let target = queue.target();
+            self.nav
+                .playlist
+                .transfer
+                .replace(Some(player::Transfer::manual(
+                    previous.player.clone(),
+                    self.shell.sleep,
+                )));
+            self.nav
+                .path
+                .with(|path| path.push(Previous::Video(Box::new(previous))));
+            self.nav.playlist.queue.replace(Some(queue));
+            self.nav.replace(target);
+        }
+    }
+
+    pub(super) fn follow(self, target: Target, index: usize) {
+        if let Some(previous) = self.bookmark(Focus::Row(index)) {
+            self.nav
+                .path
+                .with(|path| path.push(Previous::Video(Box::new(previous))));
+            self.nav.replace(target);
+        }
+    }
+
+    pub(super) fn author(self) -> Option<NonZeroU64> {
+        let data = self.data.get();
+        if data.is_upload() {
+            data.video.owner_id
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn text_action(self, action: mobile_client::rich::Action) {
+        match action {
+            mobile_client::rich::Action::Jump(seconds) => {
+                self.player.seek_to(seconds as f64);
+            }
+            mobile_client::rich::Action::Open(target) => {
+                let Some(previous) = self.bookmark(self.focus.get_untracked()) else {
+                    return;
+                };
+                self.nav
+                    .path
+                    .with(|path| path.push(Previous::Video(Box::new(previous))));
+                self.nav.follow_target(target, self.grid_link);
+            }
+        }
+    }
+
+    pub(super) fn open_author(self) {
+        if let Some(author) = self.author()
+            && let Some(previous) = self.bookmark(Focus::Author)
+        {
+            self.nav
+                .path
+                .with(|path| path.push(Previous::Video(Box::new(previous))));
+            self.nav
+                .follow_target(Target::Creator(author.into()), self.grid_link);
+        }
+    }
+
+    pub(super) fn restore(self, resume: Bookmark) {
+        self.related.set(resume.related);
+        self.tab.set(resume.tab);
+        self.discussion.sort.set(resume.sort);
+        self.focus.set(resume.focus);
+        if resume.tab == Tab::Related && self.related.with_untracked(Vec::is_empty) {
+            self.load_related();
+        }
+        self.notes.restore(resume.notes);
+        if resume.tab == Tab::Notes {
+            self.show_notes();
+        }
+        if resume.tab == Tab::Comments {
+            self.discussion.anchor.replace(resume.anchor);
+            if resume.anchor.is_some() {
+                self.focus.set(Focus::Row(0));
+            }
+            self.discussion.show();
+        }
+        let index = match resume.focus {
+            Focus::Row(row)
+                if matches!(resume.tab, Tab::Related | Tab::Collection | Tab::Notes) =>
+            {
+                Some(row.min(self.count().saturating_sub(1)))
+            }
+            _ => None,
+        };
+        spawn(async move {
+            next_frame().await;
+            if let Some(index) = index {
+                self.focus.set(Focus::Row(index));
+                self.panel
+                    .scroll_to_index(index as u32, Percentage(0.4), px(0.), false);
+            } else if resume.tab == Tab::About && resume.offset > 1. {
+                self.panel.scroll_to_offset(px(resume.offset), false);
+            }
+        });
+    }
+}

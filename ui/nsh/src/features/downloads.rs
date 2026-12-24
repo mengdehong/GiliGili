@@ -1,0 +1,876 @@
+mod filter;
+mod menu;
+mod rows;
+
+use std::time::Duration;
+
+use app_core::offline::Key;
+use mobile_client::downloads::{Downloads, Row, Snapshot, State};
+
+use super::*;
+use crate::{
+    kit::{
+        controls::icon_button,
+        focus::{focus_chrome, shows_focus},
+    },
+    picker::Picker,
+    tokens::{self, ControlScale, TypeScale},
+};
+use menu::Menu;
+use mobile_client::catalog::Target;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Focus {
+    Back,
+    Search,
+    Empty,
+    Actions,
+    Refresh,
+    Row(Key, bool),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Confirmation {
+    Remove(Key),
+    Resume,
+    ClearPositions,
+}
+
+enum Operation {
+    Remove(Key),
+    Pause(Key),
+    Resume(Key),
+    SetPaused(bool),
+    ClearPositions,
+}
+
+#[derive(Clone, Copy)]
+struct Manager {
+    nav: detail::Navigation,
+    menu: Stored<Option<Menu>>,
+    picking: Signal<bool>,
+    picker: Picker,
+    shell: Shell,
+    service: Stored<Option<Downloads>>,
+    rows: Signal<Vec<Row>>,
+    hidden_complete: Stored<Vec<Row>>,
+    filter: filter::Search,
+    focus: Signal<Focus>,
+    error: Signal<Option<String>>,
+    operation_note: Signal<Option<String>>,
+    updating: Stored<bool>,
+    update: Task,
+    loading: Signal<bool>,
+    busy: Signal<bool>,
+    confirmation: Signal<Option<Confirmation>>,
+    confirm_action: Signal<bool>,
+    list: ElementRef,
+    read: Task,
+    write: Task,
+    poll: Stored<Option<Spawned<()>>>,
+    active: Signal<bool>,
+}
+
+pub(super) fn page(
+    shell: Shell,
+    covered: impl Fn() -> bool + Copy + 'static,
+    nav: detail::Navigation,
+    close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let manager = Manager {
+        shell,
+        nav,
+        menu: stored(None),
+        picking: signal(false),
+        picker: Picker::for_shell(shell),
+        service: stored(shell.client.get().downloads()),
+        rows: signal_with(Vec::new(), SignalEquals::Never),
+        hidden_complete: stored(Vec::new()),
+        filter: filter::Search::new(),
+        focus: signal(Focus::Back),
+        error: signal(None),
+        operation_note: signal(None),
+        updating: stored(false),
+        update: Task::new(),
+        loading: signal(true),
+        busy: signal(false),
+        confirmation: signal(None),
+        confirm_action: signal(false),
+        list: element_ref(),
+        read: Task::new(),
+        write: Task::new(),
+        poll: stored(None),
+        active: signal(false),
+    };
+    let empty = computed(move || manager.rows.with(Vec::is_empty));
+    effect(move || {
+        let active = !covered() && lifecycle() != Lifecycle::Background;
+        manager.active.set(active);
+        manager.stop_poll();
+        manager.read.cancel();
+        if active {
+            untracked(|| manager.refresh());
+        } else {
+            manager.cancel_update();
+        }
+    });
+    on_host_event("lab.key", move |event| {
+        if manager.active.get_untracked()
+            && !covered()
+            && let Some(key) = event.as_str()
+        {
+            manager.key(step_key(key, false), close);
+        }
+    });
+    on_back_press(move || {
+        if !manager.active.get_untracked() || covered() {
+            return false;
+        }
+        manager.back(close);
+        true
+    });
+    let ctx = shell.ui_ctx;
+    view()
+        .size_full()
+        .bg(rgb(tokens::BG))
+        .accessibility_elements_hidden(covered)
+        .style_when(covered, |s| s.invisible())
+        .child(
+            view()
+                .flex_1()
+                .flex_col()
+                .accessibility_elements_hidden(move || manager.modal())
+                .child(
+                    view()
+                        .flex_none()
+                        .w_full()
+                        .bg(rgb(tokens::CHROME))
+                        .border_b_1()
+                        .border_color(tokens::hairline())
+                        .pt(move || px(ctx.get().overscan_padding().top))
+                        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
+                        .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
+                        .child(
+                            view()
+                                .h(move || px(ctx.get().top_bar_height()))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(tokens::space::SM))
+                                .child(icon_button(
+                                    ctx,
+                                    BACK,
+                                    "返回",
+                                    move || manager.focused(&Focus::Back),
+                                    || false,
+                                    move || {
+                                        shell.note_touch_input();
+                                        manager.back(close);
+                                    },
+                                ))
+                                .child(
+                                    text(move || manager.title())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(move || {
+                                            px(TypeScale::for_distance(ctx.get().distance).section)
+                                        })
+                                        .text_color(rgb(tokens::INK))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .number_of_lines(1),
+                                )
+                                .child(
+                                    icon_button(
+                                        ctx,
+                                        SEARCH,
+                                        "搜索离线下载",
+                                        move || manager.focused(&Focus::Search),
+                                        move || manager.filtered(),
+                                        move || {
+                                            shell.note_touch_input();
+                                            manager.start_search();
+                                        },
+                                    )
+                                    .test_id("downloads-search"),
+                                )
+                                .child(
+                                    icon_button(
+                                        ctx,
+                                        LIST,
+                                        "连播与下载管理",
+                                        move || manager.focused(&Focus::Actions),
+                                        || false,
+                                        move || {
+                                            shell.note_touch_input();
+                                            manager.offer(None);
+                                        },
+                                    )
+                                    .test_id("downloads-actions"),
+                                )
+                                .child(icon_button(
+                                    ctx,
+                                    REFRESH,
+                                    "刷新下载",
+                                    move || manager.focused(&Focus::Refresh),
+                                    || false,
+                                    move || {
+                                        shell.note_touch_input();
+                                        manager.refresh();
+                                    },
+                                )),
+                        ),
+                )
+                .child(when(move || !empty.get(), move || manager.summary()))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_h_0()
+                        .pl(move || px(ctx.get().overscan_padding().left))
+                        .pr(move || px(ctx.get().overscan_padding().right))
+                        .pb(move || px(ctx.get().overscan_padding().bottom))
+                        .child(dynamic(move || {
+                            if manager.loading.get() && empty.get() {
+                                return waiting("正在读取离线任务").into_element();
+                            }
+                            if empty.get() {
+                                return manager.empty_view().into_element();
+                            }
+                            manager.list().into_element()
+                        })),
+                )
+                .child(when(
+                    move || manager.message().is_some() && !empty.get(),
+                    move || {
+                        view()
+                            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
+                            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
+                            .pb(move || px(ctx.get().overscan_padding().bottom + tokens::space::SM))
+                            .pt(px(tokens::space::SM))
+                            .bg(rgb(tokens::CHROME))
+                            .border_t_1()
+                            .border_color(tokens::hairline())
+                            .child(label(
+                                move || manager.message().unwrap_or_default(),
+                                14.,
+                                tokens::MUTED,
+                            ))
+                    },
+                )),
+        )
+        .child(when(manager.filter.editing, move || {
+            manager.search_dialog()
+        }))
+        .child(when(
+            move || manager.picking.get(),
+            move || {
+                manager.picker.view(
+                    move || manager.dismiss(),
+                    move |index| manager.choose(index),
+                )
+            },
+        ))
+        .child(when(
+            move || manager.confirmation.get().is_some(),
+            move || manager.dialog(),
+        ))
+}
+
+impl Manager {
+    fn activate_empty(self) {
+        if self.loading.get_untracked() {
+            return;
+        }
+        if self.filtered() && self.message().is_none() {
+            self.filter_by("");
+        } else {
+            self.refresh();
+        }
+    }
+
+    fn empty_view(self) -> View {
+        let ctx = self.shell.ui_ctx;
+        let no_matches = move || self.filtered() && self.message().is_none();
+        view()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(18.))
+            .p(px(20.))
+            .child(
+                text(move || {
+                    self.message().unwrap_or_else(|| {
+                        if self.filtered() {
+                            "没有匹配的离线任务".into()
+                        } else {
+                            "还没有离线任务，可在视频详情中选择分集".into()
+                        }
+                    })
+                })
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
+                .text_color(rgb(tokens::MUTED))
+                .number_of_lines(2),
+            )
+            .child(
+                self.button(
+                    move || {
+                        if no_matches() {
+                            "清除搜索"
+                        } else {
+                            "刷新"
+                        }
+                    },
+                    move || self.focused(&Focus::Empty),
+                    move || self.activate_empty(),
+                )
+                .test_id("downloads-empty-action"),
+            )
+    }
+
+    fn message(self) -> Option<String> {
+        self.error.get().or_else(|| self.operation_note.get())
+    }
+
+    fn modal(self) -> bool {
+        self.filter.editing.get() || self.picking.get() || self.confirmation.get().is_some()
+    }
+
+    fn focused(self, focus: &Focus) -> bool {
+        self.shell.keys.get() && !self.modal() && self.focus.get() == *focus
+    }
+
+    fn stop_poll(self) {
+        if let Some(timer) = self.poll.replace(None) {
+            timer.cancel();
+        }
+    }
+
+    fn refresh(self) {
+        if self.busy.get_untracked() || !self.active.get_untracked() {
+            return;
+        }
+        self.stop_poll();
+        let Some(service) = self.service.get() else {
+            self.loading.set(false);
+            self.error
+                .set(Some("离线队列暂时不可用，请重新打开应用".into()));
+            return;
+        };
+        let term = self.filter.term.get_untracked();
+        let query = term.clone();
+        self.shell.load(
+            self.read,
+            Priority::Background,
+            move |_| service.snapshot(&query),
+            move |result| {
+                if self.filter.term.get_untracked() != term {
+                    return;
+                }
+                self.loading.set(false);
+                if !self.active.get_untracked() {
+                    return;
+                }
+                match result {
+                    Err(_) => self.error.set(Some("无法读取离线任务，请刷新重试".into())),
+                    Ok(snapshot) => self.apply(snapshot),
+                }
+            },
+        );
+    }
+
+    fn apply(self, snapshot: Snapshot) {
+        let previous = self.focus.get_untracked();
+        let old_index = match &previous {
+            Focus::Row(key, _) => self
+                .rows
+                .with(|rows| rows.iter().position(|row| row.key == *key))
+                .unwrap_or(0),
+            _ => 0,
+        };
+        let running = poll_needed(&snapshot.rows);
+        self.hidden_complete.replace(snapshot.hidden_complete);
+        if previous == Focus::Empty
+            && let Some(first) = snapshot.rows.first()
+        {
+            self.focus.set(Focus::Row(first.key.clone(), false));
+        }
+        if let Focus::Row(key, action) = previous
+            && !snapshot.rows.iter().any(|row| row.key == key)
+        {
+            self.focus.set(
+                snapshot
+                    .rows
+                    .get(old_index.min(snapshot.rows.len().saturating_sub(1)))
+                    .map_or(Focus::Empty, |row| Focus::Row(row.key.clone(), action)),
+            );
+        }
+        if let Some(Confirmation::Remove(key)) = self.confirmation.get_untracked()
+            && !snapshot.rows.iter().any(|row| row.key == key)
+        {
+            self.confirmation.set(None);
+        }
+        self.error.set(
+            snapshot
+                .notice
+                .map(|_| "离线队列写入失败，请检查剩余空间后重试".into()),
+        );
+        let changed = self.rows.with_untracked(|rows| *rows != snapshot.rows);
+        if changed {
+            self.rows.set(snapshot.rows);
+        }
+        self.restore_after_search();
+        if running && self.active.get_untracked() {
+            self.poll
+                .replace(Some(set_timeout(Duration::from_secs(1), move || {
+                    self.refresh()
+                })));
+        }
+    }
+
+    fn update_info(self, key: Key) {
+        let Some(service) = self.service.get() else {
+            return;
+        };
+        if !self.active.get_untracked() || self.busy.get_untracked() {
+            return;
+        }
+        self.stop_poll();
+        self.read.cancel();
+        self.error.set(None);
+        self.busy.set(true);
+        self.updating.replace(true);
+        self.operation_note
+            .set(Some("正在更新本集字幕和分段信息…".into()));
+        self.shell.load(
+            self.update,
+            Priority::Background,
+            move |_| service.update_play_info(&key),
+            move |result| {
+                self.updating.replace(false);
+                self.busy.set(false);
+                self.operation_note.set(Some(match result {
+                    Ok(saved) => format!(
+                        "本集已更新  ·  {} 条字幕轨道  ·  {} 个章节",
+                        saved.subtitles, saved.chapters
+                    ),
+                    Err(_) => "未能完整更新，请检查网络和下载账号后重试".to_owned(),
+                }));
+                self.refresh();
+            },
+        );
+    }
+
+    fn cancel_update(self) {
+        if self.updating.replace(false) {
+            self.update.cancel();
+            self.busy.set(false);
+            self.operation_note.set(None);
+        }
+    }
+
+    fn operate(self, operation: Operation) {
+        if self.busy.get_untracked() || !self.active.get_untracked() {
+            return;
+        }
+        let Some(service) = self.service.get() else {
+            return;
+        };
+        self.stop_poll();
+        self.read.cancel();
+        self.busy.set(true);
+        self.error.set(None);
+        self.operation_note.set(None);
+        let client = self.shell.client.get();
+        self.write.start(async move {
+            let result = client
+                .write(move |_| match operation {
+                    Operation::Remove(key) => service.remove(&key),
+                    Operation::Pause(key) => service.pause(&key),
+                    Operation::Resume(key) => service.resume(&key),
+                    Operation::SetPaused(yes) => service.set_paused(yes),
+                    Operation::ClearPositions => service.clear_positions(),
+                })
+                .await;
+            self.busy.set(false);
+            self.confirmation.set(None);
+            if result.is_err() {
+                self.operation_note
+                    .set(Some("操作未完成，请检查应用状态与剩余空间后重试".into()));
+            }
+            self.refresh();
+        });
+    }
+
+    fn primary(self, key: Key) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let state = self.rows.with_untracked(|rows| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .map(|row| row.state.clone())
+        });
+        self.focus.set(Focus::Row(key.clone(), false));
+        match state {
+            Some(State::Complete) => self.nav.start(Target::Offline(key)),
+            Some(State::DeleteFailed(_)) => self.confirm(key),
+            Some(State::Removing) | None => {}
+            Some(State::Downloading | State::Queued) => self.operate(Operation::Pause(key)),
+            Some(State::Paused | State::Failed(_)) => self.operate(Operation::Resume(key)),
+        }
+    }
+
+    fn confirm(self, key: Key) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.focus.set(Focus::Row(key.clone(), true));
+        self.confirm_action.set(false);
+        self.confirmation.set(Some(Confirmation::Remove(key)));
+    }
+
+    fn accept(self) {
+        match self.confirmation.get_untracked() {
+            Some(Confirmation::Remove(key)) => self.operate(Operation::Remove(key)),
+            Some(Confirmation::Resume) => self.operate(Operation::SetPaused(false)),
+            Some(Confirmation::ClearPositions) => self.operate(Operation::ClearPositions),
+            None => {}
+        }
+    }
+
+    fn back(self, close: impl Fn()) {
+        if self.filter.editing.get_untracked() {
+            self.cancel_search();
+        } else if self.picking.get_untracked() {
+            self.dismiss();
+        } else if self.confirmation.get_untracked().is_some() {
+            self.confirmation.set(None);
+        } else if self.filtered() {
+            self.filter_by("");
+        } else {
+            self.stop_poll();
+            self.read.cancel();
+            self.cancel_update();
+            close();
+        }
+    }
+
+    fn key(self, key: &str, close: impl Fn()) {
+        self.shell.note_key_event(key);
+        if key == "back" {
+            self.back(close);
+            return;
+        }
+        if self.filter.editing.get_untracked() {
+            if matches!(key, "ok" | "down") {
+                self.filter_by(&self.filter.draft.get_untracked());
+            }
+            return;
+        }
+        if self.picking.get_untracked() {
+            self.picker
+                .key(key, move || self.dismiss(), move |index| self.choose(index));
+            return;
+        }
+        if self.confirmation.get_untracked().is_some() {
+            match key {
+                "left" => self.confirm_action.set(false),
+                "right" => self.confirm_action.set(true),
+                "ok" if self.confirm_action.get_untracked() => self.accept(),
+                "ok" => self.confirmation.set(None),
+                _ => {}
+            }
+            return;
+        }
+        let focus = self.focus.get_untracked();
+        let next = match (focus, key) {
+            (Focus::Back, "ok") => {
+                self.back(close);
+                return;
+            }
+            (Focus::Empty, "ok") => {
+                self.activate_empty();
+                return;
+            }
+            (Focus::Search, "ok") | (_, "search") => {
+                self.start_search();
+                return;
+            }
+            (Focus::Row(target, _), "menu") => {
+                self.offer(Some(target));
+                return;
+            }
+            (Focus::Actions, "ok") | (_, "menu") => {
+                self.offer(None);
+                return;
+            }
+            (Focus::Refresh, "ok") => {
+                self.refresh();
+                return;
+            }
+            (Focus::Row(key, false), "ok" | "toggle") => {
+                self.primary(key);
+                return;
+            }
+            (Focus::Row(key, true), "ok") => {
+                self.confirm(key);
+                return;
+            }
+            (focus, direction) => {
+                let Some(next) = self
+                    .rows
+                    .with_untracked(|rows| navigate(rows, focus, direction))
+                else {
+                    return;
+                };
+                next
+            }
+        };
+        if let Focus::Row(key, _) = &next
+            && let Some(index) = self
+                .rows
+                .with_untracked(|rows| rows.iter().position(|row| row.key == *key))
+        {
+            self.list
+                .scroll_to_index(index as u32, Percentage(0.5), px(0.), false);
+        }
+        self.focus.set(next);
+    }
+
+    fn button(
+        self,
+        caption: impl Fn() -> &'static str + Copy + 'static,
+        focused: impl Fn() -> bool + Copy + 'static,
+        press: impl Fn() + 'static,
+    ) -> View {
+        let ctx = self.shell.ui_ctx;
+        let base = view()
+            .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
+            .min_w(px(96.))
+            .px(px(18.))
+            .justify_center()
+            .items_center()
+            .role(AccessibilityRole::Button)
+            .label(caption)
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+            .opacity(move || if self.busy.get() { 0.5_f32 } else { 1.0_f32 })
+            .on_press(press)
+            .child(
+                text(caption)
+                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                    .text_color(rgb(tokens::INK))
+                    .number_of_lines(1),
+            );
+        focus_chrome(base, ctx, focused, || true, tokens::radius::MD)
+    }
+
+    fn dialog(self) -> impl IntoElement {
+        let ctx = self.shell.ui_ctx;
+        let (title, message, action) = match self.confirmation.get_untracked() {
+            Some(Confirmation::Resume) => (
+                "继续全部已暂停任务？",
+                "应用在前台时会依次继续下载，可能消耗流量。失败的任务需单独重试。",
+                "继续",
+            ),
+            Some(Confirmation::ClearPositions) => (
+                "清空离线播放进度？",
+                "会清空此设备所有离线音频和视频的进度。下载文件、账号观看历史和云端记录将保留。",
+                "清空",
+            ),
+            Some(Confirmation::Remove(key)) if key.kind == app_core::offline::Kind::Audio => (
+                "删除这条离线音频？",
+                "将删除音频文件和对应进度，保留同一分集的视频下载。此操作无法撤销。",
+                "删除",
+            ),
+            _ => (
+                "删除此离线视频？",
+                "已下载的媒体和相关离线数据会一并删除。此操作无法撤销。",
+                "删除",
+            ),
+        };
+        view()
+            .absolute()
+            .inset_0()
+            .bg(rgb(tokens::player::SCRIM).opacity(0.76))
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .child(
+                view()
+                    .w_full()
+                    .max_w(px(480.))
+                    .p(px(24.))
+                    .gap(px(18.))
+                    .rounded(px(tokens::radius::XL))
+                    .bg(rgb(tokens::POPOVER))
+                    .border_1()
+                    .border_color(tokens::hairline())
+                    .child(
+                        text(title)
+                            .text_size(move || {
+                                px(TypeScale::for_distance(ctx.get().distance).section)
+                            })
+                            .text_color(rgb(tokens::INK))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        text(message)
+                            .text_color(rgb(tokens::MUTED))
+                            .text_size(
+                                move || px(TypeScale::for_distance(ctx.get().distance).body),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(14.))
+                            .child(self.button(
+                                || "取消",
+                                move || self.shell.keys.get() && !self.confirm_action.get(),
+                                move || self.confirmation.set(None),
+                            ))
+                            .child(self.button(
+                                move || action,
+                                move || self.shell.keys.get() && self.confirm_action.get(),
+                                move || self.accept(),
+                            )),
+                    ),
+            )
+    }
+}
+
+fn navigate(rows: &[Row], focus: Focus, direction: &str) -> Option<Focus> {
+    let first = |index: usize, action: bool| {
+        rows.get(index)
+            .map(|row| Focus::Row(row.key.clone(), action))
+    };
+    match (focus, direction) {
+        (Focus::Back, "right") | (Focus::Actions, "left") => Some(Focus::Search),
+        (Focus::Search, "left") => Some(Focus::Back),
+        (Focus::Search, "right") | (Focus::Refresh, "left") => Some(Focus::Actions),
+        (Focus::Actions, "right") => Some(Focus::Refresh),
+        (Focus::Back | Focus::Search | Focus::Actions | Focus::Refresh, "down") => {
+            first(0, false).or(Some(Focus::Empty))
+        }
+        (Focus::Empty, "up") => Some(Focus::Search),
+        (Focus::Row(key, _), "left") => Some(Focus::Row(key, false)),
+        (Focus::Row(key, _), "right") => Some(Focus::Row(key, true)),
+        (Focus::Row(target, action), direction) => {
+            let index = rows.iter().position(|row| row.key == target)?;
+            let last = rows.len().saturating_sub(1);
+            let next = match direction {
+                "up" if index == 0 => return Some(Focus::Back),
+                "up" => index - 1,
+                "pageUp" => index.saturating_sub(5),
+                "pageDown" => (index + 5).min(last),
+                "down" => (index + 1).min(last),
+                _ => return None,
+            };
+            first(next, action)
+        }
+        _ => None,
+    }
+}
+
+fn poll_needed(rows: &[Row]) -> bool {
+    rows.iter().any(|row| {
+        matches!(
+            row.state,
+            State::Downloading | State::Queued | State::Removing
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::{
+        links::Bvid,
+        offline::{Kind, Progress},
+    };
+    use std::num::NonZeroU64;
+
+    fn row(state: State) -> Row {
+        Row {
+            key: Key {
+                bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
+                cid: NonZeroU64::MIN,
+                kind: Kind::Video,
+            },
+            title: "视频".into(),
+            cover: None,
+            quality: None,
+            order: (0, 1),
+            group: app_core::offline::GroupKey::Video(Bvid::parse("BV1B7411m7LV").unwrap()),
+            state,
+            progress: Progress::default(),
+            duration_ms: 0,
+            position_ms: 0,
+        }
+    }
+
+    #[test]
+    fn inactive_tasks_do_not_keep_a_refresh_timer() {
+        assert!(!poll_needed(&[]));
+        for state in [
+            State::Paused,
+            State::Complete,
+            State::Failed("failure".into()),
+            State::DeleteFailed("failure".into()),
+        ] {
+            assert!(!poll_needed(&[row(state)]));
+        }
+        for state in [State::Queued, State::Downloading, State::Removing] {
+            assert!(poll_needed(&[row(state)]));
+        }
+    }
+
+    #[test]
+    fn progress_changes_update_rows_while_identical_snapshots_keep_the_list() {
+        let before = row(State::Downloading);
+        let mut after = before.clone();
+        assert!(before == after);
+        after.progress.bytes = 1024;
+        assert!(before != after);
+        after = before.clone();
+        after.state = State::Paused;
+        assert!(before != after);
+    }
+
+    #[test]
+    fn navigation_preserves_action_and_has_no_implicit_delete_on_entry() {
+        let rows: Vec<_> = (1..=8)
+            .map(|cid| {
+                let mut item = row(State::Complete);
+                item.key.cid = NonZeroU64::new(cid).unwrap();
+                item
+            })
+            .collect();
+        assert_eq!(navigate(&[], Focus::Back, "down"), Some(Focus::Empty));
+        assert_eq!(navigate(&[], Focus::Search, "down"), Some(Focus::Empty));
+        assert_eq!(navigate(&[], Focus::Empty, "up"), Some(Focus::Search));
+        let first = navigate(&rows, Focus::Actions, "down").unwrap();
+        assert_eq!(first, Focus::Row(rows[0].key.clone(), false));
+        let delete = navigate(&rows, first, "right").unwrap();
+        assert_eq!(navigate(&rows, delete.clone(), "up"), Some(Focus::Back));
+        let later = navigate(&rows, delete, "pageDown").unwrap();
+        assert_eq!(later, Focus::Row(rows[5].key.clone(), true));
+        let play = navigate(&rows, later, "left").unwrap();
+        assert_eq!(
+            navigate(&rows, play, "pageDown"),
+            Some(Focus::Row(rows[7].key.clone(), false))
+        );
+    }
+
+    #[test]
+    fn watch_position_is_hidden_in_private_mode_and_transfer_progress_is_bounded() {
+        let mut item = row(State::Complete);
+        item.duration_ms = 1000;
+        item.position_ms = 250;
+        assert_eq!(rows::fraction(&item, true), 0.25);
+        assert_eq!(rows::fraction(&item, false), 0.);
+        item.state = State::Paused;
+        item.progress.bytes = 110;
+        assert_eq!(rows::fraction(&item, false), 0.);
+        item.progress.total = Some(100);
+        assert_eq!(rows::fraction(&item, false), 1.);
+    }
+}

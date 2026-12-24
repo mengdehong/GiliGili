@@ -1,0 +1,176 @@
+//! Collections contain uploads with their own details and history. Seasons
+//! change the current work. Each uses the same card focus and virtual list.
+use mobile_client::playlist::{LIMIT, Queue};
+
+use super::*;
+
+impl Details {
+    pub(super) fn collection_row(self, index: usize) {
+        let data = self.data.get();
+        let Some(collection) = &data.video.collection else {
+            return;
+        };
+        if index == 0 {
+            if let Some(queue) = Queue::collection(collection) {
+                self.play_collection(queue);
+            }
+            return;
+        }
+        if let Some(episode) = collection.episodes.get(index - 1) {
+            if data.collection_index(self.player.part.get_untracked()) == Some(index - 1) {
+                self.focus.set(Focus::Player);
+                self.player.key("play");
+            } else {
+                self.follow(Target::Online(episode.playback_link(false)), index);
+            }
+        }
+    }
+
+    pub(super) fn collection_list(self) -> impl IntoElement {
+        let selected = computed(move || self.data.get().collection_index(self.player.part.get()));
+        let data = self.data.get();
+        let tv = self.shell.tv;
+        let collection = data.video.collection.as_ref();
+        let title = collection.map_or_else(String::new, |c| c.title.clone());
+        let count = collection.map_or(0, |c| c.episodes.len());
+        let action = if count > LIMIT {
+            format!("连播前 {LIMIT} 个视频")
+        } else {
+            format!("顺序连播  ·  {count} 个视频")
+        };
+        list(count + 1, move |at| {
+            let episode = move || {
+                let index = at.index().checked_sub(1)?;
+                let data = self.data.get();
+                data.video.collection.as_ref()?.episodes.get(index).cloned()
+            };
+            let active = move || at.index() > 0 && selected.get() == at.index().checked_sub(1);
+            let title = title.clone();
+            let action = action.clone();
+            self.row(at)
+                .role(AccessibilityRole::Button)
+                .accessibility_state(move || selection(active()))
+                .h(px(if tv { 86. } else { 78. }))
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                .bg(move || if active() { rgb(ACTIVE) } else { transparent() })
+                .child(
+                    when(
+                        move || at.index() == 0,
+                        move || {
+                            view()
+                                .flex_1()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.))
+                                .test_id("play-collection")
+                                .child(icon(PLAY, 24., || rgb(ACCENT)))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .gap(px(5.))
+                                        .child(label(
+                                            title.clone(),
+                                            if tv { 17. } else { 15. },
+                                            PRIMARY,
+                                        ))
+                                        .child(label(
+                                            action.clone(),
+                                            if tv { 16. } else { 14. },
+                                            ACCENT,
+                                        )),
+                                )
+                        },
+                    )
+                    .otherwise(move || {
+                        view()
+                            .flex_1()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                image(move || {
+                                    ImageSrc::from(
+                                        episode()
+                                            .and_then(|v| {
+                                                catalog::cover_url(v.cover.as_deref(), 320, false)
+                                            })
+                                            .unwrap_or_default(),
+                                    )
+                                })
+                                .w(px(if tv { 108. } else { 96. }))
+                                .aspect_ratio(16. / 9.)
+                                .bg(rgb(RAISED))
+                                .rounded(px(4.)),
+                            )
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .gap(px(4.))
+                                    .child(
+                                        text(move || {
+                                            episode().map_or_else(String::new, |v| v.title)
+                                        })
+                                        .text_size(px(if tv { 17. } else { 14. }))
+                                        .text_color(move || {
+                                            rgb(if active() { ACCENT } else { PRIMARY })
+                                        })
+                                        .number_of_lines(2),
+                                    )
+                                    .child(label(
+                                        move || {
+                                            let duration = episode()
+                                                .and_then(|v| v.duration)
+                                                .map(|d| clock(d.as_secs()))
+                                                .unwrap_or_default();
+                                            format!("{}    {duration}", at.index())
+                                        },
+                                        13.,
+                                        MUTED,
+                                    )),
+                            )
+                    }),
+                )
+        })
+        .element_ref(&self.panel)
+        .flex_1()
+        .estimated_item_size(px(if tv { 86. } else { 78. }))
+        .row_gap(px(4.))
+        .content_padding(px(8.))
+    }
+
+    pub(super) fn seasons(self) -> impl IntoElement {
+        let selected = self.data.get().series().and_then(|s| s.active_season());
+        let tv = self.shell.tv;
+        list(self.count(), move |at| {
+            let active = move || selected == Some(at.index());
+            self.row(at)
+                .role(AccessibilityRole::Button)
+                .accessibility_state(move || selection(active()))
+                .min_h(px(58.))
+                .justify_center()
+                .bg(move || if active() { rgb(ACTIVE) } else { transparent() })
+                .child(
+                    text(move || {
+                        let i = at.index();
+                        self.data
+                            .get()
+                            .series()
+                            .and_then(|s| s.info.seasons.get(i))
+                            .map(|s| s.title.clone())
+                            .unwrap_or_default()
+                    })
+                    .number_of_lines(2)
+                    .text_size(px(if tv { 18. } else { 15. }))
+                    .text_color(move || rgb(if active() { ACCENT } else { PRIMARY })),
+                )
+        })
+        .element_ref(&self.panel)
+        .flex_1()
+        .initial_scroll_index(selected.unwrap_or_default())
+        .estimated_item_size(px(58.))
+        .content_padding(px(10.))
+        .row_gap(px(4.))
+    }
+}

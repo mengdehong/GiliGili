@@ -1,0 +1,105 @@
+//! Interpret host-normalized chords only after the active panel has had the
+//! opportunity to retain focus. No changing clips behind an open menu.
+use super::*;
+use media_core::playback::{Direction, NORMAL_RATE, step_rate};
+use ui_model::shortcuts::{self, Shortcut};
+
+impl Player {
+    pub(in crate::features) fn handle_shortcut(
+        self,
+        key: &str,
+        blocked: impl FnOnce() -> bool,
+        page: impl FnOnce(Shortcut) -> bool,
+    ) {
+        if self.statistics.visible.get_untracked()
+            && shortcuts::default_player(key) == Some(Shortcut::Stats)
+        {
+            self.hide_statistics();
+            return;
+        }
+        if untracked(|| {
+            lifecycle() == Lifecycle::Background
+                || self.shell.in_pip.get()
+                || blocked()
+                || self.downloading.get()
+                || self.selecting()
+                || self.story.restoring()
+        }) {
+            return;
+        }
+        let action = shortcuts::default_player(key);
+        if self.lock.active.get_untracked() && !action.is_some_and(Shortcut::allowed_while_locked) {
+            self.lock.reveal();
+            return;
+        }
+        if let Some(fraction) = shortcuts::seek_fraction(key) {
+            let duration = self
+                .status
+                .with_untracked(|s| s.output_ready().then_some(s.duration_ms));
+            if let Some(duration) = duration.filter(|&value| value > 0) {
+                let target = (duration as f64 * fraction).round() as u64;
+                self.command("seek", json!(target));
+                self.show_sample(target, true);
+            }
+            return;
+        }
+        if shortcuts::default_app(key) == Some(Shortcut::Search) {
+            if !page(Shortcut::Search) && !self.audio_only() {
+                self.find_caption();
+            }
+            return;
+        }
+        if let Some(action) = action {
+            self.shell.keys.set(true);
+            if !page(action) {
+                self.shortcut(action);
+            }
+        }
+    }
+
+    fn shortcut(self, action: Shortcut) {
+        let video = !self.audio_only();
+        self.cancel_hold();
+        match action {
+            Shortcut::Fullscreen => self.activate(Tool::Expand),
+            Shortcut::Lock if self.full.get_untracked() && video => self.activate(Tool::Lock),
+            Shortcut::Pip if self.shell.pip && video => self.activate(Tool::Picture),
+            Shortcut::Mute => self.activate(Tool::Sound),
+            Shortcut::Stats => self.activate(Tool::Statistics),
+            Shortcut::Rotate if video => self.rotate_picture(false),
+            Shortcut::Repeat => self.toggle_repeat(),
+            Shortcut::CopyTimeLink if self.shell.clipboard => self.copy_position(),
+            Shortcut::Quality if self.offline.is_none() => self.activate(Tool::Video),
+            Shortcut::AudioOnly if self.shell.online_audio && self.offline.is_none() => {
+                self.toggle_audio()
+            }
+            Shortcut::Danmaku if video => self.activate(Tool::Danmaku),
+            Shortcut::Captions if video => self.toggle_captions(),
+            Shortcut::SkipSegment => {
+                self.skip_credits();
+            }
+            Shortcut::NextEpisode if self.has_neighbor(true) => self.step(Move::Next),
+            Shortcut::PreviousEpisode if self.has_neighbor(false) => self.step(Move::Previous),
+            Shortcut::RateNormal => self.apply_rate(NORMAL_RATE),
+            Shortcut::RateDown | Shortcut::RateUp => {
+                let current = (100. * self.speed.get_untracked()).round() as u16;
+                let direction = if action == Shortcut::RateDown {
+                    Direction::Backward
+                } else {
+                    Direction::Forward
+                };
+                if let Some(rate) = step_rate(RATES, current, direction) {
+                    self.apply_rate(rate);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn apply_rate(self, rate: u16) {
+        let rate = f64::from(rate) / 100.;
+        self.speed.set(rate);
+        self.command("rate", json!(rate));
+        self.message(format!("播放速度 · {rate}×"));
+    }
+}

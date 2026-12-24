@@ -1,0 +1,594 @@
+//! Topics work without a saved account. Personal feeds and the followed
+//! author list are offered only on a host with protected account storage.
+use std::num::NonZeroU64;
+
+use mobile_client::social::{self, Filter, Heading, Link, Order, Query, Stream};
+use nsh_core::ResizeMode;
+
+use super::*;
+use crate::{
+    kit::focus::{focus_card_chrome, focus_chrome, shows_focus},
+    picker::{Choice, Picker},
+    policy::UiContext,
+    tokens::{self, ControlScale, TypeScale},
+};
+
+pub(super) fn reset_account(route: &Browse) -> Option<Browse> {
+    if let Browse::Social(q) = route
+        && matches!(
+            q.stream,
+            Stream::Authors | Stream::Following(_) | Stream::Timeline(_)
+        )
+    {
+        return Some(Browse::Social(Query::topics("")));
+    }
+    None
+}
+
+pub(super) fn filtered(route: &Browse) -> bool {
+    matches!(route, Browse::Social(Query{stream: Stream::Topics(term),..}) if !term.is_empty())
+}
+
+pub(super) fn directory(route: &Browse) -> bool {
+    matches!(route, Browse::Social(q) if q.stream.directory())
+}
+
+pub(super) fn directory_height(ctx: UiContext) -> f32 {
+    if ctx.is_tv() { 92. } else { 76. }
+}
+
+pub(super) fn tile(
+    b: Browser,
+    at: Position,
+    read: impl Fn() -> Option<Rc<Card>> + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let ctx = b.shell.ui_ctx;
+    let person =
+        move || read().is_some_and(|c| matches!(c.target, Target::Social(Link::Following(_))));
+    let title = move || read().map_or_else(String::new, |c| c.title.clone());
+    let base = view()
+        .w_full()
+        .h(move || px(directory_height(ctx.get())))
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::space::MD))
+        .px(move || px(if ctx.get().is_tv() { 14. } else { 11. }))
+        .role(AccessibilityRole::Button)
+        .bind_test_id(move || format!("social-card-{}", at.index()))
+        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+        .label(title)
+        .on_press(move || {
+            b.shell.note_touch_input();
+            b.show(at.index());
+        })
+        .child(
+            when(person, move || {
+                image(move || {
+                    ImageSrc::from(
+                        read()
+                            .and_then(|c| catalog::cover_url(c.cover.as_deref(), 160, false))
+                            .unwrap_or_default(),
+                    )
+                })
+                .object_fit(ResizeMode::Cover)
+                .size(move || px(if ctx.get().is_tv() { 54. } else { 44. }))
+                .rounded_full()
+                .overflow_hidden()
+            })
+            .otherwise(move || {
+                view()
+                    .size(move || px(if ctx.get().is_tv() { 54. } else { 44. }))
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(tokens::CHROME))
+                    .rounded_full()
+                    .child(dynamic(move || {
+                        let icon_size = if ctx.get().is_tv() { 30. } else { 24. };
+                        icon(SOCIAL, icon_size, || rgb(tokens::ACCENT))
+                    }))
+            }),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(
+                    text(title)
+                        .text_color(rgb(tokens::INK))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(move || {
+                            px(TypeScale::for_distance(ctx.get().distance).card_title)
+                        })
+                        .number_of_lines(2),
+                )
+                .child(when(person, move || {
+                    text(move || read().map_or_else(String::new, |c| c.owner.clone()))
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                        .text_color(rgb(tokens::MUTED))
+                        .number_of_lines(1)
+                })),
+        );
+    focus_card_chrome(base, ctx, focused, tokens::radius::MD)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Header {
+    id: Stored<Option<NonZeroU64>>,
+    data: Signal<Option<Rc<Heading>>>,
+    request: Task,
+}
+
+impl Header {
+    pub(super) fn new() -> Self {
+        Self {
+            id: stored(None),
+            data: signal_with(None, SignalEquals::Never),
+            request: Task::new(),
+        }
+    }
+
+    pub(super) fn reset(self) {
+        self.request.cancel();
+        self.id.replace(None);
+        self.data.set(None);
+    }
+
+    pub(super) fn load(self, shell: Shell, query: &Query, refresh: bool) {
+        let Stream::Topic { id, .. } = query.stream else {
+            self.reset();
+            return;
+        };
+        if self.id.get() == Some(id) && !refresh {
+            return;
+        }
+        if self.id.replace(Some(id)) != Some(id) {
+            self.data.set(None);
+        }
+        shell.load(
+            self.request,
+            Priority::Background,
+            move |app| social::topic(app, id),
+            move |result| {
+                if self.id.get() == Some(id)
+                    && let Ok(heading) = result
+                {
+                    self.data.set(Some(Rc::new(heading)));
+                }
+            },
+        );
+    }
+
+    pub(super) fn title(self, query: &Query) -> String {
+        if let Stream::Topic { id, .. } = query.stream
+            && self.id.get() == Some(id)
+            && let Some(data) = self.data.get()
+            && !data.title.is_empty()
+        {
+            format!("#{}#", data.title)
+        } else {
+            query.heading()
+        }
+    }
+
+    pub(super) fn view(self, b: Browser) -> View {
+        let ctx = b.shell.ui_ctx;
+        let subtitle = move || {
+            self.data.get().map_or_else(String::new, |data| {
+                let likes = format!("{} 赞", number(data.likes));
+                if data.description.is_empty() {
+                    likes
+                } else {
+                    format!("{likes}   ·   {}", data.description)
+                }
+            })
+        };
+        view()
+            .bg(rgb(tokens::CHROME))
+            .flex_none()
+            .test_id("social-header")
+            .border_b_1()
+            .border_color(tokens::hairline())
+            .child(when(
+                move || self.data.with(Option::is_some),
+                move || {
+                    text(subtitle)
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                        .text_color(rgb(tokens::MUTED))
+                        .number_of_lines(1)
+                        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
+                        .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
+                        .mt(px(5.))
+                        .mb(px(6.))
+                        .text_center()
+                        .test_id("topic-description")
+                },
+            ))
+            .child(dynamic(move || {
+                let Browse::Social(query) = b.route.get() else {
+                    return None;
+                };
+                b.revision.get();
+                b.count.get();
+                let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
+                let (tabs, current) = tabs(&query, &order, b.shell.secure_storage);
+                let folded = order.folded;
+                Some(
+                    view()
+                        .child(
+                            view()
+                                .flex_row()
+                                .justify_center()
+                                .items_center()
+                                .h(move || px(if ctx.get().is_tv() { 58. } else { 48. }))
+                                .pl(move || {
+                                    px(ctx.get().overscan_padding().left + tokens::space::SM)
+                                })
+                                .pr(move || {
+                                    px(ctx.get().overscan_padding().right + tokens::space::SM)
+                                })
+                                .gap(px(tokens::space::XS))
+                                .child(tabs.into_iter().enumerate().map(move |(i, tab)| {
+                                    let active = i == current;
+                                    let focus = move || b.focused(Focus::Filter(i));
+                                    let base = view()
+                                        .flex_1()
+                                        .max_w(move || {
+                                            px(if ctx.get().is_tv() { 158. } else { 124. })
+                                        })
+                                        .h(move || {
+                                            px(ControlScale::for_distance(ctx.get().distance)
+                                                .pill_height)
+                                        })
+                                        .items_center()
+                                        .justify_center()
+                                        .role(AccessibilityRole::Tab)
+                                        .label(tab.label.clone())
+                                        .test_id(&format!("social-tab-{i}"))
+                                        .accessibility_state(move || {
+                                            selection(active || shows_focus(ctx.get(), focus()))
+                                        })
+                                        .on_press(move || {
+                                            b.shell.note_touch_input();
+                                            activate(b, i);
+                                        })
+                                        .child(
+                                            text(tab.label)
+                                                .text_size(move || {
+                                                    px(TypeScale::for_distance(ctx.get().distance)
+                                                        .label)
+                                                })
+                                                .text_color(move || {
+                                                    let is_focused =
+                                                        shows_focus(ctx.get(), focus());
+                                                    rgb(if is_focused || active {
+                                                        tokens::ACCENT
+                                                    } else {
+                                                        tokens::INK
+                                                    })
+                                                })
+                                                .number_of_lines(1),
+                                        );
+                                    focus_chrome(
+                                        base,
+                                        ctx,
+                                        focus,
+                                        move || active,
+                                        tokens::radius::MD,
+                                    )
+                                })),
+                        )
+                        .when(folded, |v| {
+                            v.child(
+                                text("部分动态已折叠")
+                                    .text_size(move || {
+                                        px(TypeScale::for_distance(ctx.get().distance).meta)
+                                    })
+                                    .text_color(rgb(tokens::MUTED))
+                                    .number_of_lines(1)
+                                    .px(px(tokens::space::MD))
+                                    .mb(px(5.)),
+                            )
+                        }),
+                )
+            }))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Topics,
+    Search,
+    Feed(Filter),
+    Sort(i32),
+    More,
+}
+
+struct Button {
+    label: String,
+    action: Action,
+}
+
+impl Button {
+    fn new(label: &str, action: Action) -> Self {
+        Self {
+            label: label.to_owned(),
+            action,
+        }
+    }
+}
+
+fn range(query: &Query, order: &Order, personal: bool) -> (usize, usize) {
+    if let Stream::Topic { sort, .. } = query.stream {
+        let selected = sort.or(order.selected);
+        let index = order
+            .sorts
+            .iter()
+            .position(|s| Some(s.id) == selected)
+            .unwrap_or_default()
+            .min(3);
+        return (index, order.sorts.len().min(4));
+    }
+    if !personal {
+        return (0, 1);
+    }
+    let index = match query.stream {
+        Stream::Topics(_) => 0,
+        Stream::Timeline(Filter::All) => 1,
+        Stream::Timeline(Filter::Video) => 2,
+        Stream::Timeline(Filter::Pictures) => 3,
+        _ => 4,
+    };
+    (index, 4)
+}
+
+fn tabs(query: &Query, order: &Order, personal: bool) -> (Vec<Button>, usize) {
+    let (index, last) = range(query, order, personal);
+    let mut buttons = Vec::with_capacity(last + 1);
+    if matches!(query.stream, Stream::Topic { .. }) {
+        buttons.extend(
+            order
+                .sorts
+                .iter()
+                .take(3)
+                .map(|item| Button::new(&item.label, Action::Sort(item.id))),
+        );
+        if order.sorts.len() > 3 {
+            buttons.push(Button::new("更多排序", Action::More));
+        }
+        buttons.push(Button::new("话题广场", Action::Topics));
+    } else {
+        buttons.push(Button::new("话题", Action::Topics));
+        if personal {
+            buttons.extend([
+                Button::new("关注", Action::Feed(Filter::All)),
+                Button::new("视频", Action::Feed(Filter::Video)),
+                Button::new("图文", Action::Feed(Filter::Pictures)),
+                Button::new("更多", Action::More),
+            ]);
+        } else {
+            buttons.push(Button::new("搜索话题", Action::Search));
+        }
+    }
+    (buttons, index)
+}
+
+pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
+    b.rows.with(|rows| {
+        range(
+            query,
+            rows.order.as_ref().unwrap_or(&Order::default()),
+            b.shell.secure_storage,
+        )
+    })
+}
+
+pub(super) fn activate(b: Browser, index: usize) {
+    let Browse::Social(q) = b.route.get_untracked() else {
+        return;
+    };
+    let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
+    let (buttons, _) = tabs(&q, &order, b.shell.secure_storage);
+    let Some(button) = buttons.get(index) else {
+        return;
+    };
+    match button.action {
+        Action::Topics => {
+            if matches!(q.stream, Stream::Topic { .. })
+                && b.previous.with(|parents| {
+                    parents
+                        .front()
+                        .is_some_and(|p| p.video.is_none() && topics(&p.grid.route))
+                })
+            {
+                b.back();
+                return;
+            }
+            b.view_social(Query::topics(""), Focus::Filter(0));
+        }
+        Action::Search => b.sheet.set(Some(Sheet::Find)),
+        Action::Feed(filter) => {
+            b.view_social(Stream::Timeline(filter).into(), Focus::Filter(index))
+        }
+        Action::Sort(sort) => b.sort_topic(q, sort, index),
+        Action::More => b.sheet.set(Some(Sheet::Social)),
+    }
+}
+
+fn topics(route: &Browse) -> bool {
+    matches!(
+        route,
+        Browse::Social(Query {
+            stream: Stream::Topics(_),
+            ..
+        })
+    )
+}
+
+impl Browser {
+    fn view_social(self, query: Query, focus: Focus) {
+        let route = Browse::Social(query);
+        if self.route.get_untracked() == route && self.error.get_untracked().is_none() {
+            self.focus.set(focus);
+            self.anchor.replace(0);
+            self.list.scroll_to_offset(px(0.), true);
+            return;
+        }
+        self.reset_grid();
+        self.route.set(route);
+        self.focus.set(focus);
+        self.fetch(Load::Open);
+    }
+
+    fn sort_topic(self, mut query: Query, sort: i32, index: usize) {
+        let Stream::Topic {
+            sort: requested, ..
+        } = &mut query.stream
+        else {
+            return;
+        };
+        let Some(mut order) = self.rows.with(|rows| rows.order.clone()) else {
+            return;
+        };
+        if order.selected == Some(sort) && self.error.get_untracked().is_none() {
+            self.list.scroll_to_offset(px(0.), true);
+            return;
+        }
+        *requested = Some(sort);
+        order.selected = Some(sort);
+        order.folded = false;
+        self.reset_grid();
+        self.rows.with(|r| r.order = Some(order));
+        self.route.set(Browse::Social(query));
+        self.focus.set(Focus::Filter(index));
+        self.fetch(Load::Open);
+    }
+
+    pub(super) fn search_topics(self, term: &str) {
+        let query = Query::topics(term);
+        let previous = self.route.get_untracked();
+        if topics(&previous) {
+            self.view_social(query, Focus::Card(0));
+        } else if matches!(previous, Browse::Social(_)) {
+            self.open_grid(Browse::Social(query), None);
+        }
+    }
+}
+
+pub(super) fn more(b: Browser) -> View {
+    let Some(q) = b.route.with_untracked(|route| match route {
+        Browse::Social(query) => Some(query.clone()),
+        _ => None,
+    }) else {
+        return view();
+    };
+    let picker = Picker::for_shell(b.shell);
+    let topic = matches!(q.stream, Stream::Topic { .. });
+    let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
+    let options = [
+        Stream::Authors,
+        Stream::Timeline(Filter::Forward),
+        Stream::Timeline(Filter::Series),
+    ];
+    if topic {
+        picker.set(
+            "话题排序",
+            order
+                .sorts
+                .iter()
+                .map(|s| Choice::new(s.label.clone(), "", Some(s.id) == order.selected))
+                .collect(),
+            None,
+        );
+    } else {
+        picker.set(
+            "关注动态",
+            options
+                .iter()
+                .map(|stream| {
+                    let label = match stream {
+                        Stream::Timeline(f) => f.label(),
+                        _ => "关注的 UP 主",
+                    };
+                    Choice::new(label, "", q.stream == *stream)
+                })
+                .collect(),
+            None,
+        );
+    }
+    let close = move || b.sheet.set(None);
+    let select = stored((q, order, options));
+    let choose = move |i: usize| {
+        close();
+        select.with(|(q, order, options)| {
+            if topic {
+                if let Some(sort) = order.sorts.get(i) {
+                    b.sort_topic(q.clone(), sort.id, i.min(3));
+                }
+            } else if let Some(stream) = options.get(i) {
+                b.view_social(stream.clone().into(), Focus::Filter(4));
+            }
+        });
+    };
+    on_back_press(move || {
+        close();
+        true
+    });
+    on_host_event("lab.key", move |event| {
+        if let Some(key) = event.as_str() {
+            picker.key(key, close, choose);
+        }
+    });
+    picker.view(close, choose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::dynamics::TopicSort;
+
+    #[test]
+    fn visible_buttons_match_keyboard_bounds_and_account_capabilities() {
+        let order = Order::default();
+        let q = Query::topics("");
+        let (guest, index) = tabs(&q, &order, false);
+        assert_eq!(guest.len(), 2);
+        assert_eq!(guest[index].action, Action::Topics);
+        assert_eq!(guest[1].action, Action::Search);
+        let q = Query::from(Stream::Timeline(Filter::Pictures));
+        let (member, index) = tabs(&q, &order, true);
+        assert_eq!(member[index].action, Action::Feed(Filter::Pictures));
+        assert_eq!(member.len(), range(&q, &order, true).1 + 1);
+        assert!(
+            matches!(reset_account(&Browse::Social(q)),Some(Browse::Social(q)) if q.stream.directory())
+        );
+    }
+
+    #[test]
+    fn overflow_sorts_remain_reachable_and_do_not_shift_directory_focus() {
+        let mut query = Link::Topic(NonZeroU64::MIN).query("test".into());
+        let mut order = Order::default();
+        for count in 0..=8 {
+            order.sorts = (0..count)
+                .map(|id| TopicSort {
+                    id,
+                    label: id.to_string(),
+                })
+                .collect();
+            order.selected = Some(count - 1);
+            let (buttons, active) = tabs(&query, &order, true);
+            assert_eq!(buttons.last().map(|b| b.action), Some(Action::Topics));
+            assert_eq!(range(&query, &order, true), (active, buttons.len() - 1));
+            if count > 3 {
+                assert_eq!(buttons[active].action, Action::More);
+            }
+        }
+        query.stream = Stream::Topic {
+            id: NonZeroU64::MIN,
+            sort: Some(1),
+        };
+        assert_eq!(range(&query, &order, true), (1, 4));
+    }
+}
