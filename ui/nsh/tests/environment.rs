@@ -18,7 +18,7 @@ fn missing_then_invalid_launch_is_visible_and_does_not_open_a_store() -> Result<
     let private = tempfile::tempdir().map_err(|_| "temporary root")?;
     let root = windowed_root::<ui_nsh::App>()
         .app_id("io.github.giligili.lab.environment.test")
-        .capabilities_json(r#"{"host":["lab.environment","lab.getEnvironment"]}"#);
+        .capabilities_json(r#"{"host":["lab.environment","lab.getEnvironment","lab.key"]}"#);
     let mut config = EngineConfig::new(root);
     config.data_dir = Some(private.path().join("state"));
     config.support_dir = Some(private.path().join("runtime"));
@@ -30,6 +30,11 @@ fn missing_then_invalid_launch_is_visible_and_does_not_open_a_store() -> Result<
     )
     .map_err(|_| "missing event")?;
     assert!(ui.shows("重试"));
+    ui.send_host_event("lab.key", json!("ok"))
+        .map_err(|_| "remote retry")?;
+    ui.wait_for_within("text:正在打开 GiliGili", Duration::from_secs(1))
+        .map_err(|_| "retry did not start")?;
+    assert!(!ui.shows("重试"));
     let files = private.path().join("files");
     ui.send_host_event("lab.environment", json!({"files":files}))
         .map_err(|_| "late event")?;
