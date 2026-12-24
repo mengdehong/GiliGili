@@ -992,16 +992,31 @@ impl Browser {
                 let source = if opening.stale { "stale" } else { "snapshot" };
                 self.shell.initial_page.replace(Some(source));
             }
+            if tab == Home::Weekly
+                && self.shell.family == UiFamily::LargeScreen
+                && !opening.refresh
+                && let Some(issue) = page.issue.as_ref()
+            {
+                self.sections.load(
+                    self,
+                    &Browse::Channel(Channel::Weekly(issue.clone())),
+                    false,
+                );
+            }
             self.display(page, Load::Open);
         }
         if !opening.refresh {
             return Ok(None);
         }
-        let page = client
+        let mut page = client
             .read(Priority::Interactive, move |app| {
                 snapshots::fetch(app, opening.ticket, prefs, refresh)
             })
             .await?;
+        if tab == Home::Weekly && self.shell.family == UiFamily::LargeScreen {
+            self.sections
+                .issues(std::mem::take(&mut page.weekly_issues));
+        }
         // A background refresh can prime the next open without moving the
         // card under the viewer or replacing a grid behind the player.
         let engaged = self.detail.current.get_untracked().is_some()

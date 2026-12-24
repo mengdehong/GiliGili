@@ -326,6 +326,7 @@ impl Browse {
 
 pub struct Loaded {
     pub issue: Option<app_core::feed::WeeklyIssue>,
+    pub weekly_issues: Vec<app_core::feed::WeeklyIssue>,
     pub page: Page,
     pub identity: Option<Identity>,
     pub order: Option<social::Order>,
@@ -337,6 +338,7 @@ impl From<Page> for Loaded {
             page,
             identity: None,
             issue: None,
+            weekly_issues: Vec::new(),
             order: None,
         }
     }

@@ -20,7 +20,7 @@ pub(crate) fn home_page(
     }
     let request = request(home, cursor, refresh)?;
     let reader = Reader::selected(app, Purpose::Recommendations)?;
-    let mut issue = None;
+    let mut weekly_issues = Vec::new();
     let listing = match home {
         Home::Recommended => {
             Listing::Recommended(prefs.source_for(reader.session.as_ref().map(|s| s.account())))
@@ -28,8 +28,8 @@ pub(crate) fn home_page(
         Home::Popular => Listing::Popular,
         Home::Ranking => Listing::Ranking(RankCategory::All),
         Home::Weekly => {
-            issue = channels::issues_for(app, &reader)?.into_iter().next();
-            let Some(issue) = issue.as_ref() else {
+            weekly_issues = channels::issues_for(app, &reader)?;
+            let Some(issue) = weekly_issues.first() else {
                 return Ok(Page {
                     items: vec![],
                     next: None,
@@ -46,7 +46,8 @@ pub(crate) fn home_page(
     };
     let page = list(app, listing, &reader, request, &prefs.filters)?;
     Ok(Loaded {
-        issue,
+        issue: weekly_issues.first().cloned(),
+        weekly_issues,
         ..page.into()
     })
 }

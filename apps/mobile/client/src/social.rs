@@ -473,6 +473,7 @@ pub fn load(
     });
     Ok(Loaded {
         issue: None,
+        weekly_issues: Vec::new(),
         page: Page { items, next },
         identity: Some(identity),
         order: matches!(stream, Stream::Topic { .. }).then_some(order),

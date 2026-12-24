@@ -89,8 +89,8 @@ impl Sections {
                     },
                 );
             }
-            _ if route.tab() == Some(Home::Weekly)
-                && (refresh || self.issues.with(|v| v.is_empty())) =>
+            Browse::Channel(Channel::Weekly(_))
+                if refresh || self.issues.with(|v| v.is_empty()) =>
             {
                 b.shell.load(
                     self.request,
@@ -108,6 +108,11 @@ impl Sections {
             }
             _ => {}
         }
+    }
+
+    pub(in crate::features::feed) fn issues(self, issues: Vec<WeeklyIssue>) {
+        self.issues.replace(issues);
+        self.version.update(|n| *n += 1);
     }
 
     pub(in crate::features::feed) async fn schedule(
@@ -298,7 +303,7 @@ impl Sections {
                     );
                 }
             }
-            Entry::Week if self.failed.get_untracked() => self.load(b, &route, true),
+            Entry::Week if self.issues.with(|items| items.is_empty()) => b.fetch(Load::Refresh),
             Entry::Select(_) | Entry::Week => {
                 self.anchor
                     .replace(self.targets.with(|refs| refs.get(i).copied()));
@@ -379,6 +384,10 @@ impl Sections {
                                 }
                             },
                         )
+                        .accessibility_state(move || AccessibilityState {
+                            disabled: !enabled,
+                            ..selection(focused())
+                        })
                         .disabled(!enabled)
                         .opacity(if enabled { 1. } else { 0.35 })
                         .test_id(if newer {
