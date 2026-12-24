@@ -7,6 +7,7 @@ use app_core::accounts::{Identity, LoginRequest, Purpose};
 use mobile_client::account::{self, AccountSnapshot, QrForeground, QrLogin, QrStatus};
 use nsh_core::element::ImageSrc;
 
+use super::feed::{Browser, PageRail};
 use super::*;
 use crate::{
     kit::{
@@ -55,6 +56,7 @@ enum LoginDisplay {
 
 #[derive(Clone, Copy)]
 struct AccountPage<C: Fn() + Copy + 'static> {
+    rail: PageRail,
     shell: Shell,
     close: C,
     owner: Owner,
@@ -78,10 +80,13 @@ struct AccountPage<C: Fn() + Copy + 'static> {
 
 pub(super) fn page(
     shell: Shell,
+    browser: Option<Browser>,
     login: bool,
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let phase = signal(Phase::Idle);
     let page = AccountPage {
+        rail: PageRail::new(browser, Primary::Mine, move || phase.get() == Phase::Saving),
         shell,
         close,
         owner: Owner::current(),
@@ -92,7 +97,7 @@ pub(super) fn page(
         focus: signal(2),
         message: signal(String::new()),
         reading: signal(true),
-        phase: signal(Phase::Idle),
+        phase,
         image: signal_with(None, SignalEquals::Never),
         flow: stored(None),
         foreground: stored(None),
@@ -158,6 +163,9 @@ pub(super) fn page(
             page.leave();
             return;
         }
+        if page.rail.key(key, page.focus.get_untracked() == 0) {
+            return;
+        }
         if key == "ok" {
             page.activate(page.focus.get_untracked());
             return;
@@ -186,7 +194,9 @@ pub(super) fn page(
         true
     });
     let ctx = shell.ui_ctx;
-    let wide_qr = move || ctx.get().window != WindowClass::Compact;
+    let wide_qr = move || {
+        ctx.get().window != WindowClass::Compact && page.rail.content_width(ctx.get()) >= 540.
+    };
     view()
         .absolute()
         .inset_0()
@@ -197,7 +207,7 @@ pub(super) fn page(
                 ctx,
                 BACK,
                 "返回",
-                move || shell.keys.get() && page.focus.get() == 0,
+                move || shell.keys.get() && !page.rail.focused() && page.focus.get() == 0,
                 || false,
                 move || {
                     shell.note_touch_input();
@@ -214,7 +224,7 @@ pub(super) fn page(
                 ctx,
                 REFRESH,
                 "刷新账号",
-                move || shell.keys.get() && page.focus.get() == 1,
+                move || shell.keys.get() && !page.rail.focused() && page.focus.get() == 1,
                 || false,
                 move || {
                     shell.note_touch_input();
@@ -223,62 +233,84 @@ pub(super) fn page(
             )
             .test_id("account-refresh"),
         ))
-        .child(when(
-            move || page.reading.get() || !page.message.get().is_empty(),
-            move || {
-                view()
-                    .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
-                    .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
-                    .py(px(tokens::space::SM))
-                    .child(
-                        text(move || {
-                            if page.reading.get() && page.message.get().is_empty() {
-                                "正在读取本机账号…".to_owned()
-                            } else {
-                                page.message.get()
-                            }
-                        })
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED)),
-                    )
-            },
-        ))
         .child(
-            view()
-                .flex_1()
-                .min_h_0()
-                .pl(move || px(ctx.get().overscan_padding().left))
-                .pr(move || px(ctx.get().overscan_padding().right))
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .style_when(wide_qr, |style| style.flex_row().justify_center())
-                .child(when(
-                    move || page.image.get().is_some(),
-                    move || {
-                        view()
-                            .p(px(tokens::space::LG))
-                            .items_center()
-                            .justify_center()
-                            .flex_none()
-                            .child(dynamic(move || {
-                                page.image.get().map(|source| {
-                                    image(source).size(px(if wide_qr() { 270. } else { 190. }))
-                                })
-                            }))
-                    },
-                ))
-                .child(
-                    list(
-                        move || page.rows.with(|rows| rows.len()),
-                        move |at| page.row(at),
-                    )
-                    .element_ref(&page.list)
-                    .style_when(wide_qr, |s| s.max_w(px(tokens::space::SETTINGS_MAX_WIDTH)))
+            page.rail.body(
+                ctx,
+                view()
                     .flex_1()
-                    .estimated_item_size(move || px(if ctx.get().is_tv() { 62. } else { 50. }))
-                    .content_padding(px(tokens::space::SM))
-                    .row_gap(px(tokens::space::XS))
-                    .on_scroll_drag_start(move |_: &Point<Points>| page.shell.note_touch_input()),
-                ),
+                    .min_h_0()
+                    .child(when(
+                        move || page.reading.get() || !page.message.get().is_empty(),
+                        move || {
+                            view()
+                                .pl(px(tokens::space::LG))
+                                .pr(move || {
+                                    px(ctx.get().overscan_padding().right + tokens::space::SM)
+                                })
+                                .py(px(tokens::space::SM))
+                                .child(
+                                    text(move || {
+                                        if page.reading.get() && page.message.get().is_empty() {
+                                            "正在读取本机账号…".to_owned()
+                                        } else {
+                                            page.message.get()
+                                        }
+                                    })
+                                    .text_size(move || {
+                                        px(TypeScale::for_distance(ctx.get().distance).meta)
+                                    })
+                                    .text_color(rgb(tokens::MUTED)),
+                                )
+                        },
+                    ))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_h_0()
+                            .pr(move || px(ctx.get().overscan_padding().right))
+                            .pb(move || px(ctx.get().overscan_padding().bottom))
+                            .style_when(wide_qr, |style| style.flex_row().justify_center())
+                            .child(when(
+                                move || page.image.get().is_some(),
+                                move || {
+                                    view()
+                                        .p(px(tokens::space::LG))
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_none()
+                                        .child(dynamic(move || {
+                                            page.image.get().map(|source| {
+                                                image(source).size(px(if wide_qr() {
+                                                    270.
+                                                } else {
+                                                    190.
+                                                }))
+                                            })
+                                        }))
+                                },
+                            ))
+                            .child(
+                                list(
+                                    move || page.rows.with(|rows| rows.len()),
+                                    move |at| page.row(at),
+                                )
+                                .element_ref(&page.list)
+                                .style_when(wide_qr, |s| {
+                                    s.max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
+                                })
+                                .flex_1()
+                                .estimated_item_size(move || {
+                                    px(if ctx.get().is_tv() { 62. } else { 50. })
+                                })
+                                .content_padding(px(tokens::space::SM))
+                                .row_gap(px(tokens::space::XS))
+                                .on_scroll_drag_start(
+                                    move |_: &Point<Points>| page.shell.note_touch_input(),
+                                ),
+                            ),
+                    ),
+                || false,
+            ),
         )
 }
 
@@ -309,6 +341,9 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     }
 
     fn leave(self) {
+        if self.rail.key("back", false) {
+            return;
+        }
         if self.shell.family == UiFamily::LargeScreen {
             if self.remove.get_untracked().is_some() {
                 self.remove.set(None);
@@ -676,7 +711,9 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn row(self, at: Position) -> View {
         let ctx = self.shell.ui_ctx;
-        let focused = move || self.shell.keys.get() && self.focus.get() == at.index() + 2;
+        let focused = move || {
+            self.shell.keys.get() && !self.rail.focused() && self.focus.get() == at.index() + 2
+        };
         let enabled = move || self.phase.get() != Phase::Saving;
         let press = move || {
             self.shell.note_touch_input();

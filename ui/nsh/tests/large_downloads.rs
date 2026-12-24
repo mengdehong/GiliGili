@@ -10,6 +10,7 @@ fn download_sections_survive_resize_and_remote_navigation() -> Result<(), String
     ui.press("id:rail-account")?;
     ui.press("id:mine-downloads")?;
     ui.wait_for("id:cached-tab")?;
+    assert!(ui.screen().accessibility_state("id:rail-account")?.selected);
     for (dx, id) in [
         (-135., "id:downloading-tab"),
         (-135., "id:downloading-tab"),

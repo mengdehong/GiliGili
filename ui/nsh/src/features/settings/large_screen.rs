@@ -132,7 +132,7 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .items_center()
-            .pl(move || px(ctx.get().overscan_padding().left))
+            .min_w_0()
             .pr(move || px(ctx.get().overscan_padding().right))
             .pb(move || px(ctx.get().overscan_padding().bottom))
             .child(
@@ -144,7 +144,7 @@ impl Editor {
                         tokens::space::SETTINGS_MAX_WIDTH + 2. * tokens::space::XXL
                     ))
                     .px(move || {
-                        px(if ctx.get().safe_width() < 540. {
+                        px(if self.rail.content_width(ctx.get()) < 540. {
                             tokens::space::SM
                         } else {
                             tokens::space::XXL

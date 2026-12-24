@@ -69,5 +69,32 @@ fn remote_moves_between_the_toolbar_groups_and_an_anchored_choice() -> Result<()
             .0,
         156.
     );
+    ui.press("id:rail-settings")?;
+    ui.wait_for("id:settings-autoplay")?;
+    let rail = ui.screen().layout("id:side-rail")?.ok_or("rail")?.bounds;
+    let button = ui
+        .screen()
+        .layout("id:rail-settings")?
+        .ok_or("settings")?
+        .bounds;
+    assert!(
+        (button.origin.x.0 - rail.origin.x.0 + (button.size.width.0 - rail.size.width.0) / 2.)
+            .abs()
+            <= 1.
+    );
+    for step in ["left", "left", "left", "left", "down"] {
+        key(&mut ui, step)?;
+    }
+    assert!(ui.screen().accessibility_state("id:rail-account")?.selected);
+    key(&mut ui, "back")?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:settings-back")?
+            .selected
+    );
+    for step in ["left", "down", "ok"] {
+        key(&mut ui, step)?;
+    }
+    ui.wait_for("id:media-library")?;
     Ok(())
 }

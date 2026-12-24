@@ -19,6 +19,7 @@ mod phone;
 mod phone_tabs;
 mod travel;
 use navigation::Chrome;
+pub(super) use navigation::PageRail;
 mod playlist;
 mod social;
 mod social_card;
@@ -642,14 +643,8 @@ pub(crate) fn page(shell: Shell) -> View {
     // when covered by opaque fullscreen overlays so scroll/focus state is
     // preserved while preventing uiautomator node bleed-through. Keep Browse
     // visible behind translucent sheets and dialogs.
-    let opaque_covered = move || {
-        b.detail.current.get().is_some()
-            || b.gallery.visible()
-            || matches!(
-                b.sheet.get(),
-                Some(Sheet::Downloads | Sheet::Settings | Sheet::Account)
-            )
-    };
+    let opaque_covered =
+        move || b.detail.current.get().is_some() || b.gallery.visible() || b.page_open();
     let ctx = shell.ui_ctx;
 
     view()
@@ -714,6 +709,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         Sheet::Filters(group) => filters::page(b, group).into_element(),
                         Sheet::Downloads => downloads::page(
                             shell,
+                            b,
                             move || b.detail.current.get().is_some(),
                             b.detail,
                             close,
@@ -721,10 +717,11 @@ pub(crate) fn page(shell: Shell) -> View {
                         .into_element(),
                         Sheet::Recording => settings::recording(shell, close).into_element(),
                         Sheet::Feed => settings::feed::page(shell, close).into_element(),
-                        Sheet::Settings => settings::page(shell, close).into_element(),
+                        Sheet::Settings => settings::page(shell, b, close).into_element(),
                         Sheet::Shortcuts => super::shortcuts::help(shell, close).into_element(),
                         Sheet::Account => account::page(
                             shell,
+                            Some(b),
                             shell.family == UiFamily::Phone
                                 && b.locked.get_untracked()
                                 && b.route.with_untracked(social::timeline),
@@ -1415,6 +1412,13 @@ impl Browser {
             self.focus.set(Focus::Card(index));
             self.history.ask(Some(&card));
         }
+    }
+
+    fn page_open(self) -> bool {
+        matches!(
+            self.sheet.get(),
+            Some(Sheet::Downloads | Sheet::Settings | Sheet::Account)
+        )
     }
 
     fn back(self) -> bool {

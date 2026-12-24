@@ -106,6 +106,13 @@ fn full_width_toolbar_and_grouped_destinations_survive_resize() -> Result<(), St
     assert!(top.size.width.0 > 900. && rail.origin.y.0 >= top.origin.y.0 + top.size.height.0 - 1.);
     for id in ["id:one", "id:nine"] {
         let row = ui.screen().layout(id)?.unwrap();
+        assert!(
+            (row.bounds.origin.x.0 - rail.origin.x.0
+                + (row.bounds.size.width.0 - rail.size.width.0) / 2.)
+                .abs()
+                <= 1.,
+            "{id} is off center"
+        );
         assert!(!row.hidden && !row.clipped, "{id}");
     }
     assert!(ui.screen().accessibility_state("id:prev")?.disabled);

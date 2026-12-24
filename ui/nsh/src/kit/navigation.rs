@@ -195,7 +195,7 @@ pub fn destinations<T: Copy + 'static>(
         .flex_col()
         .border_r_1()
         .border_color(tokens::hairline())
-        .pl(move || px(ctx.get().overscan_padding().left))
+        .pl(move || px(ctx.get().safe_area.left))
         .pt(move || {
             px(if policy.family() == crate::policy::UiFamily::Phone {
                 ctx.get().overscan_padding().top
@@ -207,7 +207,10 @@ pub fn destinations<T: Copy + 'static>(
         .child(
             scroll()
                 .flex_1()
-                .w(move || px(ctx.get().rail_width() - 1.))
+                .w(move || {
+                    let p = ctx.get();
+                    px(p.rail_width() + p.overscan_padding().left - p.safe_area.left - 1.)
+                })
                 .on_layout(move |bounds: &Bounds<Points>| {
                     if bounds.size.height.0 > 0. {
                         measured.set(bounds.size.height.0);
@@ -261,14 +264,16 @@ pub fn workspace(
         .min_h_0()
         .flex_col()
         .child(toolbar)
-        .child(
-            view()
-                .flex_row()
-                .flex_1()
-                .min_h_0()
-                .child(sidebar)
-                .child(view().flex_1().min_w_0().min_h_0().child(content)),
-        )
+        .child(workspace_body(sidebar, content))
+}
+
+pub(crate) fn workspace_body(sidebar: impl IntoElement, content: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .flex_1()
+        .min_h_0()
+        .child(sidebar)
+        .child(view().flex_1().min_w_0().min_h_0().child(content))
 }
 
 pub fn toolbar(

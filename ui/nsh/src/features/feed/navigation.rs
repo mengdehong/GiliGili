@@ -6,6 +6,104 @@ use crate::kit::{
 use mobile_client::preferences::navigation::Navigation;
 use ui_model::navigation::NavigationLayout;
 
+#[derive(Clone, Copy)]
+enum RailOwner {
+    Browse,
+    Detail,
+    Page(PageRail),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::features) struct PageRail {
+    browser: Option<Stored<Browser>>,
+    active: Primary,
+    focus: Signal<Option<Primary>>,
+    busy: Memo<bool>,
+}
+
+impl PageRail {
+    pub(in crate::features) fn new(
+        browser: Option<Browser>,
+        active: Primary,
+        busy: impl Fn() -> bool + 'static,
+    ) -> Self {
+        let browser = browser.filter(|b| b.shell.family == UiFamily::LargeScreen);
+        let focus = signal(None);
+        if let Some(b) = browser {
+            effect(move || {
+                if !b.shell.keys.get() {
+                    focus.set(None);
+                }
+            });
+        }
+        Self {
+            browser: browser.map(stored),
+            active,
+            focus,
+            busy: computed(busy),
+        }
+    }
+
+    pub(in crate::features) fn content_width(self, ctx: UiContext) -> f32 {
+        ctx.content_width()
+            - if self.browser.is_some() {
+                ctx.rail_width()
+            } else {
+                0.
+            }
+    }
+
+    pub(in crate::features) fn body(
+        self,
+        ctx: Memo<UiContext>,
+        content: View,
+        covered: impl Fn() -> bool + Copy + 'static,
+    ) -> View {
+        let Some(b) = self.browser.map(|browser| browser.get()) else {
+            return content.pl(move || px(ctx.get().overscan_padding().left));
+        };
+        crate::kit::navigation::workspace_body(
+            b.workspace_rail(RailOwner::Page(self), covered),
+            content,
+        )
+    }
+
+    pub(in crate::features) fn focused(self) -> bool {
+        self.focus.get().is_some()
+    }
+
+    pub(in crate::features) fn key(self, key: &str, at_back: bool) -> bool {
+        let Some(b) = self.browser.map(|browser| browser.get()) else {
+            return false;
+        };
+        let key = if key == "left" && at_back && !self.focused() {
+            "rail"
+        } else {
+            key
+        };
+        b.rail_key(key, self.focus, self.active, |item| self.select(item))
+    }
+
+    fn select(self, item: Primary) {
+        let Some(b) = self.browser.map(|browser| browser.get()) else {
+            return;
+        };
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.focus.set(None);
+        if self.active == Primary::Settings && item == self.active {
+            return;
+        }
+        b.sheet.set(None);
+        if b.route.with_untracked(|r| destination(r, b.shell.family)) != item {
+            b.select_rail(item);
+        } else {
+            b.focus.set(Focus::Rail(item));
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Chrome {
     pub(super) start: Home,
@@ -263,12 +361,35 @@ impl Browser {
         }
     }
 
+    pub(super) fn browse_rail(self) -> impl IntoElement {
+        self.workspace_rail(RailOwner::Browse, move || {
+            self.search.get() || self.page_open() || self.detail.current.get().is_some()
+        })
+    }
+
+    fn workspace_rail(
+        self,
+        owner: RailOwner,
+        covered: impl Fn() -> bool + Copy + 'static,
+    ) -> impl IntoElement {
+        when(
+            move || !covered(),
+            move || dynamic(move || self.destination_rail(false, owner)),
+        )
+        .otherwise(move || {
+            view().w(move || {
+                let p = self.shell.ui_ctx.get();
+                px(p.rail_width() + p.overscan_padding().left)
+            })
+        })
+    }
+
     pub(super) fn rail(self, horizontal: bool) -> View {
-        self.destination_rail(horizontal, false)
+        self.destination_rail(horizontal, RailOwner::Browse)
     }
 
     pub(in crate::features) fn detail_rail(self) -> View {
-        self.destination_rail(false, true)
+        self.destination_rail(false, RailOwner::Detail)
     }
 
     pub(in crate::features) fn detail_search(self) {
@@ -289,50 +410,60 @@ impl Browser {
     }
 
     pub(in crate::features) fn detail_nav_key(self, key: &str) -> bool {
-        let nav = self.chrome.get_untracked();
+        self.rail_key(key, self.detail_focus, self.current_destination(), |item| {
+            self.leave_for(item)
+        })
+    }
+
+    fn current_destination(self) -> Primary {
+        self.route.with_untracked(|r| {
+            primary(
+                self.shell.policy_untracked(),
+                destination(r, self.shell.family),
+            )
+        })
+    }
+
+    fn rail_key(
+        self,
+        key: &str,
+        focus: Signal<Option<Primary>>,
+        active: Primary,
+        activate: impl Fn(Primary),
+    ) -> bool {
         if key == "rail" {
-            let current = self.route.with_untracked(|r| {
-                primary(
-                    self.shell.policy_untracked(),
-                    destination(r, self.shell.family),
-                )
-            });
-            self.detail_focus.set(
+            let nav = self.chrome.get_untracked();
+            focus.set(
                 nav.primary
                     .iter()
                     .copied()
-                    .find(|item| *item == current)
+                    .find(|item| *item == active)
                     .or_else(|| nav.primary.first().copied()),
             );
             return true;
         }
-        let Some(current) = self.detail_focus.get_untracked() else {
+        let Some(current) = focus.get_untracked() else {
             return false;
         };
         match key {
-            "back" | "right" => self.detail_focus.set(None),
+            "back" | "right" => focus.set(None),
             "up" | "down" | "tab" | "shiftTab" => {
-                if let Focus::Rail(next) = nav.adjacent(
+                if let Focus::Rail(next) = self.chrome.get_untracked().adjacent(
                     self.shell.policy_untracked(),
                     Focus::Rail(current),
                     matches!(key, "down" | "tab"),
                 ) {
-                    self.detail_focus.set(Some(next));
+                    focus.set(Some(next));
                 }
             }
-            "ok" => self.leave_for(current),
+            "ok" => activate(current),
             _ => {}
         }
         true
     }
 
     fn leave_for(self, item: Primary) {
-        let place = self.route.with_untracked(|r| {
-            primary(
-                self.shell.policy_untracked(),
-                destination(r, self.shell.family),
-            )
-        });
+        let place = self.current_destination();
         let path = self.detail.depart();
         if place != item {
             self.departed.replace(path);
@@ -340,7 +471,7 @@ impl Browser {
         }
     }
 
-    fn destination_rail(self, horizontal: bool, detail: bool) -> View {
+    fn destination_rail(self, horizontal: bool, owner: RailOwner) -> View {
         let nav = self.chrome.get();
         let placement = if horizontal {
             RailPlacement::Bottom
@@ -380,6 +511,9 @@ impl Browser {
             placement,
             items,
             move |item| {
+                if let RailOwner::Page(page) = owner {
+                    return item == page.active;
+                }
                 self.route.with(|route| {
                     !self.search.get()
                         && primary(
@@ -388,22 +522,21 @@ impl Browser {
                         ) == item
                 })
             },
-            move |item| {
-                if detail {
-                    self.shell.keys.get() && self.detail_focus.get() == Some(item)
-                } else {
-                    self.focused(Focus::Rail(item))
-                }
+            move |item| match owner {
+                RailOwner::Page(page) => self.shell.keys.get() && page.focus.get() == Some(item),
+                RailOwner::Detail => self.shell.keys.get() && self.detail_focus.get() == Some(item),
+                RailOwner::Browse => self.focused(Focus::Rail(item)),
             },
-            move |item| {
-                if detail {
-                    return self.leave_for(item);
+            move |item| match owner {
+                RailOwner::Page(page) => page.select(item),
+                RailOwner::Detail => self.leave_for(item),
+                RailOwner::Browse => {
+                    if self.search.get_untracked() {
+                        self.search.set(false);
+                        dismiss_keyboard();
+                    }
+                    self.select_rail(item)
                 }
-                if self.search.get_untracked() {
-                    self.search.set(false);
-                    dismiss_keyboard();
-                }
-                self.select_rail(item)
             },
         )
         .when(

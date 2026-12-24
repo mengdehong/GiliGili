@@ -82,7 +82,7 @@ impl Manager {
             .items_center()
             .pl(move || {
                 let p = ctx.get();
-                px(p.overscan_padding().left + if p.is_tv() { 24. } else { 16. })
+                px(if p.is_tv() { 24. } else { 16. })
             })
             .pr(move || {
                 let p = ctx.get();
@@ -173,7 +173,7 @@ impl Tile {
                 let p = ctx.get();
                 px(if p.is_tv() {
                     180.
-                } else if p.safe_width() < 540. {
+                } else if self.manager.rail.content_width(p) < 540. {
                     108.
                 } else {
                     152.
@@ -247,7 +247,7 @@ impl Tile {
     fn view(self) -> View {
         let manager = self.manager;
         let ctx = manager.shell.ui_ctx;
-        let narrow = move || ctx.get().safe_width() < 540.;
+        let narrow = move || manager.rail.content_width(ctx.get()) < 540.;
         let selected = move || {
             self.key()
                 .is_some_and(|k| manager.focused(&Focus::Row(k, false)))
@@ -358,7 +358,7 @@ impl Tile {
                 let p = ctx.get();
                 px(if p.is_tv() {
                     14.
-                } else if p.safe_width() < 540. {
+                } else if manager.rail.content_width(p) < 540. {
                     4.
                 } else {
                     10.

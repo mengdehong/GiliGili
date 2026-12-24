@@ -10,6 +10,7 @@ use std::time::Duration;
 use app_core::offline::Key;
 use mobile_client::downloads::{Downloads, Row, Snapshot, State};
 
+use super::feed::{Browser, PageRail};
 use super::*;
 use crate::{
     kit::{
@@ -56,6 +57,7 @@ struct Manager {
     menu: Stored<Option<Menu>>,
     picking: Signal<bool>,
     picker: Picker,
+    rail: PageRail,
     shell: Shell,
     service: Stored<Option<Downloads>>,
     rows: Signal<Vec<Row>>,
@@ -82,11 +84,14 @@ struct Manager {
 
 pub(super) fn page(
     shell: Shell,
+    browser: Browser,
     covered: impl Fn() -> bool + Copy + 'static,
     nav: detail::Navigation,
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let busy = signal(false);
     let manager = Manager {
+        rail: PageRail::new(Some(browser), Primary::Mine, move || busy.get()),
         shell,
         nav,
         menu: stored(None),
@@ -105,7 +110,7 @@ pub(super) fn page(
         updating: stored(false),
         update: Task::new(),
         loading: signal(true),
-        busy: signal(false),
+        busy,
         confirmation: signal(None),
         confirm_action: signal(false),
         list: element_ref(),
@@ -220,54 +225,71 @@ pub(super) fn page(
                             },
                         )),
                 ))
-                .child(when(
-                    move || shell.family == UiFamily::LargeScreen && !inline(),
-                    move || {
-                        view()
-                            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
-                            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
-                            .child(manager.sections())
-                    },
-                ))
-                .child(when(move || !empty.get(), move || manager.summary()))
                 .child(
-                    manager
-                        .content()
-                        .flex_1()
-                        .min_h_0()
-                        .pl(move || px(ctx.get().overscan_padding().left))
-                        .pr(move || px(ctx.get().overscan_padding().right))
-                        .pb(move || px(ctx.get().overscan_padding().bottom))
-                        .child(dynamic(move || {
-                            if manager.loading.get() && empty.get() {
-                                return Notice::Loading
-                                    .panel(ctx, "正在读取离线任务", None)
-                                    .into_element();
-                            }
-                            if empty.get() {
-                                return manager.empty_view().into_element();
-                            }
-                            manager.list().into_element()
-                        })),
-                )
-                .child(when(
-                    move || manager.message().is_some() && !empty.get(),
-                    move || {
+                    manager.rail.body(
+                        ctx,
                         view()
-                            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
-                            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
-                            .pb(move || px(ctx.get().overscan_padding().bottom + tokens::space::SM))
-                            .pt(px(tokens::space::SM))
-                            .bg(rgb(tokens::CHROME))
-                            .border_t_1()
-                            .border_color(tokens::hairline())
-                            .child(label(
-                                move || manager.message().unwrap_or_default(),
-                                14.,
-                                tokens::MUTED,
+                            .flex_1()
+                            .min_h_0()
+                            .child(when(
+                                move || shell.family == UiFamily::LargeScreen && !inline(),
+                                move || {
+                                    view()
+                                        .pl(px(tokens::space::SM))
+                                        .pr(move || {
+                                            px(ctx.get().overscan_padding().right
+                                                + tokens::space::SM)
+                                        })
+                                        .child(manager.sections())
+                                },
                             ))
-                    },
-                )),
+                            .child(when(move || !empty.get(), move || manager.summary()))
+                            .child(
+                                manager
+                                    .content()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .pr(move || px(ctx.get().overscan_padding().right))
+                                    .pb(move || px(ctx.get().overscan_padding().bottom))
+                                    .child(dynamic(move || {
+                                        if manager.loading.get() && empty.get() {
+                                            return Notice::Loading
+                                                .panel(ctx, "正在读取离线任务", None)
+                                                .into_element();
+                                        }
+                                        if empty.get() {
+                                            return manager.empty_view().into_element();
+                                        }
+                                        manager.list().into_element()
+                                    })),
+                            )
+                            .child(when(
+                                move || manager.message().is_some() && !empty.get(),
+                                move || {
+                                    view()
+                                        .pl(px(tokens::space::LG))
+                                        .pr(move || {
+                                            px(ctx.get().overscan_padding().right
+                                                + tokens::space::LG)
+                                        })
+                                        .pb(move || {
+                                            px(ctx.get().overscan_padding().bottom
+                                                + tokens::space::SM)
+                                        })
+                                        .pt(px(tokens::space::SM))
+                                        .bg(rgb(tokens::CHROME))
+                                        .border_t_1()
+                                        .border_color(tokens::hairline())
+                                        .child(label(
+                                            move || manager.message().unwrap_or_default(),
+                                            14.,
+                                            tokens::MUTED,
+                                        ))
+                                },
+                            )),
+                        covered,
+                    ),
+                ),
         )
         .child(when(manager.filter.editing, move || {
             manager.search_dialog()
@@ -356,7 +378,7 @@ impl Manager {
     }
 
     fn focused(self, focus: &Focus) -> bool {
-        self.shell.keys.get() && !self.modal() && self.focus.get() == *focus
+        self.shell.keys.get() && !self.rail.focused() && !self.modal() && self.focus.get() == *focus
     }
 
     fn stop_poll(self) {
@@ -568,6 +590,9 @@ impl Manager {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.rail.key("back", false) {
+            return;
+        }
         if self.filter.editing.get_untracked() {
             self.cancel_search();
         } else if self.picking.get_untracked() {
@@ -608,6 +633,9 @@ impl Manager {
             return;
         }
         let focus = self.focus.get_untracked();
+        if self.rail.key(key, focus == Focus::Back) {
+            return;
+        }
         if self.section_key(&focus, key) {
             return;
         }

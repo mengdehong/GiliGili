@@ -28,6 +28,7 @@ fn tablet_keeps_the_media_library_when_narrow_and_restores_it_from_history() -> 
     expect(&mut ui, "id:media-library")?;
     ui.press("id:mine-account")?;
     expect(&mut ui, "id:account-back")?;
+    assert!(ui.screen().accessibility_state("id:rail-account")?.selected);
     key(&mut ui, "back")?;
     expect(&mut ui, "id:media-library")?;
     Ok(())

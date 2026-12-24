@@ -12,6 +12,7 @@ use mobile_client::preferences::{
     SKIP_SECONDS,
 };
 
+use super::feed::{Browser, PageRail};
 use super::*;
 use crate::{
     kit::{
@@ -511,6 +512,7 @@ enum FocusArea {
 
 #[derive(Clone, Copy)]
 struct Editor {
+    rail: PageRail,
     shell: Shell,
     rules: rules::Rules,
     feed: feed::Panel,
@@ -531,8 +533,10 @@ struct Editor {
     save: Task,
 }
 
-fn editor(shell: Shell) -> Editor {
+fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
+    let busy = signal(false);
     Editor {
+        rail: PageRail::new(browser, Primary::Settings, move || busy.get()),
         shell,
         rules: rules::Rules::new(shell),
         feed: feed::Panel::new(shell),
@@ -546,7 +550,7 @@ fn editor(shell: Shell) -> Editor {
         focus: signal(FocusArea::Item(0)),
         picker: signal(None),
         choice: signal(0),
-        busy: signal(false),
+        busy,
         message: signal(String::new()),
         list: element_ref(),
         choices: element_ref(),
@@ -556,7 +560,7 @@ fn editor(shell: Shell) -> Editor {
 
 pub(super) fn recording(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
     use crate::picker::{Choice, Picker};
-    let editor = editor(shell);
+    let editor = editor(shell, None);
     let picker = Picker::for_shell(shell);
     let current = shell.preferences.with_untracked(|p| p.history_mode);
     picker.set(
@@ -612,8 +616,12 @@ pub(super) fn recording(shell: Shell, close: impl Fn() + Copy + 'static) -> View
         ))
 }
 
-pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl IntoElement {
-    let editor = editor(shell);
+pub(super) fn page(
+    shell: Shell,
+    browser: Browser,
+    close: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let editor = editor(shell, Some(browser));
     on_host_event("lab.key", move |event| {
         if lifecycle() != Lifecycle::Background
             && !editor.account_open.get_untracked()
@@ -693,7 +701,11 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                 ))
                 .child(match shell.family {
                     UiFamily::Phone => editor.phone(),
-                    UiFamily::LargeScreen => editor.large_screen(),
+                    UiFamily::LargeScreen => {
+                        editor.rail.body(ctx, editor.large_screen(), move || {
+                            editor.account_open.get()
+                        })
+                    }
                 }),
         )
         .child(dynamic(move || {
@@ -710,7 +722,9 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
         }))
         .child(when(editor.account_open, move || {
-            account::page(shell, false, move || editor.account_open.set(false))
+            account::page(shell, Some(browser), false, move || {
+                editor.account_open.set(false)
+            })
         }))
         .child(when(editor.rules.open, move || editor.rules.view()))
         .child(when(editor.feed_open, move || {
@@ -863,6 +877,7 @@ impl Editor {
 
     fn focused(self, area: FocusArea) -> bool {
         self.shell.keys.get()
+            && !self.rail.focused()
             && self.focus.get() == area
             && self.picker.get().is_none()
             && !self.shortcuts_open.get()
@@ -880,6 +895,9 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.rail.key("back", false) {
+            return;
+        }
         if self.busy.get_untracked() {
             return;
         }
@@ -1020,6 +1038,9 @@ impl Editor {
         let large = self.shell.family == UiFamily::LargeScreen;
         let total = Setting::ALL.len();
         let focus = self.focus.get_untracked();
+        if self.rail.key(key, focus == FocusArea::Back) {
+            return;
+        }
         if large && self.large_key(key, focus) {
             return;
         }

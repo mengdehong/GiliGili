@@ -105,18 +105,8 @@ impl Browser {
                                 }),
                         ),
                 );
-        chrome::workspace(
-            self.workspace_toolbar(),
-            when(
-                move || !self.search.get() && self.detail.current.get().is_none(),
-                move || dynamic(move || self.rail(false)),
-            )
-            .otherwise(move || {
-                view().w(move || px(ctx.get().rail_width() + ctx.get().overscan_padding().left))
-            }),
-            content,
-        )
-        .test_id("large-workspace")
+        chrome::workspace(self.workspace_toolbar(), self.browse_rail(), content)
+            .test_id("large-workspace")
     }
 
     fn history_arrow(self, forward: bool) -> View {

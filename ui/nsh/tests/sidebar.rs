@@ -29,6 +29,9 @@ fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), Stri
     ui.drop_held()?;
     ui.wait(Duration::from_millis(150))?;
     assert_eq!(rail(&ui)?, 126.);
+    ui.press("id:rail-settings")?;
+    ui.wait_for("id:settings-autoplay")?;
+    assert_eq!(rail(&ui)?, 126.);
     for (width, expected) in [(550., 110.), (390., 56.), (960., 126.)] {
         ui.set_viewport(Size {
             width: px(width),
@@ -41,6 +44,8 @@ fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), Stri
         point(px(-60.), px(0.)),
         DragOptions::default(),
     )?;
+    assert_eq!(rail(&ui)?, 56.);
+    ui.press("id:rail-home")?;
     assert_eq!(rail(&ui)?, 56.);
     let down = TouchAction::Down {
         target: "id:sidebar-divider".into(),

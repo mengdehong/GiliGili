@@ -503,7 +503,9 @@ impl Panel {
                 view()
                     .absolute()
                     .inset_0()
-                    .child(account::page(d.shell, true, move || self.login.set(false)))
+                    .child(account::page(d.shell, None, true, move || {
+                        self.login.set(false)
+                    }))
             }))
     }
 }

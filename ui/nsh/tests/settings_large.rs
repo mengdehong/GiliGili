@@ -8,6 +8,11 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-viewing")?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:rail-settings")?
+            .selected
+    );
     for title in [
         "账号", "外观", "观看", "内容", "系统", "播放", "弹幕", "字幕",
     ] {
@@ -38,6 +43,7 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
         })?;
         for id in [
             "id:settings-viewing",
+            "id:rail-settings",
             "id:settings-cat-0",
             "id:settings-cat-2",
             "id:settings-cat-3",
@@ -58,5 +64,15 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
     ui.press("id:settings-cat-1")?;
     ui.wait_for("id:settings-density")?;
     assert!(ui.screen().id("id:settings-feed").is_err());
+    ui.press("id:rail-settings")?;
+    ui.wait_for("id:settings-density")?;
+    ui.press("id:settings-account")?;
+    ui.wait_for("id:account-back")?;
+    assert!(ui.screen().accessibility_state("id:rail-account")?.selected);
+    key(&mut ui, "back")?;
+    ui.wait_for("id:settings-density")?;
+    ui.press("id:rail-home")?;
+    assert!(ui.screen().id("id:settings").is_err());
+    assert!(ui.screen().accessibility_state("id:rail-home")?.selected);
     Ok(())
 }
