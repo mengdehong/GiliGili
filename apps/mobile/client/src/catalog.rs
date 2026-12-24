@@ -1,4 +1,5 @@
 pub mod channels;
+pub mod engagement;
 mod clip;
 pub use clip::Clip;
 mod feed;
