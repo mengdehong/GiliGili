@@ -67,6 +67,8 @@ pub fn focus_chrome(
             let policy = ctx.get();
             if shows_focus(policy, focused()) {
                 rgb(tokens::FOCUS_SURFACE)
+            } else if active() && policy.family() == crate::policy::UiFamily::LargeScreen {
+                rgb(tokens::SELECTION)
             } else if active() {
                 tokens::active_fill_rgba()
             } else {
@@ -98,7 +100,11 @@ pub fn focus_card_chrome(
             if shows_focus(ctx.get(), focused()) {
                 rgb(tokens::FOCUS_SURFACE)
             } else {
-                rgb(tokens::SURFACE)
+                if ctx.get().family() == crate::policy::UiFamily::LargeScreen {
+                    tokens::transparent()
+                } else {
+                    rgb(tokens::SURFACE)
+                }
             }
         })
         .hover(|s| s.bg(rgb(tokens::RAISED)))
@@ -152,6 +158,8 @@ pub fn nav_icon_pill(
             let policy = ctx.get();
             if shows_focus(policy, focused()) {
                 rgb(tokens::FOCUS_SURFACE)
+            } else if active() && policy.family() == crate::policy::UiFamily::LargeScreen {
+                rgb(tokens::SELECTION)
             } else if active() {
                 tokens::active_fill_rgba()
             } else {

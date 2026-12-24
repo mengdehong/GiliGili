@@ -1,14 +1,10 @@
 use nsh_core::{element::ImageSrc, prelude::*};
 
-pub const BG: u32 = 0x202329;
-pub const BAR: u32 = 0x191c21;
-pub const RAISED: u32 = 0x2b3038;
-pub const DIVIDER: u32 = 0x373d46;
-pub const ACTIVE: u32 = 0x223e56;
-pub const PRIMARY: u32 = 0xe9edf2;
-pub const MUTED: u32 = 0xa2acb8;
-pub const ACCENT: u32 = 0x64bfff;
 pub use crate::theme::icons::*;
+pub use crate::tokens::{
+    ACCENT, BG, BORDER as DIVIDER, CHROME as BAR, INK as PRIMARY, MUTED, RAISED,
+    SELECTION as ACTIVE,
+};
 
 pub fn icon(
     source: &'static str,

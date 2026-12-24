@@ -2,7 +2,7 @@ use super::{Grid, Metrics, WindowClass};
 
 pub(super) const fn metrics(window: WindowClass) -> Metrics {
     Metrics {
-        rail_width: 56.,
+        rail_width: ui_model::design::RAIL_WIDTH,
         bar_height: 52.,
         grid_margin: 16.,
         grid_spacing: 14.,

@@ -162,6 +162,7 @@ impl ScrollableTabs {
         focused: impl Fn() -> Option<usize> + Copy + 'static,
         on_select: impl Fn(usize) + Copy + 'static,
     ) -> View {
+        let desktop = ctx.get_untracked().family() == crate::policy::UiFamily::LargeScreen;
         let is_selected = move || selected() == index;
         let is_focused = move || shows_focus(ctx.get(), focused() == Some(index));
         let label_text = item.label.clone();
@@ -193,6 +194,8 @@ impl ScrollableTabs {
             .bg(move || {
                 if is_focused() {
                     rgb(tokens::FOCUS_SURFACE)
+                } else if desktop && is_selected() {
+                    rgb(tokens::SELECTION)
                 } else {
                     tokens::transparent()
                 }
@@ -217,7 +220,11 @@ impl ScrollableTabs {
                     .gap(px(tokens::space::XS))
                     .child(dynamic(move || {
                         let weight = if is_selected() {
-                            FontWeight::SEMIBOLD
+                            if desktop {
+                                tokens::TITLE_WEIGHT
+                            } else {
+                                FontWeight::SEMIBOLD
+                            }
                         } else {
                             FontWeight::NORMAL
                         };
@@ -226,7 +233,9 @@ impl ScrollableTabs {
                                 move || px(TypeScale::for_distance(ctx.get().distance).label),
                             )
                             .text_color(move || {
-                                rgb(if is_selected() || is_focused() {
+                                rgb(if desktop && is_selected() {
+                                    tokens::ACCENT
+                                } else if is_selected() || is_focused() {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED
@@ -250,17 +259,20 @@ impl ScrollableTabs {
                             .number_of_lines(1)
                     })),
             )
-            .child(when(is_selected, move || {
-                view()
-                    .absolute()
-                    .left(px(tokens::space::MD))
-                    .right(px(tokens::space::MD))
-                    .bottom(px(2.))
-                    .h(px(2.))
-                    .rounded(px(1.))
-                    .bg(rgb(tokens::ACCENT))
-                    .pointer_events(PointerEvents::None)
-            }));
+            .child(when(
+                move || !desktop && is_selected(),
+                move || {
+                    view()
+                        .absolute()
+                        .left(px(tokens::space::MD))
+                        .right(px(tokens::space::MD))
+                        .bottom(px(2.))
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(rgb(tokens::ACCENT))
+                        .pointer_events(PointerEvents::None)
+                },
+            ));
 
         if let Some(id) = item.test_id {
             tab = tab.bind_test_id(move || id.to_string());

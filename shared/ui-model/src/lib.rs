@@ -2,6 +2,7 @@
 //! an action and drawing a control are responsibilities of the host.
 pub mod comments;
 pub mod content_links;
+pub mod design;
 pub mod format;
 pub mod gallery;
 pub mod grid;

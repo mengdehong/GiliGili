@@ -601,7 +601,7 @@ pub fn content_width(width: f32, scale: f32) -> f32 {
     (width / scale - 2. * PAGE_INSET).max(1.)
 }
 
-pub const PAGE_INSET: f32 = 24.;
+pub const PAGE_INSET: f32 = ui_core::design::PAGE_INSET;
 
 type ListPlaybackHandler = dyn Fn(ListAction, &mut Window, &mut App);
 

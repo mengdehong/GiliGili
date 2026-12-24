@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use super::Palette;
 
-pub const TOOLBAR_BUTTON: f32 = 32.;
+pub const TOOLBAR_BUTTON: f32 = ui_core::design::TOOLBAR_BUTTON;
 
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str, size: f32) -> Button {
     Button::new(id)
@@ -96,8 +96,8 @@ impl ToolbarButton {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6. * scale))
-                        .text_size(px(13. * scale))
+                        .gap(px(ui_core::design::TAB_RADIUS * scale))
+                        .text_size(px(ui_core::design::TAB_FONT * scale))
                         .whitespace_nowrap()
                         .child(label)
                         .children(
@@ -153,10 +153,10 @@ impl ToolbarTab {
         Tab::new(label)
             .selected(selected)
             .accessibility_label(label)
-            .rounded(px(6. * scale))
+            .rounded(px(ui_core::design::TAB_RADIUS * scale))
             .w(px(width * scale))
-            .h(px(28. * scale))
-            .text_size(px(13. * scale))
+            .h(px(ui_core::design::TAB_HEIGHT * scale))
+            .text_size(px(ui_core::design::TAB_FONT * scale))
             .text_color(rgb(palette.muted))
             .styles(|styles| {
                 styles.selected(|tab| {

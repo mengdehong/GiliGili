@@ -5,63 +5,35 @@ use nsh_core::prelude::*;
 
 use crate::policy::ViewingDistance;
 
-// ---- Surface tiers (calm deep obsidian canvas) ----
+pub use ui_model::design::{
+    ACCENT, ACCENT_ACTIVE, ACCENT_HOVER, BG, BORDER, CHROME, HOVER, INK, INPUT, META, MUTED,
+    POPOVER, PRESSED, SELECTION, SURFACE,
+};
+pub const TITLE_WEIGHT: FontWeight = FontWeight(ui_model::design::TITLE_WEIGHT);
+pub const RAISED: u32 = POPOVER;
 
-/// Primary page canvas.
-pub const BG: u32 = 0x0f1216;
-/// Edge-to-edge navigation chrome (rail, top bar, bottom bar, drawer surface).
-pub const CHROME: u32 = 0x14181e;
-/// Card and grouped settings surface.
-pub const SURFACE: u32 = 0x1a1f27;
-/// Raised container, chip, and quick-action tile surface.
-pub const RAISED: u32 = 0x212732;
-/// Elevated modal / sheet / popover panel.
-pub const POPOVER: u32 = 0x1e242d;
-/// Pointer hover fill.
-pub const HOVER: u32 = 0x262d38;
-/// Active press fill.
-pub const PRESSED: u32 = 0x2e3643;
-/// Whisper-thin opaque hairline fallback (use [`hairline`] for translucent surfaces).
-pub const BORDER: u32 = 0x252b35;
 /// Translucent white hairline base color (`8–10%` alpha over obsidian).
 pub const HAIRLINE_COLOR: u32 = 0xffffff;
 /// Standard whisper hairline opacity (~9% white).
 pub const HAIRLINE_ALPHA: f32 = 0.09;
 /// Stronger subtle edge ring opacity (~14% white) for floating overlays.
 pub const HAIRLINE_STRONG_ALPHA: f32 = 0.14;
-/// Text input outline / scrollbar track accent.
-pub const INPUT: u32 = 0x677280;
-
-// ---- Typography & brand accent ----
-
-/// Primary readable foreground ink.
-pub const INK: u32 = 0xf0f3f7;
-/// Secondary / descriptive text.
-pub const MUTED: u32 = 0x9aa4b2;
-/// Quiet metadata (timestamps, counts, badges).
-pub const META: u32 = 0x7d8796;
-/// Primary GiliGili brand accent (Dark Blue).
-pub const ACCENT: u32 = 0x5ab8ff;
-pub const ACCENT_HOVER: u32 = 0x6cc4ff;
-pub const ACCENT_ACTIVE: u32 = 0x489bd9;
-/// Whisper-soft selected list / tab surface tint (opaque fallback).
-pub const SELECTION: u32 = 0x1c2f40;
 /// High-contrast foreground rendered on top of solid [`ACCENT`] fills.
 pub const ON_ACCENT: u32 = 0x0c1b29;
 
 // ---- Distinct Focus Ring vs Active Toggle tokens ----
 
 /// Crisp keyboard/remote focus outline (`2.5dp` on TV, `2dp` on pointer/keyboard).
-pub const FOCUS_RING: u32 = 0x6cc4ff;
+pub const FOCUS_RING: u32 = ACCENT_HOVER;
 /// Gentle neutral surface lift for focused items (never a loud blue spreadsheet fill).
-pub const FOCUS_SURFACE: u32 = 0x222936;
+pub const FOCUS_SURFACE: u32 = HOVER;
 /// Backward-compatible alias for [`FOCUS_SURFACE`].
 pub const FOCUS_FILL: u32 = FOCUS_SURFACE;
 /// Subtle opaque fallback for an active / toggled-ON control when unfocused
 /// (prefer [`active_fill_rgba`] for borderless `~13%` accent tint).
-pub const ACTIVE_FILL: u32 = 0x192836;
+pub const ACTIVE_FILL: u32 = SELECTION;
 /// Quiet border token retained for compatibility; active controls are borderless by default.
-pub const ACTIVE_BORDER: u32 = 0x252b35;
+pub const ACTIVE_BORDER: u32 = BORDER;
 
 /// Focus ring and active-toggle dimension/alpha constants.
 pub mod focus {
@@ -158,11 +130,11 @@ pub mod player {
 /// Spacing scale (dp).
 pub mod space {
     pub const XS: f32 = 4.;
-    pub const SM: f32 = 8.;
-    pub const MD: f32 = 12.;
-    pub const LG: f32 = 16.;
+    pub const SM: f32 = ui_model::design::SMALL_GAP;
+    pub const MD: f32 = ui_model::design::ITEM_GAP;
+    pub const LG: f32 = ui_model::design::GUTTER;
     pub const XL: f32 = 20.;
-    pub const XXL: f32 = 24.;
+    pub const XXL: f32 = ui_model::design::PAGE_INSET;
     /// Comfortable max reading width for grouped settings cards.
     pub const SETTINGS_MAX_WIDTH: f32 = 720.;
 }
@@ -170,7 +142,7 @@ pub mod space {
 /// Corner radius scale (dp).
 pub mod radius {
     pub const XS: f32 = 4.;
-    pub const SM: f32 = 6.;
+    pub const SM: f32 = ui_model::design::TAB_RADIUS;
     pub const MD: f32 = 8.;
     pub const LG: f32 = 10.;
     pub const XL: f32 = 12.;
@@ -206,7 +178,7 @@ impl TypeScale {
         section: 17.,
         card_title: 15.,
         body: 15.,
-        label: 14.,
+        label: ui_model::design::TAB_FONT + 1.,
         meta: 13.,
         badge: 12.,
     };
@@ -216,7 +188,7 @@ impl TypeScale {
         section: 16.,
         card_title: 14.,
         body: 14.,
-        label: 13.,
+        label: ui_model::design::TAB_FONT,
         meta: 12.,
         badge: 11.,
     };

@@ -22,6 +22,7 @@ use ui_core::{
 };
 
 use super::player;
+use ui_core::design;
 
 const fn shade(color: u32, toward: u32, percent: u32) -> u32 {
     const fn channel(color: u32, toward: u32, shift: u32, percent: u32) -> u32 {
@@ -169,18 +170,18 @@ impl Base {
         pressed: 0xd8e5e0,
     };
     const DARK: Self = Self {
-        background: 0x202429,
-        chrome: 0x191d21,
-        popover: 0x292e34,
-        surface: 0x22272c,
-        input: 0x727b85,
-        ink: 0xeceff1,
-        muted: 0x9ca3af,
-        meta: 0x8b949f,
-        border: 0x343a42,
-        hover: 0x2c3239,
-        pressed: 0x383f47,
-        scrollbar_hover: 0xaab3bd,
+        background: design::BG,
+        chrome: design::CHROME,
+        popover: design::POPOVER,
+        surface: design::SURFACE,
+        input: design::INPUT,
+        ink: design::INK,
+        muted: design::MUTED,
+        meta: design::META,
+        border: design::BORDER,
+        hover: design::HOVER,
+        pressed: design::PRESSED,
+        scrollbar_hover: design::SCROLLBAR_HOVER,
     };
     const BLACK: Self = Self {
         background: 0x000000,
@@ -237,10 +238,10 @@ impl Accent {
                 selection: 0xdeeefc,
             },
             (Self::Blue, ThemeMode::Dark) => AccentColors {
-                fill: 0x5ab8ff,
-                hover: 0x6cc4ff,
-                active: 0x489bd9,
-                selection: 0x243b4d,
+                fill: design::ACCENT,
+                hover: design::ACCENT_HOVER,
+                active: design::ACCENT_ACTIVE,
+                selection: design::SELECTION,
             },
             (Self::Jade, ThemeMode::Light) => AccentColors {
                 fill: 0x11695c,
@@ -496,7 +497,7 @@ impl Palette {
         if self.has_wallpaper() {
             FontWeight::SEMIBOLD
         } else {
-            FontWeight::MEDIUM
+            FontWeight(design::TITLE_WEIGHT as f32)
         }
     }
 

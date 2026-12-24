@@ -42,11 +42,11 @@ use crate::{
 pub(crate) use ui_kit::ui::page::PAGE_INSET as INSET;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR_TRANSITION: Duration = Duration::from_millis(160);
-const RAIL: f32 = 56.;
-const RAIL_BUTTON_SIZE: f32 = 40.;
+const RAIL: f32 = ui_core::design::RAIL_WIDTH;
+const RAIL_BUTTON_SIZE: f32 = ui_core::design::RAIL_BUTTON;
 const SIDEBAR_BUTTON_SIZE: f32 = 36.;
-const SIDEBAR_ICON: f32 = 20.;
-const SIDEBAR_BUTTON_INSET: f32 = 8.;
+const SIDEBAR_ICON: f32 = ui_core::design::RAIL_ICON;
+const SIDEBAR_BUTTON_INSET: f32 = ui_core::design::SMALL_GAP;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
 
 #[derive(Default)]
