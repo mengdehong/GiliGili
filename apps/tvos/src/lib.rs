@@ -1,4 +1,4 @@
-#![cfg(target_os = "tvos")]
+#![cfg(any(target_os = "ios", target_os = "tvos"))]
 
 mod video;
 pub use native_overlay::{lab_plan_comments, picture::lab_picture_size};
@@ -58,26 +58,27 @@ pub unsafe extern "C" fn lab_install(parent: *mut UIView, cache: *const c_char) 
     let mut options = SurfaceOptions::default();
     options.support_dir = Some(base.join("runtime"));
     options.limits = nsh_engine::Limits::standalone();
-    const TV_UI_SCALE: f64 = 1.85;
+    const TV: bool = cfg!(target_os = "tvos");
+    const UI_SCALE: f64 = if TV { 1.85 } else { 1.0 };
     let bounds = parent.bounds();
     let min_side = bounds.size.width.min(bounds.size.height);
     let smallest_width_dp = if min_side.is_finite() && min_side > 0.0 {
-        (min_side / TV_UI_SCALE).round() as u32
+        (min_side / UI_SCALE).round() as u32
     } else {
         584
     };
     let view = AppView::new(mtm, bounds, options);
     let host = view.host();
     let params = json!({
-        "tv": true,
-        "device_kind": "apple_tv",
+        "tv": TV,
+        "device_kind": if TV { "apple_tv" } else { "handheld" },
         "smallest_width_dp": smallest_width_dp,
         "files": base.join("library"),
         "cache": base.join("cache"),
         "secure_storage": false,
         "offline": false,
-        "system_menu": true,
-        "fullscreen_input": true,
+        "system_menu": TV,
+        "fullscreen_input": TV,
     });
     let environment = params.clone();
     if host.send("lab.environment", params).is_err() {
@@ -103,12 +104,12 @@ pub unsafe extern "C" fn lab_install(parent: *mut UIView, cache: *const c_char) 
     for method in ["lab.fullscreen", "lab.finish"] {
         host.handle(method, |call| call.resolve(Value::Null));
     }
-    view.set_ui_scale(TV_UI_SCALE as f32);
+    view.set_ui_scale(UI_SCALE as f32);
     view.set_font_scale(Some(1.0));
     view.register_component("lab.video", Rc::new(video::make));
     parent.addSubview(view.view());
     view.run(Root::of::<ui_nsh::App>()
-        .app_id("io.github.giligili.lab.tv")
+        .app_id(if TV { "io.github.giligili.lab.tv" } else { "io.github.giligili.lab.ios" })
         .appearance(Appearance::Dark)
         .capabilities_json(r#"{
           "host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.finish","lab.secure","lab.canBack"],

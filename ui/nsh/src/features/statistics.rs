@@ -141,6 +141,7 @@ impl Sample {
                 Some("surface") => Some("SurfaceView".to_owned()),
                 Some("texture") => Some("TextureView".to_owned()),
                 Some("playerLayer") => Some("AVPlayerLayer".to_owned()),
+                Some("metal") => Some("Metal".to_owned()),
                 _ => None,
             },
         ];

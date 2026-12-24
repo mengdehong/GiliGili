@@ -8,6 +8,7 @@ android {
     ndkVersion = '30.0.16248370'
     // scripts/mobile/lab strips the Rust cdylib before staging it.
     packaging.jniLibs.keepDebugSymbols += ['**/libnsh.so']
+    packaging.jniLibs.useLegacyPackaging = true
     defaultConfig {
         applicationId = 'io.github.giligili.lab'
         minSdk = 31

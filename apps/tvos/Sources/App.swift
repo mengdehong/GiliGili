@@ -68,13 +68,21 @@ final class LabController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        #if LAB_TESTS && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["LAB_MPV_TEST"] == "1" {
+            Task { await MpvTest.run(in: view) }
+            return
+        }
+        #endif
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         host = directory.path.withCString { lab_install(Unmanaged.passUnretained(view).toOpaque(), $0) }
+        #if os(tvOS)
         for direction: UISwipeGestureRecognizer.Direction in [.left, .right, .up, .down] {
             let gesture = UISwipeGestureRecognizer(target: self, action: #selector(swipe(_:)))
             gesture.direction = direction
             view.addGestureRecognizer(gesture)
         }
+        #endif
         #if targetEnvironment(simulator) && LAB_TESTS
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("remote.keys")
         if FileManager.default.createFile(atPath: file.path, contents: nil) {

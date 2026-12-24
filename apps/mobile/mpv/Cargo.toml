@@ -10,8 +10,10 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
-[dependencies]
+[target.'cfg(not(any(target_os = "ios", target_os = "tvos")))'.dependencies]
 jni = "0.21.1"
+
+[dependencies]
 libmpv2 = "7.0.1"
 libmpv2-sys = "4.0.1"
 media-core = { path = "../../../shared/media-core", features = ["session"] }

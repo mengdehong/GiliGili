@@ -3,12 +3,16 @@
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
-  echo 'usage: apps/tvos/Brand/build <appletvos|appletvsimulator> <absolute app bundle>' >&2
+  echo 'usage: apps/tvos/Brand/build <Apple SDK> <absolute app bundle>' >&2
   exit 2
 fi
 sdk=$1
 bundle=$2
-case "$sdk" in appletvos|appletvsimulator) ;; *) echo 'unsupported tvOS SDK' >&2; exit 2 ;; esac
+case "$sdk" in
+  appletvos|appletvsimulator) platform=tvos; devices=(--target-device tv); icon='App Icon & Top Shelf Image';;
+  iphoneos|iphonesimulator) platform=ios; devices=(--target-device iphone --target-device ipad); icon=AppIcon;;
+  *) echo 'unsupported Apple SDK' >&2; exit 2;;
+esac
 case "$bundle" in /*.app) ;; *) echo 'app bundle must be an absolute .app path' >&2; exit 2 ;; esac
 [[ -d "$bundle" && -f "$bundle/Info.plist" ]] || { echo 'app Info.plist is missing' >&2; exit 2; }
 [[ ${TMPDIR:-} == /* && -d "$TMPDIR" ]] || { echo 'set the experiment TMPDIR first' >&2; exit 2; }
@@ -25,14 +29,14 @@ SDKROOT="$mac_sdk" xcrun --sdk macosx swiftc -sdk "$mac_sdk" \
   -module-cache-path "$work/ModuleCache" "$root/tvos/Brand/Generate.swift" -o "$work/generate"
 "$work/generate" generate "$work/Brand.xcassets" \
   "$root/../assets/brand/mobile/drawable/icon.xml" \
-  "$root/../assets/brand/mobile/drawable/banner.xml" "$identifier"
+  "$root/../assets/brand/mobile/drawable/banner.xml" "$identifier" "$platform"
 xcrun --sdk "$sdk" actool --compile "$work/Compiled" \
-  --platform "$sdk" --target-device tv --minimum-deployment-target "$minimum" \
-  --app-icon 'App Icon & Top Shelf Image' \
+  --platform "$sdk" "${devices[@]}" --minimum-deployment-target "$minimum" \
+  --app-icon "$icon" \
   --output-partial-info-plist "$work/Assets.plist" --output-format human-readable-text \
   "$work/Brand.xcassets"
 "$work/generate" merge "$bundle/Info.plist" "$work/Assets.plist" "$work/Info.plist"
 # Do not replace existing host files until drawing, actool, and plist validation pass.
 ditto "$work/Compiled" "$bundle"
 cp "$work/Info.plist" "$bundle/Info.plist"
-echo 'tvOS brand assets compiled and app metadata merged'
+echo 'Apple brand assets compiled and app metadata merged'

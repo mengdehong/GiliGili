@@ -10,6 +10,10 @@ final class LabVideoSurface: UIView {
     private let emitEvent: (String, [String: Any]) -> Void
     private var source: LabVideoSource?
     private var player: AVPlayer?
+    private var mpv: MpvPlayback?
+    private var useAVPlayer = false
+    private var hasPlayer: Bool { mpv != nil || player != nil }
+    private var playing: Bool { mpv?.playing ?? (player?.timeControlStatus == .playing) }
     private let overlay = LabVideoOverlay(frame: .zero)
     private var showDanmaku = true
     private var showSubtitles = true
@@ -102,6 +106,7 @@ final class LabVideoSurface: UIView {
 
     deinit {
         for observer in notifications + itemNotifications { NotificationCenter.default.removeObserver(observer) }
+        if let mpv { Task { @MainActor in mpv.close() } }
         preparation?.cancel()
         watchdog?.cancel()
         stallWatchdog?.cancel()
@@ -122,7 +127,8 @@ final class LabVideoSurface: UIView {
             guard n.isFinite, n > 0, n <= 32768 else { return 0 }
             return UInt32(n.rounded())
         }
-        let sourceSize = player?.currentItem?.presentationSize ?? .zero
+        var sourceSize = mpv?.size ?? player?.currentItem?.presentationSize ?? .zero
+        if mpv != nil && sourceSize == .zero { sourceSize = CGSize(width: 16, height: 9) }
         let swapsAxes = pictureTransform.a == 0
         let size = lab_picture_size(pictureFit, pixels(bounds.width * scale), pixels(bounds.height * scale),
                                     pixels(swapsAxes ? sourceSize.height : sourceSize.width),
@@ -137,6 +143,15 @@ final class LabVideoSurface: UIView {
         videoLayer.bounds = CGRect(x: 0, y: 0, width: swapsAxes ? height : width, height: swapsAxes ? width : height)
         videoLayer.position = CGPoint(x: rect.midX, y: rect.midY)
         videoLayer.setAffineTransform(pictureTransform)
+        if let metal = mpv?.layer {
+            metal.bounds = videoLayer.bounds
+            metal.position = videoLayer.position
+            metal.setAffineTransform(pictureTransform)
+            metal.contentsScale = scale
+            let drawable = CGSize(width: max(1, (metal.bounds.width * scale).rounded()),
+                                  height: max(1, (metal.bounds.height * scale).rounded()))
+            if metal.drawableSize != drawable { metal.drawableSize = drawable }
+        }
         let visible = bounds.intersection(rect)
         if visible.isEmpty || visible.isNull {
             overlay.frame = .zero
@@ -150,7 +165,7 @@ final class LabVideoSurface: UIView {
         updateOverlay()
     }
 
-    private func updateOverlay() { overlay.setActive(foreground && window != nil && !isHidden && player != nil) }
+    private func updateOverlay() { overlay.setActive(foreground && window != nil && !isHidden && hasPlayer) }
 
     private func orientation(_ value: Any?) -> CGAffineTransform {
         guard let m = value as? [NSNumber], m.count == 4 else { return .identity }
@@ -216,6 +231,7 @@ final class LabVideoSurface: UIView {
             retries = 0
             attempted.removeAll()
             fallbackComposition = false
+            useAVPlayer = false
             position = next.limit > 0 && next.position >= next.limit ? 0 : next.position
             duration = 0
             speed = next.speed
@@ -274,10 +290,11 @@ final class LabVideoSurface: UIView {
                 heldSpeed = nil
             } else {
                 guard (0.25...4).contains(n), desiredPlaying, foreground, !ended, !pendingSeek,
-                      player?.timeControlStatus == .playing else { return }
+                      playing else { return }
                 heldSpeed = Float(n)
             }
-            if desiredPlaying, foreground, !ended, !pendingSeek, player?.timeControlStatus != .paused {
+            if mpv != nil { applyPlayback() }
+            else if desiredPlaying, foreground, !ended, !pendingSeek, player?.timeControlStatus != .paused {
                 player?.rate = heldSpeed ?? speed
             }
             status()
@@ -309,6 +326,7 @@ final class LabVideoSurface: UIView {
         heldSpeed = nil
         desiredPlaying = false
         if source?.live == true { releasePlayback(); status(); return }
+        if mpv != nil { applyPlayback(); status(); return }
         player?.pause()
         updateAudio()
         updateProgress()
@@ -316,7 +334,7 @@ final class LabVideoSurface: UIView {
     }
 
     private func open() {
-        guard !disposed, foreground, window != nil, let source, player == nil, preparation == nil, failure == nil else { return }
+        guard !disposed, foreground, window != nil, let source, !hasPlayer, preparation == nil, failure == nil else { return }
         if source.live && !desiredPlaying { status(); return }
         generation += 1
         let token = generation
@@ -333,6 +351,13 @@ final class LabVideoSurface: UIView {
         watchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard let self, !Task.isCancelled, self.generation == token, !self.disposed else { return }
+            if self.mpv != nil {
+                #if LAB_TESTS
+                fputs("[lab] mpv startup timeout\n", stderr)
+                #endif
+                self.retryWithAVPlayer()
+                return
+            }
             if self.player?.currentItem?.status != .readyToPlay || (!self.firstFrame && self.desiredPlaying) {
                 self.failed(category: "timeout")
             }
@@ -342,6 +367,24 @@ final class LabVideoSurface: UIView {
                 let base = try await server.start()
                 try Task.checkCancellation()
                 guard let self, self.generation == token, !self.disposed else { server.stop(); return }
+                if !self.useAVPlayer && source.limit == 0 && !source.preview, let mpv = MpvPlayback() {
+                    self.preparation = nil
+                    self.mpv = mpv
+                    self.layer.insertSublayer(mpv.layer, above: self.videoLayer)
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
+                    self.overlay.attach(nil, mpv: mpv)
+                    self.updateOverlay()
+                    let started = mpv.start(source: source, server: server, base: base, candidate: selected,
+                                            position: self.position, speed: self.speed, volume: self.muted ? 0 : self.volume) { [weak self] in
+                        guard let self, self.generation == token, !self.disposed else { return }
+                        self.receivePlayback()
+                    }
+                    guard started else { self.retryWithAVPlayer(); return }
+                    self.applyPlayback()
+                    self.status()
+                    return
+                }
                 if source.indexable && !self.fallbackComposition {
                     do {
                         let (playlist, actual, duration) = try await server.indexedVOD(base:base,candidate:selected)
@@ -539,12 +582,49 @@ final class LabVideoSurface: UIView {
         status()
     }
 
+    private func receivePlayback() {
+        guard let mpv, let source else { return }
+        if mpv.phase == "failed" || (!source.live && mpv.duration > 0 && !source.acceptsDuration(Double(mpv.duration) / 1000)) {
+            retryWithAVPlayer()
+            return
+        }
+        if mpv.firstFrame && !firstFrame {
+            firstFrame = true
+            firstFrameMs = Int64((ProcessInfo.processInfo.systemUptime - openedAt) * 1000)
+            watchdog?.cancel()
+            watchdog = nil
+        }
+        if mpv.duration > 0 { duration = mpv.duration }
+        pendingSeek = mpv.seeking
+        if mpv.phase == "ended" {
+            ended = true
+            desiredPlaying = false
+            updateAudio()
+        }
+        updateStallWatchdog(waiting: mpv.phase == "buffering" && firstFrame)
+        if mpv.resized { setNeedsLayout() }
+        overlay.clockChanged()
+        status()
+    }
+
+    private func retryWithAVPlayer() {
+        useAVPlayer = true
+        releasePlayback()
+        open()
+    }
+
     private func seek(_ requested: Int64) {
         var target = max(0, requested)
         if let source, source.limit > 0 { target = min(target, source.limit) }
         if duration > 0 { target = min(target, duration) }
         position = target
         ended = false
+        if let mpv {
+            pendingSeek = true
+            mpv.seek(target)
+            status()
+            return
+        }
         guard let player else { status(); return }
         let token = generation
         seekRevision += 1
@@ -566,6 +646,7 @@ final class LabVideoSurface: UIView {
         guard next != volume else { return }
         let edge = (volume == 0) != (next == 0)
         volume = next
+        if mpv != nil { applyPlayback(); status(); return }
         guard let player else { return }
         player.volume = volume
         player.isMuted = muted || volume == 0
@@ -579,6 +660,13 @@ final class LabVideoSurface: UIView {
     }
 
     private func applyPlayback() {
+        if let mpv {
+            let ready = updateAudio()
+            mpv.apply(play: desiredPlaying && foreground && !ended && (ready || PlaybackAudio.shared.isActive(for: self)),
+                      speed: heldSpeed ?? speed, volume: muted ? 0 : volume)
+            overlay.clockChanged()
+            return
+        }
         guard let player else { return }
         player.volume = volume
         player.isMuted = muted || volume == 0
@@ -594,7 +682,7 @@ final class LabVideoSurface: UIView {
     @discardableResult
     private func updateAudio() -> Bool {
         let audio = PlaybackAudio.shared
-        guard desiredPlaying, foreground, !ended, player != nil else {
+        guard desiredPlaying, foreground, !ended, hasPlayer else {
             audio.deactivate(self)
             return false
         }
@@ -611,9 +699,8 @@ final class LabVideoSurface: UIView {
         }
     }
 
-    private func updateProgress() {
-        guard let player else { return }
-        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate && desiredPlaying && foreground {
+    private func updateStallWatchdog(waiting: Bool) {
+        if waiting && desiredPlaying && foreground {
             if stallWatchdog == nil {
                 let token = generation
                 let before = currentPosition()
@@ -621,11 +708,17 @@ final class LabVideoSurface: UIView {
                     try? await Task.sleep(nanoseconds: 20_000_000_000)
                     guard let self, !Task.isCancelled, self.generation == token, !self.disposed else { return }
                     self.stallWatchdog = nil
-                    if self.desiredPlaying && self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                        && self.currentPosition() <= before + 250 { self.failed(category: "timeout") }
+                    guard self.desiredPlaying, self.currentPosition() <= before + 250 else { return }
+                    if self.mpv?.phase == "buffering" { self.retryWithAVPlayer() }
+                    else if self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate { self.failed(category: "timeout") }
                 }
             }
         } else { stallWatchdog?.cancel(); stallWatchdog = nil }
+    }
+
+    private func updateProgress() {
+        guard let player else { return }
+        updateStallWatchdog(waiting: player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         if source?.live != true && player.timeControlStatus == .playing && foreground && progress == nil {
             progress = player.addPeriodicTimeObserver(forInterval: CMTime(value: 500, timescale: 1000), queue: .main) { [weak self] _ in
                 Task { @MainActor in
@@ -694,6 +787,11 @@ final class LabVideoSurface: UIView {
         watchdog = nil
         stallWatchdog?.cancel()
         stallWatchdog = nil
+        if let mpv {
+            position = currentPosition()
+            mpv.close()
+            self.mpv = nil
+        }
         if let player {
             if !pendingSeek { position = currentPosition() }
             let known = milliseconds(player.currentItem?.duration ?? .zero)
@@ -718,7 +816,7 @@ final class LabVideoSurface: UIView {
         itemNotifications.removeAll()
     }
 
-    private func currentPosition() -> Int64 { pendingSeek ? position : player.map { milliseconds($0.currentTime()) } ?? position }
+    private func currentPosition() -> Int64 { pendingSeek ? position : mpv?.position ?? player.map { milliseconds($0.currentTime()) } ?? position }
     private func milliseconds(_ time: CMTime) -> Int64 {
         let value = time.seconds * 1000
         return value.isFinite && value > 0 ? Int64(min(value, Double(Int64.max / 2))) : 0
@@ -761,15 +859,22 @@ final class LabVideoSurface: UIView {
             "request": request, "id": source.id, "candidate": candidate, "retries": retries
         ]
         if firstFrame && firstFrameMs >= 0 { data["firstFrameMs"] = firstFrameMs }
-        let size = item?.presentationSize ?? .zero
+        let size = mpv?.size ?? item?.presentationSize ?? .zero
         if size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
-            data["videoOutput"] = "playerLayer"
+            data["videoOutput"] = mpv == nil ? "playerLayer" : "metal"
             data["width"] = Int(min(size.width, 65536))
             data["height"] = Int(min(size.height, 65536))
         }
         let position = currentPosition()
         if let end = bufferedThrough(item, position: position) { data["bufferMs"] = end - position }
         if let dropped = droppedFrames(item) { data["droppedFrames"] = dropped }
+        if let mpv {
+            for field in ["decoder", "videoCodec", "audioCodec", "sourceFps", "primaries", "range", "channels",
+                          "sampleRate", "videoBitrate", "audioBitrate", "bitDepth", "bufferMs", "droppedFrames"] {
+                data[field] = mpv.facts[field]
+            }
+            data["engine"] = "mpv"
+        }
         emitEvent("statistics", data)
     }
 
@@ -784,10 +889,18 @@ final class LabVideoSurface: UIView {
         #endif
         var data = emptyStatus(id: NSNumber(value: source.id))
         let item = player?.currentItem
-        let playing = !ended && player?.timeControlStatus == .playing
+        let playing = !ended && self.playing
         data["phase"] = failure != nil ? "error" : ended ? "ended" :
             item?.status == .readyToPlay ? (player?.timeControlStatus == .waitingToPlayAtSpecifiedRate ? "buffering" : "ready") : "loading"
-        if source.live && failure == nil && !ended && !desiredPlaying && player == nil { data["phase"] = "paused" }
+        if let mpv {
+            data["engine"] = "mpv"
+            data["decoder"] = mpv.facts["decoder"]
+            data["droppedFrames"] = mpv.facts["droppedFrames"]
+            data["speed"] = Double(mpv.speed)
+            data["phase"] = ended ? "ended" : !firstFrame ? "loading" :
+                mpv.seeking || mpv.phase == "buffering" ? "buffering" : "ready"
+        }
+        if source.live && failure == nil && !ended && !desiredPlaying && !hasPlayer { data["phase"] = "paused" }
         data["requested"] = desiredPlaying
         data["playing"] = playing
         if playing, let player { data["speed"] = Double(player.rate) }
@@ -796,9 +909,9 @@ final class LabVideoSurface: UIView {
         let current = currentPosition()
         data["positionMs"] = known > 0 ? min(known, current) : current
         data["durationMs"] = known
-        data["bufferedMs"] = bufferedThrough(item, position: current) ?? 0
-        let size = item?.presentationSize ?? .zero
-        if !firstFrame, !pendingSeek, videoLayer.isReadyForDisplay, size.width > 0, size.height > 0 {
+        data["bufferedMs"] = (mpv?.facts["bufferEnd"] as? NSNumber)?.int64Value ?? bufferedThrough(item, position: current) ?? 0
+        let size = mpv?.size ?? item?.presentationSize ?? .zero
+        if mpv == nil, !firstFrame, !pendingSeek, videoLayer.isReadyForDisplay, size.width > 0, size.height > 0 {
             firstFrame = true
             firstFrameMs = Int64((ProcessInfo.processInfo.systemUptime - openedAt) * 1000)
         }
@@ -807,7 +920,7 @@ final class LabVideoSurface: UIView {
         data["firstFrame"] = firstFrame
         data["firstFrameMs"] = firstFrameMs
         data["foreground"] = foreground
-        data["released"] = player == nil && preparation == nil
+        data["released"] = !hasPlayer && preparation == nil
         data["candidate"] = candidate
         data["retries"] = retries
         data["overlayAnimating"] = overlay.isAnimating

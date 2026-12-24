@@ -185,13 +185,13 @@ setup() {
     for package in platforms/android-36 "ndk/$NDK" "build-tools/$TOOLS" platform-tools; do
         sdk_install "$package"
     done
-    cargo fetch --manifest-path apps/android/mpv/Cargo.toml --locked --target x86_64-linux-android --target aarch64-linux-android
+    cargo fetch --manifest-path apps/mobile/mpv/Cargo.toml --locked --target x86_64-linux-android --target aarch64-linux-android
     mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu --target x86_64-linux-android --target aarch64-linux-android
 }
 
 host_test() {
-    cargo fmt --manifest-path apps/android/mpv/Cargo.toml --check
-    cargo clippy --manifest-path apps/android/mpv/Cargo.toml --locked --no-deps -- -D warnings
+    cargo fmt --manifest-path apps/mobile/mpv/Cargo.toml --check
+    cargo clippy --manifest-path apps/mobile/mpv/Cargo.toml --locked --no-deps -- -D warnings
     mobile_cargo fmt --check -p mobile-client -p ui-nsh -p giligili-android -p giligili-tvos -p native-overlay
     mobile_cargo test --workspace --locked --no-fail-fast
     mobile_cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
@@ -216,7 +216,7 @@ build_mpv() {
     unzip -oqj "$apk" "lib/$abi/*.so" -x "lib/$abi/libplayer.so" -d "$LAB_NATIVE_LIBS/$abi"
     mkdir -p "$LAB/build/mpv-assets"
     unzip -p "$apk" assets/cacert.pem > "$LAB/build/mpv-assets/cacert.pem"
-    cargo build --manifest-path apps/android/mpv/Cargo.toml --locked --target "$triple" "$@"
+    cargo build --manifest-path apps/mobile/mpv/Cargo.toml --locked --target "$triple" "$@"
     llvm-strip --strip-unneeded -o "$LAB_NATIVE_LIBS/$abi/libgili_mpv.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_mpv.so"
 }
 
@@ -225,7 +225,7 @@ build_apk() {
     local -a flags=() abis
     case "$variant" in
         debug) ;;
-        release) flags+=(--release);;
+        release) flags+=(--release); export CARGO_PROFILE_RELEASE_OPT_LEVEL=s;;
         *) fail 'Variant must be debug or release';;
     esac
     case "$arch" in
@@ -333,7 +333,7 @@ case "${1:-help}" in
         ;;
     test)
         host_test
-        cargo clippy --manifest-path apps/android/mpv/Cargo.toml --target aarch64-linux-android --locked --no-deps -- -D warnings
+        cargo clippy --manifest-path apps/mobile/mpv/Cargo.toml --target aarch64-linux-android --locked --no-deps -- -D warnings
         mobile_cargo clippy --locked -p giligili-android -p native-overlay --target aarch64-linux-android --no-deps -- -D warnings
         desktop_cargo test --locked -p app-core -p media-core -p adapter -p storage -p ui-model -p danmaku-core --no-fail-fast
         ;;

@@ -13,7 +13,7 @@ workspace = true
 name = "gili_tv"
 crate-type = ["staticlib"]
 
-[target.'cfg(target_os = "tvos")'.dependencies]
+[target.'cfg(any(target_os = "ios", target_os = "tvos"))'.dependencies]
 ui-nsh.workspace = true
 native-overlay.workspace = true
 log.workspace = true

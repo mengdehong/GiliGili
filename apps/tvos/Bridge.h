@@ -13,3 +13,8 @@ uint64_t lab_picture_size(uint32_t fit, uint32_t width, uint32_t height, uint32_
 
 // Worker threads only. Values are exclusively borrowed until return.
 int32_t lab_plan_comments(double *values, size_t count);
+
+int64_t lab_mpv_open(int64_t layer, const char *request);
+void lab_mpv_control(int64_t id, int32_t command, int64_t value);
+char *lab_mpv_poll(int64_t id);
+void lab_mpv_free(char *value);

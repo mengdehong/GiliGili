@@ -4,7 +4,7 @@
 //! benchmark links the same routines without loading NSH or application state.
 use danmaku_core::motion::{Mode, Planner, Viewport};
 
-#[cfg(any(test, target_os = "android", target_os = "tvos"))]
+#[cfg(any(test, target_os = "android", target_os = "ios", target_os = "tvos"))]
 pub mod picture;
 pub mod subjects;
 
@@ -89,7 +89,7 @@ const HEADER: usize = 8;
 const STRIDE: usize = 4;
 const MAX_COUNT: usize = HEADER + 800 * STRIDE;
 
-#[cfg(any(target_os = "android", target_os = "tvos"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
 fn valid_size(n: usize) -> bool {
     placement_size(n) || subjects::valid_size(n)
 }
@@ -162,7 +162,7 @@ pub extern "system" fn Java_io_github_giligili_lab_VideoOverlay_layoutBatch(
 /// # Safety
 /// The caller passes the exclusive writable buffer of `count` initialized
 /// doubles, aligned and valid until this synchronous function returns.
-#[cfg(target_os = "tvos")]
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lab_plan_comments(values: *mut f64, count: usize) -> i32 {
     if !valid_size(count) || values.is_null() || !values.is_aligned() {

@@ -1,9 +1,17 @@
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+mod apple;
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+use apple as platform;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+mod android;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+use android as platform;
+
 use std::{
     collections::HashMap,
     convert::Infallible,
-    ffi::c_void,
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::pin,
     sync::{
         Arc, LazyLock, Mutex,
@@ -15,11 +23,6 @@ use std::{
     time::Duration,
 };
 
-use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JClass, JObject, JString},
-    sys::{jlong, jstring},
-};
 use libmpv2::Mpv;
 use media_core::{
     playback::{
@@ -37,12 +40,14 @@ use serde_json::json;
 struct Request {
     primary: String,
     audio: Option<String>,
+    #[serde(default)]
     segments: Vec<(PathBuf, u64)>,
     root: Option<PathBuf>,
     audio_only: bool,
     live: bool,
     agent: String,
     referer: String,
+    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
     ca: Option<String>,
     position: u64,
     paused: bool,
@@ -138,37 +143,19 @@ impl VideoOutput for Direct<'_> {
         if !pass.due || pass.ready || !pass.visible || pass.display_size.is_none() {
             return Ok(None);
         }
-        if self.0.get_property::<String>("current-vo").as_deref() != Ok("mediacodec_embed")
-            || self.0.get_property::<String>("hwdec-current").as_deref() != Ok("mediacodec")
-        {
-            return Err("native decoder unavailable".into());
-        }
+        platform::validate(self.0)?;
         Ok(Some(()))
     }
 }
 
 fn play(
-    vm: JavaVM,
-    surface: Option<GlobalRef>,
+    target: platform::Target,
     request: Request,
     commands: mpsc::Receiver<Command>,
     reporter: Arc<media_core::playback::session::Reporter<()>>,
 ) -> Result<(), String> {
-    let _attached = vm.attach_current_thread().map_err(|e| e.to_string())?;
-    unsafe {
-        libmpv2_sys::load_checked(Path::new("libmpv.so"), |lib| {
-            let set_vm = lib
-                .get::<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>(
-                    c"av_jni_set_java_vm".to_bytes_with_nul(),
-                )
-                .map_err(std::io::Error::other)?;
-            if set_vm(vm.get_java_vm_pointer().cast(), std::ptr::null_mut()) < 0 {
-                return Err(std::io::Error::other("JNI initialization"));
-            }
-            Ok(())
-        })
-    }
-    .map_err(|e| e.to_string())?;
+    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+    let _guard = target.initialize()?;
     let output = OutputOptions {
         hardware: Default::default(),
         super_resolution: Default::default(),
@@ -210,19 +197,7 @@ fn play(
     let mpv = Mpv::with_initializer(|init| {
         configured = (|| {
             media_mpv::configure(&init, &output, &request.agent, online, request.live, 0.)?;
-            init.set_option("ao", "audiotrack")?;
-            if let Some(ca) = &request.ca {
-                init.set_option("tls-ca-file", ca.as_str())?;
-            }
-            if let Some(surface) = &surface {
-                init.set_option("wid", surface.as_obj().as_raw() as i64)?;
-                init.set_option("vo", "mediacodec_embed")?;
-                init.set_option("hwdec", "mediacodec")?;
-                init.set_option("hwdec-codecs", "all")?;
-            } else {
-                init.set_option("vid", "no")?;
-            }
-            Ok::<_, libmpv2::Error>(())
+            target.configure(&init, &request)
         })();
         Ok(())
     })
@@ -262,28 +237,7 @@ struct Player {
 static PLAYERS: LazyLock<Mutex<HashMap<i64, Player>>> = LazyLock::new(Default::default);
 static NEXT: AtomicI64 = AtomicI64::new(1);
 
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_giligili_lab_MpvPlayer_open(
-    mut env: JNIEnv,
-    _: JClass,
-    surface: JObject,
-    data: JString,
-) -> jlong {
-    let Ok(vm) = env.get_java_vm() else { return 0 };
-    let Ok(data) = env.get_string(&data) else {
-        return 0;
-    };
-    let Ok(request) = serde_json::from_str::<Request>(&String::from(data)) else {
-        return 0;
-    };
-    let surface = if surface.is_null() {
-        None
-    } else {
-        env.new_global_ref(surface).ok()
-    };
-    if request.audio_only != surface.is_none() {
-        return 0;
-    }
+fn open(target: platform::Target, request: Request) -> i64 {
     let (commands, receiver) = mpsc::channel();
     let (mut updates, reporter) = Updates::channel();
     let reporter = Arc::new(reporter);
@@ -291,7 +245,7 @@ extern "system" fn Java_io_github_giligili_lab_MpvPlayer_open(
     let Ok(handle) = thread::Builder::new()
         .name("gili-mpv".into())
         .spawn(move || {
-            if let Err(reason) = play(vm, surface, request, receiver, reporter.clone()) {
+            if let Err(reason) = play(target, request, receiver, reporter.clone()) {
                 reporter.publish(
                     Some(Status {
                         phase: Phase::Failed(reason),
@@ -319,14 +273,7 @@ extern "system" fn Java_io_github_giligili_lab_MpvPlayer_open(
     id
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_giligili_lab_MpvPlayer_control(
-    _: JNIEnv,
-    _: JClass,
-    id: jlong,
-    op: i32,
-    value: jlong,
-) {
+fn control(id: i64, op: i32, value: i64) {
     let mut players = PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
     if op == 0 {
         let player = players.remove(&id);
@@ -404,28 +351,17 @@ fn snapshot(status: Status, frame: bool) -> String {
     }).to_string()
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_giligili_lab_MpvPlayer_poll(
-    env: JNIEnv,
-    _: JClass,
-    id: jlong,
-) -> jstring {
+fn poll(id: i64) -> Option<String> {
     let update = {
         let mut players = PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(player) = players.get_mut(&id) else {
-            return std::ptr::null_mut();
-        };
+        let player = players.get_mut(&id)?;
         let mut cx = Context::from_waker(Waker::noop());
         let mut next = pin!(player.updates.next());
         match next.as_mut().poll(&mut cx) {
             Poll::Ready(Some(update)) => update,
-            _ => return std::ptr::null_mut(),
+            _ => return None,
         }
     };
-    let Some(status) = update.status else {
-        return std::ptr::null_mut();
-    };
-    env.new_string(snapshot(status, update.frame.is_some()))
-        .map(JString::into_raw)
-        .unwrap_or(std::ptr::null_mut())
+
+    Some(snapshot(update.status?, update.frame.is_some()))
 }

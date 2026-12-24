@@ -344,6 +344,14 @@ final class LabMediaRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable
                 peer.range = value
             }
         }
+        #if LAB_TESTS && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["LAB_MPV_TEST"] == "1", let url = resources[path]?.url,
+           url.host == "fixture.invalid", let local = Bundle.main.url(forResource: url.lastPathComponent, withExtension: nil),
+           let data = try? Data(contentsOf: local, options: .mappedIfSafe) {
+            serve(peer, bytes: data, type: url.pathExtension == "m4a" ? "audio/mp4" : "video/mp4")
+            return
+        }
+        #endif
         if let data = documents[path] {
             let type = path.hasSuffix(".m3u8") ? "application/vnd.apple.mpegurl" : (path.hasSuffix("audio-init.mp4") ? "audio/mp4" : "video/mp4")
             serve(peer, bytes:data, type:type)

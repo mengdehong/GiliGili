@@ -22,6 +22,8 @@ final class LabVideoOverlay: UIView {
     private var layout: LabOverlayLayout?
     private var sessionID: Int64 = -1
     private var player: AVPlayer?
+    private weak var mpv: MpvPlayback?
+    private var playing: Bool { mpv?.playing ?? (player?.timeControlStatus == .playing) }
     private var observations: [NSKeyValueObservation] = []
     private var notifications: [NSObjectProtocol] = []
     private var active = true
@@ -133,12 +135,13 @@ final class LabVideoOverlay: UIView {
         refresh()
     }
 
-    func attach(_ next: AVPlayer?) {
-        guard player !== next else { return }
+    func attach(_ next: AVPlayer?, mpv: MpvPlayback? = nil) {
+        guard player !== next || self.mpv !== mpv else { return }
         cancelSchedule()
         observations.removeAll()
         for observer in notifications { NotificationCenter.default.removeObserver(observer) }
         notifications.removeAll()
+        self.mpv = mpv
         player = next
         if let next {
             observations.append(next.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -235,12 +238,19 @@ final class LabVideoOverlay: UIView {
     }
 
     private func position() -> Double {
+        if let mpv { return Double(mpv.position) }
         let time = (player?.currentTime().seconds ?? 0) * 1000
         return time.isFinite ? max(0, time) : 0
     }
 
+    func clockChanged() {
+        guard let mpv else { return }
+        let now = position()
+        if !mpv.playing || (!moving.isEmpty && displayLink == nil) || now < lastPosition || now >= nextChange { refresh() }
+    }
+
     private func refresh() {
-        guard eligible(), let player, let layout else { cancelSchedule(); clearLayers(); return }
+        guard eligible(), player != nil || mpv != nil, let layout else { cancelSchedule(); clearLayers(); return }
         let now = position()
         lastPosition = now
         nextChange = .infinity
@@ -324,11 +334,11 @@ final class LabVideoOverlay: UIView {
         }
         for id in Array(visible.keys) where !keep.contains(id) { visible.removeValue(forKey: id)?.removeFromSuperlayer() }
         CATransaction.commit()
-        schedule(playing: player.timeControlStatus == .playing)
+        schedule(playing: playing)
     }
 
     fileprivate func frameTick() {
-        guard eligible(), let player, player.timeControlStatus == .playing, layout != nil else { refresh(); return }
+        guard eligible(), playing, layout != nil else { refresh(); return }
         let now = position()
         if now >= nextChange || now < lastPosition - 100 { refresh(); return }
         lastPosition = now
@@ -339,9 +349,9 @@ final class LabVideoOverlay: UIView {
     }
 
     private func schedule(playing: Bool) {
-        guard playing, let player else { cancelSchedule(); return }
+        guard playing else { cancelSchedule(); return }
         if !moving.isEmpty {
-            if let boundary { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
+            if let boundary, let player { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
             boundaryTime = .infinity
             if displayLink == nil {
                 let link = CADisplayLink(target: displayTarget, selector: #selector(LabOverlayDisplayTarget.tick(_:)))
@@ -352,6 +362,7 @@ final class LabVideoOverlay: UIView {
         } else {
             displayLink?.invalidate()
             displayLink = nil
+            guard let player else { return }
             guard nextChange.isFinite else {
                 if let boundary { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
                 boundaryTime = .infinity
