@@ -524,7 +524,7 @@ impl Default for ProgressMeter {
 
 impl Render for ProgressMeter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = if self.style == ProgressStyle::Thin { 2. } else { 4. };
+        let height = ui_core::playlist::progress_height(self.style).unwrap_or_default();
         let meter = cx.weak_entity();
         canvas(
             |_, _, _| (),

@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle};
+use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions};
 
 use ui_core::playlist::END_BEHAVIORS;
 
@@ -485,11 +485,7 @@ impl SettingsView {
                 "",
                 segmented(
                     "player-progress-style",
-                    [
-                        (ProgressStyle::Standard, "标准"),
-                        (ProgressStyle::Thin, "细线"),
-                        (ProgressStyle::Hidden, "隐藏"),
-                    ],
+                    ui_core::playlist::PROGRESS_STYLES,
                     options.progress_style,
                     |view, style, _, cx| {
                         view.edit_player_options(cx, |o| o.progress_style = style);

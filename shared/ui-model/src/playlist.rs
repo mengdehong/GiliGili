@@ -1,8 +1,23 @@
 //! Shared playback order, visible episode identities and player menus.
 use std::{borrow::Cow, num::NonZeroU32};
+use media_core::playback::ProgressStyle;
 use media_core::playlist::{EndBehavior, Order};
 
 use EndBehavior::{Advance, Related, RepeatCurrent, RepeatList, Stop};
+
+pub const PROGRESS_STYLES: [(ProgressStyle, &str); 3] = [
+    (ProgressStyle::Standard, "标准"),
+    (ProgressStyle::Thin, "细线"),
+    (ProgressStyle::Hidden, "隐藏"),
+];
+
+pub fn progress_height(style: ProgressStyle) -> Option<f32> {
+    match style {
+        ProgressStyle::Standard => Some(4.),
+        ProgressStyle::Thin => Some(2.),
+        ProgressStyle::Hidden => None,
+    }
+}
 
 pub const END_BEHAVIORS: [(Option<EndBehavior>, &str); 6] = [
     (None, "跟随来源"),

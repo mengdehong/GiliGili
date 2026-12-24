@@ -134,6 +134,26 @@ pub enum Phase {
     Failed(String),
 }
 
+#[derive(Default)]
+pub struct AutoFullscreen {
+    pending: bool,
+}
+
+impl AutoFullscreen {
+    pub fn new(enabled: bool) -> Self {
+        Self { pending: enabled }
+    }
+
+    pub fn cancel(&mut self) {
+        self.pending = false;
+    }
+
+    pub fn take_on_start(&mut self, phase: &Phase) -> bool {
+        matches!(phase, Phase::Playing | Phase::Paused | Phase::Buffering)
+            && std::mem::take(&mut self.pending)
+    }
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub struct Status {
     pub phase: Phase,
@@ -557,6 +577,30 @@ mod volume_tests {
         assert!(VolumeChange::between(1, 0).mute_changed);
         assert!(!VolumeChange::between(1, 3).mute_changed);
         assert_eq!(VolumeChange::between(50, 50).level, None);
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::{AutoFullscreen, Phase};
+
+    #[test]
+    fn fullscreen_waits_for_playback_and_never_reopens_on_the_next_status() {
+        for phase in [Phase::Playing, Phase::Paused, Phase::Buffering] {
+            let mut fullscreen = AutoFullscreen::new(true);
+            assert!(!fullscreen.take_on_start(&Phase::Loading));
+            assert!(fullscreen.take_on_start(&phase));
+            assert!(!fullscreen.take_on_start(&Phase::Playing));
+        }
+    }
+
+    #[test]
+    fn disabled_or_cancelled_fullscreen_leaves_the_page_layout_in_place() {
+        let mut fullscreen = AutoFullscreen::new(false);
+        assert!(!fullscreen.take_on_start(&Phase::Playing));
+        let mut fullscreen = AutoFullscreen::new(true);
+        fullscreen.cancel();
+        assert!(!fullscreen.take_on_start(&Phase::Playing));
     }
 }
 
