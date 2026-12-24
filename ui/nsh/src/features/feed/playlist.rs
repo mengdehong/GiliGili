@@ -1,11 +1,7 @@
 use super::*;
 use crate::{
-    kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
-    },
     picker::{Choice, Picker},
-    tokens::{self, ControlScale, TypeScale},
+    tokens,
 };
 use mobile_client::playlist::{Entries, Start};
 
@@ -31,43 +27,29 @@ impl Browser {
 pub(super) fn button(b: Browser, index: usize) -> View {
     let ctx = b.shell.ui_ctx;
     let focused = move || b.focused(Focus::Filter(index));
-    let base = view()
-        .test_id("play-list")
-        .flex_row()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .px(move || {
-            px(if ctx.get().is_tv() {
-                tokens::space::MD
-            } else {
-                tokens::space::SM
-            })
-        })
-        .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-        .gap(px(tokens::space::XS))
-        .role(AccessibilityRole::Button)
-        .label("播放列表")
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-        .on_press(move || {
+    crate::kit::controls::pill_button(
+        ctx,
+        Some(PLAY),
+        "连播",
+        focused,
+        || true,
+        move || {
             b.shell.note_touch_input();
             b.offer_queue(None);
+        },
+    )
+    .px(move || {
+        px(if ctx.get().is_tv() {
+            tokens::space::MD
+        } else {
+            tokens::space::SM
         })
-        .child(dynamic(move || {
-            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.82;
-            icon(PLAY, size, || rgb(tokens::ACCENT))
-        }))
-        .child(
-            text("连播")
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(rgb(tokens::ACCENT))
-                .number_of_lines(1),
-        );
-    focus_chrome(base, ctx, focused, || true, tokens::radius::MD)
+    })
+    .label("播放列表")
+    .test_id("play-list")
 }
 
 pub(super) fn page(b: Browser, anchor: Option<usize>) -> View {
-    let ctx = b.shell.ui_ctx;
     let picker = Picker::for_shell(b.shell);
     let entries = b
         .rows
@@ -160,19 +142,14 @@ pub(super) fn page(b: Browser, anchor: Option<usize>) -> View {
             move || picker.view(close, choose),
         )
         .otherwise(move || {
-            view()
-                .absolute()
-                .inset_0()
-                .bg(rgb(tokens::BG).opacity(0.96))
-                .pt(move || px(ctx.get().overscan_padding().top))
-                .pl(move || px(ctx.get().overscan_padding().left))
-                .pr(move || px(ctx.get().overscan_padding().right))
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .child(icon_button(ctx, BACK, "返回", || false, || false, close))
-                .child(dynamic(move || match error.get() {
-                    Some(e) => notice(e, Some(("返回", close))).into_element(),
-                    None => waiting("正在准备列表…").into_element(),
-                }))
+            crate::kit::status::pending_choices(
+                b.shell,
+                "播放列表",
+                "正在准备列表…",
+                move || error.get(),
+                close,
+                ("返回", close),
+            )
         }),
     )
 }

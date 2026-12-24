@@ -2,12 +2,8 @@
 //! permission and mutation paths.
 use super::*;
 use crate::{
-    kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
-    },
     picker::{Choice, Picker},
-    tokens::{self, ControlScale, TypeScale},
+    tokens,
 };
 use mobile_client::library::{self, Query, Sort};
 
@@ -286,39 +282,21 @@ pub(super) fn bar(b: Browser, inline: bool) -> View {
         .child((0..count).map(move |i| {
             let focused = move || b.focused(Focus::Filter(i));
             let is_active = move || active() == i;
-            let base = view()
-                .test_id(&format!("library-section-{i}"))
-                .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-                .flex_1()
-                .max_w(move || px(if ctx.get().is_tv() { 140. } else { 120. }))
-                .items_center()
-                .justify_center()
-                .role(AccessibilityRole::Tab)
-                .label(LABELS[i])
-                .accessibility_state(move || {
-                    selection(is_active() || shows_focus(ctx.get(), focused()))
-                })
-                .on_press(move || press(i))
-                .child(
-                    text(move || {
-                        if compact() && secure {
-                            SHORT[i]
-                        } else {
-                            LABELS[i]
-                        }
-                    })
-                    .number_of_lines(1)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                    .text_color(move || {
-                        let is_focused = shows_focus(ctx.get(), focused());
-                        rgb(if is_focused || is_active() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    }),
-                );
-            focus_chrome(base, ctx, focused, is_active, tokens::radius::MD)
+            crate::kit::tabs::section_tab(
+                b.shell,
+                move || {
+                    if compact() && secure {
+                        SHORT[i]
+                    } else {
+                        LABELS[i]
+                    }
+                },
+                is_active,
+                focused,
+                move || select(b, i),
+            )
+            .label(LABELS[i])
+            .test_id(&format!("library-section-{i}"))
         }))
         .child(when(
             move || b.route.with(configurable),
@@ -358,7 +336,6 @@ struct SheetState {
 }
 
 pub(super) fn page(b: Browser) -> View {
-    let ctx = b.shell.ui_ctx;
     let p = SheetState {
         b,
         picker: Picker::for_shell(b.shell),
@@ -394,21 +371,14 @@ pub(super) fn page(b: Browser) -> View {
             move || p.picker.view(back, choose),
         )
         .otherwise(move || {
-            view()
-                .absolute()
-                .inset_0()
-                .bg(rgb(tokens::BG).opacity(0.95))
-                .pt(move || px(ctx.get().overscan_padding().top))
-                .pl(move || px(ctx.get().overscan_padding().left))
-                .pr(move || px(ctx.get().overscan_padding().right))
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .child(icon_button(ctx, BACK, "返回", || false, || false, back))
-                .child(dynamic(move || match p.error.get() {
-                    Some(message) => {
-                        notice(message, Some(("重试", move || p.folders()))).into_element()
-                    }
-                    None => waiting("正在读取收藏夹…").into_element(),
-                }))
+            crate::kit::status::pending_choices(
+                b.shell,
+                "收藏夹",
+                "正在读取收藏夹…",
+                move || p.error.get(),
+                back,
+                ("重试", move || p.folders()),
+            )
         }),
     )
 }

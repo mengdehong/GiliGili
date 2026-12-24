@@ -12,12 +12,8 @@ use mobile_client::{
 
 use super::*;
 use crate::{
-    kit::{
-        controls::icon_button,
-        focus::{focus_chrome, shows_focus},
-    },
     picker::{Choice, Picker},
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -282,57 +278,25 @@ fn filters(b: Browser, row: View) -> View {
                 let directory = last == 0 || i > 0;
                 let focused = move || b.focused(Focus::Filter(i));
                 let is_active = i == active;
-                let base = view()
-                    .test_id(&format!("channel-option-{i}"))
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .px(move || {
-                        px(if ctx.get().is_phone() {
-                            tokens::space::SM
-                        } else {
-                            tokens::space::MD
-                        })
-                    })
-                    .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-                    .gap(px(tokens::space::XS))
-                    .role(AccessibilityRole::Button)
-                    .label(label_text.clone())
-                    .accessibility_state(move || {
-                        selection(is_active || shows_focus(ctx.get(), focused()))
-                    })
-                    .on_press(move || {
+                crate::kit::controls::pill_button(
+                    ctx,
+                    directory.then_some(FILTER),
+                    label_text,
+                    focused,
+                    move || is_active,
+                    move || {
                         b.shell.note_touch_input();
                         activate(b, tab, i);
+                    },
+                )
+                .px(move || {
+                    px(if ctx.get().is_phone() {
+                        tokens::space::SM
+                    } else {
+                        tokens::space::MD
                     })
-                    .child(
-                        text(label_text)
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).label),
-                            )
-                            .text_color(move || {
-                                let is_focused = shows_focus(ctx.get(), focused());
-                                rgb(if is_focused || is_active {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::INK
-                                })
-                            })
-                            .number_of_lines(1),
-                    )
-                    .child(directory.then(|| {
-                        dynamic(move || {
-                            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
-                            icon(FILTER, size, move || {
-                                rgb(if is_active {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::MUTED
-                                })
-                            })
-                        })
-                    }));
-                focus_chrome(base, ctx, focused, move || is_active, tokens::radius::MD)
+                })
+                .test_id(&format!("channel-option-{i}"))
             })
             .collect::<Vec<_>>()
     }))
@@ -386,7 +350,6 @@ struct Panel {
 }
 
 pub(super) fn page(b: Browser, directory: Directory) -> View {
-    let ctx = b.shell.ui_ctx;
     let p = Panel {
         browser: b,
         picker: Picker::for_shell(b.shell),
@@ -421,22 +384,14 @@ pub(super) fn page(b: Browser, directory: Directory) -> View {
     });
     view().absolute().inset_0().child(
         when(p.ready, move || p.picker.view(back, choose)).otherwise(move || {
-            view()
-                .absolute()
-                .inset_0()
-                .bg(rgb(tokens::BG).opacity(0.96))
-                .pt(move || px(ctx.get().overscan_padding().top))
-                .pl(move || px(ctx.get().overscan_padding().left))
-                .pr(move || px(ctx.get().overscan_padding().right))
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .child(icon_button(ctx, BACK, "返回", || false, || false, back))
-                .child(dynamic(move || match p.error.get() {
-                    Some(error) => {
-                        notice(error, Some(("重试", move || p.fetch(p.directory.get()))))
-                            .into_element()
-                    }
-                    None => waiting("正在加载选项…").into_element(),
-                }))
+            crate::kit::status::pending_choices(
+                b.shell,
+                "频道选项",
+                "正在加载选项…",
+                move || p.error.get(),
+                back,
+                ("重试", move || p.fetch(p.directory.get())),
+            )
         }),
     )
 }

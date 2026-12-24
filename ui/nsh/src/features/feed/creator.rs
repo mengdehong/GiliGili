@@ -234,40 +234,8 @@ impl Header {
                         };
                         let active = move || shelf().index() == i;
                         let focus = move || browser.focused(Focus::Filter(i));
-                        let base = view()
-                            .flex_1()
-                            .max_w(move || px(if ctx.get().is_tv() { 136. } else { 108. }))
-                            .h(move || {
-                                px(ControlScale::for_distance(ctx.get().distance).pill_height)
-                            })
-                            .items_center()
-                            .justify_center()
-                            .role(AccessibilityRole::Tab)
-                            .label(title)
-                            .test_id(&format!("space-tab-{i}"))
-                            .accessibility_state(move || {
-                                selection(active() || shows_focus(ctx.get(), focus()))
-                            })
-                            .on_press(move || {
-                                browser.shell.note_touch_input();
-                                self.activate(browser, i);
-                            })
-                            .child(
-                                text(title)
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).label)
-                                    })
-                                    .text_color(move || {
-                                        let is_focused = shows_focus(ctx.get(), focus());
-                                        rgb(if is_focused || active() {
-                                            tokens::ACCENT
-                                        } else {
-                                            tokens::INK
-                                        })
-                                    })
-                                    .number_of_lines(1),
-                            );
-                        focus_chrome(base, ctx, focus, active, tokens::radius::MD)
+                        crate::kit::tabs::section_tab(browser.shell,title,active,focus,move||self.activate(browser,i)).test_id(&format!("space-tab-{i}"))
+
                     })),
             )
     }

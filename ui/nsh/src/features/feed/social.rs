@@ -9,10 +9,10 @@ use nsh_core::ResizeMode;
 
 use super::*;
 use crate::{
-    kit::focus::{focus_card_chrome, focus_chrome, shows_focus},
+    kit::focus::{focus_card_chrome, shows_focus},
     picker::{Choice, Picker},
     policy::UiContext,
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
 
 pub(super) fn large_geometry(geo: &mut Geometry, ctx: UiContext, timeline: bool) {
@@ -301,51 +301,14 @@ impl Header {
                                 .child(tabs.into_iter().enumerate().map(move |(i, tab)| {
                                     let active = i == current;
                                     let focus = move || b.focused(Focus::Filter(i));
-                                    let base = view()
-                                        .flex_1()
-                                        .max_w(move || {
-                                            px(if ctx.get().is_tv() { 158. } else { 124. })
-                                        })
-                                        .h(move || {
-                                            px(ControlScale::for_distance(ctx.get().distance)
-                                                .pill_height)
-                                        })
-                                        .items_center()
-                                        .justify_center()
-                                        .role(AccessibilityRole::Tab)
-                                        .label(tab.label.clone())
-                                        .test_id(&format!("social-tab-{i}"))
-                                        .accessibility_state(move || {
-                                            selection(active || shows_focus(ctx.get(), focus()))
-                                        })
-                                        .on_press(move || {
-                                            b.shell.note_touch_input();
-                                            activate(b, i);
-                                        })
-                                        .child(
-                                            text(tab.label)
-                                                .text_size(move || {
-                                                    px(TypeScale::for_distance(ctx.get().distance)
-                                                        .label)
-                                                })
-                                                .text_color(move || {
-                                                    let is_focused =
-                                                        shows_focus(ctx.get(), focus());
-                                                    rgb(if is_focused || active {
-                                                        tokens::ACCENT
-                                                    } else {
-                                                        tokens::INK
-                                                    })
-                                                })
-                                                .number_of_lines(1),
-                                        );
-                                    focus_chrome(
-                                        base,
-                                        ctx,
-                                        focus,
+                                    crate::kit::tabs::section_tab(
+                                        b.shell,
+                                        tab.label,
                                         move || active,
-                                        tokens::radius::MD,
+                                        focus,
+                                        move || activate(b, i),
                                     )
+                                    .test_id(&format!("social-tab-{i}"))
                                 })),
                         )
                         .when(folded, |v| {

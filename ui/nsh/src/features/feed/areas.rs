@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    kit::controls::icon_button,
-    picker::{Choice, Picker},
-    tokens,
-};
+use crate::picker::{Choice, Picker};
 use mobile_client::live::{self, Browse as Section, LiveArea};
 
 #[derive(Clone, Copy)]
@@ -47,32 +43,14 @@ pub(super) fn page(browser: Browser) -> View {
             d.picker.view(move || d.back(), move |i| d.choose(i))
         })
         .otherwise(move || {
-            let ctx = browser.shell.ui_ctx;
-            view()
-                .absolute()
-                .inset_0()
-                .bg(rgb(tokens::BG))
-                .pt(move || px(ctx.get().overscan_padding().top))
-                .pl(move || px(ctx.get().overscan_padding().left))
-                .pr(move || px(ctx.get().overscan_padding().right))
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .child(icon_button(
-                    ctx,
-                    BACK,
-                    "返回",
-                    || false,
-                    || false,
-                    move || d.back(),
-                ))
-                .child(
-                    when(d.error, move || {
-                        notice(
-                            "直播分区暂时不可用".into(),
-                            Some(("重试", move || d.fetch())),
-                        )
-                    })
-                    .otherwise(|| waiting("正在加载分区…")),
-                )
+            crate::kit::status::pending_choices(
+                browser.shell,
+                "直播分区",
+                "正在加载分区…",
+                move || d.error.get().then(|| "直播分区暂时不可用".to_owned()),
+                move || d.back(),
+                ("重试", move || d.fetch()),
+            )
         }),
     )
 }
