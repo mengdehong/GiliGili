@@ -573,19 +573,18 @@ impl Panel {
                     if self.shell.tv { 17. } else { 14. },
                     ACCENT,
                 ))
-                .child(
-                    text(move || {
-                        let row = self.root.get();
-                        if row.pictures.is_empty() {
-                            row.message
-                        } else {
-                            format!("{}  ·  {} 张图片", row.message, row.pictures.len())
-                        }
-                    })
-                    .text_color(rgb(PRIMARY))
-                    .text_size(px(if self.shell.tv { 18. } else { 15. }))
-                    .number_of_lines(3),
-                )
+                .child(dynamic(move || {
+                    let row = self.root.get();
+                    let body = self
+                        .links
+                        .comment_text(&row, if self.shell.tv { 18. } else { 15. });
+                    if row.folded || row.pictures.is_empty() {
+                        body
+                    } else {
+                        body.child(text(format!("  ·  {} 张图片", row.pictures.len())))
+                    }
+                    .number_of_lines(3)
+                }))
         };
 
         view()
@@ -720,14 +719,17 @@ impl Panel {
                                                 MUTED,
                                             )),
                                     )
-                                    .child(
-                                        text(move || {
-                                            row().map_or_else(String::new, |row| row.message)
-                                        })
-                                        .text_color(rgb(PRIMARY))
-                                        .text_size(px(if self.shell.tv { 18. } else { 15. }))
-                                        .number_of_lines(6),
-                                    )
+                                    .child(dynamic(move || {
+                                        let row = row()?;
+                                        Some(
+                                            self.links
+                                                .comment_text(
+                                                    &row,
+                                                    if self.shell.tv { 18. } else { 15. },
+                                                )
+                                                .number_of_lines(6),
+                                        )
+                                    }))
                                     .child(when(
                                         move || {
                                             row().is_some_and(|row| {

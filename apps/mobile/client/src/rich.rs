@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use app_core::{
     VideoDetail,
-    comments::{Comment, EmoteSize},
+    comments::{Comment, Emote, EmoteSize},
     links::LinkTarget,
 };
 use ui_model::comments::{self, Fragment, InlineAction};
@@ -130,6 +130,21 @@ impl Prose {
             comment.map_or(&empty_links, |c| &c.links),
             timestamps,
         );
+        Self::from_body(message, body, follow)
+    }
+
+    pub fn preview(message: &str, emotes: &BTreeMap<String, Emote>) -> Self {
+        if message.len() > MAX_MESSAGE || emotes.len() > MAX_META {
+            return Self::plain(message);
+        }
+        let body = comments::CommentBody {
+            fragments: comments::emote_parts(message, emotes),
+            additional_links: vec![],
+        };
+        Self::from_body(message, body, false)
+    }
+
+    fn from_body(message: &str, body: comments::CommentBody<'_>, follow: bool) -> Self {
         if body.fragments.len() > MAX_RUNS {
             return Self::plain(message);
         }

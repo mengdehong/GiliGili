@@ -119,11 +119,6 @@ impl Discussion {
         } else {
             prose::pictures(row)
         };
-        let body = if row.folded {
-            "评论已折叠".into()
-        } else {
-            row.message.clone()
-        };
         let meta = [
             pinned.then_some("指定评论"),
             row.pin.is_some().then_some("置顶"),
@@ -165,7 +160,7 @@ impl Discussion {
                         view()
                             .gap(px(5.))
                             .role(AccessibilityRole::Button)
-                            .label(format!("{}，{}", author, body))
+                            .label(format!("{}，{}", author, comment_label(row)))
                             .on_press(press)
                             .child(
                                 view()
@@ -189,9 +184,9 @@ impl Discussion {
                             )
                             .child((!meta.is_empty()).then(|| label(meta, 12., ACCENT)))
                             .child(
-                                text(body)
+                                self.links
+                                    .comment_text(row, 15.)
                                     .text_color(rgb(0xffffff))
-                                    .text_size(px(15.))
                                     .line_height(px(21.75))
                                     .number_of_lines(7),
                             ),
@@ -273,7 +268,15 @@ impl Discussion {
                             .label("查看回复")
                             .on_press(press)
                             .children(row.previews.iter().take(2).map(|r| {
-                                text(format!("{}：{}", r.author, r.message))
+                                let preview = if r.emotes.is_empty() {
+                                    text(format!("{}：{}", r.author, r.message))
+                                } else {
+                                    let mut body = prose::Prose::preview(&r.message, &r.emotes);
+                                    body.runs
+                                        .insert(0, prose::Run::Text(format!("{}：", r.author)));
+                                    self.links.prose(&body, 13.)
+                                };
+                                preview
                                     .text_color(rgb(0xc9cdd4))
                                     .text_size(px(13.))
                                     .line_height(px(19.))

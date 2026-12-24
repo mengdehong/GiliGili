@@ -23,6 +23,26 @@ use std::{collections::HashSet, num::NonZeroU64, sync::Arc};
 
 use super::*;
 
+fn comment_label(row: &Comment) -> &str {
+    if row.folded {
+        "评论已折叠"
+    } else {
+        &row.message
+    }
+}
+
+impl Links {
+    fn comment_text(self, row: &Comment, font: f32) -> Text {
+        if row.folded || row.emotes.is_empty() {
+            text(comment_label(row).to_owned())
+        } else {
+            self.prose(&prose::Prose::preview(&row.message, &row.emotes), font)
+        }
+        .text_size(px(font))
+        .text_color(rgb(PRIMARY))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Discussion {
     shell: Shell,

@@ -74,6 +74,7 @@ fn previews(value: &Value, root: NonZeroU64) -> Vec<ReplyPreview> {
                     .take(64)
                     .collect(),
                 message: message.chars().take(160).collect(),
+                emotes: content_emotes(&child["content"]),
             })
         })
         .take(2)
@@ -134,9 +135,6 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
                         || !detail["goods_prefetched_cache"].is_null()
                 })
         });
-    let emotes = object_entries(&content["emote"])
-        .filter_map(|(token, entry)| Some((token.to_owned(), emote(entry, token)?)))
-        .collect();
     Some(Comment {
         id,
         root: field_id(value, "root", "root_str"),
@@ -176,7 +174,7 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
             .iter()
             .filter_map(|value| picture(value, "img"))
             .collect(),
-        emotes,
+        emotes: content_emotes(content),
         mentions,
         links,
         folded: value["folder"]["is_folded"] == true
@@ -357,6 +355,12 @@ pub(super) fn picture(value: &Value, prefix: &str) -> Option<Picture> {
     })
 }
 
+fn content_emotes(content: &Value) -> BTreeMap<String, Emote> {
+    object_entries(&content["emote"])
+        .filter_map(|(token, entry)| Some((token.to_owned(), emote(entry, token)?)))
+        .collect()
+}
+
 fn emote(value: &Value, token: &str) -> Option<Emote> {
     if token.trim().is_empty() {
         return None;
@@ -533,7 +537,9 @@ mod tests {
             {"rpid":12,"folder":{"is_folded":true},"content":{"message":"folded"}},
             {"rpid":13,"root":10,"member":{"uname":"甲"},"content":{"message":"首条&#33;"}},
             {"rpid":13,"content":{"message":"duplicate"}},
-            {"rpid":14,"content":{"message":"第二条"}},
+            {"rpid":14,"content":{"message":"第二条[赞]","emote":{
+                "[赞]":{"url":"//i0.hdslb.com/bfs/emote/test.png","meta":{"size":2}}
+            }}},
             {"rpid":15,"content":{"message":"第三条"}}
         ]}]});
         let page = page(&data, None);
@@ -542,6 +548,7 @@ mod tests {
         assert_eq!(previews[0].author, "甲");
         assert_eq!(previews[0].message, "首条!");
         assert_eq!(previews[1].id.get(), 14);
+        assert_eq!(previews[1].emotes["[赞]"].size, EmoteSize::Large);
     }
 
     #[test]

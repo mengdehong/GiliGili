@@ -216,15 +216,10 @@ impl Discussion {
                     )),
             )
             .child(
-                text(if row.folded {
-                    "评论已折叠".to_owned()
-                } else {
-                    row.message.clone()
-                })
-                .text_size(px(scale.body))
-                .line_height(px(scale.body * 1.47))
-                .text_color(rgb(PRIMARY))
-                .number_of_lines(7),
+                self.links
+                    .comment_text(&row, scale.body)
+                    .line_height(px(scale.body * 1.47))
+                    .number_of_lines(7),
             )
             .child((!photos.is_empty()).then(|| self.links.gallery_grid(&photos, scale.body * 4.8)))
             .children(replies.map(|title| label(title, scale.label, ACCENT)))
@@ -288,11 +283,6 @@ impl Discussion {
                 self.shell.note_touch_input();
                 press(index);
             };
-            let message = if row.folded {
-                "评论已折叠".to_owned()
-            } else {
-                row.message.clone()
-            };
             let like = row.vote == Vote::Like;
             let action =
                 move |kind: Interaction, icon_name, title: &'static str, caption: String| {
@@ -355,7 +345,7 @@ impl Discussion {
                         view()
                             .role(AccessibilityRole::Button)
                             .test_id(&format!("comment-{index}"))
-                            .label(format!("{}，{}", row.author.name, message))
+                            .label(format!("{}，{}", row.author.name, comment_label(&row)))
                             .on_press(open)
                             .accessibility_state(move || {
                                 selection(kit::focus::shows_focus(ctx.get(), focused(index)))
@@ -379,9 +369,8 @@ impl Discussion {
                                     })),
                             )
                             .child(
-                                text(message)
-                                    .text_color(rgb(PRIMARY))
-                                    .text_size(px(scale.body))
+                                self.links
+                                    .comment_text(&row, scale.body)
                                     .line_height(px(scale.body * 1.45))
                                     .number_of_lines(7),
                             ),

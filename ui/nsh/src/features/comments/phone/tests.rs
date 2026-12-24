@@ -1,7 +1,7 @@
 use super::*;
 use app_core::{
     VideoDetail,
-    comments::{Author, ReplyPreview},
+    comments::{Author, Emote, EmoteSize, ReplyPreview},
     links::Bvid,
 };
 use nsh_core::platform::Os;
@@ -32,6 +32,16 @@ fn video() -> VideoDetail {
     }
 }
 fn item() -> Comment {
+    let emotes: std::collections::BTreeMap<_, _> = [(
+        "[赞]".into(),
+        Emote {
+            token: "[赞]".into(),
+            label: "赞".into(),
+            url: "https://i0.hdslb.com/bfs/emote/test.png".into(),
+            size: EmoteSize::Small,
+        },
+    )]
+    .into();
     Comment {
         id: NonZeroU64::MIN,
         root: None,
@@ -41,7 +51,7 @@ fn item() -> Comment {
             name: "用户".repeat(32),
             ..Default::default()
         },
-        message: "通栏评论正文".into(),
+        message: "通栏评论正文[赞]".into(),
         posted_at: 1,
         ip_location: None,
         likes: 0,
@@ -50,10 +60,11 @@ fn item() -> Comment {
         previews: vec![ReplyPreview {
             id: NonZeroU64::new(2).unwrap(),
             author: "用户".into(),
-            message: "一条预览".into(),
+            message: "一条预览[赞]".into(),
+            emotes: emotes.clone(),
         }],
         pictures: vec![],
-        emotes: Default::default(),
+        emotes,
         mentions: Default::default(),
         links: Default::default(),
         folded: false,
@@ -137,13 +148,14 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
     ui.wait_for_within("id:comment-thread-1", Duration::from_secs(5))?;
+    assert_eq!(ui.screen().count("label:[赞]")?, 2);
     for text in [
         "热门",
         "最新",
         "评论 1.2万",
         "UP",
-        "通栏评论正文",
-        "用户：一条预览",
+        "通栏评论正文\u{fffc}",
+        "用户：一条预览\u{fffc}",
         "共 9 条回复",
     ] {
         assert!(ui.shows(text), "{text}");

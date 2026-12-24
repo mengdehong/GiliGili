@@ -60,6 +60,7 @@ pub struct ReplyPreview {
     pub id: NonZeroU64,
     pub author: String,
     pub message: String,
+    pub emotes: BTreeMap<String, Emote>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
