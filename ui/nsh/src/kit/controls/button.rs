@@ -43,7 +43,7 @@ pub fn icon_button(
     active: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
-    render_icon_button(ctx, glyph, name, None, focused, active, press)
+    render_icon_button(ctx, glyph, name, None, focused, active, || true, press)
 }
 
 pub fn sized_icon_button(
@@ -55,19 +55,31 @@ pub fn sized_icon_button(
     active: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
-    render_icon_button(ctx, glyph, name, Some(size), focused, active, press)
+    render_icon_button(
+        ctx,
+        glyph,
+        name,
+        Some(size),
+        focused,
+        active,
+        || true,
+        press,
+    )
 }
 
-fn render_icon_button(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_icon_button(
     ctx: Memo<UiContext>,
     glyph: &'static str,
     name: &'static str,
     size: Option<f32>,
     focused: impl Fn() -> bool + Copy + 'static,
     active: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
-    let base = action(view(), ctx, focused, active, || true, press)
+    let focused = move || enabled() && focused();
+    let base = action(view(), ctx, focused, active, enabled, press)
         .size(move || {
             px(size.unwrap_or_else(|| ControlScale::for_distance(ctx.get().distance).button))
         })

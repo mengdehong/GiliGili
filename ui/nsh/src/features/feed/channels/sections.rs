@@ -182,14 +182,16 @@ impl Sections {
                 }
                 if let Some((_, filters)) = self.filters(route) {
                     let mut sort = None;
+                    let mut can_reset = false;
                     for (i, g) in filters.groups().iter().enumerate() {
                         if *g.field() == IndexField::Order {
                             sort = Some(Entry::Select(i));
                         } else {
+                            can_reset |= g.active_option().is_some();
                             entries.push(Entry::Select(i));
                         }
                     }
-                    if !filters.is_default() {
+                    if can_reset {
                         entries.push(Entry::Reset);
                     }
                     entries.extend(sort);
@@ -341,6 +343,7 @@ impl Sections {
             let count = self.issues.with(|v| v.len());
             let week = self.week(b);
             let mut row = bar.line();
+            let mut filter_index = 0;
             for (i, entry) in entries.into_iter().enumerate() {
                 let active = self.active(entry, &route);
                 let focused = move || b.focused(Focus::Section(i));
@@ -367,29 +370,20 @@ impl Sections {
                     }
                     Entry::Step(newer) => {
                         let enabled = if newer { week > 0 } else { week + 1 < count };
-                        crate::kit::controls::sized_icon_button(
+                        crate::kit::controls::render_icon_button(
                             ctx,
                             if newer { CHEVRON_RIGHT } else { BACK },
                             if newer { "下一期" } else { "上一期" },
-                            if ctx.get_untracked().is_tv() {
+                            Some(if ctx.get_untracked().is_tv() {
                                 40.
                             } else {
                                 30.
-                            },
+                            }),
                             focused,
                             || false,
-                            move || {
-                                if enabled {
-                                    press()
-                                }
-                            },
+                            move || enabled,
+                            press,
                         )
-                        .accessibility_state(move || AccessibilityState {
-                            disabled: !enabled,
-                            ..selection(focused())
-                        })
-                        .disabled(!enabled)
-                        .opacity(if enabled { 1. } else { 0.35 })
                         .test_id(if newer {
                             "week-next"
                         } else {
@@ -439,8 +433,17 @@ impl Sections {
                             row = row.child(view().flex_1());
                         }
                         let selected = group.active_option().is_some();
+                        let id = if order {
+                            "pgc-sort".to_owned()
+                        } else {
+                            let id = format!("pgc-filter-{filter_index}");
+                            filter_index += 1;
+                            id
+                        };
                         let name = if order || selected {
                             &group.selected_option().name
+                        } else if *group.field() == IndexField::Version {
+                            "版本"
                         } else {
                             group.name()
                         };
@@ -461,7 +464,7 @@ impl Sections {
                         .px(px(6.))
                         .gap(px(4.))
                         .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)))
-                        .test_id(&format!("pgc-filter-{index}"))
+                        .test_id(&id)
                     }
                     Entry::Reset => pill_button(ctx, None, "重置", focused, || false, press)
                         .test_id("pgc-reset"),

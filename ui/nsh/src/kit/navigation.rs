@@ -1,6 +1,6 @@
 use super::{
     InputContext,
-    controls::{icon_button, sized_icon_button},
+    controls::render_icon_button,
     focus::{focus_chrome, shows_focus},
     style::{icon, selection},
 };
@@ -342,22 +342,35 @@ pub fn toolbar_button(
     active: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
+    toolbar_action(ctx, glyph, label, focused, active, || true, press)
+}
+
+fn toolbar_action(
+    ctx: Memo<UiContext>,
+    glyph: &'static str,
+    label: &'static str,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
     let policy = ctx.get_untracked();
-    if policy.family() == crate::policy::UiFamily::LargeScreen {
-        let size = if policy.is_tv() {
-            40.
-        } else {
-            design::TOOLBAR_BUTTON
-        };
-        return sized_icon_button(ctx, glyph, label, size, focused, active, press)
-            .rounded(px(tokens::radius::SM));
+    let size = (!policy.is_phone()).then_some(if policy.is_tv() {
+        40.
+    } else {
+        design::TOOLBAR_BUTTON
+    });
+    let button = render_icon_button(ctx, glyph, label, size, focused, active, enabled, press);
+    if size.is_some() {
+        button.rounded(px(tokens::radius::SM))
+    } else {
+        button.size(move || {
+            let policy = ctx.get();
+            px(ControlScale::for_distance(policy.distance)
+                .button
+                .min(policy.top_bar_height() - 6.))
+        })
     }
-    icon_button(ctx, glyph, label, focused, active, press).size(move || {
-        let policy = ctx.get();
-        px(ControlScale::for_distance(policy.distance)
-            .button
-            .min(policy.top_bar_height() - 6.))
-    })
 }
 
 pub fn history_button(
@@ -372,24 +385,7 @@ pub fn history_button(
     } else {
         (super::style::BACK, "后退")
     };
-    toolbar_button(
-        ctx,
-        glyph,
-        label,
-        move || enabled() && focused(),
-        || false,
-        move || {
-            if enabled() {
-                press()
-            }
-        },
-    )
-    .accessibility_state(move || AccessibilityState {
-        disabled: !enabled(),
-        ..selection(enabled() && shows_focus(ctx.get(), focused()))
-    })
-    .disabled(move || !enabled())
-    .opacity(move || if enabled() { 1. } else { 0.33_f32 })
+    toolbar_action(ctx, glyph, label, focused, || false, enabled, press)
 }
 
 #[derive(Clone, Copy)]

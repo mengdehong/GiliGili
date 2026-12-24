@@ -28,6 +28,12 @@ fn toolbar_and_in_page_choices_restore_the_selected_query() -> Result<(), String
     ui.press("id:rail-film")?;
     ui.press("id:channel-option-2")?;
     expect(&mut ui, "id:pgc-filter-0")?;
+    ui.press("id:pgc-sort")?;
+    expect(&mut ui, "id:section-options")?;
+    key(&mut ui, "down")?;
+    key(&mut ui, "ok")?;
+    assert!(ui.screen().id("id:pgc-reset").is_err());
+    assert!(ui.screen().accessibility_state("id:pgc-sort")?.selected);
     ui.press("id:pgc-filter-0")?;
     expect(&mut ui, "id:section-options")?;
     key(&mut ui, "down")?;
@@ -35,5 +41,6 @@ fn toolbar_and_in_page_choices_restore_the_selected_query() -> Result<(), String
     expect(&mut ui, "id:pgc-reset")?;
     ui.press("id:pgc-reset")?;
     assert!(ui.screen().id("id:pgc-reset").is_err());
+    assert!(ui.screen().accessibility_state("id:pgc-sort")?.selected);
     Ok(())
 }

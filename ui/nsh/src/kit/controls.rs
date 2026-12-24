@@ -11,7 +11,7 @@ use crate::{
 };
 
 mod button;
-pub(crate) use button::icon_hint;
+pub(crate) use button::{icon_hint, render_icon_button};
 pub use button::{ButtonVariant, action_pill, button, icon_button, pill_button, sized_icon_button};
 
 /// Subtle bottom linear gradient scrim overlaid on video/live covers so duration
@@ -265,12 +265,28 @@ pub fn value_indicator(
     let selector = selector && ctx.get_untracked().family() == UiFamily::LargeScreen;
     view()
         .when(selector, |v| {
-            v.min_h(move || px(if ctx.get().is_tv() { 36. } else { 28. }))
-                .px(px(7.))
-                .rounded(px(tokens::radius::SM))
-                .border_1()
-                .border_color(tokens::hairline_strong())
-                .bg(rgb(tokens::POPOVER))
+            v.min_h(move || {
+                px(if ctx.get().is_tv() {
+                    36.
+                } else {
+                    ui_model::design::TAB_HEIGHT
+                })
+            })
+            .min_w(move || {
+                px(
+                    (ctx.get().content_width() * 0.32).min(if ctx.get().is_tv() {
+                        176.
+                    } else {
+                        154.
+                    }),
+                )
+            })
+            .justify_between()
+            .px(px(7.))
+            .rounded(px(tokens::radius::SM))
+            .border_1()
+            .border_color(tokens::hairline_strong())
+            .bg(rgb(tokens::POPOVER))
         })
         .flex_row()
         .items_center()
@@ -279,7 +295,7 @@ pub fn value_indicator(
             text(value)
                 .max_w(move || {
                     px(if selector {
-                        (ctx.get().safe_width() * 0.18).clamp(52., 180.)
+                        (ctx.get().content_width() * 0.32 - 40.).clamp(52., 180.)
                     } else {
                         (ctx.get().safe_width() * 0.33).min(204.)
                     })
