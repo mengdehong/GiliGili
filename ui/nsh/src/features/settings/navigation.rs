@@ -8,7 +8,7 @@ use crate::{
     tokens,
 };
 use mobile_client::{catalog::Home, preferences::navigation::Navigation};
-use ui_model::navigation::{NavigationLayout, Placement};
+use ui_model::navigation::Placement;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
@@ -67,7 +67,6 @@ enum Step {
     Main,
     Start,
     Order(Group),
-    Layout,
     Restore(Group),
 }
 
@@ -161,7 +160,7 @@ impl Editor {
     pub(super) fn open_navigation(self) {
         self.message.set(String::new());
         self.show_navigation(
-            if self.shell.phone_navigation {
+            if self.shell.family == UiFamily::Phone {
                 Step::Start
             } else {
                 Step::Main
@@ -173,7 +172,7 @@ impl Editor {
     fn show_navigation(self, step: Step, focus: usize) {
         let panel = self.navigation;
         panel.reveal.cancel();
-        let phone = self.shell.phone_navigation;
+        let phone = self.shell.family == UiFamily::Phone;
         self.shell.preferences.with_untracked(|prefs| {
             let nav = &prefs.navigation;
             let picker = panel.picker;
@@ -198,13 +197,6 @@ impl Editor {
                             false,
                         ));
                     }
-                    if !phone && !self.shell.tv {
-                        let layout = match nav.layout {
-                            NavigationLayout::Sidebar => "优先侧栏",
-                            NavigationLayout::Bottom => "底栏",
-                        };
-                        items.push(Choice::new("宽屏导航位置", layout, false));
-                    }
                     picker.set("首页与导航", items, Some(focus));
                 }
                 Step::Start => {
@@ -213,20 +205,6 @@ impl Editor {
                         .map(|tab| Choice::new(tab.label(), "", tab == nav.home_start))
                         .collect();
                     picker.set("启动时打开", items, None);
-                }
-                Step::Layout => {
-                    picker.set(
-                        "宽屏导航位置",
-                        vec![
-                            Choice::new("侧栏", "", nav.layout == NavigationLayout::Sidebar),
-                            Choice::new(
-                                "优先底栏",
-                                "宽度不足时使用侧栏",
-                                nav.layout == NavigationLayout::Bottom,
-                            ),
-                        ],
-                        None,
-                    );
                 }
                 Step::Restore(group) => {
                     picker.set(
@@ -270,11 +248,10 @@ impl Editor {
                 panel.reveal.cancel();
                 panel.step.set(None);
             }
-            Some(Step::Start) if self.shell.phone_navigation => panel.step.set(None),
+            Some(Step::Start) if self.shell.family == UiFamily::Phone => panel.step.set(None),
             Some(Step::Start) => self.show_navigation(Step::Main, 0),
             Some(Step::Order(Group::Tabs)) => self.show_navigation(Step::Main, 1),
             Some(Step::Order(Group::Rail)) => self.show_navigation(Step::Main, 2),
-            Some(Step::Layout) => self.show_navigation(Step::Main, 3),
             Some(Step::Restore(group)) => {
                 self.show_navigation(Step::Order(group), panel.focus.get_untracked())
             }
@@ -288,7 +265,7 @@ impl Editor {
         let Some(step) = self.navigation.step.get_untracked() else {
             return;
         };
-        let phone = self.shell.phone_navigation;
+        let phone = self.shell.family == UiFamily::Phone;
         let mut prefs = self.shell.preferences.get_untracked();
         let nav = &mut prefs.navigation;
         match step {
@@ -297,7 +274,6 @@ impl Editor {
                     0 => Step::Start,
                     1 => Step::Order(Group::Tabs),
                     2 if !phone => Step::Order(Group::Rail),
-                    3 if !phone && !self.shell.tv => Step::Layout,
                     _ => return,
                 };
                 return self.show_navigation(next, 0);
@@ -310,13 +286,6 @@ impl Editor {
                     nav.toggle_home(tab);
                 }
                 nav.home_start = tab;
-            }
-            Step::Layout => {
-                nav.layout = if index == 0 {
-                    NavigationLayout::Sidebar
-                } else {
-                    NavigationLayout::Bottom
-                }
             }
             Step::Restore(group) if index == 1 => {
                 group.reset(nav);

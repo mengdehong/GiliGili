@@ -41,13 +41,10 @@ impl UiContext {
         }
     }
 
-    pub fn uses_side_rail(&self, pref: NavigationLayout, primary_count: usize) -> bool {
-        if self.is_tv() {
-            return true;
+    pub fn uses_side_rail(&self, _pref: NavigationLayout, _primary_count: usize) -> bool {
+        match self.family() {
+            crate::policy::UiFamily::LargeScreen => true,
+            crate::policy::UiFamily::Phone => self.window == WindowClass::ShortWide,
         }
-        if self.phone_navigation() {
-            return self.window == WindowClass::ShortWide;
-        }
-        tablet::uses_side_rail(*self, pref, primary_count)
     }
 }

@@ -88,7 +88,8 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     ui.wait_for("id:settings-navigation")?;
     assert!(ui.screen().id("id:settings-density").is_ok());
     key(&mut ui, "ok")?;
-    ui.wait_for("text:宽屏导航位置")?;
+    ui.wait_for("text:首页与导航")?;
+    assert!(!ui.shows("宽屏导航位置"));
     assert!(ui.shows("导航栏入口"));
     Ok(())
 }

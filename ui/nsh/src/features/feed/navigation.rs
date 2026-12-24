@@ -128,8 +128,8 @@ pub(super) fn tool(tab: Tab) -> usize {
 
 fn primary(ctx: UiContext, item: Primary) -> Primary {
     match item {
-        Primary::History if ctx.phone_navigation() => Primary::Mine,
-        Primary::Live if ctx.phone_navigation() => Primary::Home,
+        Primary::History if ctx.family() == UiFamily::Phone => Primary::Mine,
+        Primary::Live if ctx.family() == UiFamily::Phone => Primary::Home,
         _ => item,
     }
 }
@@ -689,7 +689,7 @@ mod tests {
         assert!(default.uses_rail(full) && default.uses_rail(split));
         prefs.layout = NavigationLayout::Bottom;
         let custom = desktop(&prefs);
-        assert!(custom.uses_bottom(full) && custom.uses_rail(split));
+        assert!(custom.uses_rail(full) && custom.uses_rail(split));
         assert_eq!(custom.primary, default.primary);
         assert_eq!(custom.primary.len(), 7);
     }

@@ -134,8 +134,16 @@ public final class LabActivity extends Activity {
                 || getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
         launch.put("tv", tv);
         launch.put("device_kind", tv ? "android_tv" : "handheld");
-        if (config.smallestScreenWidthDp > 0) {
-            launch.put("smallest_width_dp", config.smallestScreenWidthDp);
+        int smallestWidth = config.smallestScreenWidthDp;
+        if (!tv && (isInMultiWindowMode() || isInPictureInPictureMode() || smallestWidth <= 0)) {
+            android.graphics.Rect display = getWindowManager().getMaximumWindowMetrics().getBounds();
+            float density = getResources().getDisplayMetrics().density;
+            if (density > 0 && !display.isEmpty()) {
+                smallestWidth = Math.round(Math.min(display.width(), display.height()) / density);
+            }
+        }
+        if (smallestWidth > 0) {
+            launch.put("smallest_width_dp", smallestWidth);
         }
         return launch;
     }

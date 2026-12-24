@@ -1,4 +1,4 @@
-use super::{Grid, Metrics, NavigationLayout, UiContext, WindowClass};
+use super::{Grid, Metrics, WindowClass};
 
 pub(super) const fn metrics(window: WindowClass) -> Metrics {
     Metrics {
@@ -15,10 +15,6 @@ pub(super) const fn metrics(window: WindowClass) -> Metrics {
         sheet_height_ratio: 0.68,
         drawer_width: Some(340.),
     }
-}
-
-pub(super) fn uses_side_rail(ctx: UiContext, pref: NavigationLayout, primary_count: usize) -> bool {
-    pref == NavigationLayout::Sidebar || ctx.safe_width() < 64. * primary_count as f32
 }
 
 pub(super) fn grid(portrait: bool) -> Grid {

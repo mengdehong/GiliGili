@@ -16,6 +16,7 @@ use nsh_core::{platform::Lifecycle, prelude::*};
 use serde::Deserialize;
 use serde_json::Value;
 
+use policy::UiFamily;
 use style::*;
 
 // The host lists playable formats in its preferred order. A missing or
@@ -95,6 +96,7 @@ struct Shell {
     fullscreen_input: bool,
     in_pip: Signal<bool>,
     tv: bool,
+    family: UiFamily,
     phone_navigation: bool,
     device_kind: policy::DeviceKind,
     ui_ctx: Memo<policy::UiContext>,
@@ -466,7 +468,8 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     in_pip,
                     client: stored(client),
                     tv,
-                    phone_navigation: ui_ctx.get_untracked().phone_navigation(),
+                    family: ui_ctx.get_untracked().family(),
+                    phone_navigation: ui_ctx.get_untracked().family() == UiFamily::Phone,
                     device_kind,
                     ui_ctx,
                     keys,
