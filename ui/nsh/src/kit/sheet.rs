@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     kit::focus::{focus_chrome, shows_focus},
-    policy::UiContext,
+    policy::{UiContext, UiFamily},
     style::{BACK, CHEVRON_RIGHT, CLOSE, DONE, icon, selection},
     tokens::{self, ControlScale, TypeScale},
 };
@@ -108,18 +108,22 @@ pub fn adaptive_sheet(
     let title = config.title;
     let subtitle = config.subtitle;
 
-    let panel_bg = move || {
-        let policy = ctx.get();
-        match SheetPresentation::from_context(policy) {
-            SheetPresentation::BottomSheet => {
-                rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-            }
-            SheetPresentation::RightDrawer => {
-                if translucent {
-                    rgb(tokens::POPOVER).opacity(tokens::player::TV_DRAWER_ALPHA)
-                } else {
-                    rgb(tokens::CHROME)
-                }
+    let presentation = move || {
+        if reserved().bottom > 0. {
+            SheetPresentation::BottomSheet
+        } else {
+            SheetPresentation::from_context(ctx.get())
+        }
+    };
+    let panel_bg = move || match presentation() {
+        SheetPresentation::BottomSheet => {
+            rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA)
+        }
+        SheetPresentation::RightDrawer => {
+            if translucent {
+                rgb(tokens::POPOVER).opacity(tokens::player::TV_DRAWER_ALPHA)
+            } else {
+                rgb(tokens::CHROME)
             }
         }
     };
@@ -186,14 +190,14 @@ pub fn adaptive_sheet(
         .bg(panel_bg)
         .overflow_hidden()
         .border_l(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
+            px(match presentation() {
                 SheetPresentation::RightDrawer => 1.,
                 SheetPresentation::BottomSheet => 0.,
             })
         })
         .border_l_color(tokens::hairline())
         .border_t(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
+            px(match presentation() {
                 SheetPresentation::BottomSheet => 1.,
                 SheetPresentation::RightDrawer => 0.,
             })
@@ -201,7 +205,7 @@ pub fn adaptive_sheet(
         .border_t_color(tokens::hairline())
         .w(move || {
             let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
+            match presentation() {
                 SheetPresentation::BottomSheet => px(policy.viewport.width.0),
                 SheetPresentation::RightDrawer => {
                     if reserved().right > 0. {
@@ -215,7 +219,7 @@ pub fn adaptive_sheet(
         })
         .h(move || {
             let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
+            match presentation() {
                 SheetPresentation::BottomSheet => {
                     if reserved().bottom > 0. {
                         return px(reserved().bottom);
@@ -226,20 +230,20 @@ pub fn adaptive_sheet(
             }
         })
         .rounded_t(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
+            px(match presentation() {
                 SheetPresentation::BottomSheet => tokens::radius::SHEET,
                 SheetPresentation::RightDrawer => 0.,
             })
         })
         .rounded_l(move || {
-            px(match SheetPresentation::from_context(ctx.get()) {
+            px(match presentation() {
                 SheetPresentation::BottomSheet => 0.,
-                SheetPresentation::RightDrawer => tokens::radius::XL,
+                SheetPresentation::RightDrawer => 0.,
             })
         })
         .pt(move || {
             let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
+            match presentation() {
                 SheetPresentation::BottomSheet => px(tokens::space::SM),
                 SheetPresentation::RightDrawer => px(policy.overscan_padding().top),
             }
@@ -250,21 +254,24 @@ pub fn adaptive_sheet(
         })
         .pr(move || {
             let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
+            match presentation() {
                 SheetPresentation::BottomSheet => px(policy.safe_area.right),
                 SheetPresentation::RightDrawer => px(policy.overscan_padding().right),
             }
         })
         .pl(move || {
             let policy = ctx.get();
-            match SheetPresentation::from_context(policy) {
+            match presentation() {
                 SheetPresentation::BottomSheet => px(policy.safe_area.left),
                 SheetPresentation::RightDrawer => px(0.),
             }
         })
         // Top drag handle pill on BottomSheet presentation.
         .child(when(
-            move || SheetPresentation::from_context(ctx.get()) == SheetPresentation::BottomSheet,
+            move || {
+                ctx.get().family() == UiFamily::Phone
+                    && presentation() == SheetPresentation::BottomSheet
+            },
             || {
                 view()
                     .w_full()
@@ -471,7 +478,7 @@ mod tests {
         );
         assert_eq!(
             SheetPresentation::from_context(tablet_p),
-            SheetPresentation::BottomSheet
+            SheetPresentation::RightDrawer
         );
 
         let tablet_l = UiContext::from_metrics(

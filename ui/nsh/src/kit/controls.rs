@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     kit::focus::{focus_border_width, focus_chrome, shows_focus},
-    policy::UiContext,
+    policy::{UiContext, UiFamily},
     style::{icon, selection},
     tokens::{self, ControlScale, TypeScale},
 };
@@ -132,7 +132,13 @@ pub fn action_pill(
         .items_center()
         .justify_center()
         .gap(px(tokens::space::XS + 2.))
-        .rounded(px(tokens::radius::PILL))
+        .rounded(move || {
+            px(if ctx.get().family() == UiFamily::LargeScreen {
+                tokens::radius::SM
+            } else {
+                tokens::radius::PILL
+            })
+        })
         .border(move || {
             px(if shows_focus(ctx.get(), focused()) {
                 focus_border_width(ctx.get())
@@ -239,12 +245,18 @@ pub fn inset_divider(inset_left: f32) -> View {
 
 /// Single rounded obsidian card grouping related Settings or menu rows with one outer
 /// whisper hairline and a comfortable `720dp` max reading width (eliminating individual boxes).
-pub fn grouped_surface(_ctx: Memo<UiContext>, content: impl IntoElement + 'static) -> View {
+pub fn grouped_surface(ctx: Memo<UiContext>, content: impl IntoElement + 'static) -> View {
     view()
         .w_full()
         .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
         .flex_col()
-        .rounded(px(tokens::radius::MD))
+        .rounded(move || {
+            px(if ctx.get().family() == UiFamily::LargeScreen {
+                tokens::radius::SM
+            } else {
+                tokens::radius::MD
+            })
+        })
         .bg(rgb(tokens::SURFACE))
         .border_1()
         .border_color(tokens::hairline())
@@ -287,7 +299,11 @@ pub fn switch_state(checked: bool, focused: bool, enabled: bool) -> Accessibilit
 }
 
 pub fn switch_indicator(ctx: Memo<UiContext>, checked: impl Fn() -> bool + Copy + 'static) -> View {
-    let height = move || if ctx.get().is_tv() { 24. } else { 20. };
+    let height = move || match ctx.get().family() {
+        UiFamily::Phone => 20.,
+        UiFamily::LargeScreen if ctx.get().is_tv() => 22.,
+        UiFamily::LargeScreen => 16.,
+    };
     let travel = move || height() * 0.8;
     view()
         .flex_none()
@@ -295,11 +311,17 @@ pub fn switch_indicator(ctx: Memo<UiContext>, checked: impl Fn() -> bool + Copy 
         .h(move || px(height()))
         .rounded(px(tokens::radius::PILL))
         .bg(move || {
-            rgb(if checked() {
-                tokens::ACCENT
+            if checked() {
+                rgb(tokens::ACCENT).opacity(if ctx.get().family() == UiFamily::LargeScreen {
+                    0.72
+                } else {
+                    1.
+                })
+            } else if ctx.get().family() == UiFamily::LargeScreen {
+                rgb(tokens::MUTED).opacity(0.35)
             } else {
-                tokens::INPUT
-            })
+                rgb(tokens::INPUT)
+            }
         })
         .p(px(2.))
         .child(
@@ -355,7 +377,15 @@ fn control_row(
         .flex_row()
         .items_center()
         .gap(px(tokens::space::MD))
-        .min_h(move || px(if ctx.get().is_tv() { 56. } else { 48. }))
+        .min_h(move || {
+            px(if ctx.get().is_tv() {
+                56.
+            } else if ctx.get().is_tablet() {
+                44.
+            } else {
+                48.
+            })
+        })
         .px(px(tokens::space::LG - 4.))
         .py(px(6.))
         .rounded(px(tokens::radius::MD))

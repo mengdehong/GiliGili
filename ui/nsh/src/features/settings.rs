@@ -17,9 +17,9 @@ use crate::{
             grouped_row, grouped_surface, icon_button, inset_divider, section_header, switch_row,
         },
         focus::{focus_chrome, reveal_focused, shows_focus},
-        sheet::SheetPresentation,
+        picker::choice_panel,
     },
-    policy::InputMode,
+    policy::{InputMode, UiFamily},
     tokens::{self, ControlScale, TypeScale},
 };
 use media_core::playback::{HoldRate, SubtitlePolicy};
@@ -832,7 +832,7 @@ impl Editor {
     ) -> View {
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(FocusArea::Item(flat_index));
-        let title = if self.shell.phone_navigation && setting == Setting::Navigation {
+        let title = if self.shell.family == UiFamily::Phone && setting == Setting::Navigation {
             "启动时打开"
         } else {
             setting.title()
@@ -1118,7 +1118,7 @@ impl Editor {
             .flex_row()
             .items_center()
             .gap(px(tokens::space::SM))
-            .min_h(move || px(if ctx.get().is_tv() { 64. } else { 54. }))
+            .min_h(move || px(if ctx.get().is_tv() { 60. } else { 48. }))
             .px(px(tokens::space::MD))
             .border_b_1()
             .border_color(tokens::hairline())
@@ -1196,117 +1196,7 @@ impl Editor {
         .estimated_item_size(move || px(ctx.get().sheet_row_height()))
         .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input());
 
-        let panel = view()
-            .flex_col()
-            .bg(move || match SheetPresentation::from_context(ctx.get()) {
-                SheetPresentation::BottomSheet => {
-                    rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-                }
-                SheetPresentation::RightDrawer => rgb(tokens::CHROME),
-            })
-            .overflow_hidden()
-            .border_l(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::RightDrawer => 1.,
-                    SheetPresentation::BottomSheet => 0.,
-                })
-            })
-            .border_l_color(tokens::hairline())
-            .border_t(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::BottomSheet => 1.,
-                    SheetPresentation::RightDrawer => 0.,
-                })
-            })
-            .border_t_color(tokens::hairline())
-            .w(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.viewport.width.0),
-                    SheetPresentation::RightDrawer => {
-                        let pad = p.overscan_padding();
-                        let max_w = (p.viewport.width.0 - pad.left).max(260.);
-                        px((p.sheet_drawer_width() + pad.right).min(max_w))
-                    }
-                }
-            })
-            .h(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => {
-                        let row_h = p.sheet_row_height();
-                        let max_h = (p.viewport.height.0 * p.sheet_max_height_ratio()).max(200.);
-                        let wanted =
-                            row_h * count.clamp(1, 8) as f32 + 84. + p.overscan_padding().bottom;
-                        px(wanted.min(max_h))
-                    }
-                    SheetPresentation::RightDrawer => px(p.viewport.height.0),
-                }
-            })
-            .rounded_t(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::BottomSheet => tokens::radius::SHEET,
-                    SheetPresentation::RightDrawer => 0.,
-                })
-            })
-            .rounded_l(move || {
-                px(match SheetPresentation::from_context(ctx.get()) {
-                    SheetPresentation::BottomSheet => 0.,
-                    SheetPresentation::RightDrawer => tokens::radius::XL,
-                })
-            })
-            .pt(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(tokens::space::SM),
-                    SheetPresentation::RightDrawer => px(p.overscan_padding().top),
-                }
-            })
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .pr(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.safe_area.right),
-                    SheetPresentation::RightDrawer => px(p.overscan_padding().right),
-                }
-            })
-            .pl(move || {
-                let p = ctx.get();
-                match SheetPresentation::from_context(p) {
-                    SheetPresentation::BottomSheet => px(p.safe_area.left),
-                    SheetPresentation::RightDrawer => px(0.),
-                }
-            })
-            .child(when(
-                move || {
-                    SheetPresentation::from_context(ctx.get()) == SheetPresentation::BottomSheet
-                },
-                || {
-                    view()
-                        .w_full()
-                        .items_center()
-                        .pb(px(tokens::space::SM))
-                        .child(
-                            view()
-                                .w(px(36.))
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(rgb(0xffffff).opacity(0.20)),
-                        )
-                },
-            ))
-            .child(header)
-            .child(view().flex_1().min_h_0().child(rows));
-
-        view()
-            .test_id("settings-picker")
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::BACKDROP_ALPHA))
-            .justify_end()
-            .items_end()
-            .child(view().absolute().inset_0().on_press(dismiss))
-            .child(panel)
+        choice_panel(ctx, "settings-picker", move || count, header, rows, dismiss)
     }
 }
 
