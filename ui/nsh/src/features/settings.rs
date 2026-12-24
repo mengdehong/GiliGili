@@ -105,7 +105,7 @@ impl Category {
             return Setting::ALL
                 .iter()
                 .position(|s| *s == Setting::Feed)
-                .expect("feed setting");
+                .unwrap_or_default();
         }
         let mut offset = 0;
         for cat in Self::ALL {
@@ -730,7 +730,7 @@ impl Editor {
                         .rounded(px(tokens::radius::SM))
                         .border_1()
                         .border_color(tokens::hairline_strong())
-                        .bg(rgb(tokens::INPUT))
+                        .bg(rgb(tokens::POPOVER))
                 })
                 .flex_row()
                 .items_center()
@@ -745,7 +745,7 @@ impl Editor {
                             })
                         })
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(rgb(if selector { tokens::INK } else { tokens::MUTED }))
                         .number_of_lines(1),
                 )
                 .child(dynamic(move || {

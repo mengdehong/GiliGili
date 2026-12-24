@@ -13,7 +13,7 @@ use crate::{
         controls::icon_button,
         focus::{focus_chrome, shows_focus},
     },
-    policy::WindowClass,
+    policy::{UiFamily, WindowClass},
     tokens::{self, TypeScale},
 };
 
@@ -338,16 +338,22 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn rebuild(self) {
         let scope = self.scope.get_untracked();
+        let desktop = self.shell.family == UiFamily::LargeScreen;
+        let empty = self
+            .snapshot
+            .with(|s| s.as_ref().is_some_and(|s| s.accounts.is_empty()));
         let mut rows = vec![
             Row {
-                label: "扫码登录".into(),
-                detail: if self
-                    .snapshot
-                    .with(|s| s.as_ref().is_some_and(|s| s.accounts.is_empty()))
-                {
-                    "首次登录用于所有用途".into()
+                label: if desktop {
+                    "添加账号"
                 } else {
-                    String::new()
+                    "扫码登录"
+                }
+                .into(),
+                detail: match (desktop, empty) {
+                    (true, true) => "添加账号后可分场景指定账号，首次登录用于所有用途".into(),
+                    (false, true) => "首次登录用于所有用途".into(),
+                    _ => String::new(),
                 },
                 command: Command::Login,
                 selected: false,
@@ -359,6 +365,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 selected: scope.is_none(),
             },
         ];
+        if desktop && empty {
+            rows.truncate(1);
+            self.focus.set(self.focus.get_untracked().min(2));
+            self.rows.set(rows);
+            return;
+        }
         for purpose in Purpose::ALL {
             let selected = self
                 .snapshot
@@ -691,6 +703,8 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                 row().map_or(String::new(), |row| row.detail)
             }
         };
+        let add =
+            move || self.shell.family == UiFamily::LargeScreen && at.index() == 0 && !cancel();
         let side = move || {
             row().is_some_and(|r| {
                 matches!(
@@ -700,49 +714,65 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             })
         };
 
-        let base = view()
-            .bind_test_id(move || format!("account-row-{}", at.index()))
-            .min_h(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
-            .justify_center()
-            .style_when(side, |s| s.flex_row().items_center())
-            .px(px(tokens::space::LG))
-            .py(px(tokens::space::SM))
-            .gap(px(4.))
-            .label(title)
-            .role(AccessibilityRole::Button)
-            .accessibility_state(move || selection(selected() || shows_focus(ctx.get(), focused())))
-            .on_press(move || {
-                self.shell.note_touch_input();
-                let index = at.index() + 2;
-                self.focus.set(index);
-                self.activate(index);
-            })
-            .child(
-                text(title)
-                    .style_when(side, |s| s.flex_1().min_w_0())
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                    .text_color(move || {
-                        let is_focused = shows_focus(ctx.get(), focused());
-                        rgb(if is_focused {
-                            tokens::INK
-                        } else if selected() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    })
-                    .number_of_lines(1),
-            )
-            .child(when(
-                move || !detail().is_empty(),
-                move || {
-                    text(detail)
-                        .flex_shrink(1.)
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
-                        .number_of_lines(2)
-                },
-            ));
+        let base =
+            view()
+                .bind_test_id(move || format!("account-row-{}", at.index()))
+                .min_h(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
+                .justify_center()
+                .style_when(side, |s| s.flex_row().items_center())
+                .px(px(tokens::space::LG))
+                .py(px(tokens::space::SM))
+                .gap(px(4.))
+                .label(title)
+                .role(AccessibilityRole::Button)
+                .accessibility_state(move || {
+                    selection(selected() || shows_focus(ctx.get(), focused()))
+                })
+                .on_press(move || {
+                    self.shell.note_touch_input();
+                    let index = at.index() + 2;
+                    self.focus.set(index);
+                    self.activate(index);
+                })
+                .child(when(add, move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::space::SM))
+                        .child(icon(PLUS, 16., || rgb(tokens::ACCENT)))
+                        .child(text("添加账号").text_color(rgb(tokens::ACCENT)).text_size(
+                            move || px(TypeScale::for_distance(ctx.get().distance).body),
+                        ))
+                }))
+                .child(when(
+                    move || !add(),
+                    move || {
+                        text(title)
+                            .style_when(side, |s| s.flex_1().min_w_0())
+                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
+                            .text_color(move || {
+                                let is_focused = shows_focus(ctx.get(), focused());
+                                rgb(if is_focused {
+                                    tokens::INK
+                                } else if selected() {
+                                    tokens::ACCENT
+                                } else {
+                                    tokens::INK
+                                })
+                            })
+                            .number_of_lines(1)
+                    },
+                ))
+                .child(when(
+                    move || !detail().is_empty(),
+                    move || {
+                        text(detail)
+                            .flex_shrink(1.)
+                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                            .text_color(rgb(tokens::MUTED))
+                            .number_of_lines(2)
+                    },
+                ));
         focus_chrome(base, ctx, focused, selected, tokens::radius::MD)
     }
 }

@@ -1,4 +1,7 @@
 mod chat;
+mod large_screen;
+mod phone;
+use crate::policy::UiFamily;
 
 use std::{
     num::NonZeroU64,
@@ -82,6 +85,12 @@ enum Tool {
     Picture,
     Rotate,
     Lock,
+}
+
+impl Tool {
+    fn in_bar(self) -> bool {
+        !matches!(self, Self::Picture | Self::Rotate | Self::Lock)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -177,10 +186,18 @@ pub(super) fn page(
             if has_next {
                 list.push(Tool::Next);
             }
-            list.push(Tool::Sound);
-            list.push(Tool::Quality);
-            list.push(Tool::Chat);
-            list.push(Tool::More);
+            match shell.family {
+                UiFamily::LargeScreen => list.extend([
+                    Tool::Refresh,
+                    Tool::Chat,
+                    Tool::Quality,
+                    Tool::Sound,
+                    Tool::More,
+                ]),
+                UiFamily::Phone => {
+                    list.extend([Tool::Sound, Tool::Quality, Tool::Chat, Tool::More])
+                }
+            }
             if !policy.is_tv() {
                 if shell.pip {
                     list.push(Tool::Picture);
@@ -1138,9 +1155,9 @@ impl Room {
             Tool::Next => {
                 hud_icon_button(ctx, NEXT, "下一个直播间", focused, || false, press).into_element()
             }
-            Tool::Refresh => {
-                hud_icon_button(ctx, REFRESH, "重新连接", focused, || false, press).into_element()
-            }
+            Tool::Refresh => hud_icon_button(ctx, REFRESH, "重新连接", focused, || false, press)
+                .test_id("live-refresh")
+                .into_element(),
             Tool::Chat => hud_icon_button(
                 ctx,
                 CHAT,
@@ -1167,9 +1184,16 @@ impl Room {
             Tool::Picture => hud_icon_button(ctx, PICTURE, "画中画", focused, || false, press)
                 .test_id("live-pip")
                 .into_element(),
-            Tool::More => hud_chip(ctx, "更多", focused, move || self.more_open.get(), press)
-                .test_id("live-more")
-                .into_element(),
+            Tool::More => hud_icon_button(
+                ctx,
+                SETTINGS,
+                "更多工具",
+                focused,
+                move || self.more_open.get(),
+                press,
+            )
+            .test_id("live-more")
+            .into_element(),
             Tool::Play => when(
                 move || {
                     self.status.with(|s| s.requested && s.phase != "ended")
@@ -1200,6 +1224,7 @@ impl Room {
             })
             .into_element(),
             Tool::Quality => hud_chip(ctx, move || self.quality.get(), focused, || false, press)
+                .max_w(move || px(if ctx.get().is_tv() { 144. } else { 92. }))
                 .test_id("live-quality")
                 .into_element(),
         }
@@ -1264,6 +1289,24 @@ impl Room {
                     .otherwise(move || self.chrome())
                 },
             ))
+    }
+
+    fn stream_info(self) -> Text {
+        let ctx = self.shell.ui_ctx;
+        text(move || {
+            self.active.get().map_or_else(String::new, |format| {
+                self.status.with(|s| {
+                    if s.width > 0 && s.height > 0 {
+                        format!("{} · {} × {}", format_label(format), s.width, s.height)
+                    } else {
+                        format_label(format).to_owned()
+                    }
+                })
+            })
+        })
+        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+        .text_color(rgb(tokens::player::MUTED))
+        .number_of_lines(1)
     }
 
     fn chrome(self) -> View {
@@ -1427,79 +1470,17 @@ impl Room {
                                         )),
                                 ),
                         )
-                        // Overscan-safe slim bottom bar
                         .child(
                             view()
                                 .w_full()
                                 .pb(move || px(ctx.get().fullscreen_hud_insets().bottom))
-                                .child(bottom_scrim(142.))
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .items_center()
-                                        .gap(px(tokens::space::XS))
-                                        .pl(move || px(ctx.get().fullscreen_hud_insets().left))
-                                        .pr(move || px(ctx.get().fullscreen_hud_insets().right))
-                                        .child(
-                                            text(move || {
-                                                self.active.get().map_or_else(
-                                                    String::new,
-                                                    |format| {
-                                                        let resolution = self.status.with(|s| {
-                                                            if s.width > 0 && s.height > 0 {
-                                                                format!(
-                                                                    "  ·  {} × {}",
-                                                                    s.width, s.height
-                                                                )
-                                                            } else {
-                                                                String::new()
-                                                            }
-                                                        });
-                                                        format!(
-                                                            "{}  ·  {}{resolution}",
-                                                            self.quality.get(),
-                                                            format_label(format)
-                                                        )
-                                                    },
-                                                )
-                                            })
-                                            .text_size(move || {
-                                                px(TypeScale::for_distance(ctx.get().distance).meta)
-                                            })
-                                            .text_color(rgb(tokens::player::MUTED))
-                                            .number_of_lines(1),
-                                        )
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(move || {
-                                                    px(if ctx.get().is_tv() {
-                                                        tokens::space::MD
-                                                    } else {
-                                                        tokens::space::SM
-                                                    })
-                                                })
-                                                .child(
-                                                    self.tools
-                                                        .get()
-                                                        .into_iter()
-                                                        .filter(|tool| {
-                                                            !matches!(
-                                                                tool,
-                                                                Tool::Picture
-                                                                    | Tool::Rotate
-                                                                    | Tool::Lock
-                                                                    | Tool::Refresh
-                                                                    | Tool::Statistics
-                                                                    | Tool::Timer
-                                                            )
-                                                        })
-                                                        .map(move |tool| self.control(tool)),
-                                                ),
-                                        ),
-                                ),
+                                .pl(move || px(ctx.get().fullscreen_hud_insets().left))
+                                .pr(move || px(ctx.get().fullscreen_hud_insets().right))
+                                .child(bottom_scrim(116.))
+                                .child(match self.shell.family {
+                                    UiFamily::Phone => self.phone_controls(),
+                                    UiFamily::LargeScreen => self.large_controls(),
+                                }),
                         )
                 },
             ))
