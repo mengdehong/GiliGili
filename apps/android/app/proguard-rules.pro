@@ -1,0 +1,5 @@
+-keep class com.longbridge.nsh.** { *; }
+-keep class org.rustls.platformverifier.** { *; }
+-keep class io.github.giligili.lab.CredentialStore { *; }
+-keepclasseswithmembernames,includedescriptorclasses class io.github.giligili.lab.VideoOverlay { native <methods>; }
+-keepclasseswithmembernames,includedescriptorclasses class io.github.giligili.lab.VideoSurface { native <methods>; }

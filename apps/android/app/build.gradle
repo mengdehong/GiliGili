@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application' version '9.5.3'
+}
+
+android {
+    namespace = 'io.github.giligili.lab'
+    compileSdk = 36
+    ndkVersion = '30.0.16248370'
+    // scripts/mobile/lab strips the Rust cdylib before staging it.
+    packaging.jniLibs.keepDebugSymbols += ['**/libnsh.so']
+    defaultConfig {
+        applicationId = 'io.github.giligili.lab'
+        minSdk = 31
+        targetSdk = 36
+        testInstrumentationRunner = 'io.github.giligili.lab.DeviceTest'
+        versionCode = 2
+        versionName = '0.2.0-dev'
+    }
+    sourceSets.androidTest.assets.srcDir '../../../.lab/build/fixtures'
+    sourceSets.androidTest.java.srcDir System.getenv('LAB_IMAGES') == 'bounded' ?
+            'src/patchedAndroidTest/java' : 'src/upstreamAndroidTest/java'
+    sourceSets.main {
+        res.srcDirs = ['src/main/res', '../../../assets/brand/mobile']
+        java.srcDir System.getenv('LAB_NSH_JAVA') ?: '../../../.lab/build/sources/nsh-runtime/crates/nsh-platform-android/java'
+        jniLibs.srcDir System.getenv('LAB_NATIVE_LIBS') ?: 'build/rust'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.debug
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    compileOnly "androidx.annotation:annotation:1.9.1"
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.11.1'
+}

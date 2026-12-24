@@ -1,5 +1,5 @@
 [workspace]
-members = ["client", "overlay", "../../ui/nsh"]
+members = ["../android", "client", "overlay", "../../ui/nsh"]
 exclude = ["../../.lab"]
 resolver = "3"
 
@@ -30,8 +30,10 @@ tempfile = "3.27"
 url = "2"
 mobile-client = { path = "client" }
 native-overlay = { path = "overlay" }
+ui-nsh = { path = "../../ui/nsh" }
 nsh-base = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-base", default-features = false }
 nsh-core = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-core", features = ["svg"] }
+nsh-platform-android = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-platform-android", default-features = false, features = ["websocket", "svg"] }
 nsh-testing = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-testing", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 log = "0.4"
