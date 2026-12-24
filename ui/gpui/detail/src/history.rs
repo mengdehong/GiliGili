@@ -24,6 +24,7 @@ use super::{
     SeasonPlayback, SidebarTab,
     episodes::{EpisodeQueue, EpisodeQueueSnapshot, EpisodeQueueVisit},
     options::Picture,
+    video::RelatedVideos,
 };
 
 const HISTORY_POSTER_WIDTH: u32 = 640;
@@ -113,7 +114,7 @@ pub struct DetailSnapshot {
     source: SnapshotSource,
     video: ReadyVideo,
     card: Option<VideoCard>,
-    related: Option<(Filters, ui_core::feed::PlatformBlocks, Vec<VideoCard>)>,
+    related: Option<(Filters, ui_core::feed::PlatformBlocks, Arc<RelatedVideos>)>,
     comments: Option<Arc<HistoryComments>>,
     scroll: ScrollPosition,
     episode_scroll: ScrollPosition,
@@ -149,8 +150,10 @@ impl DetailSnapshot {
             + source
             + video_bytes(video)
             + self.card.as_ref().map_or(0, card_bytes)
-            + self.related.as_ref().map_or(0, |(filters, _, cards)| {
-                cards.iter().map(card_bytes).sum::<usize>()
+            + self.related.as_ref().map_or(0, |(filters, _, related)| {
+                std::mem::size_of::<RelatedVideos>()
+                    + related.cards.iter().map(card_bytes).sum::<usize>()
+                    + related.presentation_bytes()
                     + filters
                         .titles
                         .iter()

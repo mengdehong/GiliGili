@@ -139,7 +139,21 @@ fn workspace_dependencies_respect_architecture_boundaries() {
                     "{name} must access {dep} through a port"
                 );
             }
-            assert!(!dep.starts_with("nsh-"), "{name} must not depend on {dep}");
+            if dep == "ui-nsh-widgets" {
+                assert_eq!(name, "ui-kit");
+                assert_eq!(dependency["optional"], true);
+                assert!(
+                    package["features"]["nsh"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|feature| feature == "dep:ui-nsh-widgets")
+                );
+            }
+            assert!(
+                !dep.starts_with("nsh-") && !matches!(dep, "ui-nsh" | "mobile-client"),
+                "{name} must not depend on {dep}"
+            );
             if shared || name == "media-mpv" {
                 assert!(
                     !matches!(dep, "gpui" | "gpui-kit" | "wry" | "tao"),

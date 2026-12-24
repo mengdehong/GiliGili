@@ -1,4 +1,5 @@
 mod journey;
+mod related;
 pub(crate) use journey::track_cover;
 use std::{
     io,
@@ -18,6 +19,7 @@ pub enum Input {
     Controls(PathBuf),
     Journey(PathBuf, PathBuf),
     Online(Bvid),
+    Related(Bvid),
 }
 
 async fn measure(
@@ -27,6 +29,7 @@ async fn measure(
     report: impl Fn(Sample) -> bool,
 ) -> gpui_kit::Result<()> {
     match input {
+        Input::Related(id) => return related::run(main, id, cx).await,
         Input::Journey(first, second) => return journey::run(main, first, second, cx).await,
         Input::Controls(path) => {
             let touch = std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_some();
@@ -89,6 +92,8 @@ pub fn run(
     let backend = move |_: app_core::Application| backend;
     let background = match &input {
         Input::Journey(..) => !cfg!(target_os = "macos"),
+        #[cfg(target_os = "linux")]
+        Input::Related(_) => std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none(),
         Input::Controls(_) => std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_none(),
         _ => true,
     };
@@ -935,28 +940,33 @@ fn click_button(
     button: gpui::MouseButton,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<()> {
+    click_with_modifiers(position, button, gpui::Modifiers::default(), cx)
+}
+
+fn click_with_modifiers(
+    position: gpui::Point<gpui::Pixels>,
+    button: gpui::MouseButton,
+    modifiers: gpui::Modifiers,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
     use gpui::{MouseDownEvent, MouseUpEvent, MouseMoveEvent, PlatformInput};
     cx.update(|window, cx| {
         window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
+            PlatformInput::MouseMove(MouseMoveEvent { position, modifiers, ..Default::default() }),
             cx,
         );
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
                 button,
                 position,
+                modifiers,
                 click_count: 1,
                 ..Default::default()
             }),
             cx,
         );
         window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
+            PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
             cx,
         );
     })?;

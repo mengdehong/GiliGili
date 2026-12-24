@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -121,6 +122,30 @@ struct OnlineViewers {
     _refresh: Task<()>,
 }
 
+pub(super) struct RelatedVideos {
+    pub(super) cards: Vec<VideoCard>,
+    #[cfg(feature = "nsh")]
+    rows: Option<ui::nsh::RelatedRows>,
+}
+
+impl RelatedVideos {
+    fn new(cards: Vec<VideoCard>) -> Self {
+        Self {
+            #[cfg(feature = "nsh")]
+            rows: ui::nsh::RelatedRows::mount(&cards),
+            cards,
+        }
+    }
+
+    pub(super) fn presentation_bytes(&self) -> usize {
+        #[cfg(feature = "nsh")]
+        if let Some(rows) = &self.rows {
+            return rows.estimated_bytes();
+        }
+        0
+    }
+}
+
 #[derive(Default)]
 pub(super) struct VideoTools {
     pub(super) load_secondary_content: bool,
@@ -142,22 +167,40 @@ pub(super) struct VideoTools {
     copied_id: Option<&'static str>,
     copy_feedback: Option<Task<()>>,
     error: Option<String>,
-    related: Option<Load<Vec<VideoCard>>>,
+    related: Option<Load<Arc<RelatedVideos>>>,
     related_request: Option<Task<()>>,
     finished_recommendations_warmed: bool,
     actions: ActionState,
 }
 
 impl VideoTools {
-    pub(super) fn history_related(&self) -> Option<Vec<VideoCard>> {
+    pub(super) fn history_related(&self) -> Option<Arc<RelatedVideos>> {
         match &self.related {
-            Some(Load::Ready(cards)) => Some(cards.clone()),
+            Some(Load::Ready(related)) => Some(related.clone()),
             _ => None,
         }
     }
 
-    pub(super) fn set_history_related(&mut self, cards: Vec<VideoCard>) {
-        self.related = Some(Load::Ready(cards));
+    pub(super) fn set_history_related(&mut self, related: Arc<RelatedVideos>) {
+        self.related = Some(Load::Ready(related));
+    }
+
+    fn hide_related_creator(&mut self, creator: NonZeroU64) -> bool {
+        let Some(Load::Ready(related)) = &mut self.related else {
+            return false;
+        };
+        if !related.cards.iter().any(|card| card.owner_id == Some(creator)) {
+            return false;
+        }
+        let cards = related
+            .cards
+            .iter()
+            .filter(|card| card.owner_id != Some(creator))
+            .cloned()
+            .collect();
+        *related = Arc::new(RelatedVideos::new(cards));
+        self.finished_recommendations_warmed = false;
+        true
     }
 
     pub(super) fn panel_open(&self) -> bool {
@@ -1037,6 +1080,33 @@ fn video_icon(name: &str, size: f32) -> Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn related_history_keeps_the_mounted_snapshot_when_a_creator_is_hidden() {
+        let cards = ["BV1GJ411x7h7", "BV1et411b73Z"].map(|id| VideoCard {
+            bvid: Bvid::parse(id).unwrap(),
+            title: "同名视频".to_owned(),
+            owner: "作者".to_owned(),
+            owner_id: (id == "BV1GJ411x7h7").then_some(NonZeroU64::MIN),
+            cover: None,
+            duration: None,
+            views: None,
+        });
+        let mut tools = VideoTools::default();
+        let original = Arc::new(RelatedVideos::new(cards.to_vec()));
+        tools.set_history_related(original.clone());
+        let restored = tools.history_related().unwrap();
+        assert!(Arc::ptr_eq(&original, &restored));
+        assert!(tools.hide_related_creator(NonZeroU64::MIN));
+        let visible = tools.history_related().unwrap();
+        assert_eq!(visible.cards.len(), 1);
+        assert_eq!(visible.cards[0].bvid, cards[1].bvid);
+        assert_eq!(original.cards.len(), 2);
+        assert_eq!(original.cards[0].bvid, cards[0].bvid);
+        assert!(!tools.hide_related_creator(NonZeroU64::MIN));
+        #[cfg(feature = "nsh")]
+        assert!(original.rows.is_some() && visible.rows.is_some());
+    }
 
     #[test]
     fn video_actions_share_the_byline_only_at_inline_width() {

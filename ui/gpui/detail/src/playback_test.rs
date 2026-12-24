@@ -2,7 +2,7 @@ use std::{
     io,
     time::{Duration, Instant},
 };
-use gpui_kit::{Context, Window};
+use gpui_kit::{Bounds, Context, Div, Pixels, Stateful, Window, canvas, prelude::*};
 use media_core::playback::Phase;
 use media_output::Update;
 use super::{DetailView, Playback};
@@ -182,5 +182,94 @@ impl DetailView {
             return Ok(self.probe.take());
         }
         Ok(None)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RelatedRows {
+    pub reference: bool,
+    pub mounted: bool,
+    pub rows: Vec<(app_core::links::Bvid, Bounds<Pixels>)>,
+    pub player_tab: Option<Bounds<Pixels>>,
+}
+impl gpui_kit::Global for RelatedRows {}
+
+pub(super) fn track_related_tab(strip: Div, index: Option<usize>, cx: &gpui_kit::App) -> Div {
+    if !cx.has_global::<RelatedRows>() {
+        return strip;
+    }
+    strip.on_children_prepainted(move |bounds, _, cx| {
+        cx.global_mut::<RelatedRows>().player_tab = index.and_then(|i| bounds.get(i).copied());
+    })
+}
+
+pub(super) fn track_related(
+    tile: Stateful<Div>,
+    index: usize,
+    id: &app_core::links::Bvid,
+    mounted: bool,
+    cx: &gpui_kit::App,
+) -> Stateful<Div> {
+    if !cx.has_global::<RelatedRows>() {
+        return tile;
+    }
+    let id = id.clone();
+    tile.child(
+        canvas(
+            move |bounds, _, cx| {
+                let sample = cx.global_mut::<RelatedRows>();
+                if index == 0 {
+                    sample.rows.clear();
+                    sample.mounted = mounted;
+                }
+                sample.rows.push((id, bounds));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+impl DetailView {
+    pub fn pause_autoplay(&mut self) {
+        self.play_on_load = false;
+    }
+
+    pub fn sampled_palette(&self) -> ui_kit::ui::Palette {
+        self.palette
+    }
+
+    pub fn focus_related(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.related_cards().get(index) {
+            self.focus_sidebar_row(super::episodes::SidebarRow::Related(card.bvid.clone()), window, cx);
+        }
+    }
+
+    pub fn selected_related(&self, window: &Window) -> Option<app_core::links::Bvid> {
+        match self.keyboard_sidebar_row(true, window)? {
+            super::episodes::SidebarRow::Related(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn narrow_recommendations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.narrow_content_tab = super::NarrowContentTab::Related;
+        window.focus(&self.narrow_tabs_focus, cx);
+        cx.notify();
+    }
+
+    pub fn sampled_related(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> (&[app_core::VideoCard], gpui_kit::ScrollHandle) {
+        let scroll = if self.player_sidebar_related_visible() {
+            &self.player_related_scroll
+        } else if self.has_sidebar_column(cx) {
+            &self.sidebar_scroll
+        } else {
+            &self.scroll
+        };
+        (self.related_cards(), scroll.clone())
     }
 }

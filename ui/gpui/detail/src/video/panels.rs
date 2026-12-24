@@ -603,6 +603,8 @@ impl DetailView {
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
                     super::related_videos(&api, &bvid, identity, &filters, &local?)
+                        .map(super::RelatedVideos::new)
+                        .map(Arc::new)
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -634,10 +636,11 @@ impl DetailView {
         if self.tools.related.is_none() && self.tools.load_secondary_content {
             self.ensure_related_videos(cx);
         }
-        let Some(Load::Ready(cards)) = &self.tools.related else {
+        let Some(Load::Ready(related)) = &self.tools.related else {
             return;
         };
-        for url in cards
+        for url in related
+            .cards
             .iter()
             .take(MAX_FINISHED_RECOMMENDATIONS)
             .filter_map(|card| card.cover.as_deref())
@@ -649,7 +652,9 @@ impl DetailView {
 
     pub(crate) fn related_cards(&self) -> &[VideoCard] {
         match &self.tools.related {
-            Some(Load::Ready(cards)) if self.playback_kind() == crate::PlaybackKind::Vod => cards,
+            Some(Load::Ready(related)) if self.playback_kind() == crate::PlaybackKind::Vod => {
+                &related.cards
+            }
             _ => &[],
         }
     }
@@ -713,9 +718,7 @@ impl DetailView {
     }
 
     pub fn hide_blocked_related_creator(&mut self, creator: NonZeroU64, cx: &mut Context<Self>) {
-        if let Some(Load::Ready(cards)) = &mut self.tools.related {
-            cards.retain(|card| card.owner_id != Some(creator));
-            self.tools.finished_recommendations_warmed = false;
+        if self.tools.hide_related_creator(creator) {
             self.warm_finished_recommendations(cx);
             cx.notify();
         }
@@ -828,11 +831,12 @@ impl DetailView {
 
     fn related_video_cards(
         &self,
-        cards: &[VideoCard],
+        related: &super::RelatedVideos,
         site: RelatedCardSite,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let cards = &related.cards;
         let palette = site.palette(self.palette);
         if cards.is_empty() {
             return match site {
@@ -854,6 +858,17 @@ impl DetailView {
             None
         };
         let columns = site.columns();
+        #[cfg(feature = "nsh")]
+        let rows = related.rows.as_ref();
+        #[cfg(all(feature = "playback-test", feature = "nsh"))]
+        let rows = rows.filter(|_| {
+            !cx.try_global::<crate::playback_test::RelatedRows>()
+                .is_some_and(|sample| sample.reference)
+        });
+        #[cfg(all(feature = "playback-test", feature = "nsh"))]
+        let mounted = rows.is_some();
+        #[cfg(all(feature = "playback-test", not(feature = "nsh")))]
+        let mounted = false;
         let render_card = |index: usize, card: &VideoCard| {
             let data = card.clone();
             let target = VideoLink {
@@ -875,8 +890,14 @@ impl DetailView {
                 .when(selected == Some(index), |row| {
                     row.border_color(accent).bg(accent.opacity(0.12))
                 })
-                .child(ui::related_cover(card.cover.as_ref(), window))
-                .child(related_copy(&card.title, Some(&card.owner), palette))
+                .map(|tile| {
+                    #[cfg(feature = "nsh")]
+                    if let Some(rows) = rows {
+                        return rows.render(tile, index, card.cover.as_ref(), palette, window);
+                    }
+                    tile.child(ui::related_cover(card.cover.as_ref(), window))
+                        .child(related_copy(&card.title, Some(&card.owner), palette))
+                })
                 .when(selected == Some(index), |row| {
                     row.relative().children(
                         self.list_hints
@@ -894,6 +915,8 @@ impl DetailView {
                     })
                 }));
             let data = card.clone();
+            #[cfg(feature = "playback-test")]
+            let element = crate::playback_test::track_related(element, index, &card.bvid, mounted, cx);
             let video = video.on_play(cx.listener(move |_, _, _, cx| {
                 cx.emit(OpenRelated {
                     card: data.clone(),

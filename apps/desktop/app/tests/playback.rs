@@ -22,13 +22,27 @@ fn main() -> Result<()> {
         } else if env::var_os("GILIGILI_PLAYBACK_CONTROLS").is_some() {
             Input::Controls(input.into())
         } else if let Some(bvid) = input.to_str().and_then(app_core::links::Bvid::parse) {
-            Input::Online(bvid)
+            if env::var_os("GILIGILI_TEST_RELATED").is_some() {
+                Input::Related(bvid)
+            } else {
+                Input::Online(bvid)
+            }
         } else {
             Input::File(input.into())
         };
         return worker(input);
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|arg| arg == "--related") {
+        let [_, id] = args.as_slice() else {
+            return Err("用法：--related BV号".into());
+        };
+        app_core::links::Bvid::parse(id).ok_or("需要有效的 BV 号")?;
+        if !cfg!(feature = "nsh") {
+            return Err("推荐对比需要 --features playback-test,nsh".into());
+        }
+        return run(id, Mode::Related);
+    }
     if args == ["--journey"] {
         return run("local", Mode::Journey);
     }
@@ -58,6 +72,7 @@ fn main() -> Result<()> {
 
 enum Mode {
     Metrics,
+    Related,
     Controls,
     Journey,
 }
@@ -100,23 +115,23 @@ fn run(input: &str, mode: Mode) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut command = Command::new(env::current_exe()?);
     let source = if input == "local" {
-        let file = root.path().join(match mode {
-            Mode::Metrics => "1080p60.mp4",
-            Mode::Controls => "controls.mp4",
-            Mode::Journey => "first.mp4",
-        });
-        match mode {
-            Mode::Metrics => generate(&file, "testsrc2=size=1920x1080:rate=60", "15")?,
-            Mode::Controls => generate(&file, "testsrc2=size=320x180:rate=30", "15")?,
-            Mode::Journey => {
-                let second = root.path().join("second.mp4");
-                generate(&file, "testsrc2=size=320x180:rate=30", "20")?;
-                generate(&second, "testsrc2=size=480x270:rate=30", "10")?;
-                command.env("GILIGILI_PLAYBACK_SECOND", second);
-            }
+        let (name, source, seconds) = match mode {
+            Mode::Related => return Err("相关推荐测试需要 BV 号".into()),
+            Mode::Metrics => ("1080p60.mp4", "testsrc2=size=1920x1080:rate=60", "15"),
+            Mode::Controls => ("controls.mp4", "testsrc2=size=320x180:rate=30", "15"),
+            Mode::Journey => ("first.mp4", "testsrc2=size=320x180:rate=30", "20"),
+        };
+        let file = root.path().join(name);
+        generate(&file, source, seconds)?;
+        if matches!(mode, Mode::Journey) {
+            let second = root.path().join("second.mp4");
+            generate(&second, "testsrc2=size=480x270:rate=30", "10")?;
+            command.env("GILIGILI_PLAYBACK_SECOND", second);
         }
         file
-    } else if matches!(mode, Mode::Metrics) && app_core::links::Bvid::parse(input).is_some() {
+    } else if matches!(mode, Mode::Metrics | Mode::Related)
+        && app_core::links::Bvid::parse(input).is_some()
+    {
         input.into()
     } else {
         Path::new(input).canonicalize()?
@@ -124,6 +139,15 @@ fn run(input: &str, mode: Mode) -> Result<()> {
     eprintln!("播放测试 {input}");
     if matches!(mode, Mode::Controls) {
         command.env("GILIGILI_PLAYBACK_CONTROLS", "1");
+    }
+    if matches!(mode, Mode::Related) {
+        let accounts = env::var_os("GILIGILI_TEST_ACCOUNTS").ok_or("需要只读测试账号库")?;
+        command.env("GILIGILI_TEST_ACCOUNTS", Path::new(&accounts).canonicalize()?);
+        if let Some(output) = env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
+            std::fs::create_dir_all(&output)?;
+            command.env("GILIGILI_PLAYBACK_OUTPUT", Path::new(&output).canonicalize()?);
+        }
+        command.env("GILIGILI_TEST_RELATED", "1");
     }
     for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
         command.env_remove(key);
@@ -136,7 +160,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
     let deadline = Instant::now()
         + Duration::from_secs(match mode {
             Mode::Controls => 25,
-            Mode::Journey => 45,
+            Mode::Journey | Mode::Related => 45,
             Mode::Metrics => 135,
         });
     loop {
@@ -160,8 +184,13 @@ fn worker(input: Input) -> Result<()> {
         Input::File(path) | Input::Controls(path) | Input::Journey(path, _) => {
             path.file_name().unwrap_or_default().to_string_lossy().into_owned()
         }
-        Input::Online(id) => id.to_string(),
+        Input::Online(id) | Input::Related(id) => id.to_string(),
     };
+    let signed_in = matches!(input, Input::Related(_));
+    if signed_in {
+        let root = env::current_dir()?;
+        storage::set_roots(root.join("files"), root.join("cache"))?;
+    }
     let offline_ui = matches!(input, Input::Journey(..) | Input::Controls(_));
     playback_test::run(
         backup::LocalFiles,
@@ -173,8 +202,18 @@ fn worker(input: Input) -> Result<()> {
                 prefs.retry_count = 0;
             }
             let cache = Cache::open_or_memory(prefs.cache_max_bytes);
+            let remote = adapter::connect(&prefs, cache, adapter::MediaBudget::Standard)?;
+            if signed_in {
+                let profile = RecommendationProfile::verified(&remote)?;
+                return Ok(app_core::Application::new(
+                    remote,
+                    profile,
+                    backup::WebDav,
+                    offline::LocalFiles,
+                ));
+            }
             let app = app_core::Application::new(
-                adapter::connect(&prefs, cache, adapter::MediaBudget::Standard)?,
+                remote,
                 storage::Repositories,
                 backup::WebDav,
                 offline::LocalFiles,
@@ -272,4 +311,46 @@ fn seed_home(app: &app_core::Application) -> std::result::Result<(), String> {
         return Err("写入测试首页失败".into());
     }
     Ok(())
+}
+
+struct RecommendationProfile {
+    session: app_core::accounts::Session,
+    buvid: Option<app_core::accounts::Buvid>,
+}
+
+impl RecommendationProfile {
+    fn verified(
+        remote: &impl app_core::accounts::auth::Authentication,
+    ) -> std::result::Result<Self, String> {
+        use app_core::accounts::{AccountScope, AccountSelection, Purpose};
+        let file = env::var_os("GILIGILI_TEST_ACCOUNTS").ok_or("需要只读测试账号库")?;
+        let db = storage::accounts::AccountStore::open_read_only(file).map_err(|e| e.to_string())?;
+        let account = AccountSelection::read(&db, Purpose::Recommendations, AccountScope::SavedOnly)?;
+        let session = account.session.ok_or("未设置推荐账号")?;
+        let verified = remote
+            .recheck_session(&session, account.buvid.as_ref())
+            .map_err(|_| "推荐账号校验失败")?;
+        if verified.account().mid != session.account().mid {
+            return Err("推荐账号不匹配".into());
+        }
+        println!("推荐账号已验证");
+        Ok(Self { session: verified, buvid: account.buvid })
+    }
+}
+
+impl app_core::Repositories for RecommendationProfile {
+    fn accounts(&self) -> std::result::Result<Box<dyn app_core::accounts::Accounts>, String> {
+        use app_core::accounts::{Accounts, Identity, LoginRequest, Purpose};
+        let store = storage::accounts::AccountStore::in_memory().map_err(|e| e.to_string())?;
+        store.login(LoginRequest::Add, &self.session)?;
+        let id = Identity::Saved(self.session.account().mid);
+        store.set_buvid(id, self.buvid.as_ref()).map_err(|e| e.to_string())?;
+        store.assign(&[Purpose::Main, Purpose::Playback, Purpose::History], Identity::Guest)?;
+        store.assign(&[Purpose::Recommendations], id)?;
+        Ok(Box::new(store))
+    }
+
+    fn history(&self) -> std::result::Result<Box<dyn app_core::history::History>, String> {
+        app_core::Repositories::history(&storage::Repositories)
+    }
 }

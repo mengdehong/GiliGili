@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+nsh = ["ui-kit/nsh"]
 memory-soak = []
 playback-test = []
 

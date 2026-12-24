@@ -319,10 +319,21 @@ impl DetailView {
         }
         let count = self.video_comment_count(cx);
         let episode_tab = self.player_sidebar_episode_tab();
+        let visible_tabs = self
+            .player_sidebar_tabs()
+            .into_iter()
+            .filter_map(|(tab, available)| (available || tab == selected).then_some(tab));
+        let strip = div();
+        #[cfg(feature = "playback-test")]
+        let strip = crate::playback_test::track_related_tab(
+            strip,
+            visible_tabs.clone().position(|tab| tab == SidebarTab::Related),
+            cx,
+        );
         let tabs = ui::player::sidebar_tabs(palette)
             .flex_nowrap()
             .child(
-                div()
+                strip
                     .id("player-sidebar-tabs")
                     .flex()
                     .flex_1()
@@ -330,10 +341,7 @@ impl DetailView {
                     .items_center()
                     .gap_1()
                     .overflow_x_scroll()
-                    .children(self.player_sidebar_tabs().into_iter().filter_map(|(tab, available)| {
-                        if !available && tab != selected {
-                            return None;
-                        }
+                    .children(visible_tabs.map(|tab| {
                         let label = match tab {
                             SidebarTab::Comments => count.map_or_else(
                                 || "评论".into(),
@@ -345,17 +353,15 @@ impl DetailView {
                                 episode_tab.map_or("选集", |(_, label)| label).into()
                             }
                         };
-                        Some(
-                            ui::chip(tab.id(), label, tab == selected, palette)
-                                .flex_none()
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.player_sidebar.tab = tab;
-                                    if tab == SidebarTab::Subtitles {
-                                        window.focus(&view.player_sidebar_focus, cx);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                        ui::chip(tab.id(), label, tab == selected, palette)
+                            .flex_none()
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.player_sidebar.tab = tab;
+                                if tab == SidebarTab::Subtitles {
+                                    window.focus(&view.player_sidebar_focus, cx);
+                                }
+                                cx.notify();
+                            }))
                     })),
             )
             .child(

@@ -11,6 +11,7 @@ license = "MIT"
 workspace = true
 
 [features]
+nsh = ["app-ui/nsh"]
 playback-test = ["app-ui/playback-test", "media-mpv-desktop/playback-test"]
 driver = ["platform/driver"]
 memory-soak = ["adapter/memory-soak", "app-ui/memory-soak"]
