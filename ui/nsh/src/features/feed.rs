@@ -1988,7 +1988,7 @@ impl Browser {
     }
 
     fn grid(self, directory: bool, posts: bool) -> View {
-        use crate::kit::status::Notice;
+        use crate::kit::{media::TileMetrics, status::Notice};
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(Focus::Card(0));
         let geo = self.geometry;
@@ -2012,7 +2012,7 @@ impl Browser {
             px(if posts {
                 0.
             } else if self.shell.family == UiFamily::LargeScreen {
-                geo.get().margin
+                (ctx.get().grid_margin() - TileMetrics::INSET).max(0.)
             } else if geo.get().compact {
                 10.
             } else {
@@ -2022,7 +2022,7 @@ impl Browser {
         .column_gap(move || px(geo.get().spacing))
         .row_gap(move || {
             px(if self.shell.family == UiFamily::LargeScreen && !posts {
-                ui_model::design::ROW_GAP
+                geo.get().metrics.row_gap()
             } else {
                 geo.get().spacing
             })

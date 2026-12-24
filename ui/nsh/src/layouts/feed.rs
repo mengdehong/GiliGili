@@ -1,6 +1,6 @@
 use crate::{
     kit::media::TileMetrics,
-    policy::{UiContext, WindowClass},
+    policy::{UiContext, UiFamily, WindowClass},
 };
 use ui_model::{grid::CardDensity, navigation::NavigationLayout};
 
@@ -49,6 +49,42 @@ impl Geometry {
                 .min(standard.saturating_sub(1))
                 .max(1),
         };
+        let (margin, spacing) = if ctx.family() == UiFamily::LargeScreen {
+            let scale = if ctx.is_tv() { 1.2 } else { 1. };
+            let tile = f32::from(density.widths().0) * scale;
+            let inner = if portrait {
+                usable
+            } else {
+                let density = f32::from(density.width_percent()) / 100.;
+                let room = ctx.viewport.height.0
+                    - ctx.top_bar_height()
+                    - ctx.overscan_padding().vertical();
+                let target = room * density.sqrt() / 3.5;
+                let mut low = tile;
+                let mut high = (target * 16. / 9.).max(low);
+                for _ in 0..12 {
+                    let mid = (low + high) * 0.5;
+                    let metrics = TileMetrics::new(ctx, mid + 2. * TileMetrics::INSET, false);
+                    let stride = metrics.estimated + metrics.row_gap()
+                        - metrics.title * ui_model::design::TITLE_LINE
+                            / ui_model::design::CARD_TITLE
+                            * 0.5;
+                    if stride < target {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+                usable.min(columns as f32 * (low.round() + spacing) - spacing)
+            };
+            (
+                margin + (usable - inner) * 0.5 - TileMetrics::INSET,
+                spacing - 2. * TileMetrics::INSET,
+            )
+        } else {
+            (margin, spacing)
+        };
+        let usable = (ctx.content_width() - rail - 2. * margin).max(1.);
         let card_width = (usable + spacing) / columns as f32 - spacing;
         let metrics = TileMetrics::new(ctx, card_width, portrait);
         Self {

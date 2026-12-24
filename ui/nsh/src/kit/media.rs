@@ -272,28 +272,40 @@ pub struct TileMetrics {
     pub portrait: bool,
     pub title: f32,
     pub metadata: f32,
+    pub scale: f32,
     pub estimated: f32,
 }
 
 impl TileMetrics {
+    pub const INSET: f32 = 5.;
+    pub fn row_gap(self) -> f32 {
+        design::ROW_GAP * self.scale - 2. * Self::INSET
+    }
+
     pub fn new(ctx: UiContext, width: f32, portrait: bool) -> Self {
         let ratio = if portrait { 4. / 3. } else { 9. / 16. };
-        let (title, metadata, estimated) = if ctx.family() == UiFamily::LargeScreen {
+        let (title, metadata, estimated, scale) = if ctx.family() == UiFamily::LargeScreen {
             let distance = if ctx.is_tv() { 1.2 } else { 1. };
-            let (metric_scale, title_scale) = design::feed_scales(width, distance);
+            let inner = (width - 2. * Self::INSET).max(1.);
+            let (metric_scale, title_scale) = design::feed_scales(inner, distance);
             let title = design::CARD_TITLE * title_scale;
-            let metadata = if width < 208. * distance { 11. } else { 12. } * metric_scale;
-            let estimated = (width - 4.).max(1.) * ratio
-                + (design::TITLE_LINE * 2. + design::TITLE_GAP + design::METADATA_HEIGHT)
-                    * title_scale
-                + 4.;
-            (title, metadata, estimated)
+            let metadata = match inner / metric_scale {
+                ..180. => 10.,
+                ..208. => 11.,
+                _ => 12.,
+            } * metric_scale;
+            let estimated = inner * ratio
+                + design::TITLE_LINE * 2. * title_scale
+                + (design::TITLE_GAP + design::METADATA_HEIGHT) * metric_scale
+                + 2. * Self::INSET;
+            (title, metadata, estimated, metric_scale)
         } else {
             let scale = TypeScale::for_distance(ctx.distance);
             (
                 scale.card_title,
                 scale.meta,
                 (width - 10.).max(1.) * ratio + scale.card_title * 2.85 + scale.meta * 2. + 18.,
+                1.,
             )
         };
         Self {
@@ -302,6 +314,7 @@ impl TileMetrics {
             title,
             metadata,
             estimated,
+            scale,
         }
     }
 }
