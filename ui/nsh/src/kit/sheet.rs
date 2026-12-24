@@ -1,7 +1,9 @@
 //! Adaptive overlay container: opaque elevated Bottom Sheet on Portrait Phone / Medium Tablet,
 //! high-opacity obsidian Right Drawer on TV, Expanded Tablet, and Landscape Phone.
 
+mod popover;
 use nsh_core::prelude::*;
+pub use popover::{Popover, percent_slider};
 
 use crate::{
     kit::focus::{focus_chrome, shows_focus},
