@@ -10,6 +10,7 @@ mod phone;
 mod preview;
 mod rules;
 mod search;
+mod sponsor;
 
 use backup::Confirm;
 use details::{Detail, TextEdit};
@@ -98,6 +99,7 @@ impl Category {
                         EndBehavior,
                         Credits(PgcKind::Opening),
                         Credits(PgcKind::Ending),
+                        More(Detail::Sponsor),
                     ],
                 ),
             ],
@@ -227,7 +229,9 @@ impl Category {
         self.groups(phone)
             .iter()
             .flat_map(|(_, items)| items.iter().copied())
-            .filter(move |item| !phone || !matches!(item, Setting::More(Detail::Typeface)))
+            .filter(move |item| {
+                !phone || !matches!(item, Setting::More(Detail::Typeface | Detail::Sponsor))
+            })
     }
 }
 
@@ -628,6 +632,19 @@ impl Editor {
             if selector && self.shell.family == UiFamily::LargeScreen {
                 trailing = trailing.element_ref(&anchor);
             }
+            if let Setting::Community(kind) = setting {
+                trailing = view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::space::SM))
+                    .child(
+                        view()
+                            .size(px(8.))
+                            .rounded(px(4.))
+                            .bg(rgb(ui_model::design::theme::segment_color(kind))),
+                    )
+                    .child(trailing);
+            }
             grouped_row(
                 ctx, None, title, subtitle, trailing, false, 0., focused, press,
             )
@@ -776,6 +793,8 @@ impl Editor {
                     .network
                     .enter(self.shell, Category::Detail(Detail::Cache));
             }
+            Setting::SponsorCheck => return self.check_sponsor(),
+            Setting::SponsorMinimum | Setting::SponsorServer => return self.edit_text(setting),
             Setting::ClearCache => return self.ask(Confirm::Cache),
             Setting::Reset => return self.ask(Confirm::Reset),
             Setting::Import | Setting::Export => return self.document(setting),

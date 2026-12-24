@@ -126,7 +126,7 @@ impl Player {
                 options.and_then(|s| s.light),
             ),
             pending_seek: stored(None),
-            credits: stored(credits::Credits::new(prefs.segments())),
+            credits: credits::Credits::new(prefs.segments()),
             triggers: popover::Triggers::new(),
             menu: signal(None),
             menu_labels: stored(Vec::new()),
@@ -165,6 +165,11 @@ impl Player {
                 && (p.error.with(Option::is_some) || p.showing_story() || p.shell.in_pip.get())
             {
                 untracked(|| p.set_locked(false));
+            }
+        });
+        effect(move || {
+            if lifecycle() == Lifecycle::Background || p.shell.in_pip.get() {
+                p.credits.release();
             }
         });
         effect(move || {
@@ -302,9 +307,7 @@ impl Player {
         self.error.set(None);
         self.status.set(Status::default());
         self.access.set(PlaybackAccess::Full);
-        if self.part.get_untracked() != part {
-            self.credits.with(|credits| credits.reset());
-        }
+        self.credits.reset(self.part.get_untracked() != part);
         self.part.set(part);
         self.downloading.set(false);
         self.menu.set(None);
@@ -356,6 +359,7 @@ impl Player {
                 Ok(Some((playback, source))) => {
                     self.catalog.replace(Some(playback));
                     self.present(source, autoplay);
+                    self.load_community();
                 }
                 Err(e) => {
                     log::warn!("resolve media: {}", e.diagnostic());
@@ -564,6 +568,7 @@ impl Player {
                 .clone()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| AUDIO_OUTPUT_FALLBACK.to_owned());
+            self.credits.release();
             self.error.set(Some(PlaybackError::AudioOutput(message)));
             self.status.set(next);
             self.reveal();
@@ -655,10 +660,12 @@ impl Player {
         });
         self.status.set(next);
         if old_phase == "ended" && !ended {
-            self.credits.with(|credits| credits.seek_started());
+            self.credits.seek_started();
         }
-        if play && ready && !released && visible && !ended {
+        if ready && !released && visible && !ended {
             self.check_credits();
+        } else if released || ended || !visible {
+            self.credits.release();
         }
         if play != was_playing || ready != had_output {
             self.reveal();
@@ -867,7 +874,7 @@ impl Player {
         if action == "seek"
             && let Some(target) = value.as_u64()
         {
-            self.credits.with(|credits| credits.seek_started());
+            self.credits.seek_started();
             self.watch.with(|watch| {
                 if let Some(watch) = watch {
                     watch.sought();
@@ -1206,6 +1213,12 @@ impl Player {
             ToolEntry::submenu("more-end", tokens::icons::REPEAT, "播完后", None),
             Some(MoreToolAction::EndBehavior),
         );
+        if self.has_markers() {
+            push(
+                ToolEntry::submenu("more-markers", CLOCK, "片段标记", None),
+                Some(MoreToolAction::Markers),
+            );
+        }
         push(
             ToolEntry::submenu("more-time", COPY, "时间与分享", None),
             Some(MoreToolAction::TimeShare),
@@ -1310,6 +1323,7 @@ impl Player {
             MoreToolAction::Fit => self.show_menu(Menu::Fit),
             MoreToolAction::EndBehavior => self.end_options(),
             MoreToolAction::TimeShare => self.show_menu(Menu::Time),
+            MoreToolAction::Markers => self.show_menu(Menu::Markers),
             MoreToolAction::Timer => self.activate(Tool::Timer),
             MoreToolAction::Statistics => self.activate(Tool::Statistics),
             MoreToolAction::Lock => self.set_locked(true),
@@ -1644,6 +1658,7 @@ impl Player {
         match menu {
             Menu::Video | Menu::Audio => self.stream_labels(menu),
             Menu::Time => self.time_labels(),
+            Menu::Markers => self.marker_labels(),
             Menu::End => self.end_labels(),
             Menu::Order => ui_model::playlist::ORDERS
                 .iter()
@@ -1666,7 +1681,7 @@ impl Player {
     pub(super) fn selected(self, menu: Menu) -> usize {
         match menu {
             Menu::Speed => untracked(|| self.rate_index()),
-            Menu::Time => 0,
+            Menu::Time | Menu::Markers => 0,
             Menu::End => self.end_index(),
             Menu::Order => self.order_index(),
             Menu::Sound => self.sound_index(),
@@ -1752,6 +1767,7 @@ impl Player {
         }
         match menu {
             Menu::Time => self.choose_time(index),
+            Menu::Markers => self.choose_marker(index),
             Menu::End => self.choose_end(index),
             Menu::Order => self.choose_order(index),
             Menu::Sound => self.choose_level(index),

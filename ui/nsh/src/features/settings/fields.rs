@@ -41,6 +41,11 @@ pub(super) enum Setting {
     EndBehavior,
     Skip,
     Credits(PgcKind),
+    SponsorEnabled,
+    SponsorMinimum,
+    SponsorServer,
+    SponsorCheck,
+    Community(app_core::segments::Category),
     SubtitlePolicy,
     CaptionPosition,
     CaptionScale,
@@ -190,6 +195,11 @@ impl Setting {
             Self::WatchSync => ("settings-watch-sync", "同步观看进度到哔哩哔哩"),
             Self::EndBehavior => ("settings-end-behavior", "播完后"),
             Self::Skip => ("settings-skip", "快进与快退步长"),
+            Self::SponsorEnabled => ("settings-sponsor-enabled", "启用空降助手"),
+            Self::SponsorMinimum => ("settings-sponsor-minimum", "最短片段时长"),
+            Self::SponsorServer => ("settings-sponsor-address", "空降助手服务器"),
+            Self::SponsorCheck => ("settings-sponsor-check", "测试服务器连接"),
+            Self::Community(kind) => (sponsor::id(kind), kind.label()),
             Self::Credits(kind) => (
                 match kind {
                     PgcKind::Opening => "settings-opening",
@@ -263,6 +273,13 @@ impl Setting {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
             }
             Self::EndBehavior => "「跟随来源」仅在队列中连播。",
+            Self::SponsorEnabled => {
+                "播放普通视频时向社区服务器发送视频和分 P 标识，按标记跳过或静音。番剧使用官方标记。"
+            }
+            Self::SponsorMinimum => "更短的片段仅在进度条上标记。",
+            Self::Community(app_core::segments::Category::Jumpscare) => {
+                "按社区标记临时静音，结束后恢复原音量。"
+            }
             Self::Credits(PgcKind::Opening) => "片头片尾使用官方标记，跳过后可拖回重看。",
             Self::SubtitlePolicy => {
                 "优先人工字幕。「仅静音 AI」只在静音且没有人工字幕时启用 AI 字幕。"
@@ -369,6 +386,21 @@ impl Setting {
                 labels: control.labels(&p.danmaku),
                 write: Box::new(move |p, i| control.apply(&mut p.danmaku, i)),
             },
+            Self::SponsorEnabled => toggle(p.sponsor.enabled(), |p, enabled| {
+                p.sponsor.set_enabled(enabled)
+            }),
+            Self::SponsorMinimum => Link(format!("{} 秒", p.sponsor.minimum())),
+            Self::SponsorServer => Link(sponsor::address(p).into()),
+            Self::SponsorCheck => Link(String::new()),
+            Self::Community(kind) => choices(
+                kind.visible_policy(kind.policy(&p.sponsor.categories)),
+                kind.policies()
+                    .iter()
+                    .map(|&policy| (policy, kind.policy_label(policy))),
+                move |p, policy| {
+                    p.sponsor.categories.insert(kind, policy);
+                },
+            ),
             Self::Credits(kind) => choices(
                 p.segments().for_pgc(kind),
                 Policy::ALL.map(|v| (v, v.label())),

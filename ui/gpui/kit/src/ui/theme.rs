@@ -21,20 +21,7 @@ use super::motion;
 pub const SCROLLBAR_TRACK_WIDTH: f32 = 12.;
 
 pub fn segment_color(category: Category) -> Rgba {
-    rgb(match category {
-        Category::Sponsor => 0x26956c,
-        Category::Selfpromo => 0xc86298,
-        Category::ExclusiveAccess => 0xaa6949,
-        Category::Interaction => 0x976ed1,
-        Category::PoiHighlight => 0x3b89cc,
-        Category::Intro => 0xba8133,
-        Category::Outro => 0xc76b57,
-        Category::Preview => 0x647fc8,
-        Category::Padding => 0x858b95,
-        Category::Filler => 0x8b902e,
-        Category::MusicOfftopic => 0x319191,
-        Category::Jumpscare => 0xd25669,
-    })
+    rgb(ui_core::design::theme::segment_color(category))
 }
 
 pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App) {

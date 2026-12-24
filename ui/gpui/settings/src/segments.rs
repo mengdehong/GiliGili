@@ -215,14 +215,14 @@ impl PolicySetting {
 
     fn get(self, prefs: &Preferences) -> Policy {
         match self {
-            Self::Community(category) => prefs.for_category(category),
+            Self::Community(category) => category.visible_policy(prefs.for_category(category)),
             Self::Pgc(kind) => prefs.for_pgc(kind),
         }
     }
 
     fn policy_label(self, policy: Policy) -> &'static str {
         match self {
-            Self::Community(_) => policy.community_label(),
+            Self::Community(category) => category.policy_label(policy),
             Self::Pgc(_) => policy.label(),
         }
     }
@@ -517,13 +517,17 @@ impl SettingsView {
     fn policy_choice(&self, setting: PolicySetting, cx: &Context<Self>) -> Div {
         let label = setting.label();
         let current = setting.get(&self.settings.segments);
+        let policies = match setting {
+            PolicySetting::Community(category) => category.policies(),
+            PolicySetting::Pgc(_) => &Policy::ALL,
+        };
         let muted = matches!(setting, PolicySetting::Community(_))
             && matches!(current, Policy::ShowOnly | Policy::Disabled);
         div().w(rems(7.)).flex_none().child(
             choice(
                 format!("segment-policy-{label}"),
                 label,
-                Policy::ALL.map(|policy| (policy, setting.policy_label(policy))),
+                policies.iter().map(|&policy| (policy, setting.policy_label(policy))),
                 (current, setting.policy_label(current)),
                 move |view, policy, window, cx| {
                     view.edit_settings(window, cx, |settings| {

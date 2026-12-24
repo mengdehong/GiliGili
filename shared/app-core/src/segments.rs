@@ -9,7 +9,7 @@ mod connection;
 mod playback;
 
 pub use connection::{Attempt, Connection, ConnectionError, LOOKUP_TIMEOUT};
-pub use playback::{Clip, Clips, SegmentRun};
+pub use playback::{Clip, Clips, Effect, SegmentRun};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +68,24 @@ impl Category {
         })
     }
 
+    pub fn policies(self) -> &'static [Policy] {
+        match self.actions() {
+            [Action::Full] | [Action::Poi] => &[Policy::ShowOnly, Policy::Disabled],
+            _ => &Policy::ALL,
+        }
+    }
+
+    pub fn visible_policy(self, policy: Policy) -> Policy {
+        if self.policies().contains(&policy) { policy } else { Policy::ShowOnly }
+    }
+
+    pub fn policy_label(self, policy: Policy) -> &'static str {
+        match self.actions() {
+            [action] => policy.action_label(*action),
+            _ => policy.community_label(),
+        }
+    }
+
     pub fn actions(self) -> &'static [Action] {
         use Action::{Full, Mute, Poi, Skip};
         match self {
@@ -115,7 +133,18 @@ pub enum Policy {
 }
 
 impl Policy {
-    pub fn community_label(self) -> &'static str {
+    pub fn action_label(self, action: Action) -> &'static str {
+        match (action, self) {
+            (_, Self::Disabled) => "关闭",
+            (Action::Poi | Action::Full, _) => "仅标记",
+            (Action::Mute, Self::AlwaysSkip) => "总是静音",
+            (Action::Mute, Self::SkipOnce) => "静音一次",
+            (Action::Mute, Self::Manual) => "手动静音",
+            _ => self.community_label(),
+        }
+    }
+
+    fn community_label(self) -> &'static str {
         match self {
             Self::ShowOnly => "仅标记",
             Self::Disabled => "关闭",
@@ -479,6 +508,17 @@ mod tests {
     #[test]
     fn poi_highlights_default_to_show_only() {
         assert_eq!(Preferences::default().for_category(Category::PoiHighlight), Policy::ShowOnly,);
+    }
+
+    #[test]
+    fn marker_only_categories_preserve_existing_preferences_without_offering_skips() {
+        for category in [Category::ExclusiveAccess, Category::PoiHighlight] {
+            assert_eq!(category.policies(), &[Policy::ShowOnly, Policy::Disabled]);
+            assert_eq!(category.visible_policy(Policy::Manual), Policy::ShowOnly);
+            assert_eq!(category.visible_policy(Policy::Disabled), Policy::Disabled);
+        }
+        assert_eq!(Category::Jumpscare.policy_label(Policy::Manual), "手动静音");
+        assert_eq!(Category::Sponsor.policies(), Policy::ALL);
     }
 
     #[test]

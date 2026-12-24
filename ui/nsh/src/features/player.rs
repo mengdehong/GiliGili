@@ -124,6 +124,7 @@ enum Menu {
     Audio,
     Speed,
     Time,
+    Markers,
     End,
     Order,
     Sound,
@@ -139,6 +140,7 @@ impl Menu {
             Self::Audio => "音轨",
             Self::Speed => "播放速度",
             Self::Time => "时间与分享",
+            Self::Markers => "片段标记",
             Self::End => "本次播放 · 播完后",
             Self::Order => "播放顺序",
             Self::Sound => "播放器音量",
@@ -181,6 +183,7 @@ enum MoreToolAction {
     Fit,
     EndBehavior,
     TimeShare,
+    Markers,
     Timer,
     Statistics,
     Lock,
@@ -439,7 +442,7 @@ pub(super) struct Player {
     time: time::Tools,
     pause_on_open: Stored<bool>,
     pending_seek: Stored<Option<PendingSeek>>,
-    credits: Stored<credits::Credits>,
+    credits: credits::Credits,
     menu: Signal<Option<Menu>>,
     menu_labels: Stored<Vec<String>>,
     stream_actions: Stored<Vec<audio::Item>>,
@@ -542,7 +545,13 @@ impl Player {
                     .element_ref(&self.video)
                     .absolute()
                     .inset_0()
-                    .prop("volume", move || json!(self.levels.volume.get().fraction()))
+                    .prop("volume", move || {
+                        if self.credits.muted.get() {
+                            json!(0.)
+                        } else {
+                            json!(self.levels.volume.get().fraction())
+                        }
+                    })
                     .prop("windowBrightness", move || {
                         let override_level =
                             !ctx.get().is_tv() && !self.audio_only() && !self.shell.in_pip.get();

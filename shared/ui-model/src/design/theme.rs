@@ -1,3 +1,4 @@
+use app_core::segments::Category;
 use serde::{Deserialize, Serialize};
 use crate::design;
 
@@ -411,5 +412,22 @@ impl Palette {
             player_accent: accent.colors(true, night.palette().0, night.palette().1).fill,
             divider: if dark { 0xffffff } else { 0x0 },
         }
+    }
+}
+
+pub fn segment_color(category: Category) -> u32 {
+    match category {
+        Category::Sponsor => 0x26956c,
+        Category::Selfpromo => 0xc86298,
+        Category::ExclusiveAccess => 0xaa6949,
+        Category::Interaction => 0x976ed1,
+        Category::PoiHighlight => 0x3b89cc,
+        Category::Intro => 0xba8133,
+        Category::Outro => 0xc76b57,
+        Category::Preview => 0x647fc8,
+        Category::Padding => 0x858b95,
+        Category::Filler => 0x8b902e,
+        Category::MusicOfftopic => 0x319191,
+        Category::Jumpscare => 0xd25669,
     }
 }

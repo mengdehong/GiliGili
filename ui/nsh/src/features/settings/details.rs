@@ -17,6 +17,7 @@ pub(super) enum Detail {
     Network,
     Cache,
     Backup,
+    Sponsor,
 }
 
 impl Detail {
@@ -30,6 +31,7 @@ impl Detail {
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存管理"),
             Self::Backup => ("settings-backup", "备份与恢复"),
+            Self::Sponsor => ("settings-sponsor", "空降助手 · SponsorBlock"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
         }
     }
@@ -39,6 +41,7 @@ impl Detail {
             Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
             Self::Navigation => Category::Appearance,
             Self::Typeface => Category::Danmaku,
+            Self::Sponsor => Category::Playback,
             Self::Network | Self::Cache | Self::Backup => Category::Privacy,
         }
     }
@@ -46,6 +49,7 @@ impl Detail {
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Sponsor => sponsor::GROUPS,
             Self::Backup => &[
                 ("本地文件", &[Export, Import]),
                 (
@@ -175,6 +179,12 @@ impl Detail {
             Self::Network => network::proxy_name(&p.network.proxy).into(),
             Self::Cache => Setting::CacheLimit.value(p),
             Self::Backup => "WebDAV".into(),
+            Self::Sponsor => if p.sponsor.enabled() {
+                "已开启"
+            } else {
+                "未开启"
+            }
+            .into(),
             Self::Typeface => format!(
                 "{} / {}",
                 Control::WindowSize.value(&p.danmaku),
@@ -241,6 +251,7 @@ impl Editor {
                 Detail::Cache => "cache-settings",
                 Detail::Network => "network-settings",
                 Detail::Backup => "backup-settings",
+                Detail::Sponsor => "sponsor-settings",
             })
             .flex_none()
             .w_full()
@@ -300,6 +311,8 @@ impl Editor {
             .shell
             .preferences
             .with_untracked(|prefs| match setting {
+                Setting::SponsorServer => sponsor::address(prefs).into(),
+                Setting::SponsorMinimum => prefs.sponsor.minimum().to_string(),
                 Setting::WebAddress => self.backup.address.get_untracked(),
                 Setting::WebUser => self.backup.user.get_untracked(),
                 Setting::Proxy => match &prefs.network.proxy {
@@ -348,6 +361,18 @@ impl Editor {
                     self.message.set(String::new());
                     self.close_text();
                 }
+                Err(error) => self.text.error.set(error.into()),
+            }
+            return;
+        }
+        if matches!(setting, Setting::SponsorServer | Setting::SponsorMinimum) {
+            let change = if setting == Setting::SponsorServer {
+                prefs.sponsor.set_address(value)
+            } else {
+                prefs.sponsor.set_minimum(value)
+            };
+            match change {
+                Ok(()) => self.persist_then(prefs, move || self.close_text()),
                 Err(error) => self.text.error.set(error.into()),
             }
             return;
@@ -420,6 +445,16 @@ impl Editor {
                 "多个词用逗号分隔，忽略大小写。留空可清除。",
                 MAX_INPUT,
             ),
+            Setting::SponsorServer => (
+                "settings-sponsor-address-input",
+                "仅支持 HTTPS，留空恢复默认服务器。",
+                1024,
+            ),
+            Setting::SponsorMinimum => (
+                "settings-sponsor-minimum-input",
+                "单位为秒。短于此时长的片段仅做标记，不自动跳过或静音。",
+                12,
+            ),
             Setting::WebAddress => (
                 "settings-webdav-address-input",
                 "如 https://example.org/dav/。HTTP 连接会明文传输凭据和文件。",
@@ -450,7 +485,7 @@ impl Editor {
                 cleanup(|| host_post("giligili.secure", Value::Bool(false)));
                 Prompt::Credential(setting.title(), limit, self.text.input, true)
             }
-            Setting::WebAddress | Setting::WebUser | Setting::Proxy => {
+            Setting::SponsorServer | Setting::WebAddress | Setting::WebUser | Setting::Proxy => {
                 Prompt::Credential(setting.title(), limit, self.text.input, false)
             }
             _ => Prompt::Save(setting.title(), limit, self.text.input),

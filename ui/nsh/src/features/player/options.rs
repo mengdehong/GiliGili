@@ -92,7 +92,7 @@ impl Player {
                                         .is_some_and(|&r| f64::from(r) / 100. == self.speed.get())
                                 })
                             } else {
-                                !matches!(menu, Menu::Comments(None) | Menu::Time)
+                                !matches!(menu, Menu::Comments(None) | Menu::Time | Menu::Markers)
                                     && index == selected
                             }
                         },
