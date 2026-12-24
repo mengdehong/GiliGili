@@ -2,6 +2,7 @@ use std::{
     io,
     time::{Duration, Instant},
 };
+use app_core::pgc::{SeasonKind, SeasonLink};
 use gpui_kit::{Bounds, Context, Div, Pixels, Stateful, Window, canvas, prelude::*};
 use media_core::playback::Phase;
 use media_output::Update;
@@ -185,11 +186,17 @@ impl DetailView {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RelatedTarget {
+    Video(app_core::links::Bvid),
+    Season(std::num::NonZeroU64),
+}
+
 #[derive(Clone, Default)]
 pub struct RelatedRows {
     pub reference: bool,
-    pub mounted: bool,
-    pub rows: Vec<(app_core::links::Bvid, Bounds<Pixels>)>,
+    pub wrong_renderer: bool,
+    pub rows: Vec<(RelatedTarget, Bounds<Pixels>)>,
     pub player_tab: Option<Bounds<Pixels>>,
 }
 impl gpui_kit::Global for RelatedRows {}
@@ -206,22 +213,24 @@ pub(super) fn track_related_tab(strip: Div, index: Option<usize>, cx: &gpui_kit:
 pub(super) fn track_related(
     tile: Stateful<Div>,
     index: usize,
-    id: &app_core::links::Bvid,
-    mounted: bool,
+    id: RelatedTarget,
+    #[cfg(feature = "nsh")] mounted: bool,
     cx: &gpui_kit::App,
 ) -> Stateful<Div> {
     if !cx.has_global::<RelatedRows>() {
         return tile;
     }
-    let id = id.clone();
+    #[cfg(not(feature = "nsh"))]
+    let mounted = false;
     tile.child(
         canvas(
             move |bounds, _, cx| {
                 let sample = cx.global_mut::<RelatedRows>();
                 if index == 0 {
                     sample.rows.clear();
-                    sample.mounted = mounted;
+                    sample.wrong_renderer = false;
                 }
+                sample.wrong_renderer |= sample.reference == mounted;
                 sample.rows.push((id, bounds));
             },
             |_, _, _, _| {},
@@ -232,6 +241,22 @@ pub(super) fn track_related(
 }
 
 impl DetailView {
+    pub fn sampled_season(&self, link: SeasonLink) -> Option<SeasonKind> {
+        let season = self.mode.season()?;
+        (link == SeasonLink::Season(season.work.id) || link == SeasonLink::Episode(season.episode().id))
+            .then_some(season.work.kind)
+    }
+
+    pub fn sampled_recommendation_count(&self) -> usize {
+        match self.mode.season() {
+            Some(season) => match &season.recommendations {
+                super::pgc::SeasonRecommendations::Ready { cards, .. } => cards.len(),
+                _ => 0,
+            },
+            None => self.related_cards().len(),
+        }
+    }
+
     pub fn pause_autoplay(&mut self) {
         self.play_on_load = false;
     }

@@ -161,6 +161,21 @@ fn related_loading(site: RelatedCardSite, cover: impl Fn() -> Div, cx: &Context<
     })
 }
 
+#[cfg(feature = "nsh")]
+fn active_rows<'a>(
+    rows: &'a Option<ui::nsh::RelatedRows>,
+    _cx: &gpui_kit::App,
+) -> Option<&'a ui::nsh::RelatedRows> {
+    #[cfg(feature = "playback-test")]
+    if _cx
+        .try_global::<crate::playback_test::RelatedRows>()
+        .is_some_and(|sample| sample.reference)
+    {
+        return None;
+    }
+    rows.as_ref()
+}
+
 fn related_tile(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -768,7 +783,6 @@ impl DetailView {
         let columns = site.columns();
         let cover_width = ui::rem(48.).to_pixels(window.rem_size());
         let cover_height = ui::rem(64.).to_pixels(window.rem_size());
-        let cover_size = ui::cover_size(cover_width, cover_height, window.scale_factor());
         Some(match &season.recommendations {
             SeasonRecommendations::Pending => return None,
             SeasonRecommendations::Loading { .. } => {
@@ -781,9 +795,15 @@ impl DetailView {
                 ui::button("retry-season-recommendations", "重试", false)
                     .on_click(cx.listener(|view, _, _, cx| view.load_season_recommendations(cx))),
             ),
-            SeasonRecommendations::Ready(cards) if cards.is_empty() => caption("暂无相关推荐"),
-            SeasonRecommendations::Ready(cards) => {
-                related_grid(related_list(), cards, columns, |_, card| {
+            SeasonRecommendations::Ready { cards, .. } if cards.is_empty() => caption("暂无相关推荐"),
+            SeasonRecommendations::Ready {
+                cards,
+                #[cfg(feature = "nsh")]
+                rows,
+            } => {
+                #[cfg(feature = "nsh")]
+                let rows = active_rows(rows, cx);
+                related_grid(related_list(), cards, columns, |_index, card| {
                     let id = card.season_id;
                     let rating = card.rating_score.map(|score| format!("{score:.1} 分"));
                     let stat = card.stat.map(|stat| match stat {
@@ -795,35 +815,54 @@ impl DetailView {
                         }
                     });
                     let meta = join_metadata([rating, stat]);
-                    let cover = div()
-                        .relative()
-                        .w(cover_width)
-                        .h(cover_height)
-                        .flex_none()
-                        .rounded_md()
-                        .overflow_hidden()
-                        .child(ui::sized_cover_with_radius(card.cover.as_ref(), cover_size, px(6.)));
-                    related_tile(format!("related-season-{id}"), palette)
+                    let cover = |width: Pixels, height: Pixels| {
+                        let size = ui::cover_size(width, height, window.scale_factor());
+                        div()
+                            .relative()
+                            .w(width)
+                            .h(height)
+                            .flex_none()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .child(ui::sized_cover_with_radius(card.cover.as_ref(), size, px(6.)))
+                    };
+                    let details = (meta.is_some() || card.badge.is_some()).then(|| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .children(
+                                card.badge
+                                    .as_ref()
+                                    .map(|badge| ui::badge(palette, badge.clone(), None, false)),
+                            )
+                            .children(meta.map(|text| caption(&text).min_w_0().truncate()))
+                    });
+                    let row = related_tile(format!("related-season-{id}"), palette)
                         .focus_visible(move |row| row.border_color(rgb(palette.accent)))
-                        .child(cover)
-                        .child(related_copy(&card.title, card.subtitle.as_deref(), palette).children(
-                            (meta.is_some() || card.badge.is_some()).then(|| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .min_w_0()
-                                    .children(
-                                        card.badge
-                                            .as_ref()
-                                            .map(|badge| ui::badge(palette, badge.clone(), None, false)),
-                                    )
-                                    .children(meta.map(|text| caption(&text).min_w_0().truncate()))
-                            }),
-                        ))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
-                        }))
+                        .map(|tile| {
+                            #[cfg(feature = "nsh")]
+                            if let Some(rows) = rows {
+                                return rows.render(tile, _index, palette, window, cover, details);
+                            }
+                            tile.child(cover(cover_width, cover_height)).child(
+                                related_copy(&card.title, card.subtitle.as_deref(), palette)
+                                    .children(details),
+                            )
+                        });
+                    #[cfg(feature = "playback-test")]
+                    let row = crate::playback_test::track_related(
+                        row,
+                        _index,
+                        crate::playback_test::RelatedTarget::Season(id),
+                        #[cfg(feature = "nsh")]
+                        rows.is_some(),
+                        cx,
+                    );
+                    row.on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
+                    }))
                 })
             }
         })
@@ -859,16 +898,7 @@ impl DetailView {
         };
         let columns = site.columns();
         #[cfg(feature = "nsh")]
-        let rows = related.rows.as_ref();
-        #[cfg(all(feature = "playback-test", feature = "nsh"))]
-        let rows = rows.filter(|_| {
-            !cx.try_global::<crate::playback_test::RelatedRows>()
-                .is_some_and(|sample| sample.reference)
-        });
-        #[cfg(all(feature = "playback-test", feature = "nsh"))]
-        let mounted = rows.is_some();
-        #[cfg(all(feature = "playback-test", not(feature = "nsh")))]
-        let mounted = false;
+        let rows = active_rows(&related.rows, cx);
         let render_card = |index: usize, card: &VideoCard| {
             let data = card.clone();
             let target = VideoLink {
@@ -893,7 +923,16 @@ impl DetailView {
                 .map(|tile| {
                     #[cfg(feature = "nsh")]
                     if let Some(rows) = rows {
-                        return rows.render(tile, index, card.cover.as_ref(), palette, window);
+                        return rows.render(
+                            tile,
+                            index,
+                            palette,
+                            window,
+                            |width, height| {
+                                ui::sidebar_cover(card.cover.as_ref(), width, height, window)
+                            },
+                            None,
+                        );
                     }
                     tile.child(ui::related_cover(card.cover.as_ref(), window))
                         .child(related_copy(&card.title, Some(&card.owner), palette))
@@ -916,7 +955,14 @@ impl DetailView {
                 }));
             let data = card.clone();
             #[cfg(feature = "playback-test")]
-            let element = crate::playback_test::track_related(element, index, &card.bvid, mounted, cx);
+            let element = crate::playback_test::track_related(
+                element,
+                index,
+                crate::playback_test::RelatedTarget::Video(card.bvid.clone()),
+                #[cfg(feature = "nsh")]
+                rows.is_some(),
+                cx,
+            );
             let video = video.on_play(cx.listener(move |_, _, _, cx| {
                 cx.emit(OpenRelated {
                     card: data.clone(),

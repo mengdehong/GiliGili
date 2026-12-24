@@ -9,6 +9,7 @@ use nsh_core::{
 use super::RelatedStyle;
 
 const COVER: &str = "giligili.cover";
+const DETAILS: &str = "giligili.related.details";
 const QUARTER_POINT_GRID: f32 = 4.;
 
 pub struct Label {
@@ -39,29 +40,45 @@ pub struct Row {
     pub cover_gap: f32,
     pub label_gap: f32,
     pub title: Label,
-    pub owner: Label,
+    pub subtitle: Option<Label>,
+    pub details: bool,
 }
 
-struct Videos(Vec<(String, String)>);
+struct Item {
+    title: String,
+    subtitle: Option<String>,
+    details: bool,
+}
+
+struct List {
+    items: Vec<Item>,
+    cover_size: [f32; 2],
+}
 
 #[component]
 fn Recommendations() -> impl IntoElement {
-    let Some(videos) = engine_context::<Videos>() else {
+    let Some(list) = engine_context::<List>() else {
         return view();
     };
-    view().children(videos.0.iter().enumerate().map(|(index, (title, owner))| {
+    view().children(list.items.iter().enumerate().map(|(index, item)| {
         let cover = native(COVER)
             .prop("index", JsonValue::from(index))
-            .w(px(96.))
-            .h(px(54.))
+            .w(px(list.cover_size[0]))
+            .h(px(list.cover_size[1]))
             .flex_none();
-        RelatedStyle::desktop(0, 0).row(cover, title.clone(), owner.clone())
+        RelatedStyle::desktop(0, 0).row_with_details(
+            cover,
+            item.title.clone(),
+            item.subtitle.clone(),
+            item.details.then(|| native(DETAILS)),
+        )
     }))
 }
 
 enum Part {
     Button,
     Cover(usize),
+    Details,
     Label(Label),
 }
 
@@ -85,18 +102,28 @@ impl Node {
         let Part::Cover(cover) = image.part? else {
             return None;
         };
-        let [title, owner] = copy.children.as_slice() else {
+        let [title, more @ ..] = copy.children.as_slice() else {
             return None;
         };
         let title = nodes.remove(title)?;
-        let owner = nodes.remove(owner)?;
         let inset = image.frame.origin.x.0;
         let cover_gap = copy.frame.origin.x.0 - inset - image.frame.size.width.0;
-        let label_gap = owner.frame.origin.y.0 - title.frame.origin.y.0 - title.frame.size.height.0;
+        let mut label_gap = 0.;
+        let mut subtitle = None;
+        let mut details = false;
+        for id in more {
+            let line = nodes.remove(id)?;
+            if subtitle.is_none() {
+                label_gap =
+                    line.frame.origin.y.0 - title.frame.origin.y.0 - title.frame.size.height.0;
+            }
+            match line.part? {
+                Part::Label(label) if subtitle.is_none() && !details => subtitle = Some(label),
+                Part::Details if !details => details = true,
+                _ => return None,
+            }
+        }
         let Part::Label(title) = title.part? else {
-            return None;
-        };
-        let Part::Label(owner) = owner.part? else {
             return None;
         };
         Some(Row {
@@ -106,19 +133,47 @@ impl Node {
             cover_gap,
             label_gap,
             title,
-            owner,
+            subtitle,
+            details,
         })
     }
 }
 
 pub fn related_rows(videos: impl Iterator<Item = (String, String)>) -> Option<Vec<Row>> {
-    let videos = Videos(videos.collect());
-    let count = videos.0.len();
-    if count == 0 {
+    mount(List {
+        items: videos
+            .map(|(title, owner)| Item {
+                title,
+                subtitle: Some(owner),
+                details: false,
+            })
+            .collect(),
+        cover_size: [96., 54.],
+    })
+}
+
+pub fn related_seasons(
+    seasons: impl Iterator<Item = (String, Option<String>, bool)>,
+) -> Option<Vec<Row>> {
+    mount(List {
+        items: seasons
+            .map(|(title, subtitle, details)| Item {
+                title,
+                subtitle,
+                details,
+            })
+            .collect(),
+        cover_size: [48., 64.],
+    })
+}
+
+fn mount(list: List) -> Option<Vec<Row>> {
+    if list.items.is_empty() {
         return Some(Vec::new());
     }
-    let context = EngineContext::default().with(videos);
+    let context = EngineContext::default().with(list);
     let _entered = context.enter();
+    let source = engine_context::<List>()?;
     let mut core = Core::new(ApproxTextEngine, Size::default());
     core.set_environment(Environment {
         pixel_ratio: QUARTER_POINT_GRID,
@@ -148,7 +203,11 @@ pub fn related_rows(videos: impl Iterator<Item = (String, String)>) -> Option<Ve
             MountItem::Text { id, text, .. } => {
                 nodes.entry(id).or_default().part = Some(Part::Label(Label::new(&text)));
             }
-            MountItem::Component { name, .. } if &*name != COVER => return None,
+            MountItem::Component { id, name, .. } => match &*name {
+                DETAILS => nodes.entry(id).or_default().part = Some(Part::Details),
+                COVER => {}
+                _ => return None,
+            },
             MountItem::ComponentProps { id, props } => {
                 let (_, value) = props.into_iter().find(|(name, _)| &**name == "index")?;
                 let index = usize::try_from(value?.as_u64()?).ok()?;
@@ -165,7 +224,7 @@ pub fn related_rows(videos: impl Iterator<Item = (String, String)>) -> Option<Ve
         return None;
     };
     let list = nodes.remove(list)?;
-    if list.children.len() != count {
+    if list.children.len() != source.items.len() {
         return None;
     }
     list.children
@@ -173,7 +232,13 @@ pub fn related_rows(videos: impl Iterator<Item = (String, String)>) -> Option<Ve
         .enumerate()
         .map(|(index, id)| {
             let row = nodes.remove(&id)?.row(&mut nodes)?;
-            (row.cover == index).then_some(row)
+            let item = &source.items[index];
+            (row.cover == index
+                && row.cover_size == source.cover_size
+                && row.title.text == item.title
+                && row.subtitle.as_ref().map(|s| &s.text) == item.subtitle.as_ref()
+                && row.details == item.details)
+                .then_some(row)
         })
         .collect()
 }
@@ -203,10 +268,12 @@ mod tests {
             assert_eq!(row.title.size, 14.);
             assert_eq!(row.title.weight, 500);
             assert_eq!(row.title.line_height, 22.);
-            assert_eq!(row.owner.size, 12.25);
+            let owner = row.subtitle.as_ref().unwrap();
+            assert_eq!(owner.size, 12.25);
             assert_eq!(row.title.max_lines, 2);
-            assert_eq!(row.owner.text, "投稿人");
-            assert_eq!(row.owner.max_lines, 1);
+            assert_eq!(owner.text, "投稿人");
+            assert_eq!(owner.max_lines, 1);
+            assert!(!row.details);
         }
     }
 
@@ -228,7 +295,7 @@ mod tests {
         for (index, &(title, owner)) in data.iter().enumerate() {
             assert_eq!(result[index].cover, index);
             assert_eq!(result[index].title.text, title);
-            assert_eq!(result[index].owner.text, owner);
+            assert_eq!(result[index].subtitle.as_ref().unwrap().text, owner);
             assert_eq!(result[index].label_gap, 3.5);
         }
     }
@@ -242,6 +309,39 @@ mod tests {
             for (index, row) in result.iter().enumerate() {
                 assert_eq!(row.cover, index);
                 assert_eq!(row.title.text, format!("视频 {index}"));
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_rows_keep_optional_subtitles_and_badges_in_order() {
+        let inputs = [
+            ("同名", None, false),
+            ("新番", Some("全 12 集"), false),
+            ("同名", None, true),
+            ("特别篇", Some("日本 · 冒险"), true),
+            ("剧场版", Some(""), true),
+        ];
+        let rows = related_seasons(inputs.iter().map(|&(title, subtitle, details)| {
+            (title.to_owned(), subtitle.map(str::to_owned), details)
+        }))
+        .unwrap();
+        assert_eq!(rows.len(), inputs.len());
+        for (index, (title, subtitle, details)) in inputs.into_iter().enumerate() {
+            let row = &rows[index];
+            assert_eq!(row.cover, index);
+            assert_eq!(row.cover_size, [48., 64.]);
+            assert_eq!(row.inset, 3.5);
+            assert_eq!(row.cover_gap, 10.5);
+            assert_eq!(row.title.text, title);
+            assert_eq!(row.title.max_lines, 2);
+            assert_eq!(
+                row.subtitle.as_ref().map(|label| label.text.as_str()),
+                subtitle
+            );
+            assert_eq!(row.details, details);
+            if subtitle.is_some() || details {
+                assert_eq!(row.label_gap, 3.5);
             }
         }
     }

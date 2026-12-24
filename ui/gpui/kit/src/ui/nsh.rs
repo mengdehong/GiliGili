@@ -1,23 +1,31 @@
-use app_core::VideoCard;
-use gpui_kit::{Div, FontWeight, Stateful, Window, div, prelude::*, rgb};
-use ui_nsh_widgets::inline::{Row, related_rows};
+use app_core::{VideoCard, pgc::RelatedSeason};
+use gpui_kit::{Div, FontWeight, Pixels, Stateful, Window, div, prelude::*, rgb};
+use ui_nsh_widgets::inline::{Row, related_rows, related_seasons};
 
-use super::{Palette, caption, rem, sidebar_cover, tabular_numbers};
+use super::{Palette, caption, rem, tabular_numbers};
 
 pub struct RelatedRows(Vec<Row>);
 
 impl RelatedRows {
     pub fn mount(cards: &[VideoCard]) -> Option<Self> {
-        let rows = related_rows(cards.iter().map(|card| (card.title.clone(), card.owner.clone())))
-            .filter(|rows| {
-                rows.iter().zip(cards).all(|(row, card)| {
-                    row.title.text == card.title
-                        && row.owner.text == card.owner
-                        && row.cover_size.iter().all(|&size| size > 0.)
-                })
-            });
+        Self::mounted(related_rows(
+            cards.iter().map(|card| (card.title.clone(), card.owner.clone())),
+        ))
+    }
+
+    pub fn seasons(cards: &[RelatedSeason]) -> Option<Self> {
+        Self::mounted(related_seasons(cards.iter().map(|card| {
+            (
+                card.title.clone(),
+                card.subtitle.clone(),
+                card.rating_score.is_some() || card.stat.is_some() || card.badge.is_some(),
+            )
+        })))
+    }
+
+    fn mounted(rows: Option<Vec<Row>>) -> Option<Self> {
         if rows.is_none() {
-            eprintln!("NSH 推荐行的布局或内容与视频不匹配，已使用原生 GPUI 推荐行。");
+            eprintln!("NSH 推荐行的布局或内容不匹配，已使用原生 GPUI 推荐行。");
         }
         rows.map(Self)
     }
@@ -27,7 +35,7 @@ impl RelatedRows {
             + self
                 .0
                 .iter()
-                .map(|row| row.title.text.len() + row.owner.text.len())
+                .map(|row| row.title.text.len() + row.subtitle.as_ref().map_or(0, |s| s.text.len()))
                 .sum::<usize>()
     }
 
@@ -35,9 +43,10 @@ impl RelatedRows {
         &self,
         tile: Stateful<Div>,
         index: usize,
-        cover: Option<&String>,
         palette: Palette,
         window: &Window,
+        cover: impl FnOnce(Pixels, Pixels) -> Div,
+        details: Option<Div>,
     ) -> Stateful<Div> {
         let row = &self.0[index];
         let [width, height] = row.cover_size.map(|size| rem(size).to_pixels(window.rem_size()));
@@ -49,7 +58,7 @@ impl RelatedRows {
         tile.role(gpui_kit::accesskit::Role::Button)
             .gap(rem(row.cover_gap))
             .p(rem(row.inset))
-            .child(sidebar_cover(cover, width, height, window))
+            .child(cover(width, height))
             .child(
                 div()
                     .flex()
@@ -69,14 +78,15 @@ impl RelatedRows {
                             .line_height(rem(row.title.line_height))
                             .child(row.title.text.clone()),
                     )
-                    .child(
+                    .children(row.subtitle.as_ref().map(|subtitle| {
                         caption(palette)
-                            .text_size(rem(row.owner.size))
+                            .text_size(rem(subtitle.size))
                             .font_features(tabular_numbers())
                             .text_color(rgb(palette.meta))
                             .truncate()
-                            .child(row.owner.text.clone()),
-                    ),
+                            .child(subtitle.text.clone())
+                    }))
+                    .children(details.filter(|_| row.details)),
             )
     }
 }

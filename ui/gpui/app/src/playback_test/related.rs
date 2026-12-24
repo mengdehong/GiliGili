@@ -4,17 +4,19 @@ use std::{
 };
 
 use app_core::links::{Bvid, VideoId, VideoLink};
+use app_core::pgc::SeasonLink;
 use gpui::{Bounds, MouseButton, Pixels, ScrollHandle, point, px, size};
 use gpui_kit::{AsyncWindowContext, Result, WeakEntity};
-use ui_core::preferences::AppearanceMode;
-use ui_detail::playback_test::RelatedRows;
+use ui_core::{content_links::SeasonOpen, preferences::AppearanceMode};
+use ui_detail::playback_test::{RelatedRows, RelatedTarget};
 
 use super::{
     Detail, MainView, Route, VideoOpen, click, click_button, click_with_modifiers, key, other_player,
     playlist_frame as frame,
 };
 
-type Rows = Vec<(Bvid, Bounds<Pixels>)>;
+type Row = (RelatedTarget, Bounds<Pixels>);
+type Rows = Vec<Row>;
 
 pub(super) async fn run(
     main: WeakEntity<MainView>,
@@ -64,6 +66,74 @@ pub(super) async fn run(
     theater(&main, &restored, cx).await
 }
 
+pub(super) async fn season(
+    main: WeakEntity<MainView>,
+    link: SeasonLink,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    main.update_in(cx, |main, window, cx| {
+        let api = ui_core::services::application(cx);
+        if !api.playback_account().is_ok_and(|account| account.uid.is_some()) {
+            return Err(io::Error::other("剧集推荐未使用已登录的播放账号"));
+        }
+        cx.global::<ui_core::services::LocalHistory>()
+            .update_player_options(|options| options.autoplay = false)
+            .map_err(io::Error::other)?;
+        main.load_season(link, None, SeasonOpen::Default, window, cx);
+        Ok(())
+    })??;
+    let detail = wait_season(&main, link, cx).await?;
+    let rows = compare(&detail, "season", cx).await?;
+    let scroll = scroll(&detail, cx)?;
+    let (_, bounds) = visible(&rows, &scroll)?;
+    hover(bounds.center(), cx)?;
+    compare(&detail, "season-hover", cx).await?;
+    scroll_list(&scroll, bounds.center(), cx).await?;
+    let rows = compare(&detail, "season-scrolled", cx).await?;
+    let [first, second, ..] = rows.as_slice() else {
+        return Err(io::Error::other("键盘测试需要两行作品").into());
+    };
+    let RelatedTarget::Season(target) = second.0 else {
+        return Err(io::Error::other("作品列表含有普通视频").into());
+    };
+    click_button(first.1.center(), MouseButton::Right, cx)?;
+    frame(cx).await?;
+    key("tab", cx)?;
+    compare(&detail, "season-keyboard", cx).await?;
+    key("enter", cx)?;
+    wait_season(&main, SeasonLink::Season(target), cx).await?;
+    main.update_in(cx, |main, window, cx| main.travel(-1, window, cx))?;
+    let restored = wait_season(&main, link, cx).await?;
+    compare(&restored, "season-history", cx).await?;
+    println!("已验证剧集推荐 Tab、回车打开目标作品和历史返回");
+    resize(&main, &restored, cx).await?;
+    theater(&main, &restored, cx).await
+}
+
+async fn wait_season(
+    main: &WeakEntity<MainView>,
+    link: SeasonLink,
+    cx: &mut AsyncWindowContext,
+) -> Result<Detail> {
+    let start = Instant::now();
+    loop {
+        frame(cx).await?;
+        if let Some(detail) = main.read_with(cx, |main, cx| {
+            let Route::Detail { view, .. } = main.history.current() else {
+                return None;
+            };
+            let kind = view.read(cx).sampled_season(link)?;
+            println!("已验证作品类型 {kind:?} 和目标编号");
+            Some(view.downgrade())
+        })? {
+            return Ok(detail);
+        }
+        if start.elapsed() > Duration::from_secs(12) {
+            return Err(io::Error::other("未打开指定分集或作品").into());
+        }
+    }
+}
+
 fn current(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> Result<Detail> {
     Ok(main.update_in(cx, |main, _, cx| {
         let Route::Detail { view, .. } = main.history.current() else {
@@ -78,7 +148,7 @@ fn scroll(detail: &Detail, cx: &mut AsyncWindowContext) -> Result<ScrollHandle> 
     detail.read_with(cx, |view, cx| view.sampled_related(cx).1)
 }
 
-fn visible<'a>(rows: &'a Rows, scroll: &ScrollHandle) -> Result<&'a (Bvid, Bounds<Pixels>)> {
+fn visible<'a>(rows: &'a Rows, scroll: &ScrollHandle) -> Result<&'a Row> {
     Ok(rows
         .iter()
         .find(|(_, row)| scroll.bounds().contains(&row.center()))
@@ -87,11 +157,18 @@ fn visible<'a>(rows: &'a Rows, scroll: &ScrollHandle) -> Result<&'a (Bvid, Bound
 
 async fn open(
     main: &WeakEntity<MainView>,
-    (target, bounds): &(Bvid, Bounds<Pixels>),
+    (target, bounds): &Row,
     theater: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     click(bounds.center(), cx)?;
+    let target = match target {
+        RelatedTarget::Video(target) => target,
+        RelatedTarget::Season(id) => {
+            wait_season(main, SeasonLink::Season(*id), cx).await?;
+            return Ok(());
+        }
+    };
     frame(cx).await?;
     main.update_in(cx, |main, window, cx| {
         if !matches!(main.history.current(), Route::Detail { view, .. }
@@ -116,10 +193,13 @@ async fn settle(cx: &mut AsyncWindowContext) -> Result<()> {
 async fn open_windows(
     main: &WeakEntity<MainView>,
     detail: &Detail,
-    (id, bounds): &(Bvid, Bounds<Pixels>),
+    (id, bounds): &Row,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let secondary = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx))?;
+    let RelatedTarget::Video(id) = id else {
+        return Err(io::Error::other("新窗口测试需要普通视频").into());
+    };
     let target = VideoId::Bv(id.clone());
     for (button, modifiers) in [
         (MouseButton::Middle, gpui::Modifiers::default()),
@@ -148,6 +228,15 @@ async fn open_windows(
     Ok(())
 }
 
+fn hover(position: gpui::Point<Pixels>, cx: &mut AsyncWindowContext) -> Result<()> {
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() }),
+            cx,
+        );
+    })
+}
+
 async fn pointer(
     detail: &Detail,
     row: &Bounds<Pixels>,
@@ -155,12 +244,7 @@ async fn pointer(
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let position = row.center();
-    cx.update(|window, cx| {
-        window.dispatch_event(
-            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() }),
-            cx,
-        );
-    })?;
+    hover(position, cx)?;
     compare(detail, "hover", cx).await?;
     let focus = cx.update(|window, cx| window.focused(cx))?;
     let mut original = None;
@@ -191,6 +275,16 @@ async fn pointer(
             return Err(io::Error::other("Escape 关闭菜单后焦点落点与迁移前不同").into());
         }
     }
+    scroll_list(scroll, position, cx).await?;
+    println!("已验证悬停、右键菜单、Escape 焦点恢复、滚轮与触控板");
+    Ok(())
+}
+
+async fn scroll_list(
+    scroll: &ScrollHandle,
+    position: gpui::Point<Pixels>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
     for (source, delta) in [
         (gpui::ScrollSource::Wheel, gpui::ScrollDelta::Lines(point(0., -3.))),
         (
@@ -215,12 +309,14 @@ async fn pointer(
             return Err(io::Error::other(format!("推荐列表未响应滚动 {source:?}")).into());
         }
     }
-    println!("已验证悬停、右键菜单、Escape 焦点恢复、滚轮与触控板");
     Ok(())
 }
 
 async fn block_creator(detail: &Detail, rows: &Rows, cx: &mut AsyncWindowContext) -> Result<()> {
     let (id, bounds) = visible(rows, &scroll(detail, cx)?)?;
+    let RelatedTarget::Video(id) = id else {
+        return Err(io::Error::other("需要普通视频").into());
+    };
     let (creator, expected) = detail
         .read_with(cx, |view, cx| {
             let cards = view.sampled_related(cx).0;
@@ -228,7 +324,7 @@ async fn block_creator(detail: &Detail, rows: &Rows, cx: &mut AsyncWindowContext
             let expected = cards
                 .iter()
                 .filter(|card| card.owner_id != Some(creator))
-                .map(|card| card.bvid.clone())
+                .map(|card| RelatedTarget::Video(card.bvid.clone()))
                 .collect::<Vec<_>>();
             Some((creator, expected))
         })?
@@ -260,6 +356,7 @@ async fn keyboard(detail: &Detail, rows: &Rows, cx: &mut AsyncWindowContext) -> 
         frame(cx).await?;
         if detail
             .update_in(cx, |view, window, _| view.selected_related(window))?
+            .map(RelatedTarget::Video)
             .as_ref()
             != Some(&rows[index].0)
         {
@@ -383,7 +480,7 @@ async fn theater(
     settle(cx).await?;
     let drawer = compare(detail, "player-sidebar", cx).await?;
     open(main, visible(&drawer, &scroll(detail, cx)?)?, true, cx).await?;
-    println!("已验证推荐跳转保持影院模式");
+    println!("已验证播放器侧栏推荐跳转");
     Ok(())
 }
 
@@ -396,10 +493,10 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
     loop {
         frame(cx).await?;
         let (count, sample) = detail.read_with(cx, |view, cx| {
-            (view.sampled_related(cx).0.len(), cx.global::<RelatedRows>().clone())
+            (view.sampled_recommendation_count(), cx.global::<RelatedRows>().clone())
         })?;
         if count >= 2 && sample.rows.len() == count {
-            if sample.mounted == reference {
+            if sample.wrong_renderer {
                 return Err(io::Error::other(if reference {
                     "未渲染旧版推荐行"
                 } else {

@@ -87,7 +87,7 @@ test_gpui_backend() {
 }
 
 test_related() (
-    [[ $# == 2 && ( $1 == x11 || $1 == wayland ) ]] || fail 'Usage: scripts/mobile/lab nsh-related x11|wayland BVID'
+    [[ $# == 2 && ( $1 == x11 || $1 == wayland ) ]] || fail 'Usage: scripts/mobile/lab nsh-related x11|wayland BV...|ep...|ss...'
     [[ ${GILIGILI_TEST_ACCOUNTS:-} == /* && -f $GILIGILI_TEST_ACCOUNTS ]] ||
         fail 'Set GILIGILI_TEST_ACCOUNTS to the absolute path of accounts.sqlite3'
     local out="$LAB/build/nsh-desktop-test" compositor
@@ -407,6 +407,6 @@ case "${1:-help}" in
     *)
         printf '%s\n' 'scripts/mobile/lab host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
             'scripts/mobile/lab avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
-            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-related x11|wayland BVID'
+            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-related x11|wayland BV...|ep...|ss...'
         ;;
 esac

@@ -6,11 +6,28 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use app_core::{accounts::Purpose, links::Bvid, pgc::SeasonLink};
 use app_ui::playback_test::{self, Input, Sample, Step};
 use serde_json::json;
 use storage::{backup, cache::Cache, offline};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn related(input: &str) -> Result<Input> {
+    if let Some(id) = Bvid::parse(input) {
+        return Ok(Input::Related(id));
+    }
+    let (prefix, digits) = input.split_at_checked(2).ok_or("需要 BV、ep 或 ss 号")?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("需要有效的分集或作品编号".into());
+    }
+    let id = digits.parse()?;
+    Ok(Input::RelatedSeason(match prefix {
+        "ep" => SeasonLink::Episode(id),
+        "ss" => SeasonLink::Season(id),
+        _ => return Err("需要 BV、ep 或 ss 号".into()),
+    }))
+}
 
 fn main() -> Result<()> {
     if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -21,12 +38,10 @@ fn main() -> Result<()> {
             Input::Journey(input.into(), second.into())
         } else if env::var_os("GILIGILI_PLAYBACK_CONTROLS").is_some() {
             Input::Controls(input.into())
-        } else if let Some(bvid) = input.to_str().and_then(app_core::links::Bvid::parse) {
-            if env::var_os("GILIGILI_TEST_RELATED").is_some() {
-                Input::Related(bvid)
-            } else {
-                Input::Online(bvid)
-            }
+        } else if env::var_os("GILIGILI_TEST_RELATED").is_some() {
+            related(input.to_str().ok_or("推荐编号无效")?)?
+        } else if let Some(bvid) = input.to_str().and_then(Bvid::parse) {
+            Input::Online(bvid)
         } else {
             Input::File(input.into())
         };
@@ -35,9 +50,9 @@ fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.first().is_some_and(|arg| arg == "--related") {
         let [_, id] = args.as_slice() else {
-            return Err("用法：--related BV号".into());
+            return Err("用法：--related BV号|ep号|ss号".into());
         };
-        app_core::links::Bvid::parse(id).ok_or("需要有效的 BV 号")?;
+        related(id)?;
         if !cfg!(feature = "nsh") {
             return Err("推荐对比需要 --features playback-test,nsh".into());
         }
@@ -116,7 +131,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
     let mut command = Command::new(env::current_exe()?);
     let source = if input == "local" {
         let (name, source, seconds) = match mode {
-            Mode::Related => return Err("相关推荐测试需要 BV 号".into()),
+            Mode::Related => return Err("相关推荐测试需要 BV、ep 或 ss 号".into()),
             Mode::Metrics => ("1080p60.mp4", "testsrc2=size=1920x1080:rate=60", "15"),
             Mode::Controls => ("controls.mp4", "testsrc2=size=320x180:rate=30", "15"),
             Mode::Journey => ("first.mp4", "testsrc2=size=320x180:rate=30", "20"),
@@ -129,8 +144,8 @@ fn run(input: &str, mode: Mode) -> Result<()> {
             command.env("GILIGILI_PLAYBACK_SECOND", second);
         }
         file
-    } else if matches!(mode, Mode::Metrics | Mode::Related)
-        && app_core::links::Bvid::parse(input).is_some()
+    } else if matches!(mode, Mode::Related)
+        || matches!(mode, Mode::Metrics) && Bvid::parse(input).is_some()
     {
         input.into()
     } else {
@@ -185,9 +200,14 @@ fn worker(input: Input) -> Result<()> {
             path.file_name().unwrap_or_default().to_string_lossy().into_owned()
         }
         Input::Online(id) | Input::Related(id) => id.to_string(),
+        Input::RelatedSeason(link) => link.address(),
     };
-    let signed_in = matches!(input, Input::Related(_));
-    if signed_in {
+    let purpose = match input {
+        Input::Related(_) => Some(Purpose::Recommendations),
+        Input::RelatedSeason(_) => Some(Purpose::Playback),
+        _ => None,
+    };
+    if purpose.is_some() {
         let root = env::current_dir()?;
         storage::set_roots(root.join("files"), root.join("cache"))?;
     }
@@ -203,8 +223,8 @@ fn worker(input: Input) -> Result<()> {
             }
             let cache = Cache::open_or_memory(prefs.cache_max_bytes);
             let remote = adapter::connect(&prefs, cache, adapter::MediaBudget::Standard)?;
-            if signed_in {
-                let profile = RecommendationProfile::verified(&remote)?;
+            if let Some(purpose) = purpose {
+                let profile = RecommendationProfile::verified(&remote, purpose)?;
                 return Ok(app_core::Application::new(
                     remote,
                     profile,
@@ -314,6 +334,7 @@ fn seed_home(app: &app_core::Application) -> std::result::Result<(), String> {
 }
 
 struct RecommendationProfile {
+    purpose: Purpose,
     session: app_core::accounts::Session,
     buvid: Option<app_core::accounts::Buvid>,
 }
@@ -321,32 +342,35 @@ struct RecommendationProfile {
 impl RecommendationProfile {
     fn verified(
         remote: &impl app_core::accounts::auth::Authentication,
+        purpose: Purpose,
     ) -> std::result::Result<Self, String> {
-        use app_core::accounts::{AccountScope, AccountSelection, Purpose};
+        use app_core::accounts::{AccountScope, AccountSelection};
         let file = env::var_os("GILIGILI_TEST_ACCOUNTS").ok_or("需要只读测试账号库")?;
         let db = storage::accounts::AccountStore::open_read_only(file).map_err(|e| e.to_string())?;
-        let account = AccountSelection::read(&db, Purpose::Recommendations, AccountScope::SavedOnly)?;
-        let session = account.session.ok_or("未设置推荐账号")?;
+        let account = AccountSelection::read(&db, purpose, AccountScope::SavedOnly)?;
+        let session = account
+            .session
+            .ok_or_else(|| format!("未设置{}账号", purpose.label()))?;
         let verified = remote
             .recheck_session(&session, account.buvid.as_ref())
-            .map_err(|_| "推荐账号校验失败")?;
+            .map_err(|_| "测试账号校验失败")?;
         if verified.account().mid != session.account().mid {
-            return Err("推荐账号不匹配".into());
+            return Err("测试账号不匹配".into());
         }
-        println!("推荐账号已验证");
-        Ok(Self { session: verified, buvid: account.buvid })
+        println!("{}账号已验证", purpose.label());
+        Ok(Self { purpose, session: verified, buvid: account.buvid })
     }
 }
 
 impl app_core::Repositories for RecommendationProfile {
     fn accounts(&self) -> std::result::Result<Box<dyn app_core::accounts::Accounts>, String> {
-        use app_core::accounts::{Accounts, Identity, LoginRequest, Purpose};
+        use app_core::accounts::{Accounts, Identity, LoginRequest};
         let store = storage::accounts::AccountStore::in_memory().map_err(|e| e.to_string())?;
         store.login(LoginRequest::Add, &self.session)?;
         let id = Identity::Saved(self.session.account().mid);
         store.set_buvid(id, self.buvid.as_ref()).map_err(|e| e.to_string())?;
-        store.assign(&[Purpose::Main, Purpose::Playback, Purpose::History], Identity::Guest)?;
-        store.assign(&[Purpose::Recommendations], id)?;
+        store.assign(&Purpose::ALL, Identity::Guest)?;
+        store.assign(&[self.purpose], id)?;
         Ok(Box::new(store))
     }
 

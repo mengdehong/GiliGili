@@ -20,6 +20,7 @@ pub enum Input {
     Journey(PathBuf, PathBuf),
     Online(Bvid),
     Related(Bvid),
+    RelatedSeason(app_core::pgc::SeasonLink),
 }
 
 async fn measure(
@@ -30,6 +31,7 @@ async fn measure(
 ) -> gpui_kit::Result<()> {
     match input {
         Input::Related(id) => return related::run(main, id, cx).await,
+        Input::RelatedSeason(link) => return related::season(main, link, cx).await,
         Input::Journey(first, second) => return journey::run(main, first, second, cx).await,
         Input::Controls(path) => {
             let touch = std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_some();
@@ -93,7 +95,9 @@ pub fn run(
     let background = match &input {
         Input::Journey(..) => !cfg!(target_os = "macos"),
         #[cfg(target_os = "linux")]
-        Input::Related(_) => std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none(),
+        Input::Related(_) | Input::RelatedSeason(_) => {
+            std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none()
+        }
         Input::Controls(_) => std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_none(),
         _ => true,
     };

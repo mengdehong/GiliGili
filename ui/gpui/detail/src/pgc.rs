@@ -67,7 +67,11 @@ pub(super) enum SeasonRecommendations {
     Loading {
         _task: Task<()>,
     },
-    Ready(Vec<RelatedSeason>),
+    Ready {
+        cards: Vec<RelatedSeason>,
+        #[cfg(feature = "nsh")]
+        rows: Option<ui::nsh::RelatedRows>,
+    },
     Failed(RequestError),
 }
 
@@ -255,7 +259,13 @@ impl DetailView {
                     .background_executor()
                     .spawn_read(Priority::Background, async move {
                         let account = api.playback_account()?;
-                        api.seasons().related_seasons(id, account.cookie.as_ref())
+                        api.seasons().related_seasons(id, account.cookie.as_ref()).map(|cards| {
+                            SeasonRecommendations::Ready {
+                                #[cfg(feature = "nsh")]
+                                rows: ui::nsh::RelatedRows::seasons(&cards),
+                                cards,
+                            }
+                        })
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {
@@ -263,14 +273,11 @@ impl DetailView {
                     else {
                         return;
                     };
-                    season.recommendations = match result {
-                        Ok(cards) => SeasonRecommendations::Ready(cards),
-                        Err(error) => {
-                            let reason = error.diagnostic();
-                            eprintln!("读取作品 {id} 的相关推荐失败。{reason}。");
-                            SeasonRecommendations::Failed(error)
-                        }
-                    };
+                    season.recommendations = result.unwrap_or_else(|error| {
+                        let reason = error.diagnostic();
+                        eprintln!("读取作品 {id} 的相关推荐失败。{reason}。");
+                        SeasonRecommendations::Failed(error)
+                    });
                     cx.notify();
                 });
             }),

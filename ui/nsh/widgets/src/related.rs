@@ -30,6 +30,16 @@ impl RelatedStyle {
         title: impl IntoReactive<SharedString>,
         owner: impl IntoReactive<SharedString>,
     ) -> View {
+        self.row_with_details(cover, title, Some(owner), None::<View>)
+    }
+
+    pub fn row_with_details(
+        self,
+        cover: impl IntoElement,
+        title: impl IntoReactive<SharedString>,
+        subtitle: Option<impl IntoReactive<SharedString>>,
+        details: Option<impl IntoElement>,
+    ) -> View {
         view()
             .flex_row()
             .items_center()
@@ -51,13 +61,14 @@ impl RelatedStyle {
                             .text_size(px(14. * self.scale))
                             .line_height(px(22. * self.scale)),
                     )
-                    .child(
-                        text(owner)
+                    .children(subtitle.map(|subtitle| {
+                        text(subtitle)
                             .text_size(px(self.owner_size * self.scale))
                             .text_color(rgb(self.meta))
                             .number_of_lines(1)
-                            .mr(px(self.menu)),
-                    ),
+                            .mr(px(self.menu))
+                    }))
+                    .children(details),
             )
     }
 }
