@@ -10,193 +10,9 @@ use crate::{
     tokens::{self, ControlScale, TypeScale},
 };
 
-/// Adaptive icon button with single-signal active tint and distinct TV/keyboard focus ring.
-pub fn icon_button(
-    ctx: Memo<UiContext>,
-    glyph: &'static str,
-    name: &'static str,
-    focused: impl Fn() -> bool + Copy + 'static,
-    active: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> View {
-    let base = view()
-        .size(move || px(ControlScale::for_distance(ctx.get().distance).button))
-        .flex_none()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .label(name)
-        .role(AccessibilityRole::Button)
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-        .on_press(press)
-        .child(dynamic(move || {
-            let size = ControlScale::for_distance(ctx.get().distance).icon;
-            icon(glyph, size, move || {
-                let is_focused = shows_focus(ctx.get(), focused());
-                rgb(if is_focused || active() {
-                    tokens::ACCENT
-                } else {
-                    tokens::INK
-                })
-            })
-        }));
-    focus_chrome(base, ctx, focused, active, tokens::radius::MD)
-}
-
-/// Compact pill button with optional leading icon, single-line text label, and
-/// borderless active tint (zero dot clutter).
-pub fn pill_button(
-    ctx: Memo<UiContext>,
-    glyph: Option<&'static str>,
-    caption: impl IntoReactive<SharedString>,
-    focused: impl Fn() -> bool + Copy + 'static,
-    active: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> View {
-    let caption = caption.into_reactive();
-    let label_for_a11y = caption.clone();
-    let base = view()
-        .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-        .px(move || {
-            px(if ctx.get().is_tv() {
-                tokens::space::LG
-            } else {
-                tokens::space::MD
-            })
-        })
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(tokens::space::SM))
-        .role(AccessibilityRole::Button)
-        .label(move || label_for_a11y.get())
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-        .on_press(press)
-        .children(glyph.map(|source| {
-            dynamic(move || {
-                let icon_size = ControlScale::for_distance(ctx.get().distance).icon * 0.82;
-                icon(source, icon_size, move || {
-                    let is_focused = shows_focus(ctx.get(), focused());
-                    rgb(if is_focused || active() {
-                        tokens::ACCENT
-                    } else {
-                        tokens::INK
-                    })
-                })
-            })
-        }))
-        .child(
-            text(caption)
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(move || {
-                    let is_focused = shows_focus(ctx.get(), focused());
-                    rgb(if is_focused || active() {
-                        tokens::ACCENT
-                    } else {
-                        tokens::INK
-                    })
-                })
-                .font_weight(FontWeight::MEDIUM)
-                .number_of_lines(1),
-        );
-    focus_chrome(base, ctx, focused, active, tokens::radius::MD)
-}
-
-/// Tactile rounded-pill action button for Detail actions (`收藏`, `下载`, `分享`, `UP主页`).
-///
-/// Resting: `SURFACE` fill + whisper `hairline()` border.
-/// Active: `active_fill_rgba()` fill + `ACCENT` ink.
-/// Focused (TV/keyboard only): `FOCUS_SURFACE` lift + crisp `FOCUS_RING` outline.
-pub fn action_pill(
-    ctx: Memo<UiContext>,
-    icon_svg: &'static str,
-    label: impl IntoReactive<SharedString>,
-    active: impl Fn() -> bool + Copy + 'static,
-    focused: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> View {
-    let caption = label.into_reactive();
-    let label_for_a11y = caption.clone();
-    view()
-        .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-        .px(move || {
-            px(if ctx.get().is_tv() {
-                tokens::space::LG
-            } else {
-                tokens::space::MD
-            })
-        })
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(tokens::space::XS + 2.))
-        .rounded(move || {
-            px(if ctx.get().family() == UiFamily::LargeScreen {
-                tokens::radius::SM
-            } else {
-                tokens::radius::PILL
-            })
-        })
-        .border(move || {
-            px(if shows_focus(ctx.get(), focused()) {
-                focus_border_width(ctx.get())
-            } else {
-                1.
-            })
-        })
-        .border_color(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else if active() {
-                rgb(tokens::ACCENT).opacity(0.24)
-            } else {
-                tokens::hairline()
-            }
-        })
-        .bg(move || {
-            let policy = ctx.get();
-            if shows_focus(policy, focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else if active() {
-                tokens::active_fill_rgba()
-            } else {
-                rgb(tokens::SURFACE)
-            }
-        })
-        .hover(|s| s.bg(rgb(tokens::HOVER)))
-        .active(|s| s.opacity(0.76))
-        .role(AccessibilityRole::Button)
-        .label(move || label_for_a11y.get())
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-        .on_press(on_press)
-        .child(dynamic(move || {
-            let icon_size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
-            icon(icon_svg, icon_size, move || {
-                let is_focused = shows_focus(ctx.get(), focused());
-                rgb(if is_focused || active() {
-                    tokens::ACCENT
-                } else {
-                    tokens::INK
-                })
-            })
-        }))
-        .child(
-            text(caption)
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(move || {
-                    let is_focused = shows_focus(ctx.get(), focused());
-                    rgb(if is_focused || active() {
-                        tokens::ACCENT
-                    } else {
-                        tokens::INK
-                    })
-                })
-                .font_weight(FontWeight::MEDIUM)
-                .number_of_lines(1),
-        )
-}
+mod button;
+pub(crate) use button::icon_hint;
+pub use button::{ButtonVariant, action_pill, button, icon_button, pill_button};
 
 /// Subtle bottom linear gradient scrim overlaid on video/live covers so duration
 /// badges remain legible over bright thumbnails.
@@ -439,4 +255,49 @@ fn control_row(
                 })),
         )
         .child(view().flex_none().flex_row().items_center().child(trailing))
+}
+
+pub fn value_indicator(
+    ctx: Memo<UiContext>,
+    value: impl IntoReactive<SharedString>,
+    selector: bool,
+) -> View {
+    let selector = selector && ctx.get_untracked().family() == UiFamily::LargeScreen;
+    view()
+        .when(selector, |v| {
+            v.min_h(move || px(if ctx.get().is_tv() { 36. } else { 28. }))
+                .px(px(7.))
+                .rounded(px(tokens::radius::SM))
+                .border_1()
+                .border_color(tokens::hairline_strong())
+                .bg(rgb(tokens::POPOVER))
+        })
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::space::XS))
+        .child(
+            text(value)
+                .max_w(move || {
+                    px(if selector {
+                        (ctx.get().safe_width() * 0.18).clamp(52., 180.)
+                    } else {
+                        (ctx.get().safe_width() * 0.33).min(204.)
+                    })
+                })
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                .text_color(rgb(if selector { tokens::INK } else { tokens::MUTED }))
+                .number_of_lines(1),
+        )
+        .child(dynamic(move || {
+            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
+            icon(
+                if selector {
+                    tokens::icons::CHEVRON_DOWN
+                } else {
+                    tokens::icons::CHEVRON_RIGHT
+                },
+                size,
+                || rgb(tokens::META),
+            )
+        }))
 }

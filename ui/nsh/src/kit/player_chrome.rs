@@ -11,7 +11,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     kit::{
-        controls::{inset_divider, switch_row},
+        controls::{icon_hint, inset_divider, switch_row},
         focus::{focus_border_width, focus_ring_only, reveal_focused, shows_focus},
         sheet::{SheetConfig, SheetPresentation, adaptive_sheet, sheet_row},
     },
@@ -162,8 +162,53 @@ pub fn hud_icon_button(
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
+    hud_action(
+        ctx,
+        move || HudAction::new(glyph, name),
+        focused,
+        active,
+        on_press,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub struct HudAction {
+    glyph: &'static str,
+    name: &'static str,
+}
+
+impl HudAction {
+    pub const fn new(glyph: &'static str, name: &'static str) -> Self {
+        Self { glyph, name }
+    }
+
+    pub fn playback(playing: bool) -> Self {
+        if playing {
+            Self::new(tokens::icons::PAUSE, "暂停")
+        } else {
+            Self::new(tokens::icons::PLAY, "播放")
+        }
+    }
+
+    pub fn audio(muted: bool) -> Self {
+        if muted {
+            Self::new(tokens::icons::MUTE, "取消静音")
+        } else {
+            Self::new(tokens::icons::SOUND, "静音")
+        }
+    }
+}
+
+pub fn hud_action(
+    ctx: Memo<UiContext>,
+    action: impl Fn() -> HudAction + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
     hud_target(ctx, focused, active, on_press)
-        .label(name)
+        .label(move || action().name)
+        .tooltip(icon_hint(move || action().name))
         .child(dynamic(move || {
             let size = ControlScale::for_distance(ctx.get().distance).icon;
             view()
@@ -178,10 +223,24 @@ pub fn hud_icon_button(
                         tokens::transparent()
                     }
                 })
-                .child(icon(glyph, size, move || {
+                .child(icon(action().glyph, size, move || {
                     rgb(if active() { tokens::ACCENT } else { 0xffffff })
                 }))
         }))
+}
+
+pub fn hud_switch(
+    ctx: Memo<UiContext>,
+    action: impl Fn() -> HudAction + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    hud_action(ctx, action, focused, checked, on_press)
+        .role(AccessibilityRole::Switch)
+        .accessibility_state(move || {
+            super::controls::switch_state(checked(), shows_focus(ctx.get(), focused()), true)
+        })
 }
 
 pub fn hud_chip(

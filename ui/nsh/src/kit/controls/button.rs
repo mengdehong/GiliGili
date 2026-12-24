@@ -1,0 +1,215 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Ghost,
+    Outlined,
+    Primary,
+    Destructive,
+}
+
+fn action(
+    node: View,
+    ctx: Memo<UiContext>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    node.flex_none()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Button)
+        .disabled(move || !enabled())
+        .opacity(move || if enabled() { 1. } else { 0.45_f32 })
+        .accessibility_state(move || AccessibilityState {
+            disabled: !enabled(),
+            ..selection(active() || shows_focus(ctx.get(), focused()))
+        })
+        .on_press(move || {
+            if enabled() {
+                press();
+            }
+        })
+}
+
+pub fn icon_button(
+    ctx: Memo<UiContext>,
+    glyph: &'static str,
+    name: &'static str,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let base = action(view(), ctx, focused, active, || true, press)
+        .size(move || px(ControlScale::for_distance(ctx.get().distance).button))
+        .label(name)
+        .tooltip(icon_hint(name))
+        .child(dynamic(move || {
+            let size = ControlScale::for_distance(ctx.get().distance).icon;
+            icon(glyph, size, move || {
+                rgb(if shows_focus(ctx.get(), focused()) || active() {
+                    tokens::ACCENT
+                } else {
+                    tokens::INK
+                })
+            })
+        }));
+    focus_chrome(base, ctx, focused, active, tokens::radius::MD)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn button(
+    ctx: Memo<UiContext>,
+    glyph: Option<&'static str>,
+    caption: impl IntoReactive<SharedString>,
+    variant: ButtonVariant,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let caption = caption.into_reactive();
+    let label = caption.clone();
+    let ring = move || shows_focus(ctx.get(), focused());
+    let ink = move || {
+        rgb(if variant == ButtonVariant::Primary {
+            tokens::ON_ACCENT
+        } else if variant == ButtonVariant::Destructive {
+            tokens::status::DANGER
+        } else if ring() || active() {
+            tokens::ACCENT
+        } else {
+            tokens::INK
+        })
+    };
+    let base = action(view(), ctx, focused, active, enabled, press)
+        .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
+        .px(move || {
+            px(if ctx.get().is_tv() {
+                tokens::space::LG
+            } else {
+                tokens::space::MD
+            })
+        })
+        .gap(px(tokens::space::SM))
+        .label(move || label.get())
+        .children(glyph.map(|source| {
+            dynamic(move || {
+                icon(
+                    source,
+                    ControlScale::for_distance(ctx.get().distance).icon * 0.82,
+                    ink,
+                )
+            })
+        }))
+        .child(
+            text(caption)
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                .text_color(ink)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1),
+        );
+    if variant == ButtonVariant::Ghost {
+        return focus_chrome(base, ctx, focused, active, tokens::radius::MD);
+    }
+    let primary = variant == ButtonVariant::Primary;
+    base.rounded(move || {
+        px(if !primary && ctx.get().family() == UiFamily::Phone {
+            tokens::radius::PILL
+        } else {
+            tokens::radius::SM
+        })
+    })
+    .border(move || {
+        px(if ring() {
+            focus_border_width(ctx.get())
+        } else {
+            1.
+        })
+    })
+    .border_color(move || {
+        if ring() && primary {
+            rgb(tokens::INK)
+        } else if ring() {
+            rgb(tokens::FOCUS_RING)
+        } else if primary {
+            tokens::transparent()
+        } else if active() {
+            rgb(tokens::ACCENT).opacity(0.24)
+        } else {
+            tokens::hairline()
+        }
+    })
+    .bg(move || {
+        if primary {
+            rgb(tokens::ACCENT)
+        } else if ring() {
+            rgb(tokens::FOCUS_SURFACE)
+        } else if active() {
+            tokens::active_fill_rgba()
+        } else {
+            rgb(tokens::SURFACE)
+        }
+    })
+    .hover(move |s| {
+        s.bg(rgb(if primary {
+            tokens::ACCENT_HOVER
+        } else {
+            tokens::HOVER
+        }))
+    })
+    .active(|s| s.opacity(0.76))
+}
+
+pub fn pill_button(
+    ctx: Memo<UiContext>,
+    glyph: Option<&'static str>,
+    caption: impl IntoReactive<SharedString>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    button(
+        ctx,
+        glyph,
+        caption,
+        ButtonVariant::Ghost,
+        focused,
+        active,
+        || true,
+        press,
+    )
+}
+
+pub fn action_pill(
+    ctx: Memo<UiContext>,
+    glyph: &'static str,
+    caption: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    button(
+        ctx,
+        Some(glyph),
+        caption,
+        ButtonVariant::Outlined,
+        focused,
+        active,
+        || true,
+        press,
+    )
+}
+
+pub(crate) fn icon_hint(name: impl IntoReactive<SharedString>) -> View {
+    view()
+        .bg(rgb(tokens::POPOVER))
+        .px(px(tokens::space::SM))
+        .py(px(tokens::space::XS))
+        .rounded(px(tokens::radius::SM))
+        .border_1()
+        .border_color(tokens::hairline())
+        .child(text(name).text_size(px(13.)).text_color(rgb(tokens::INK)))
+}

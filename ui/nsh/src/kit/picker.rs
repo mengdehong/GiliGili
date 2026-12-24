@@ -1,14 +1,18 @@
 //! Adaptive modal lists and input dialogs for directory, filter and media choices.
-use crate::*;
+use crate::{
+    Task, list_item,
+    style::{BACK, DONE, SEARCH},
+};
 use crate::{
     kit::{
+        InputContext,
         controls::{icon_button, switch_row},
-        focus::{focus_chrome, shows_focus},
-        sheet::SheetPresentation,
+        sheet::{SheetPresentation, option_row, sheet_key},
     },
     policy::{DeviceKind, UiContext, UiFamily, reactive_context},
     tokens::{self, ControlScale, TypeScale},
 };
+use nsh_core::prelude::*;
 
 #[derive(Clone)]
 pub(crate) struct Choice {
@@ -38,8 +42,7 @@ impl Choice {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Picker {
-    ctx: Memo<UiContext>,
-    keys: Signal<bool>,
+    input: InputContext,
     title: Signal<String>,
     entries: Signal<Vec<Choice>>,
     pub focus: Signal<usize>,
@@ -57,33 +60,22 @@ impl Picker {
         } else {
             DeviceKind::Handheld
         };
-        Self::with_context(reactive_context(device, keys, None), keys)
+        Self::for_shell(InputContext {
+            ui_ctx: reactive_context(device, keys, None),
+            keys,
+            fullscreen_input: tv,
+        })
     }
 
     /// Preferred constructor sharing the shell's reactive [`UiContext`] and input mode.
-    pub fn for_shell(shell: Shell) -> Self {
-        Self::with_context(shell.ui_ctx, shell.keys)
-    }
-
-    fn with_context(ctx: Memo<UiContext>, keys: Signal<bool>) -> Self {
+    pub fn for_shell(input: impl Into<InputContext>) -> Self {
         Self {
-            ctx,
-            keys,
+            input: input.into(),
             title: signal(String::new()),
             entries: signal_with(vec![], SignalEquals::Never),
             focus: signal(0),
             list: element_ref(),
             reveal_task: Task::new(),
-        }
-    }
-
-    fn note_key(self) {
-        self.keys.set(true);
-    }
-
-    fn note_touch(self) {
-        if !self.ctx.get_untracked().is_tv() {
-            self.keys.set(false);
         }
     }
 
@@ -113,24 +105,12 @@ impl Picker {
     }
 
     pub fn key(self, key: &str, back: impl Fn(), choose: impl Fn(usize)) {
-        self.note_key();
-        let key = step_key(key, false);
+        self.input.keys.set(true);
         let current = self.focus.get_untracked();
-        let n = self.entries.with(|items| items.len());
-        match key {
-            "back" | "left" => back(),
-            "ok" | "right" if current < n => choose(current),
-            "up" | "down" | "pageUp" | "pageDown" if n > 0 => {
-                let next = match key {
-                    "up" => current.saturating_sub(1),
-                    "pageUp" => current.saturating_sub(5),
-                    "pageDown" => (current + 5).min(n - 1),
-                    _ => (current + 1).min(n - 1),
-                };
-                self.focus.set(next);
-                self.reveal()
-            }
-            _ => {}
+        let count = self.entries.with(|items| items.len());
+        sheet_key(key, self.focus, count, back, choose);
+        if self.focus.get_untracked() != current {
+            self.reveal();
         }
     }
 
@@ -139,44 +119,23 @@ impl Picker {
         back: impl Fn() + Copy + 'static,
         choose: impl Fn(usize) + Copy + 'static,
     ) -> View {
-        let ctx = self.ctx;
+        let ctx = self.input.ui_ctx;
         let count = move || self.entries.with(Vec::len);
 
-        let header = view()
-            .flex_row()
-            .items_center()
-            .gap(px(tokens::space::SM))
-            .min_h(move || px(if ctx.get().is_tv() { 60. } else { 48. }))
-            .px(px(tokens::space::MD))
-            .border_b_1()
-            .border_color(tokens::hairline())
-            .child(icon_button(
-                ctx,
-                BACK,
-                "返回",
-                || false,
-                || false,
-                move || {
-                    self.note_touch();
-                    back();
-                },
-            ))
-            .child(
-                text(move || self.title.get())
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                    .text_color(rgb(tokens::INK))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .number_of_lines(1),
-            );
-
+        let header = choice_header(
+            ctx,
+            move || self.title.get(),
+            move || {
+                self.input.note_touch();
+                back();
+            },
+        );
         let rows = list(count, move |at| {
             let focused = move || self.focus.get() == at.index();
             let row = move || list_item(self.entries, at);
             let selected = move || row().is_some_and(|item| item.selected);
             let press = move || {
-                self.note_touch();
+                self.input.note_touch();
                 choose(at.index());
             };
             let checked = move || row().and_then(|item| item.checked);
@@ -196,51 +155,18 @@ impl Picker {
                 },
             )
             .otherwise(move || {
-                let base = view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::space::MD))
-                    .h(move || px(ctx.get().sheet_row_height()))
-                    .px(px(tokens::space::MD))
-                    .role(AccessibilityRole::Button)
-                    .accessibility_state(move || selection(selected()))
-                    .label(move || {
-                        row().map_or_else(String::new, |item| {
-                            format!("{} {}", item.label, item.detail)
-                        })
-                    })
-                    .on_press(press)
-                    .child(
-                        text(move || row().map_or_else(String::new, |item| item.label))
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                            .text_color(move || {
-                                let is_focused = shows_focus(ctx.get(), focused());
-                                rgb(if is_focused {
-                                    tokens::INK
-                                } else if selected() {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::INK
-                                })
-                            })
-                            .number_of_lines(1),
-                    )
-                    .child(
-                        text(move || row().map_or_else(String::new, |item| item.detail))
-                            .flex_shrink(1.)
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                            .text_color(rgb(tokens::MUTED))
-                            .number_of_lines(1),
-                    )
-                    .child(when(selected, move || {
-                        dynamic(move || {
-                            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
-                            icon(DONE, size, || rgb(tokens::ACCENT))
-                        })
-                    }));
-                focus_chrome(base, ctx, focused, selected, tokens::radius::MD)
+                option_row(
+                    ctx,
+                    None,
+                    move || row().map_or_else(String::new, |item| item.label),
+                    move || row().map_or_else(String::new, |item| item.detail),
+                    focused,
+                    selected,
+                    false,
+                    || true,
+                    press,
+                )
+                .h(move || px(ctx.get().sheet_row_height()))
             })
         })
         .element_ref(&self.list)
@@ -248,13 +174,38 @@ impl Picker {
         .content_padding_x(px(tokens::space::SM))
         .content_padding_y(px(tokens::space::SM))
         .estimated_item_size(move || px(ctx.get().sheet_row_height()))
-        .on_scroll_drag_start(move |_: &Point<Points>| self.note_touch());
+        .on_scroll_drag_start(move |_: &Point<Points>| self.input.note_touch());
 
         choice_panel(ctx, "choices", count, header, rows, move || {
-            self.note_touch();
+            self.input.note_touch();
             back();
         })
     }
+}
+
+pub(crate) fn choice_header(
+    ctx: Memo<UiContext>,
+    title: impl IntoReactive<SharedString>,
+    back: impl Fn() + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::space::SM))
+        .min_h(move || px(if ctx.get().is_tv() { 60. } else { 48. }))
+        .px(px(tokens::space::MD))
+        .border_b_1()
+        .border_color(tokens::hairline())
+        .child(icon_button(ctx, BACK, "返回", || false, || false, back))
+        .child(
+            text(title)
+                .flex_1()
+                .min_w_0()
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
+                .text_color(rgb(tokens::INK))
+                .font_weight(FontWeight::SEMIBOLD)
+                .number_of_lines(1),
+        )
 }
 
 pub(crate) fn choice_panel(
@@ -422,7 +373,7 @@ pub(crate) enum Prompt {
 }
 
 pub(crate) fn filter_dialog(
-    shell: Shell,
+    input: impl Into<InputContext>,
     query: Signal<String>,
     id: &'static str,
     prompt: Prompt,
@@ -430,6 +381,7 @@ pub(crate) fn filter_dialog(
     cancel: impl Fn() + Copy + 'static,
     submit: impl Fn(&str) + Copy + 'static,
 ) -> View {
+    let shell = input.into();
     let (placeholder, limit, confirm, glyph, key, field) = match prompt {
         Prompt::Search(title) => (
             title,
@@ -478,8 +430,8 @@ pub(crate) fn filter_dialog(
             text
         }
     });
-    let auto_focus = shell
-        .policy_untracked()
+    let auto_focus = ctx
+        .get_untracked()
         .search_auto_focus(shell.fullscreen_input);
     view()
         .absolute()

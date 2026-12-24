@@ -320,6 +320,34 @@ pub fn sheet_row(
     enabled: bool,
     on_press: impl Fn() + 'static,
 ) -> View {
+    option_row(
+        ctx,
+        leading_icon,
+        title,
+        detail.unwrap_or_default(),
+        focused,
+        selected,
+        has_submenu,
+        move || enabled,
+        on_press,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn option_row(
+    ctx: Memo<UiContext>,
+    leading_icon: Option<&'static str>,
+    title: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    selected: impl Fn() -> bool + Copy + 'static,
+    has_submenu: bool,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let detail = detail.into_reactive();
+    let detail_a11y = detail.clone();
+    let has_detail = detail.clone();
     let title = title.into_reactive();
     let label_a11y = title.clone();
     let base = view()
@@ -329,11 +357,26 @@ pub fn sheet_row(
         .gap(px(tokens::space::MD))
         .min_h(move || px(ctx.get().sheet_row_height()))
         .px(px(tokens::space::MD))
-        .opacity(if enabled { 1. } else { 0.45 })
+        .disabled(move || !enabled())
+        .opacity(move || if enabled() { 1. } else { 0.45_f32 })
         .role(AccessibilityRole::Button)
-        .label(move || label_a11y.get())
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || selected()))
-        .when(enabled, |v| v.on_press(on_press))
+        .label(move || {
+            let summary = detail_a11y.get();
+            if summary.is_empty() {
+                label_a11y.get()
+            } else {
+                SharedString::from(format!("{} {}", label_a11y.get(), summary))
+            }
+        })
+        .accessibility_state(move || AccessibilityState {
+            disabled: !enabled(),
+            ..selection(shows_focus(ctx.get(), focused()) || selected())
+        })
+        .on_press(move || {
+            if enabled() {
+                on_press();
+            }
+        })
         .children(leading_icon.map(|source| {
             dynamic(move || {
                 let icon_size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
@@ -364,13 +407,16 @@ pub fn sheet_row(
                 })
                 .number_of_lines(1),
         )
-        .children(detail.map(|summary| {
-            text(summary)
-                .flex_shrink(1.)
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::MUTED))
-                .number_of_lines(1)
-        }))
+        .child(when(
+            move || !has_detail.get().is_empty(),
+            move || {
+                text(detail.clone())
+                    .flex_shrink(1.)
+                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                    .text_color(rgb(tokens::MUTED))
+                    .number_of_lines(1)
+            },
+        ))
         .child(when(selected, move || {
             dynamic(move || {
                 let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
@@ -427,6 +473,100 @@ pub fn sheet_key(
         "up" | "down" | "ok" | "right" | "pageUp" | "pageDown" | "tab" | "shiftTab" => true,
         _ => false,
     }
+}
+
+pub fn confirmation_key(key: &str, focus: Signal<bool>, choose: impl Fn(bool)) {
+    match key {
+        "left" | "shiftTab" => focus.set(false),
+        "right" | "tab" => focus.set(true),
+        "back" => choose(false),
+        "ok" => choose(focus.get_untracked()),
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn confirmation_dialog(
+    input: impl Into<super::InputContext>,
+    title: impl IntoReactive<SharedString>,
+    message: Option<SharedString>,
+    action: &'static str,
+    destructive: bool,
+    focus: Signal<bool>,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    choose: impl Fn(bool) + Copy + 'static,
+) -> View {
+    use super::controls::{ButtonVariant, button};
+    let input = input.into();
+    let ctx = input.ui_ctx;
+    let press = move |confirm: bool| {
+        input.note_touch();
+        choose(confirm);
+    };
+    let actions = view()
+        .flex_row()
+        .gap(px(tokens::space::SM))
+        .children([false, true].map(move |confirm| {
+            let style = if !confirm {
+                ButtonVariant::Outlined
+            } else if destructive {
+                ButtonVariant::Destructive
+            } else {
+                ButtonVariant::Primary
+            };
+            button(
+                ctx,
+                None,
+                if confirm { action } else { "取消" },
+                style,
+                move || input.keys.get() && focus.get() == confirm,
+                || false,
+                move || !confirm || enabled(),
+                move || press(confirm),
+            )
+            .flex_1()
+            .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
+        }));
+    view()
+        .absolute()
+        .inset_0()
+        .bg(rgb(tokens::player::SCRIM).opacity(0.65))
+        .pt(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
+        .pb(move || px(ctx.get().overscan_padding().bottom + tokens::space::SM))
+        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
+        .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
+        .items_center()
+        .justify_center()
+        .child(view().absolute().inset_0().on_press(move || press(false)))
+        .child(
+            view()
+                .w_full()
+                .max_w(move || px(if ctx.get().is_tv() { 504. } else { 420. }))
+                .p(px(tokens::space::LG))
+                .gap(px(tokens::space::MD))
+                .rounded(move || {
+                    px(if ctx.get().family() == UiFamily::LargeScreen {
+                        tokens::radius::SM
+                    } else {
+                        tokens::radius::XL
+                    })
+                })
+                .bg(rgb(tokens::POPOVER))
+                .border_1()
+                .border_color(tokens::hairline())
+                .child(
+                    text(title)
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
+                        .text_color(rgb(tokens::INK))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .children(message.map(|body| {
+                    text(body)
+                        .text_color(rgb(tokens::MUTED))
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
+                }))
+                .child(actions),
+        )
 }
 
 #[cfg(test)]
