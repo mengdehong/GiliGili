@@ -1,6 +1,10 @@
 mod common;
 use common::*;
-use nsh_core::prelude::{Size, px};
+use nsh_core::{
+    Command,
+    prelude::{Size, point, px},
+};
+use nsh_testing::DragOptions;
 
 #[test]
 #[ignore = "loads a public multi-part video and comments as a guest"]
@@ -38,7 +42,22 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
             .abs()
             < 2.
     );
-    ui.send_host_event("lab.shortcut", serde_json::json!("f"))?;
+    ui.native_event("id:native-player","status",serde_json::json!({"id":media, "positionMs": 8100, "durationMs": 330000, "phase":"ready", "playing":false, "foreground":true, "firstFrame":true}))?;
+    ui.clear_commands();
+    ui.drag(
+        "id:player-progress",
+        point(px(38.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(
+        ui.screen()
+            .commands()
+            .iter()
+            .filter(|(_, cmd)| matches!(cmd, Command::Native{name,..} if name.as_ref()=="seek"))
+            .count(),
+        1
+    );
+    ui.press("id:player-fullscreen")?;
     assert_eq!(stage_size(&ui)?.width.0, 1280.);
     key(&mut ui, "back")?;
     assert_eq!(rect(&ui, "id:player").size, compact.size);
@@ -52,6 +71,12 @@ fn workspace_keeps_recommendations_while_reading_and_restores_video() -> Result<
     expect(&mut ui, "id:find-episode")?;
     ui.press("id:detail-main-comments")?;
     assert!(rect(&ui, "id:detail-left-info").size.height.0 > 420.);
+    ui.set_environment("show keyboard", |env| env.keyboard_height = px(320.))?;
+    for id in ["id:comment-input", "id:comment-send"] {
+        let field = rect(&ui, id);
+        assert!(field.origin.y.0 + field.size.height.0 <= 480.);
+    }
+    ui.set_environment("hide keyboard", |env| env.keyboard_height = px(0.))?;
     ui.press("id:comment-0")?;
     expect(&mut ui, "id:comment-replies")?;
     assert!(ui.shows("相关推荐"));
