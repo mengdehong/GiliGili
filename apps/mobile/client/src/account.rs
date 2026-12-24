@@ -1,3 +1,5 @@
+pub mod notifications;
+
 use std::{
     fmt,
     num::NonZeroU64,

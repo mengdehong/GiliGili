@@ -6,6 +6,7 @@ pub mod design;
 pub mod format;
 pub mod gallery;
 pub mod grid;
+pub mod messages;
 pub mod navigation;
 pub mod notes;
 pub mod playlist;
