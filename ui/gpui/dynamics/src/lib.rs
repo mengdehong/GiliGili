@@ -43,7 +43,6 @@ use ui_account::login_and_resume;
 use ui_comments::CommentsView;
 use ui_core::preferences::{
     BrowseWidth, CommentPrefs, DynamicsGrid, DynamicsPrefs, FeedWidth, InteractionPrefs, Settings,
-    contains_keyword,
 };
 use ui_kit::ui::{Palette, grid::CardGrid};
 
@@ -102,7 +101,7 @@ impl ReadingPage {
 const PREPARED_POST_LIMIT: usize = 600;
 const TOPIC_SEARCH_DELAY: Duration = Duration::from_millis(260);
 
-use self::actions::{Panel, ReactionKind, plain_text};
+use self::actions::{Panel, ReactionKind};
 use self::compose::{ComposeMode, ResolveComposerChrome, ComposerEvent, ComposerView};
 use self::feed::Feed;
 use self::snapshot::{FeedRow, PostSnapshot};
@@ -595,29 +594,9 @@ struct BlockedAuthors {
 }
 
 fn allows_post(prefs: &DynamicsPrefs, blocked_authors: &BlockedAuthors, post: &Post) -> bool {
-    let blocked = post.author.as_ref().is_some_and(|author| {
-        blocked_authors.local.contains(&author.id) || blocked_authors.platform.contains(author.id)
-    });
-    let commercial = prefs.filters.hide_commercial && post.commercial;
-    let keywords = &prefs.keywords;
-    let keyword = !keywords.is_empty()
-        && (contains_keyword(keywords, &post.title)
-            || contains_keyword(keywords, &plain_text(post))
-            || post
-                .caption
-                .as_ref()
-                .is_some_and(|caption| contains_keyword(keywords, caption))
-            || post
-                .media
-                .as_ref()
-                .is_some_and(|media| contains_keyword(keywords, &media.label)));
-    !blocked
-        && !commercial
-        && !keyword
-        && post
-            .original
-            .as_ref()
-            .is_none_or(|original| allows_post(prefs, blocked_authors, original))
+    prefs.filters.allows(post, &|id| {
+        blocked_authors.local.contains(&id) || blocked_authors.platform.contains(id)
+    })
 }
 
 impl EventEmitter<DynamicsEvent> for DynamicsView {}
@@ -786,7 +765,7 @@ impl DynamicsView {
         self.scale = scale;
         self.palette = palette;
         if self.prefs.filters.hide_commercial != settings.dynamics.filters.hide_commercial
-            || self.prefs.keywords != settings.dynamics.keywords
+            || self.prefs.filters.keywords != settings.dynamics.filters.keywords
         {
             self.body.for_each_listing(|listing| listing.viewport.invalidate());
         }

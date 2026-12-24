@@ -34,7 +34,7 @@ use http::HeaderValue;
 use url::Url;
 
 use ui_core::{
-    preferences::{CommentPrefs, InteractionPrefs, contains_keyword},
+    preferences::{CommentPrefs, InteractionPrefs},
     services::{LocalHistory, application},
     snapshot::Load,
 };
@@ -1270,22 +1270,7 @@ fn comment_visible(
     description: Option<&str>,
     is_blocked: impl FnOnce(Id) -> bool,
 ) -> bool {
-    if row.author.id.is_some_and(is_blocked) {
-        return false;
-    }
-    let text = row.message.trim();
-    let keywords = contains_keyword(&prefs.keywords, text);
-    let commercial = prefs.hide_commercial && row.commercial;
-    let description = prefs.hide_description
-        && !text.is_empty()
-        && description.is_some_and(|description| text == description.trim());
-    let mention_limit = app_core::comments::reaches_mention_limit(&row.mentions, prefs.mention_limit);
-    let mentions_only = prefs.hide_mentions_only
-        && row.pictures.is_empty()
-        && row.emotes.is_empty()
-        && row.links.is_empty()
-        && app_core::comments::only_mentions(text, &row.mentions);
-    !(keywords || commercial || description || mention_limit || mentions_only)
+    prefs.allows(row, description, is_blocked)
 }
 
 fn clear_owner_pin(rows: &mut [Comment], id: Id, pin: bool) {

@@ -34,7 +34,7 @@ impl Filter {
         let count = match self {
             Self::Video => settings.feed.filters.titles.len() + settings.feed.filters.categories.len(),
             Self::Comments => settings.comments.keywords.len(),
-            Self::Dynamics => settings.dynamics.keywords.len(),
+            Self::Dynamics => settings.dynamics.filters.keywords.len(),
         };
         if count > 0 {
             parts.push(format!("{count} 个关键词"));
@@ -375,7 +375,7 @@ impl SettingsView {
                         self.dynamic_keywords
                             .render(
                                 "dynamic-keywords",
-                                &settings.dynamics.keywords,
+                                &settings.dynamics.filters.keywords,
                                 self.content_scale(),
                                 cx,
                             )

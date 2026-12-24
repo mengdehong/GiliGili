@@ -20,6 +20,78 @@ use std::{
 };
 use url::Url;
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub show_video: bool,
+    pub show_bangumi: bool,
+    pub show_ip_location: bool,
+    pub show_vip: bool,
+    pub show_level: bool,
+    pub show_author_liked: bool,
+    pub fold_lines: u16,
+    pub fold_depth: u16,
+    pub record_sent: bool,
+    pub keywords: Vec<String>,
+    pub hide_commercial: bool,
+    pub hide_description: bool,
+    pub mention_limit: u16,
+    pub hide_mentions_only: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            show_video: true,
+            show_bangumi: true,
+            show_ip_location: true,
+            show_vip: true,
+            show_level: true,
+            show_author_liked: true,
+            fold_lines: 6,
+            fold_depth: 3,
+            record_sent: true,
+            keywords: Vec::new(),
+            hide_commercial: false,
+            hide_description: false,
+            mention_limit: 0,
+            hide_mentions_only: false,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn normalize(&mut self) {
+        self.fold_lines = self.fold_lines.min(30);
+        self.fold_depth = self.fold_depth.min(30);
+        self.mention_limit = self.mention_limit.min(30);
+    }
+
+    pub fn allows(
+        &self,
+        row: &Comment,
+        description: Option<&str>,
+        is_blocked: impl FnOnce(NonZeroU64) -> bool,
+    ) -> bool {
+        if row.author.id.is_some_and(is_blocked) {
+            return false;
+        }
+        let text = row.message.trim();
+        let keywords = crate::feed::preferences::contains_keyword(&self.keywords, text);
+        let commercial = self.hide_commercial && row.commercial;
+        let description = self.hide_description
+            && !text.is_empty()
+            && description.is_some_and(|description| text == description.trim());
+        let mention_limit = reaches_mention_limit(&row.mentions, self.mention_limit);
+        let mentions_only = self.hide_mentions_only
+            && row.pictures.is_empty()
+            && row.emotes.is_empty()
+            && row.links.is_empty()
+            && only_mentions(text, &row.mentions);
+        !(keywords || commercial || description || mention_limit || mentions_only)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Subject {
     pub kind: SubjectKind,

@@ -1281,10 +1281,8 @@ mod tests {
         listing.sync(|_| true);
         assert_eq!(listing.viewport.len(), 3);
 
-        let prefs = super::super::DynamicsPrefs {
-            keywords: vec!["keyword".into()],
-            ..Default::default()
-        };
+        let mut prefs = super::super::DynamicsPrefs::default();
+        prefs.filters.keywords = vec!["keyword".into()];
         listing.viewport.invalidate();
         listing.sync(|post| super::super::allows_post(&prefs, &Default::default(), post));
         assert_eq!(listing.viewport.len(), 2);

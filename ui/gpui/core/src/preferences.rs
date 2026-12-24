@@ -500,45 +500,7 @@ impl Default for InteractionPrefs {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct CommentPrefs {
-    pub show_video: bool,
-    pub show_bangumi: bool,
-    pub show_ip_location: bool,
-    pub show_vip: bool,
-    pub show_level: bool,
-    pub show_author_liked: bool,
-    pub fold_lines: u16,
-    pub fold_depth: u16,
-    pub record_sent: bool,
-    pub keywords: Vec<String>,
-    pub hide_commercial: bool,
-    pub hide_description: bool,
-    pub mention_limit: u16,
-    pub hide_mentions_only: bool,
-}
-
-impl Default for CommentPrefs {
-    fn default() -> Self {
-        Self {
-            show_video: true,
-            show_bangumi: true,
-            show_ip_location: true,
-            show_vip: true,
-            show_level: true,
-            show_author_liked: true,
-            fold_lines: 6,
-            fold_depth: 3,
-            record_sent: true,
-            keywords: Vec::new(),
-            hide_commercial: false,
-            hide_description: false,
-            mention_limit: 0,
-            hide_mentions_only: false,
-        }
-    }
-}
+pub use app_core::comments::Preferences as CommentPrefs;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
@@ -574,7 +536,6 @@ impl Default for MessagePrefs {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DynamicsPrefs {
-    pub keywords: Vec<String>,
     #[serde(flatten)]
     pub filters: app_core::dynamics::Filters,
     pub feed_width: Option<BrowseWidth>,
@@ -968,9 +929,7 @@ impl Settings {
         for width in [&mut self.home_card_width, &mut self.list_card_width] {
             *width = (*width).clamp(*bounds.start(), *bounds.end());
         }
-        self.comments.fold_lines = self.comments.fold_lines.min(30);
-        self.comments.fold_depth = self.comments.fold_depth.min(30);
-        self.comments.mention_limit = self.comments.mention_limit.min(30);
+        self.comments.normalize();
         self.danmaku.normalize();
         self.feed.filters.min_like_percent = self.feed.filters.min_like_percent.min(100);
         self.media.normalize();
@@ -1090,7 +1049,7 @@ mod tests {
         assert_eq!(saved["dynamics"]["hide_commercial"], true);
         let restored: Settings = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.dynamics, settings.dynamics);
-        assert_eq!(restored.dynamics.keywords, ["旧关键词"]);
+        assert_eq!(restored.dynamics.filters.keywords, ["旧关键词"]);
     }
 
     #[test]
