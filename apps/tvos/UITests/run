@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+    printf '%s\n' 'Usage: apps/tvos/UITests/run SIMULATOR_UDID DERIVED_DATA [xcodebuild test options...]' >&2
+    exit 2
+fi
+simulator=$1
+derived_data=$2
+shift 2
+if [[ ! $simulator =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+    printf '%s\n' 'Pass the UDID of the isolated Apple TV simulator.' >&2
+    exit 2
+fi
+directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+exec xcodebuild test \
+    -project "$directory/RemoteUITests.xcodeproj" \
+    -scheme RemoteUITests \
+    -destination "platform=tvOS Simulator,id=$simulator" \
+    -derivedDataPath "$derived_data" \
+    -parallel-testing-enabled NO \
+    -maximum-concurrent-test-simulator-destinations 1 \
+    "$@"
