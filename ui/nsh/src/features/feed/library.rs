@@ -147,7 +147,7 @@ fn active(q: &Query) -> usize {
     }
 }
 
-fn section(index: usize) -> Browse {
+pub(super) fn section(index: usize) -> Browse {
     match index {
         1 => Browse::Saved(String::new()),
         2 => Browse::Library(Query::default(), String::new()),

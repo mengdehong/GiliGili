@@ -81,6 +81,16 @@ pub fn guest_platform(
     pip: bool,
     offline: bool,
 ) -> Result<(tempfile::TempDir, Headless), &'static str> {
+    guest_with_device(tv, pip, offline, false, None)
+}
+
+pub fn guest_with_device(
+    tv: bool,
+    pip: bool,
+    offline: bool,
+    secure_storage: bool,
+    smallest_width_dp: Option<u16>,
+) -> Result<(tempfile::TempDir, Headless), &'static str> {
     let private = tempfile::tempdir().map_err(|_| "temporary root")?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
@@ -95,7 +105,7 @@ pub fn guest_platform(
     };
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
-    let launch = json!({"tv":tv, "can_rotate":false, "online_audio":true, "background_audio":!tv, "pip":pip, "secure_storage":false, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
+    let launch = json!({"tv":tv, "smallest_width_dp":smallest_width_dp, "can_rotate":false, "online_audio":true, "background_audio":!tv, "pip":pip, "secure_storage":secure_storage, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
         "files":dir.join("files"),"cache":dir.join("cache")});
     cfg.host
         .send("lab.environment", launch)
