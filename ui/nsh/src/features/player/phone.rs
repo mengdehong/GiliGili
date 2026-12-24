@@ -6,7 +6,7 @@ impl Player {
         self.chrome_touch(height, move || {
             let bar = self.layout();
             let ctx = self.shell.ui_ctx;
-            let row = self.transport_row().child(when(
+            let row = self.transport_row(bar).child(when(
                 move || bar.get().visible(Tool::Episodes),
                 move || {
                     hud_chip(

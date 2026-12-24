@@ -162,6 +162,8 @@ impl Player {
     pub(super) fn layout(self) -> Memo<Toolbar> {
         computed(move || {
             self.width.get();
+            self.part.get();
+            self.order_changed.get();
             self.full.get();
             self.mode.get();
             self.shell.ui_ctx.get();
@@ -189,7 +191,7 @@ impl Player {
         )
         .test_id(id)
     }
-    pub(super) fn transport_row(self) -> View {
+    pub(super) fn transport_row(self, bar: Memo<Toolbar>) -> View {
         let playing = computed(move || self.status.with(|s| s.playing));
         let play = hud_action(
             self.shell.ui_ctx,
@@ -216,6 +218,10 @@ impl Player {
             .items_center()
             .gap(px(if self.shell.tv { 4. } else { 0. }))
             .child(play)
+            .child(when(
+                move || bar.get().visible(Tool::Next),
+                move || self.action_icon(Tool::Next, NEXT, "播放下一个", "player-next"),
+            ))
             .child(self.playback_time())
     }
     pub(super) fn bottom_panel(self, row: View) -> View {
@@ -283,6 +289,21 @@ impl Player {
                         self.show_menu(Menu::Comments(None));
                     }),
                     Tool::Danmaku,
+                    Menu::Comments(None),
+                )
+            },
+        ))
+        .child(when(
+            move || bar.get().visible(Tool::DanmakuSettings),
+            move || {
+                self.menu_trigger(
+                    self.action_icon(
+                        Tool::DanmakuSettings,
+                        FILTER,
+                        "弹幕设置",
+                        "player-danmaku-settings",
+                    ),
+                    Tool::DanmakuSettings,
                     Menu::Comments(None),
                 )
             },

@@ -19,7 +19,7 @@ impl Player {
     pub(super) fn large_controls(self) -> View {
         let bar = self.layout();
         let row = self
-            .transport_row()
+            .transport_row(bar)
             .child(when(
                 move || bar.get().visible(Tool::Rewind),
                 move || {

@@ -29,7 +29,7 @@ struct Chunk {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Comment {
+pub struct Comment {
     pub time_ms: u64,
     pub mode: &'static str,
     pub text: String,
@@ -105,7 +105,7 @@ pub struct Display {
 
 pub struct Frame {
     pub json: String,
-    pub comments: usize,
+    pub comments: Arc<[Comment]>,
     pub captions: usize,
     pub refresh_ms: u64,
 }
@@ -192,8 +192,8 @@ impl Window {
         }
         Ok(Frame {
             json,
-            comments: danmaku.len(),
             captions: timeline.subtitles.len(),
+            comments: danmaku.into(),
             refresh_ms,
         })
     }
@@ -477,7 +477,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(frame.comments, 1);
+        assert_eq!(frame.comments.len(), 1);
+        assert_eq!(frame.comments[0].time_ms, 25);
+        assert_eq!(frame.comments[0].text, "visible");
+        assert_eq!(frame.comments[0].mode, "scroll");
         assert!(!frame.json.contains("123456789") && !frame.json.contains("hid"));
         let data: serde_json::Value = serde_json::from_str(&frame.json).unwrap();
         assert_eq!(data["style"]["opacity"], 40);

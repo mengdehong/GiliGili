@@ -1,14 +1,24 @@
 //! Isolate comment I/O from caption selection. Frame serialization runs
 //! separately and can use the current caption track while a segment loads.
-use mobile_client::overlay::{Display, OverlayLoader, Window};
+use mobile_client::overlay::{Comment, Display, OverlayLoader, Window};
 use mobile_client::subjects::Subjects;
 
 use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Timeline {
+    Unavailable,
+    Loading,
+    Ready,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Layers {
     loader: Stored<Option<Arc<Mutex<OverlayLoader>>>>,
     comments: Stored<Option<Arc<Window>>>,
+    rows: Signal<Arc<[Comment]>>,
+    browsing: Stored<Option<Arc<[Comment]>>>,
+    timeline: Signal<Timeline>,
     requested: Stored<Option<(u64, u64)>>,
     drawn: Stored<Option<(u64, u64)>>,
     read: Task,
@@ -22,6 +32,9 @@ impl Layers {
         Self {
             loader: stored(None),
             comments: stored(None),
+            rows: signal_with(Arc::default(), SignalEquals::Never),
+            browsing: stored(None),
+            timeline: signal(Timeline::Loading),
             requested: stored(None),
             drawn: stored(None),
             read: Task::new(),
@@ -37,6 +50,9 @@ impl Layers {
         self.subjects.clear();
         self.loader.replace(None);
         self.comments.replace(None);
+        self.browsing.replace(None);
+        self.rows.set(Arc::default());
+        self.timeline.set(Timeline::Loading);
         self.requested.replace(None);
         self.drawn.replace(None);
         self.data.set(Value::Null);
@@ -48,6 +64,40 @@ fn covers(range: Option<(u64, u64)>, position: u64) -> bool {
 }
 
 impl Player {
+    pub(in crate::features) fn danmaku_enabled(self) -> bool {
+        self.danmaku.with(Comments::enabled)
+    }
+
+    pub(in crate::features) fn danmaku_unavailable(self) -> bool {
+        self.audio_only() || self.layers.timeline.get() == Timeline::Unavailable
+    }
+
+    pub(in crate::features) fn danmaku_loading(self) -> bool {
+        self.layers.timeline.get() == Timeline::Loading
+    }
+
+    pub(in crate::features) fn browse_danmaku(self) {
+        let layers = self.layers;
+        effect(move || {
+            let rows = layers.rows.get();
+            if !rows.is_empty() && layers.browsing.with(|snapshot| snapshot.is_none()) {
+                layers.browsing.replace(Some(rows));
+            }
+        });
+        cleanup(move || {
+            layers.browsing.replace(None);
+        });
+    }
+
+    pub(in crate::features) fn danmaku_rows(self) -> Arc<[Comment]> {
+        if self.danmaku_enabled() && !self.audio_only() {
+            let current = self.layers.rows.get();
+            self.layers.browsing.get().unwrap_or(current)
+        } else {
+            Arc::default()
+        }
+    }
+
     pub(super) fn prepare_layers(self) {
         let layers = self.layers;
         layers.draw.cancel();
@@ -62,11 +112,13 @@ impl Player {
         let detail = self.detail.get();
         let loader = if let Some(local) = detail.local() {
             let Some(queue) = self.shell.client.get().downloads() else {
+                layers.timeline.set(Timeline::Unavailable);
                 return;
             };
             OverlayLoader::local(queue, local)
         } else {
             let Ok(cid) = self.active_clip().cid(&detail) else {
+                layers.timeline.set(Timeline::Unavailable);
                 return;
             };
             OverlayLoader::new(detail.video.bvid.clone(), cid)
@@ -79,6 +131,8 @@ impl Player {
         layers.read.cancel();
         layers.requested.replace(None);
         layers.drawn.replace(None);
+        layers.browsing.replace(None);
+        layers.rows.set(Arc::default());
         self.check_layers(self.position());
     }
 
@@ -98,6 +152,13 @@ impl Player {
             && !covers(layers.requested.get(), position)
             && let Some(loader) = layers.loader.get()
         {
+            if !layers
+                .comments
+                .with(|w| w.as_ref().is_some_and(|w| w.covers(position)))
+            {
+                layers.rows.set(Arc::default());
+                layers.timeline.set(Timeline::Loading);
+            }
             layers.requested.replace(Some((
                 position.saturating_sub(6000),
                 position.saturating_add(45_000),
@@ -127,6 +188,7 @@ impl Player {
                                 position.saturating_sub(5000),
                                 position.saturating_add(15_000),
                             )));
+                            layers.timeline.set(Timeline::Unavailable);
                             log::warn!("comment segment unavailable");
                         }
                     }
@@ -153,6 +215,9 @@ impl Player {
             .comments
             .get()
             .unwrap_or_else(|| Arc::new(Window::at(position)));
+        let ready = layers
+            .comments
+            .with(|w| w.as_ref().is_some_and(|w| w.covers(position)));
         let captions = self.captions.content.get_untracked();
         let display = Display {
             settings: self.danmaku.get_untracked(),
@@ -181,15 +246,20 @@ impl Player {
                         layers.drawn.replace(Some((start, frame.refresh_ms)));
                         log::info!(
                             "overlay id={id} count={} captions={}",
-                            frame.comments,
+                            frame.comments.len(),
                             frame.captions
                         );
+                        if self.shell.family == UiFamily::LargeScreen && ready {
+                            layers.rows.set(frame.comments);
+                            layers.timeline.set(Timeline::Ready);
+                        }
                         layers.data.set(Value::String(frame.json));
                     }
                     Err(_) => {
                         layers
                             .drawn
                             .replace(Some((start, position.saturating_add(15_000))));
+                        layers.timeline.set(Timeline::Unavailable);
                         self.message("弹幕或字幕显示失败");
                     }
                 }

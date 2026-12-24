@@ -14,6 +14,10 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
     ui.native_event("id:native-player","status",json!({"id":id,"phase":"ready","playing":false,"firstFrame":true,"foreground":true,"durationMs":650000,"positionMs":12000}))?;
     ui.press("id:player-fullscreen")?;
     ui.wait_for("id:player-rate")?;
+    ui.press("id:player-drawer-danmaku")?;
+    ui.wait_for("id:detail-timeline")?;
+    key(&mut ui, "back")?;
+    ui.wait_for("id:player-exit-fullscreen")?;
     ui.clear_commands();
     ui.press("id:player-rate")?;
     for index in [3, 4] {
@@ -63,6 +67,9 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
     })?;
     ui.wait_for("id:player-rate")?;
     assert!(ui.screen().id("id:player-floating-back").is_err());
+    ui.press("id:player-danmaku-settings")?;
+    ui.wait_for("id:player-options")?;
+    key(&mut ui, "back")?;
     ui.press("id:player-more")?;
     ui.wait_for("id:player-more-tools")?;
     let tools = ui.screen().layout("id:player-more-tools")?.ok_or("tools")?;

@@ -9,7 +9,16 @@ fn fullscreen_browsing_on_tv() -> Result<(), &'static str> {
     let (_dir, mut ui) = guest()?;
     let first = open_upload(&mut ui, "https://www.bilibili.com/video/BV1et411b73Z?p=2")?;
 
-    for step in ["down", "right", "ok", "right"] {
+    key(&mut ui, "down")?;
+    if ui.screen().id("id:player-next").is_ok() {
+        key(&mut ui, "right")?;
+        assert!(
+            ui.screen()
+                .accessibility_state("id:player-next")
+                .is_ok_and(|s| s.selected)
+        );
+    }
+    for step in ["right", "ok", "right"] {
         key(&mut ui, step)?;
     }
     expect(&mut ui, "id:player-fullscreen-drawer")?;

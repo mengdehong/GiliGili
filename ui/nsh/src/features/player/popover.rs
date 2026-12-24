@@ -6,7 +6,7 @@ use crate::kit::{
 
 #[derive(Clone, Copy)]
 pub(super) struct Triggers {
-    anchors: [ElementRef; 5],
+    anchors: [ElementRef; 6],
     pub(super) more: ElementRef,
     pub(super) hover: Stored<Option<Tool>>,
     pub(super) parent: Stored<usize>,
@@ -31,6 +31,7 @@ impl Triggers {
             Tool::Subtitles => 2,
             Tool::Sound => 3,
             Tool::Danmaku => 4,
+            Tool::DanmakuSettings => 5,
             _ => unreachable!(),
         }]
     }
@@ -54,6 +55,9 @@ impl Player {
             Menu::Speed => Tool::Rate,
             Menu::Caption(_) => Tool::Subtitles,
             Menu::Sound => Tool::Sound,
+            Menu::Comments(_) if self.toolbar().visible(Tool::DanmakuSettings) => {
+                Tool::DanmakuSettings
+            }
             Menu::Comments(_) => Tool::Danmaku,
             _ => return None,
         };
@@ -71,7 +75,7 @@ impl Player {
             .element_ref(&self.triggers.anchor(tool))
             .on_mouse_enter(move |_: &MouseEvent| {
                 if self.shell.tv
-                    || self.popover_tool(menu).is_none()
+                    || self.popover_tool(menu) != Some(tool)
                     || self.shell.in_pip.get_untracked()
                 {
                     return;

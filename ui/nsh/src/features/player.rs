@@ -144,6 +144,7 @@ pub(in crate::features) enum FullscreenDrawerTab {
     Episodes,
     Related,
     Comments,
+    Danmaku,
 }
 
 impl FullscreenDrawerTab {
@@ -152,6 +153,7 @@ impl FullscreenDrawerTab {
             Self::Episodes => "选集",
             Self::Related => "推荐",
             Self::Comments => "评论",
+            Self::Danmaku => "弹幕列表",
         }
     }
 }
@@ -176,12 +178,15 @@ enum MoreToolAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Play,
+    Next,
     Rewind,
     Forward,
     Episodes,
     Related,
     Comments,
+    DanmakuList,
     Danmaku,
+    DanmakuSettings,
     Video,
     Rate,
     Subtitles,
@@ -198,14 +203,17 @@ enum Tool {
 }
 
 impl Tool {
-    const ALL: [Tool; 20] = [
+    const ALL: [Tool; 23] = [
         Self::Play,
+        Self::Next,
         Self::Rewind,
         Self::Forward,
         Self::Episodes,
         Self::Related,
         Self::Comments,
+        Self::DanmakuList,
         Self::Danmaku,
+        Self::DanmakuSettings,
         Self::Video,
         Self::Rate,
         Self::Subtitles,
@@ -236,6 +244,8 @@ struct Toolbar {
     pip: bool,
     rotate: bool,
     full: bool,
+    has_next: bool,
+    wide: bool,
     has_episodes: bool,
     has_related: bool,
     has_comments: bool,
@@ -253,6 +263,9 @@ impl Toolbar {
         }
         match tool {
             Tool::Play | Tool::More => true,
+            Tool::Next => self.has_next && !self.phone && !self.compact,
+            Tool::DanmakuList => self.full && !self.phone && self.has_comments,
+            Tool::DanmakuSettings => self.wide && !self.phone && !self.audio_only,
             Tool::Expand => !self.tv || !self.full,
             Tool::Sound => !self.compact || self.audio_only,
             Tool::Rate => !self.compact || self.offline || self.audio_only || self.tv,
@@ -470,6 +483,7 @@ impl Player {
                             ),
                             (Tool::Related, "推荐", "player-drawer-related"),
                             (Tool::Comments, "评论", "player-drawer-comments"),
+                            (Tool::DanmakuList, "弹幕列表", "player-drawer-danmaku"),
                         ]
                         .into_iter()
                         .filter(move |(tool, _, _)| bar.visible(*tool))
@@ -725,7 +739,35 @@ mod tests {
             .count();
         assert!(tv_full.visible(Tool::Sound));
         assert!(tv_full.visible(Tool::Subtitles));
-        assert_eq!(count, 9);
+        assert_eq!(count, 10);
+        assert_eq!(
+            tv_full.step(Some(Tool::Comments), true),
+            Some(Tool::DanmakuList)
+        );
+        let wide = Toolbar {
+            wide: true,
+            has_next: true,
+            ..tv_full
+        };
+        assert_eq!(wide.step(Some(Tool::Play), true), Some(Tool::Next));
+        assert_eq!(
+            wide.step(Some(Tool::Danmaku), true),
+            Some(Tool::DanmakuSettings)
+        );
+        assert!(
+            !Toolbar {
+                phone: true,
+                ..wide
+            }
+            .visible(Tool::DanmakuList)
+        );
+        assert!(
+            !Toolbar {
+                compact: true,
+                ..wide
+            }
+            .visible(Tool::Next)
+        );
     }
 
     #[test]

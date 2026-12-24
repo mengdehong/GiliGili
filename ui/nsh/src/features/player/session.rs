@@ -990,6 +990,8 @@ impl Player {
             pip: self.shell.pip,
             rotate: self.shell.can_rotate.get_untracked(),
             full: self.full.get_untracked(),
+            has_next: self.shell.family == UiFamily::LargeScreen && self.has_neighbor(true),
+            wide: stage_w >= if policy.is_tv() { 920. } else { 740. },
             has_episodes: self.has_episodes(),
             has_related: detail.local().is_none() && detail.series().is_none(),
             has_comments: detail.local().is_none(),
@@ -1400,6 +1402,7 @@ impl Player {
         self.cancel_hold();
         match tool {
             Tool::Play => self.command("toggle", Value::Null),
+            Tool::Next => self.step(Move::Next),
             Tool::Rewind => self.seek(-15_000),
             Tool::Forward => self.seek(15_000),
             Tool::Sound => self.toggle_mute(),
@@ -1414,6 +1417,11 @@ impl Player {
             Tool::Comments => {
                 self.hide.cancel();
                 self.drawer.set(Some(FullscreenDrawerTab::Comments));
+            }
+            Tool::DanmakuSettings => self.show_menu(Menu::Comments(None)),
+            Tool::DanmakuList => {
+                self.hide.cancel();
+                self.drawer.set(Some(FullscreenDrawerTab::Danmaku));
             }
             Tool::Danmaku => {
                 self.danmaku.update(|d| d.toggle());
