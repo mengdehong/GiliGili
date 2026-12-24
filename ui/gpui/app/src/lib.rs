@@ -112,7 +112,7 @@ use ui_live as live_view;
 
 use app_core::backup::LocalData;
 use ui_kit::ui::theme::InterfaceFonts;
-use media_core::playback::Backend;
+use media_output::Backend;
 use platform::APP_NAME;
 
 fn composer_chrome<'a>(

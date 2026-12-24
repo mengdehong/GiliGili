@@ -19,7 +19,8 @@ use app_core::{
 };
 use gpui_kit::{Context, PathPromptOptions, Pixels, Task, Window, component::WindowExt};
 
-use media_core::playback::{Backend, Command, Player, Status, SubtitleFile};
+use media_core::playback::{Status, SubtitleFile};
+use media_output::{Backend, Command, Player};
 
 use super::{DetailView, Playback};
 

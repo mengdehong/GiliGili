@@ -3,7 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 use gpui_kit::{Context, Window};
-use media_core::playback::{Phase, Update};
+use media_core::playback::Phase;
+use media_output::Update;
 use super::{DetailView, Playback};
 
 #[derive(Clone, Copy, Debug)]

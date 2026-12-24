@@ -20,9 +20,10 @@ use gpui_kit::{
     px, rgb, rgba, size,
 };
 use media_core::{
-    playback::{Command, Mode, Phase, PictureFit, Player, Status, SuperResolution},
+    playback::{Mode, Phase, PictureFit, Status, SuperResolution},
     source::{Media, MediaCandidate, Source},
 };
+use media_output::{Command, Player};
 use smallvec::SmallVec;
 
 use ui_core::{playback::FrameOutput, preferences::media::MediaPrefs};
@@ -348,7 +349,7 @@ impl Lightbox {
         });
         let mut output = MediaPrefs::default().output(false, SuperResolution::Off);
         output.volume.level = 0;
-        let options = media_core::playback::Options {
+        let options = media_output::Options {
             start: Default::default(),
             mode: Mode::Video,
             video: Default::default(),

@@ -12,7 +12,7 @@ use app_core::{
     links::Bvid,
 };
 use gpui_kit::{App, Global};
-use media_core::playback::Backend;
+use media_output::Backend;
 
 use crate::{incognito::Incognito, preferences::Settings};
 

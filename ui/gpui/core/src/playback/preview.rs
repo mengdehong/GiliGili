@@ -2,9 +2,10 @@ use std::io;
 
 use gpui_kit::{App, Window};
 use media_core::{
-    playback::{Mode, Options, Player, Start, SuperResolution, Updates, VideoOptions},
+    playback::{Mode, Start, SuperResolution, VideoOptions},
     source::Source,
 };
+use media_output::{Options, Player, Updates};
 
 use crate::{
     preferences::media::MediaPrefs,

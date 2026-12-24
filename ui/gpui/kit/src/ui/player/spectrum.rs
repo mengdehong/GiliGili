@@ -2,7 +2,7 @@ use gpui_kit::{
     App, Context, Div, Entity, Render, StyleRefinement, Subscription, Task, Window, Bounds, canvas, div,
     fill, point, prelude::*, px, rgb, size,
 };
-use media_core::playback::OutputGate;
+use media_output::OutputGate;
 
 const SPREAD_SPEED: f32 = 1.5;
 const MAX_HEIGHT: f32 = 26.;

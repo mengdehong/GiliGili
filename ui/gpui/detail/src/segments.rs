@@ -10,7 +10,8 @@ use app_core::{
 };
 use gpui_kit::{Context, Entity, Rgba, Task, rgb};
 
-use media_core::playback::{Command, Phase};
+use media_core::playback::Phase;
+use media_output::Command;
 
 use super::{DetailView, Playback, Progress};
 use ui_core::sponsor;

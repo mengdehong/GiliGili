@@ -6,7 +6,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start, Update};
+use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start};
+use media_output::Update;
 use media_core::source::{LocalMedia, Media};
 
 use super::*;
@@ -324,7 +325,8 @@ fn paused_resize_switches_between_restore_and_upscale() {
 #[test]
 #[ignore = "requires bundled libmpv and Metal"]
 fn paused_player_repaints_when_switching_enhancement() {
-    use media_core::playback::{EnhancementTier::Quality, SharedFrame, SuperResolution::*};
+    use media_core::playback::{EnhancementTier::Quality, SuperResolution::*};
+    use media_output::SharedFrame;
     let backend = MpvBackend::default();
     let mut video = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
     video
@@ -465,7 +467,7 @@ fn an_enqueued_capture_survives_session_replacement() {
     let (player, mut updates) = start(&backend, video.path(), true);
     let first = next_matching(&mut updates, |update| update.frame.is_some());
     if std::env::var_os("GILIGILI_TEST_STOCK_LIBMPV").is_some() {
-        let Some(media_core::playback::Frame::Pixels(pixels)) = first.frame else {
+        let Some(media_output::Frame::Pixels(pixels)) = first.frame else {
             panic!("expected software output")
         };
         assert_eq!(pixels.into_bgra().dimensions(), (16, 16));
@@ -473,7 +475,7 @@ fn an_enqueued_capture_survives_session_replacement() {
         backend.wait_for_stopped_players();
         return;
     }
-    let media_core::playback::Frame::Shared(frame) = first.frame.unwrap() else {
+    let media_output::Frame::Shared(frame) = first.frame.unwrap() else {
         panic!("CoreVideo shared frame unavailable");
     };
 
@@ -699,7 +701,7 @@ pub(super) fn video_options(paused: bool) -> Options {
             volume: Default::default(),
         },
         #[cfg(target_os = "macos")]
-        target: Some(media_core::playback::Target::CoreVideo),
+        target: Some(media_output::Target::CoreVideo),
         #[cfg(not(target_os = "macos"))]
         target: None,
         window_id: 0,
@@ -769,8 +771,8 @@ pub(super) fn online(path: &Path) -> Source {
 fn first_picture(player: &dyn Player, updates: &mut Updates) -> (u8, Status) {
     let update = next_matching(updates, |update| update.frame.is_some());
     let image = match update.frame.unwrap() {
-        media_core::playback::Frame::Pixels(image) => image,
-        media_core::playback::Frame::Shared(frame) => {
+        media_output::Frame::Pixels(image) => image,
+        media_output::Frame::Shared(frame) => {
             complete(player.capture(frame), Instant::now() + Duration::from_secs(5)).unwrap()
         }
     };
@@ -886,10 +888,8 @@ fn one_shot_worker_delivers_terminal_error_before_closing() {
 #[test]
 #[ignore = "requires VideoToolbox and a 24 fps SDR motion clip with audio"]
 fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() {
-    use media_core::playback::{
-        Frame, SharedFrame,
-        interpolation::{State, Quality},
-    };
+    use media_core::playback::interpolation::{State, Quality};
+    use media_output::{Frame, SharedFrame};
     let backend = MpvBackend::default();
     let mut options = video_options(false);
     options.output.hardware = HardwareDecode::Auto;
@@ -1011,7 +1011,7 @@ fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() 
 #[test]
 #[ignore = "requires DMA-BUF and native fence support"]
 fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
-    use media_core::playback::{Frame, Target};
+    use media_output::{Frame, Target};
     let mut video = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
     video.write_all(b"YUV4MPEG2 W64 H32 F24:1 Ip A1:1 C420jpeg\n").unwrap();
     for _ in 0..8 {
@@ -1277,7 +1277,8 @@ fn danmaku_clock_stays_continuous_across_speed_hold_transitions() {
 #[test]
 #[ignore = "requires a single-layer Dolby Vision HEVC clip and VideoToolbox"]
 fn dolby_vision_uses_native_hdr_and_sdr_output() {
-    use media_core::playback::{Frame, SharedFrame, HdrOutput};
+    use media_core::playback::HdrOutput;
+    use media_output::{Frame, SharedFrame};
     use video_frame::macos::Transfer;
 
     let backend = MpvBackend::default();

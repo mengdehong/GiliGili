@@ -12,10 +12,8 @@ use gpui_kit::{
     RenderImage, Size, Subscription, Task, Window, base::ElementExt, canvas, div, img, prelude::*, px,
     size,
 };
-use media_core::playback::{
-    BgraImage, Command, DisplayTiming, Frame, OutputGate, PictureFit, Player, SharedFrame, StartupStage,
-    StartupTrace,
-};
+use media_core::playback::{DisplayTiming, PictureFit, StartupStage, StartupTrace};
+use media_output::{BgraImage, Command, Frame, OutputGate, Player, SharedFrame};
 use smallvec::smallvec;
 use ui_core::playback::FrameOutput;
 

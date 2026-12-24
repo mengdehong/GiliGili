@@ -1,5 +1,6 @@
 use gpui_kit::{Context, Window};
-use media_core::playback::{Command, Phase};
+use media_core::playback::Phase;
+use media_output::Command;
 
 use ui_core::playback::ResumeScope;
 

@@ -5,7 +5,8 @@ mod scaler;
 use std::sync::Arc;
 
 use libmpv2::Mpv;
-use media_core::playback::{Frame, SharedFrame, EnhancementState, EnhancementTier, AnimeRestore};
+use media_core::playback::{EnhancementState, EnhancementTier, AnimeRestore};
+use media_output::{Frame, SharedFrame};
 use video_frame::{
     ImportFeedback,
     macos::{Planes, Transfer},

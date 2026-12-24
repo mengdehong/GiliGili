@@ -5,7 +5,7 @@ use std::{
 
 use crate::danmaku::Clock;
 
-use super::{Command, Phase, Status};
+use super::{Phase, Status};
 
 pub const START_TIMEOUT: Duration = Duration::from_secs(12);
 pub const VOD_TIMEOUT: Duration = Duration::from_secs(4);
@@ -271,16 +271,11 @@ impl StreamState {
         Ok(false)
     }
 
-    pub fn command(&mut self, command: &Command, now: Instant) {
-        let (position, revision) = match *command {
-            Command::Suspend => {
-                self.progress.since = None;
-                return;
-            }
-            Command::SeekTo { position, revision } => (position, revision),
-            Command::Replay { revision } => (0., revision),
-            _ => return,
-        };
+    pub fn suspend(&mut self) {
+        self.progress.since = None;
+    }
+
+    pub fn begin_seek(&mut self, position: f64, revision: u64, now: Instant) {
         self.clock.reset();
         self.waiting_for_progress = false;
         self.progress = ProgressWatch {

@@ -22,7 +22,8 @@ use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task, Window,
     prelude::*,
 };
-use media_core::playback::{Command, Phase, PictureFit, Player, Status, Update, VideoOptions};
+use media_core::playback::{Phase, PictureFit, Status, VideoOptions};
+use media_output::{Command, Player, Update};
 use ui_core::{
     accounts::AccountChanges,
     media_session::{self, Command as MediaCommand, MenuAction, MenuControls, TrackCommand},
@@ -565,7 +566,7 @@ impl LiveView {
         self.request(true, 0, window, cx);
     }
 
-    pub fn audio_meter(&self) -> Option<media_core::playback::OutputGate> {
+    pub fn audio_meter(&self) -> Option<media_output::OutputGate> {
         let active = self.active()?;
         (self.audio_only && !active.paused && active.status.phase == Phase::Playing)
             .then(|| active.player.output_gate())
@@ -893,7 +894,7 @@ impl LiveView {
         }
         let mut output = self.prefs.output(true, self.prefs.enhancement.resolve(None, None));
         output.volume = self.player_volume();
-        let options = media_core::playback::Options {
+        let options = media_output::Options {
             start: media_core::playback::Start { position: None, paused },
             mode: media_core::playback::Mode::Live { audio_only: self.audio_only },
             video: VideoOptions::default(),

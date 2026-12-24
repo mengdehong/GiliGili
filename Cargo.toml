@@ -59,8 +59,9 @@ libwebp-sys = "0.14.5"
 markup5ever_rcdom = "0.3"
 material-colors = { version = "0.5.0", features = ["quantize"] }
 md-5 = "0.10.6"
-media-core = { path = "shared/media-core", default-features = false }
+media-core = { path = "shared/media-core" }
 media-mpv = { path = "apps/desktop/media-mpv" }
+media-output = { path = "apps/desktop/media-output" }
 memory-allocator = { path = "apps/desktop/memory-allocator" }
 mpris-server = "0.11"
 notify-rust = "4.19"

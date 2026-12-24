@@ -12,7 +12,8 @@ use app_core::{
 use ui_core::snapshot::Load;
 use ui_core::playback::{PlaybackWindow, update_in_owner_window};
 use ui_kit::ui;
-use media_core::playback::{Command, Phase, Start, Status};
+use media_core::playback::{Phase, Start, Status};
+use media_output::Command;
 
 use super::{DetailView, Playback};
 

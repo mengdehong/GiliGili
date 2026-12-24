@@ -12,7 +12,7 @@ use std::{
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::Command;
+use media_output::Command;
 
 pub(super) struct Wake {
     worker: Thread,

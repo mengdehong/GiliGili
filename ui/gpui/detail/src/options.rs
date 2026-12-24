@@ -11,9 +11,10 @@ use gpui_kit::{
     rgb,
 };
 use media_core::{
-    playback::{Command, PlayerOptions, VideoOptions},
+    playback::{PlayerOptions, VideoOptions},
     playlist::EndBehavior,
 };
+use media_output::Command;
 
 use ui_core::services::LocalHistory;
 use ui_kit::ui::{self, settings::segmented_control};

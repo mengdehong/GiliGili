@@ -11,9 +11,10 @@ use gpui_kit::{
     div, prelude::*, px,
 };
 use media_core::{
-    playback::{Mode, Phase, PictureFit, Player},
+    playback::{Mode, Phase, PictureFit},
     source::{Media, Source},
 };
+use media_output::Player;
 
 use super::{PageState, Scope};
 use ui_core::playback::{

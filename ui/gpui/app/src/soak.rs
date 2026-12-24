@@ -8,10 +8,8 @@ use std::{
 
 use app_core::{Application, NetworkPrefs, backup::LocalData, dynamics::Person};
 use gpui_kit::{App, AsyncWindowContext, Context, Result, WeakEntity, Window, point, px};
-use media_core::{
-    playback::{Backend, Options, Player, SubtitleFile, Updates},
-    source::Source,
-};
+use media_core::{playback::SubtitleFile, source::Source};
+use media_output::{Backend, Options, Player, Updates};
 
 use crate::{
     CommentSource, Destination, DynamicsScreen, MainView, Page, PageContent, Route, Settings,

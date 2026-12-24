@@ -556,7 +556,7 @@ impl SuperResolutionState {
         hdr_supported: bool,
     ) -> Result<([u32; 2], bool), String> {
         let hdr = if hdr_supported { self.hdr } else { HdrOutput::Off };
-        let next = self.caps.presentation(hdr, self.submitted);
+        let next = media_output::presentation(self.caps, hdr, self.submitted);
         let pq =
             next.range == video_frame::VideoRange::Pq && self.caps.backend != FrameBackend::CoreVideo;
         let changed = next != self.presentation || pq != self.pq;

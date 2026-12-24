@@ -2,9 +2,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "frame-output")]
-use video_frame::{Presentation, VideoRange};
-
 use super::PlaybackStats;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -257,21 +254,6 @@ pub struct VideoCapabilities {
 }
 
 impl VideoCapabilities {
-    #[cfg(feature = "frame-output")]
-    pub fn presentation(self, hdr: HdrOutput, pipeline: Option<EnhancementPipeline>) -> Presentation {
-        use super::DynamicRange::*;
-        let range = match (self.backend, hdr, self.range) {
-            (FrameBackend::Pixels, _, _) | (_, HdrOutput::Off, _) => VideoRange::Sdr,
-            (_, _, Some(Pq | Hdr10 | Hlg | DolbyVision { .. })) => VideoRange::Pq,
-            (_, HdrOutput::Expand, Some(Sdr)) => VideoRange::Expand,
-            _ => VideoRange::Sdr,
-        };
-        Presentation {
-            range,
-            sharpen: matches!(pipeline, Some(EnhancementPipeline::D3d11)),
-        }
-    }
-
     pub fn render_size(
         self,
         pipeline: Option<EnhancementPipeline>,
@@ -879,33 +861,6 @@ mod tests {
             );
         }
         assert_eq!(VideoCapabilities::default().render_size(None, source, full), full);
-    }
-
-    #[cfg(feature = "frame-output")]
-    #[test]
-    fn expansion_only_applies_to_known_sdr_on_shared_surfaces() {
-        use super::super::DynamicRange::*;
-        for backend in [FrameBackend::CoreVideo, FrameBackend::D3d11, FrameBackend::DmaBuf] {
-            let range = |source, hdr| {
-                VideoCapabilities { backend, range: source, ..Default::default() }
-                    .presentation(hdr, None)
-                    .range
-            };
-            assert_eq!(range(Some(Sdr), HdrOutput::Auto), VideoRange::Sdr);
-            assert_eq!(range(Some(Sdr), HdrOutput::Expand), VideoRange::Expand);
-            assert_eq!(range(None, HdrOutput::Expand), VideoRange::Sdr);
-            for source in [Pq, Hdr10, Hlg, DolbyVision { profile: 8, level: Some(10) }] {
-                assert_eq!(range(Some(source), HdrOutput::Expand), VideoRange::Pq);
-                assert_eq!(range(Some(source), HdrOutput::Auto), VideoRange::Pq);
-                assert_eq!(range(Some(source), HdrOutput::Off), VideoRange::Sdr);
-            }
-        }
-        for source in [Pq, DolbyVision { profile: 8, level: None }] {
-            let fallback = VideoCapabilities { range: Some(source), ..Default::default() };
-            for hdr in [HdrOutput::Auto, HdrOutput::Expand] {
-                assert_eq!(fallback.presentation(hdr, None).range, VideoRange::Sdr);
-            }
-        }
     }
 
     #[test]

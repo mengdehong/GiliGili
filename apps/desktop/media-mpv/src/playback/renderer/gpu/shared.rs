@@ -11,7 +11,7 @@ use std::{
 use gbm::{BufferObjectFlags, Device, Modifier};
 use glow::HasContext;
 use khronos_egl as egl;
-use media_core::playback::BgraImage;
+use media_output::BgraImage;
 use video_frame::{
     ImportFeedback, VideoRange,
     linux::{Buffer, Frame},

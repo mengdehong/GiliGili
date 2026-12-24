@@ -12,7 +12,8 @@ use gpui_kit::{
     prelude::*,
     rgb, rgba,
 };
-use media_core::playback::{Command, Mode, Phase, PictureFit, Player, Status, Updates, Volume};
+use media_core::playback::{Mode, Phase, PictureFit, Status, Volume};
+use media_output::{Command, Player, Updates};
 use ui_core::{
     playback::{FrameOutput, PreviewStart, start_muted_preview},
     services::{CurrentSettings, LocalHistory, application},

@@ -8,7 +8,8 @@ use app_core::system_media::{EpisodeNeighbors, TrackButton};
 use async_channel::{Receiver, Sender};
 use gpui_kit::{AnyWindowHandle, App, Context, Global, Task, Window};
 
-use media_core::playback::{OutputGate, Mode, Phase, Player, Status};
+use media_core::playback::{Mode, Phase, Status};
+use media_output::{OutputGate, Player};
 use platform::media_session::{self, Snapshot, Source};
 
 pub use platform::media_session::{Command, Metadata, Playback};

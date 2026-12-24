@@ -4,7 +4,8 @@ use std::time::Duration;
 use gpui_kit::{Context, FocusHandle, Task, Window, WindowVisibility, prelude::*};
 
 use ui_kit::ui::player as chrome;
-use media_core::playback::{Command, Phase};
+use media_core::playback::Phase;
+use media_output::Command;
 
 use super::{DetailView, FullscreenMode, Playback, StartPosition, player_sidebar::Sidebar};
 
