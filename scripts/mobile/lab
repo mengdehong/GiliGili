@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+LAB="$ROOT/.lab"
+NSH=$(cat scripts/mobile/nsh.rev)
+NSH_DIR="$LAB/build/sources/nsh"
+RUNTIME="$LAB/build/sources/nsh-runtime"
+RUST=1.100.0
+NDK=30.0.16248370
+GRADLE=9.6.0
+TOOLS=36.0.0
+PACKAGE=io.github.giligili.lab
+ACTIVITY=$PACKAGE/com.longbridge.nsh.LabActivity
+export LAB ROOT
+runtime_key=
+export RUSTUP_HOME="$LAB/toolchains/rustup" CARGO_HOME="$LAB/toolchains/cargo" CARGO_TARGET_DIR="$LAB/build/target"
+export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" TMPDIR="$LAB/tmp"
+export ANDROID_HOME="$LAB/toolchains/sdk" ANDROID_USER_HOME="$LAB/runtime/android" GRADLE_USER_HOME="$LAB/build/gradle"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd" ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_ADB_SERVER_PORT="${LAB_ADB_PORT:-5097}" ADB_SERVER_SOCKET="tcp:localhost:${LAB_ADB_PORT:-5097}"
+export HOME="$LAB/runtime/home"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
+export XDG_STATE_HOME="$HOME/.local/state"
+export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
+export JAVA_OPTS="-Duser.home=$HOME ${JAVA_OPTS:-}"
+if [[ -n "${https_proxy:-}" ]]; then
+    proxy_options=$(python3 - <<'PY'
+from os import environ
+from urllib.parse import urlsplit
+proxy = urlsplit(environ["https_proxy"])
+if proxy.hostname and proxy.port and not proxy.username:
+    print(" ".join(f"-D{s}.proxyHost={proxy.hostname} -D{s}.proxyPort={proxy.port}" for s in ("http", "https")))
+PY
+)
+    JAVA_OPTS="$JAVA_OPTS $proxy_options"
+fi
+RUST_BIN="$RUSTUP_HOME/toolchains/$RUST-x86_64-unknown-linux-gnu/bin"
+export PATH="$RUST_BIN:$JAVA_HOME/bin:$LAB/toolchains/gradle-$GRADLE/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/$TOOLS:$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+export CC_aarch64_linux_android=aarch64-linux-android31-clang CC_x86_64_linux_android=x86_64-linux-android31-clang
+export CXX_aarch64_linux_android=aarch64-linux-android31-clang++ CXX_x86_64_linux_android=x86_64-linux-android31-clang++
+export AR_aarch64_linux_android=llvm-ar AR_x86_64_linux_android=llvm-ar
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android" CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+mkdir -p "$LAB"/{toolchains,build/sources,tmp/downloads,tmp/logs} "$HOME" "$ANDROID_AVD_HOME" "$ANDROID_HOME"
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+mobile_cargo() {
+    stage_runtime
+    (cd "$ROOT/apps/mobile" && cargo "$@")
+}
+
+desktop_cargo() {
+    CARGO_TARGET_DIR="$LAB/build/desktop-integration" CARGO_PROFILE_DEV_DEBUG=0 cargo "$@"
+}
+
+verify_nsh() {
+    [[ -e "$NSH_DIR/Cargo.toml" ]] || fail 'Run scripts/mobile/lab setup first'
+    [[ $(git -C "$NSH_DIR" rev-parse HEAD) == "$NSH" ]] || fail "Expected NSH $NSH"
+    git -C "$NSH_DIR" diff --quiet HEAD -- crates Cargo.toml || fail 'Unexpected changes in the NSH checkout'
+}
+
+# Rust, JNI and Android Java must come from the same NSH revision. Leave
+# the Git checkout intact. Atomically select a generated source tree by
+# pinned revision and patch content, even on the first offline build.
+stage_runtime() {
+    [[ -z "${runtime_key:-}" ]] || return 0
+    verify_nsh
+    local staged link
+    local -a patches=("$ROOT/patches/nsh/core-test-id.patch")
+    case "${LAB_WHEEL:-enabled}" in
+        upstream) ;;
+        enabled) patches+=("$ROOT/patches/nsh/android-wheel.patch");;
+        *) fail 'LAB_WHEEL must be upstream or enabled';;
+    esac
+    runtime_key=$({ echo "$NSH"; cat "${patches[@]}"; } | sha256sum | cut -d' ' -f1)
+    # Hold a shared lock through Cargo and Gradle. Switching to the
+    # comparison build waits for users of the currently selected tree.
+    local dest="$LAB/build/sources/nsh-$runtime_key"
+    exec 8>"$LAB/build/nsh.lock"
+    while :; do
+        flock -s 8
+        [[ ! "$RUNTIME" -ef "$dest" ]] || return 0
+        flock -x 8
+        if [[ ! -d "$dest" ]]; then
+            staged=$(mktemp -d "$LAB/tmp/nsh.XXXXXX")
+            git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staged"
+            (cd "$staged" && GIT_CEILING_DIRECTORIES="$LAB" git apply --no-index "${patches[@]}")
+            mv "$staged" "$dest"
+        fi
+        if [[ ! "$RUNTIME" -ef "$dest" ]]; then
+            # Cargo uses mtimes. A previously cached tree may be older
+            # than its replacement, including files restored by a revert.
+            find "$dest/crates" -type f -exec touch {} +
+            link=$(mktemp -d "$LAB/tmp/link.XXXXXX")
+            ln -s "${dest##*/}" "$link/runtime"
+            mv -Tf "$link/runtime" "$RUNTIME"
+            rmdir "$link"
+        fi
+    done
+}
+
+stage_java() {
+    stage_runtime
+    local java=crates/nsh-platform-android/java patch="$ROOT/patches/nsh/android-images.patch"
+    local regions="$ROOT/patches/nsh/android-regions.patch"
+    local key staged
+    case "${LAB_IMAGES:-bounded}" in
+        upstream) export LAB_NSH_JAVA="$RUNTIME/$java" LAB_IMAGES=upstream; return;;
+        bounded) export LAB_IMAGES=bounded;;
+        *) fail 'LAB_IMAGES must be upstream or bounded';;
+    esac
+    key=$({ echo "$runtime_key"; cat "$patch" "$regions"; } | sha256sum | cut -d' ' -f1)
+    if [[ ! -d "$LAB/build/java/$key" ]]; then
+        mkdir -p "$LAB/build/java"
+        staged=$(mktemp -d "$LAB/tmp/java.XXXXXX")
+        mkdir -p "$staged/${java%/*}"
+        cp -R "$RUNTIME/$java" "$staged/$java"
+        (cd "$staged" && GIT_CEILING_DIRECTORIES="$LAB" git apply --no-index "$patch")
+        (cd "$staged" && GIT_CEILING_DIRECTORIES="$LAB" git apply --no-index "$regions")
+        mv "$staged/$java" "$LAB/build/java/$key"
+        rmdir "$staged/crates/nsh-platform-android" "$staged/crates" "$staged"
+    fi
+    export LAB_NSH_JAVA="$LAB/build/java/$key"
+}
+
+download() {
+    local url=$1 file=$2 digest=$3
+    if [[ ! -e "$file" ]]; then
+        curl --fail --location --retry 5 --retry-all-errors --continue-at - "$url" -o "$file.part"
+        printf '%s  %s\n' "$digest" "$file.part" | sha256sum --check -
+        mv "$file.part" "$file"
+    else
+        printf '%s  %s\n' "$digest" "$file" | sha256sum --check -
+    fi
+}
+
+sdk_install() {
+    [[ -d "$ANDROID_HOME/$1" ]] && return 0
+    android --sdk="$ANDROID_HOME" sdk install "$1"
+}
+
+host_setup() {
+    [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The bootstrap targets Linux x86_64'
+    if [[ ! -d "$NSH_DIR/.git" ]]; then
+        git init -q "$NSH_DIR"
+        git -C "$NSH_DIR" remote add origin https://github.com/longbridge/nsh.git
+    fi
+    if [[ $(git -C "$NSH_DIR" rev-parse --verify -q HEAD) != "$NSH" ]]; then
+        [[ -z $(git -C "$NSH_DIR" status --porcelain) ]] || fail "NSH checkout has local changes: $NSH_DIR"
+        if ! git -C "$NSH_DIR" cat-file -e "$NSH^{commit}" 2>/dev/null; then
+            git -C "$NSH_DIR" fetch --depth=1 origin "$NSH"
+        fi
+        git -C "$NSH_DIR" checkout -q --detach "$NSH"
+    fi
+    stage_runtime
+    if [[ ! -x "$RUST_BIN/cargo" ]]; then
+        rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
+    fi
+    rustc --version
+    printf 'NSH %s\n' "$NSH"
+}
+
+setup() {
+    [[ -x "$JAVA_HOME/bin/javac" ]] || fail 'Set JAVA_HOME to a JDK 21 installation'
+    host_setup
+    rustup target add --toolchain "$RUST" x86_64-linux-android aarch64-linux-android
+    if [[ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/android" ]]; then
+        download https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip \
+            "$LAB/tmp/downloads/tools.zip" c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3
+        mkdir -p "$ANDROID_HOME/cmdline-tools"
+        unzip -qo "$LAB/tmp/downloads/tools.zip" -d "$LAB/tmp"
+        mv "$LAB/tmp/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+    fi
+    if [[ ! -x "$LAB/toolchains/gradle-$GRADLE/bin/gradle" ]]; then
+        download "https://services.gradle.org/distributions/gradle-$GRADLE-bin.zip" \
+            "$LAB/tmp/downloads/gradle.zip" bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01
+        unzip -qo "$LAB/tmp/downloads/gradle.zip" -d "$LAB/toolchains"
+    fi
+    for package in platforms/android-36 "ndk/$NDK" "build-tools/$TOOLS" platform-tools; do
+        sdk_install "$package"
+    done
+    mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu --target x86_64-linux-android --target aarch64-linux-android
+}
+
+host_test() {
+    mobile_cargo fmt --check -p mobile-client -p native-overlay
+    mobile_cargo test --workspace --locked --no-fail-fast
+    mobile_cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+}
+
+apk_path() {
+    printf '%s/dist/GiliGiliLab-%s-%s.apk\n' "$ROOT" "$1" "$2"
+}
+
+build_apk() {
+    local variant=$1 arch=$2 abi triple output
+    local -a flags=() abis
+    case "$variant" in
+        debug) ;;
+        release) flags+=(--release);;
+        *) fail 'Variant must be debug or release';;
+    esac
+    case "$arch" in
+        arm64-v8a|x86_64) abis=("$arch");;
+        universal) abis=(arm64-v8a x86_64);;
+        *) fail 'ABI must be arm64-v8a, x86_64 or universal';;
+    esac
+    # Keep clean/assemble atomic across builds targeting different ABIs.
+    exec 9>"$LAB/build/build.lock"
+    flock 9
+    stage_java
+    export LAB_NATIVE_LIBS="$LAB/build/native/$variant/$arch"
+    for abi in "${abis[@]}"; do
+        case "$abi" in
+            arm64-v8a) triple=aarch64-linux-android;;
+            x86_64) triple=x86_64-linux-android;;
+        esac
+        mobile_cargo build -p giligili-android --locked --target "$triple" "${flags[@]}"
+        mkdir -p "$LAB_NATIVE_LIBS/$abi"
+        llvm-strip --strip-unneeded -o "$LAB_NATIVE_LIBS/$abi/libnsh.so" "$CARGO_TARGET_DIR/$triple/$variant/libgili_android.so"
+    done
+    gradle --console=plain -p apps/android :app:clean ":app:assemble${variant^}"
+    output=$(apk_path "$variant" "$arch")
+    mkdir -p "${output%/*}"
+    cp "apps/android/app/build/outputs/apk/$variant/app-$variant.apk" "$output"
+    apksigner verify --verbose "$output"
+    zipalign -c -P 16 4 "$output"
+    sha256sum "$output"
+}
+
+instrument() {
+    (( $# )) || fail 'Specify one or more Lab emulator serials'
+    local serial avd result
+    for serial in "$@"; do
+        [[ $serial =~ ^emulator-[0-9]+$ ]] || fail 'Instrumentation is limited to the Lab emulators'
+        avd=$(adb -s "$serial" emu avd name | sed -n '1{s/\r$//;p;}')
+        [[ $avd =~ ^Lab(Tablet|TV|Phone)$ ]] || fail "Unexpected emulator $avd"
+    done
+    scripts/mobile/media-fixtures
+    build_apk debug x86_64
+    gradle --console=plain -p apps/android :app:assembleDebugAndroidTest
+    for serial in "$@"; do
+        result="$LAB/tmp/logs/DeviceTest-$serial.txt"
+        adb -s "$serial" install -r "$(apk_path debug x86_64)"
+        adb -s "$serial" install -r -t apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+        timeout 150 adb -s "$serial" shell am instrument -w -e imageTrace "${LAB_IMAGE_TRACE:-false}" "$PACKAGE.test/$PACKAGE.DeviceTest" \
+            | tr -d '\r' | tee "$result"
+        if ! grep -qx 'INSTRUMENTATION_RESULT: failed=0' "$result" ||
+            ! grep -qx 'INSTRUMENTATION_RESULT: status=ok' "$result" ||
+            ! grep -qx 'INSTRUMENTATION_CODE: -1' "$result"; then
+            fail "Device tests failed on $serial"
+        fi
+    done
+}
+
+avd() {
+    local device=$1 name profile port tag=default
+    local -a options=()
+    case "${LAB_AVD_WINDOW:-0}" in
+        0) options+=(-no-window);;
+        1) ;;
+        *) fail 'Set LAB_AVD_WINDOW to 0 or 1';;
+    esac
+    case "${LAB_AVD_AUDIO:-0}" in
+        0) options+=(-no-audio);;
+        1) ;;
+        *) fail 'Set LAB_AVD_AUDIO to 0 or 1';;
+    esac
+    case "$device" in
+        tablet) name=LabTablet; profile=medium_tablet; port=5588;;
+        tv) name=LabTV; profile=tv_1080p; port=5586; tag=android-tv;;
+        phone) name=LabPhone; profile=pixel_8; port=5584;;
+        *) fail 'Choose tablet, tv or phone';;
+    esac
+    sdk_install emulator
+    sdk_install "system-images/android-36/$tag/x86_64"
+    if [[ ! -e "$ANDROID_AVD_HOME/$name.ini" ]]; then
+        avdmanager create avd -n "$name" -k "system-images;android-36;$tag;x86_64" -d "$profile" <<<no
+    fi
+    adb start-server
+    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+    exec emulator "@$name" -port "$port" -cores 4 -memory 3072 "${options[@]}" -gpu "${LAB_GPU:-swiftshader}" \
+        -no-snapshot -no-boot-anim -no-metrics -camera-front none -camera-back none
+}
+
+case "${1:-help}" in
+    setup) setup;;
+    host-setup) host_setup; mobile_cargo fetch --locked --target x86_64-unknown-linux-gnu;;
+    host-test) host_test;;
+    perfetto)
+        [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'The trace processor targets Linux x86_64'
+        download 'https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v60.0/linux-amd64/trace_processor_shell' \
+            "$LAB/tmp/downloads/trace_processor_shell" 57f1f64decc7be0b8251d9ad15e2917efbb737c0ca7b320ad3211a419f3f20cf
+        install -Dm700 "$LAB/tmp/downloads/trace_processor_shell" "$LAB/toolchains/tools/trace_processor_shell"
+        "$LAB/toolchains/tools/trace_processor_shell" --version
+        ;;
+    build) build_apk "${2:-debug}" "${3:-x86_64}";;
+    instrument) shift; instrument "$@";;
+    avd) avd "${2:-tablet}";;
+    install)
+        [[ -n "${2:-}" ]] || fail 'Specify a serial, for example emulator-5588'
+        adb -s "$2" install -r "${3:-$(apk_path debug x86_64)}"
+        adb -s "$2" shell am start -W -n "$ACTIVITY"
+        ;;
+    test)
+        host_test
+        mobile_cargo clippy --locked -p giligili-android -p native-overlay --target aarch64-linux-android --no-deps -- -D warnings
+        desktop_cargo test --locked -p app-core -p media-core -p adapter -p storage -p ui-model -p danmaku-core --no-fail-fast
+        ;;
+    cargo) shift; mobile_cargo "$@";;
+    desktop) shift; desktop_cargo "$@";;
+    run)
+        shift
+        exec "$@"
+        ;;
+    *)
+        printf '%s\n' 'scripts/mobile/lab host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
+            'scripts/mobile/lab avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
+            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS...'
+        ;;
+esac

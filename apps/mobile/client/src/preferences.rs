@@ -1,0 +1,384 @@
+pub mod feed;
+pub mod navigation;
+pub use ui_model::grid::CardDensity;
+
+use app_core::{
+    RequestError,
+    feed::preferences::FeedPrefs,
+    segments::{self, Policy},
+    streams::VideoQualityPreference,
+};
+use media_core::{
+    playback::{HoldRate, SubtitlePolicy},
+    playlist::EndBehavior,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+
+const VERSION: u64 = 1;
+pub use media_core::playback::DEFAULT_RATES as RATES;
+pub const HOLD_RATES: [HoldRate; 8] = [
+    HoldRate::Fixed(50),
+    HoldRate::Fixed(100),
+    HoldRate::Fixed(150),
+    HoldRate::Fixed(200),
+    HoldRate::Fixed(250),
+    HoldRate::Fixed(300),
+    HoldRate::Fixed(400),
+    HoldRate::Double,
+];
+pub const SKIP_SECONDS: [u16; 4] = [5, 10, 15, 30];
+pub const CAPTION_SCALES: [u16; 4] = [80, 100, 120, 140];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionPosition {
+    #[default]
+    Bottom,
+    Raised,
+    Top,
+}
+
+impl CaptionPosition {
+    pub const ALL: [Self; 3] = [Self::Bottom, Self::Raised, Self::Top];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bottom => "底部",
+            Self::Raised => "上移",
+            Self::Top => "顶部",
+        }
+    }
+}
+
+/// The session pause lives in the process-wide Client. Only the choice for
+/// the next launch belongs in the settings document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum HistoryMode {
+    #[default]
+    Remember,
+    Paused,
+    Disabled,
+}
+
+impl HistoryMode {
+    pub const ALL: [Self; 3] = [Self::Remember, Self::Paused, Self::Disabled];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Remember => "记住",
+            Self::Paused => "本次不记",
+            Self::Disabled => "始终不记",
+        }
+    }
+}
+
+impl From<bool> for HistoryMode {
+    fn from(remember: bool) -> Self {
+        if remember {
+            Self::Remember
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+impl From<HistoryMode> for bool {
+    fn from(mode: HistoryMode) -> Self {
+        mode != HistoryMode::Disabled
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub feed: FeedPrefs,
+    pub navigation: navigation::Navigation,
+    pub card_density: CardDensity,
+    pub autoplay: bool,
+    pub muted: bool,
+    pub danmaku: crate::comments::Comments,
+    pub subtitle_policy: SubtitlePolicy,
+    pub caption_position: CaptionPosition,
+    pub caption_scale: u16,
+    pub rate_percent: u16,
+    pub hold_rate: HoldRate,
+    pub quality: VideoQualityPreference,
+    #[serde(rename = "remember")]
+    pub history_mode: HistoryMode,
+    pub skip_seconds: u16,
+    pub opening: Policy,
+    pub ending: Policy,
+    pub end_behavior: Option<EndBehavior>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            feed: FeedPrefs::default(),
+            navigation: navigation::Navigation::default(),
+            card_density: CardDensity::default(),
+            autoplay: true,
+            muted: false,
+            danmaku: crate::comments::Comments::default(),
+            subtitle_policy: SubtitlePolicy::default(),
+            caption_position: CaptionPosition::default(),
+            caption_scale: 100,
+            rate_percent: 100,
+            hold_rate: HoldRate::Fixed(200),
+            quality: VideoQualityPreference::Automatic,
+            history_mode: HistoryMode::default(),
+            skip_seconds: 10,
+            opening: Policy::Manual,
+            ending: Policy::Manual,
+            end_behavior: None,
+        }
+    }
+}
+
+fn file_error() -> RequestError {
+    RequestError::Retryable("无法读取或保存本机设置，原有数据已保留。".into())
+}
+
+fn document(value: Value) -> Result<Map<String, Value>, RequestError> {
+    let map = match value {
+        Value::Null => Map::new(),
+        Value::Object(map) => map,
+        _ => return Err(file_error()),
+    };
+    if let Some(version) = map.get("version") {
+        match version.as_u64() {
+            Some(version) if version <= VERSION => {}
+            Some(_) => {
+                return Err(RequestError::Unavailable(
+                    "设置由较新版本保存，请使用兼容版本打开。".into(),
+                ));
+            }
+            None => return Err(file_error()),
+        }
+    }
+    Ok(map)
+}
+
+fn field<T: DeserializeOwned>(map: &Map<String, Value>, key: &str, default: T) -> T {
+    map.get(key)
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or(default)
+}
+
+impl Preferences {
+    pub fn segments(&self) -> segments::Preferences {
+        segments::Preferences {
+            opening: self.opening,
+            ending: self.ending,
+            ..Default::default()
+        }
+    }
+
+    pub fn remember(&self) -> bool {
+        self.history_mode == HistoryMode::Remember
+    }
+
+    pub(crate) fn apply_history(&self, app: &app_core::Application) {
+        let enabled = self.remember();
+        crate::history::set_remember(enabled);
+        app.set_browsing_persistence(enabled);
+    }
+
+    pub fn held_rate(&self, selected: u16) -> u16 {
+        self.hold_rate.resolve(selected).clamp(25, 400)
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.navigation.normalize();
+        self.feed.filters.min_like_percent = self.feed.filters.min_like_percent.min(100);
+        if !RATES.contains(&self.rate_percent) {
+            self.rate_percent = Self::default().rate_percent;
+        }
+        if !HOLD_RATES.contains(&self.hold_rate) {
+            self.hold_rate = Self::default().hold_rate;
+        }
+        if !SKIP_SECONDS.contains(&self.skip_seconds) {
+            self.skip_seconds = Self::default().skip_seconds;
+        }
+        if !CAPTION_SCALES.contains(&self.caption_scale) {
+            self.caption_scale = Self::default().caption_scale;
+        }
+        self
+    }
+
+    fn decode(value: Value) -> Result<Self, RequestError> {
+        let map = document(value)?;
+        let default = Self::default();
+        Ok(Self {
+            feed: field(&map, "feed", default.feed),
+            navigation: field(&map, "navigation", default.navigation),
+            card_density: field(&map, "card_density", default.card_density),
+            autoplay: field(&map, "autoplay", default.autoplay),
+            muted: field(&map, "muted", default.muted),
+            danmaku: field(&map, "danmaku", default.danmaku),
+            subtitle_policy: field(&map, "subtitle_policy", default.subtitle_policy),
+            caption_position: field(&map, "caption_position", default.caption_position),
+            caption_scale: field(&map, "caption_scale", default.caption_scale),
+            rate_percent: field(&map, "rate_percent", default.rate_percent),
+            hold_rate: field(&map, "hold_rate", default.hold_rate),
+            quality: field(&map, "quality", default.quality),
+            history_mode: if map.contains_key("remember") {
+                field(&map, "remember", HistoryMode::Disabled)
+            } else {
+                default.history_mode
+            },
+            skip_seconds: field(&map, "skip_seconds", default.skip_seconds),
+            opening: field(&map, "opening", default.opening),
+            ending: field(&map, "ending", default.ending),
+            end_behavior: if map.contains_key("end_behavior") {
+                field(&map, "end_behavior", None)
+            } else {
+                field(&map, "continuous", false).then_some(EndBehavior::Advance)
+            },
+        }
+        .normalized())
+    }
+
+    fn encode(&self, existing: Value) -> Result<Value, RequestError> {
+        let mut document = document(existing)?;
+        let Value::Object(fields) =
+            serde_json::to_value(self.clone().normalized()).map_err(|_| file_error())?
+        else {
+            return Err(file_error());
+        };
+        document.extend(fields);
+        document.insert("version".into(), Value::from(VERSION));
+        Ok(Value::Object(document))
+    }
+
+    pub fn load() -> Result<Self, RequestError> {
+        Self::decode(storage::settings::load::<Value>().map_err(|_| file_error())?)
+    }
+
+    pub(crate) fn save(&self) -> Result<(), RequestError> {
+        let existing = storage::settings::load::<Value>().map_err(|_| file_error())?;
+        let document = self.encode(existing)?;
+        storage::settings::save(&document).map_err(|_| file_error())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::streams::VideoQuality;
+    use serde_json::json;
+
+    #[test]
+    fn temporary_history_pause_is_never_saved_as_a_permanent_choice() {
+        let mut prefs = Preferences::default();
+        for (mode, on_restart) in [
+            (HistoryMode::Remember, HistoryMode::Remember),
+            (HistoryMode::Paused, HistoryMode::Remember),
+            (HistoryMode::Disabled, HistoryMode::Disabled),
+        ] {
+            prefs.history_mode = mode;
+            assert_eq!(prefs.remember(), mode == HistoryMode::Remember);
+            let document = prefs.encode(json!({"remember":false})).unwrap();
+            assert_eq!(document["remember"], on_restart == HistoryMode::Remember);
+            assert!(document.get("history_mode").is_none());
+            assert_eq!(
+                Preferences::decode(document).unwrap().history_mode,
+                on_restart
+            );
+        }
+        assert!(
+            !Preferences::decode(json!({"remember":"invalid"}))
+                .unwrap()
+                .remember()
+        );
+    }
+
+    #[test]
+    fn density_round_trips_and_a_bad_preset_only_resets_the_grid() {
+        for card_density in CardDensity::ALL {
+            let prefs = Preferences {
+                card_density,
+                ..Preferences::default()
+            };
+            let saved = prefs.encode(Value::Null).unwrap();
+            assert_eq!(Preferences::decode(saved).unwrap(), prefs);
+        }
+        let prefs = Preferences::decode(json!({"card_density":"unknown","muted":true})).unwrap();
+        assert_eq!(prefs.card_density, CardDensity::Standard);
+        assert!(prefs.muted);
+    }
+
+    #[test]
+    fn temporary_rate_uses_session_selection_and_respects_host_limit() {
+        let mut options = Preferences::default();
+        assert_eq!(options.held_rate(150), 200);
+        options.hold_rate = HoldRate::Double;
+        assert_eq!(options.held_rate(125), 250);
+        assert_eq!(options.held_rate(300), 400);
+        let saved = options.encode(Value::Null).unwrap();
+        assert_eq!(Preferences::decode(saved).unwrap(), options);
+        options.hold_rate = HoldRate::Fixed(65000);
+        assert_eq!(options.normalized().held_rate(100), 200);
+    }
+    #[test]
+    fn older_partial_settings_keep_valid_values_and_default_invalid_fields() {
+        let prefs = Preferences::decode(json!({"muted":true,"remember":false,"rate_percent":65535,
+            "quality":{"fixed":"Unknown"},"skip_seconds":0,"continuous":"yes",
+            "opening":null,"ending":"new-policy","caption_position":"unknown","caption_scale":999}))
+        .unwrap();
+        assert!(prefs.muted);
+        assert!(!prefs.remember());
+        assert_eq!(prefs.rate_percent, 100);
+        assert_eq!(prefs.skip_seconds, 10);
+        assert_eq!(prefs.opening, Policy::Manual);
+        assert_eq!(prefs.ending, Policy::Manual);
+        assert!(!prefs.segments().enabled);
+        assert_eq!(prefs.quality, VideoQualityPreference::Automatic);
+        assert_eq!(prefs.end_behavior, None);
+        let continuous = Preferences::decode(json!({"continuous": true})).unwrap();
+        assert_eq!(continuous.end_behavior, Some(EndBehavior::Advance));
+        let reset = Preferences::default()
+            .encode(json!({"continuous": true}))
+            .unwrap();
+        assert_eq!(Preferences::decode(reset).unwrap().end_behavior, None);
+        assert_eq!(prefs.caption_position, CaptionPosition::Bottom);
+        assert_eq!(prefs.caption_scale, 100);
+        assert_eq!(
+            Preferences::decode(Value::Null).unwrap(),
+            Preferences::default()
+        );
+    }
+
+    #[test]
+    fn preferences_round_trip_without_removing_other_settings() {
+        let prefs = Preferences {
+            rate_percent: 175,
+            end_behavior: Some(EndBehavior::RepeatList),
+            caption_position: CaptionPosition::Raised,
+            caption_scale: 120,
+            skip_seconds: 30,
+            opening: Policy::SkipOnce,
+            ending: Policy::ShowOnly,
+            quality: VideoQualityPreference::Fixed(VideoQuality::P1080),
+            muted: true,
+            ..Preferences::default()
+        };
+        let document = prefs.encode(json!({"unrelated":{"value":42}})).unwrap();
+        assert_eq!(document["unrelated"]["value"], 42);
+        assert_eq!(document["version"], VERSION);
+        assert_eq!(Preferences::decode(document).unwrap(), prefs);
+    }
+
+    #[test]
+    fn newer_or_malformed_documents_cannot_be_overwritten() {
+        let future = json!({"version":VERSION+1,"muted":true});
+        assert!(Preferences::decode(future.clone()).is_err());
+        assert!(Preferences::default().encode(future).is_err());
+        assert!(Preferences::decode(json!({"version":"invalid"})).is_err());
+        assert!(Preferences::default().encode(json!([1, 2])).is_err());
+    }
+}

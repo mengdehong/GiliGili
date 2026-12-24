@@ -1,0 +1,41 @@
+[workspace]
+members = ["client", "overlay"]
+exclude = ["../../.lab"]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.0-dev"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+
+[workspace.lints.clippy]
+expect_used = "deny"
+panic = "deny"
+unwrap_used = "deny"
+
+[workspace.dependencies]
+adapter = { path = "../../shared/adapter" }
+app-core = { path = "../../shared/app-core" }
+async-channel = "2"
+chrono = "0.4.45"
+ui-model = { path = "../../shared/ui-model" }
+danmaku-core = { path = "../../shared/danmaku-core" }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+media-core = { path = "../../shared/media-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+storage = { path = "../../shared/storage" }
+tempfile = "3.27"
+url = "2"
+native-overlay = { path = "overlay" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+log = "0.4"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 8

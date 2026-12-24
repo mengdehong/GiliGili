@@ -1,0 +1,365 @@
+//! Read-only columns and Opus posts. Turn the desktop parser's blocks into
+//! bounded paragraphs on the worker. No HTML or arbitrary URL reaches a webview.
+mod post;
+pub use post::{PostCache, post_card};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use url::Url;
+
+use app_core::{
+    Application, RequestError,
+    accounts::{Identity, Purpose},
+    article::{ArticleBlock, ArticleSource, ArticleSpan, TextKind},
+    dynamics::{AlbumId, DetailTarget, DynamicId, Person},
+    links::{CommentAnchor, LinkTarget},
+};
+
+use crate::{
+    catalog::{Target, image_source},
+    replies::Topic,
+};
+
+const MAX_BLOCKS: usize = 8192;
+const MAX_RUNS: usize = 16_384;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LINKS: usize = 256;
+const RUNS_PER_BLOCK: usize = 64;
+const CHARS_PER_BLOCK: usize = 768;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Article(ArticleSource),
+    Post(DetailTarget),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub kind: Kind,
+    pub anchor: Option<CommentAnchor>,
+}
+
+impl From<ArticleSource> for Source {
+    fn from(article: ArticleSource) -> Self {
+        Self {
+            kind: Kind::Article(article),
+            anchor: None,
+        }
+    }
+}
+
+impl Source {
+    pub fn post(id: DynamicId) -> Self {
+        Self {
+            kind: Kind::Post(DetailTarget::Dynamic(id)),
+            anchor: None,
+        }
+    }
+
+    pub fn from_url(url: &Url) -> Option<Self> {
+        if !matches!(url.scheme(), "http" | "https")
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        let kind = if let Some(article) = ArticleSource::from_url(url) {
+            Kind::Article(article)
+        } else if let Some(id) = AlbumId::from_url(url) {
+            Kind::Post(DetailTarget::Album(id))
+        } else if let Some(app_core::comments::Source::Dynamic(id)) =
+            app_core::comments::Source::from_url(url)
+        {
+            Kind::Post(DetailTarget::Dynamic(DynamicId(id)))
+        } else {
+            return None;
+        };
+        Some(Self {
+            kind,
+            anchor: CommentAnchor::parse(url),
+        })
+    }
+
+    pub fn as_post(self) -> Self {
+        match self.kind {
+            Kind::Article(ArticleSource::Opus(id)) => Self {
+                kind: Kind::Post(DetailTarget::Dynamic(DynamicId(id))),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.kind {
+            Kind::Article(ArticleSource::Read(_)) => "专栏",
+            Kind::Article(ArticleSource::Opus(_)) => "图文",
+            Kind::Post(DetailTarget::Album(_)) => "相簿",
+            Kind::Post(DetailTarget::Dynamic(_)) => "动态",
+        }
+    }
+
+    pub fn key(self) -> String {
+        match self.kind {
+            Kind::Article(ArticleSource::Read(id)) => format!("cv{id}"),
+            Kind::Article(ArticleSource::Opus(id)) => format!("opus/{id}"),
+            Kind::Post(DetailTarget::Album(id)) => format!("album/{}", id.0),
+            Kind::Post(DetailTarget::Dynamic(id)) => format!("post/{}", id.0),
+        }
+    }
+}
+
+pub struct Document {
+    pub source: Source,
+    pub title: String,
+    pub author: Option<Person>,
+    pub published: Option<String>,
+    pub likes: Option<u64>,
+    pub comments: Option<u64>,
+    pub topic: Option<Topic>,
+    pub body: Body,
+}
+
+#[derive(Default)]
+pub struct Body {
+    pub blocks: Vec<Block>,
+    pub images: Vec<Image>,
+    pub references: Vec<Reference>,
+    pub headings: Vec<(usize, String)>,
+}
+
+pub enum Block {
+    Paragraph(TextKind, Vec<Run>),
+    Image(usize),
+    Media {
+        reference: usize,
+        cover: Option<String>,
+    },
+    Rule,
+}
+
+pub struct Run {
+    pub span: ArticleSpan,
+    pub reference: Option<usize>,
+}
+
+pub use crate::rich::Picture as Image;
+
+pub struct Reference {
+    pub label: String,
+    pub target: Target,
+}
+
+pub fn read(app: &Application, source: Source) -> Result<Arc<Document>, RequestError> {
+    let account = app.playback_account_for(Purpose::Main)?;
+    let identity = account.uid.map_or(Identity::Guest, Identity::Saved);
+    let cookie = account.cookie.as_ref();
+    let article = match source.kind {
+        Kind::Article(article) => app.articles().article(article, cookie)?,
+        Kind::Post(target) => {
+            let post = app.dynamic_feed().dynamic_detail(target, cookie)?;
+            app.verify_reader(Purpose::Main, identity)?;
+            return post::document(source, post, identity).map(Arc::new);
+        }
+    };
+    app.verify_reader(Purpose::Main, identity)?;
+    let title = article.display_title();
+    let topic = article
+        .subject
+        .filter(|_| !article.comments_closed)
+        .map(|subject| Topic::main(subject, identity));
+    let body = Body::prepare(article.blocks)?;
+    Ok(Arc::new(Document {
+        source,
+        title,
+        author: article.author,
+        published: article.published,
+        comments: article.comments,
+        likes: article.likes.and_then(|t| t.count),
+        topic,
+        body,
+    }))
+}
+
+fn unavailable() -> RequestError {
+    RequestError::InvalidResponse("无法显示这篇图文。".into())
+}
+
+fn target(span: &mut ArticleSpan) -> Option<Target> {
+    let url = span.link.take()?;
+    if url.as_str().len() > 4096 {
+        return None;
+    }
+    Target::from_link(LinkTarget::parse(url.as_str())?)
+}
+
+impl Body {
+    fn prepare(blocks: Vec<ArticleBlock>) -> Result<Self, RequestError> {
+        if blocks.len() > MAX_BLOCKS {
+            return Err(unavailable());
+        }
+        let mut doc = Self::default();
+        let mut runs = 0;
+        let mut bytes = 0;
+        for block in blocks {
+            match block {
+                ArticleBlock::Rule => doc.blocks.push(Block::Rule),
+                ArticleBlock::Image(image) => {
+                    if let Some(url) = image_source(&image.still) {
+                        bytes += url.len();
+                        doc.blocks.push(Block::Image(doc.images.len()));
+                        doc.images.push(Image {
+                            url,
+                            size: image.size.filter(|(w, h)| *w > 0 && *h > 0),
+                        });
+                    }
+                }
+                ArticleBlock::Text { kind, spans } => {
+                    runs += spans.len();
+                    bytes += spans
+                        .iter()
+                        .map(|span| span.text.len() + span.emoji.as_ref().map_or(0, String::len))
+                        .sum::<usize>();
+                    if runs > MAX_RUNS || bytes > MAX_BYTES {
+                        return Err(unavailable());
+                    }
+                    doc.paragraph(kind, spans);
+                }
+            }
+            if bytes > MAX_BYTES || doc.blocks.len() > MAX_BLOCKS {
+                return Err(unavailable());
+            }
+        }
+        if doc.blocks.is_empty() {
+            return Err(unavailable());
+        }
+        Ok(doc)
+    }
+
+    fn paragraph(&mut self, kind: TextKind, spans: Vec<ArticleSpan>) {
+        let start = self.blocks.len();
+        let mut group = Vec::new();
+        let mut count = 0;
+        for mut span in spans {
+            span.emoji = span
+                .emoji
+                .as_deref()
+                .filter(|_| span.text.len() <= 256)
+                .and_then(image_source);
+            if span.emoji.is_some() {
+                span.link = None;
+                if count + span.text.chars().count() > CHARS_PER_BLOCK {
+                    self.blocks
+                        .push(Block::Paragraph(kind, std::mem::take(&mut group)));
+                    count = 0;
+                }
+            }
+            let reference = target(&mut span).and_then(|target| {
+                if let Some(at) = self.references.iter().position(|r| r.target == target) {
+                    return Some(at);
+                }
+                if self.references.len() >= MAX_LINKS {
+                    return None;
+                }
+                let label = span.text.trim().chars().take(80).collect();
+                self.references.push(Reference { label, target });
+                Some(self.references.len() - 1)
+            });
+            let text = std::mem::take(&mut span.text);
+            let mut rest = text.as_str();
+            while !rest.is_empty() {
+                if count >= CHARS_PER_BLOCK || group.len() >= RUNS_PER_BLOCK {
+                    self.blocks
+                        .push(Block::Paragraph(kind, std::mem::take(&mut group)));
+                    count = 0;
+                }
+                let bytes = rest
+                    .char_indices()
+                    .nth(CHARS_PER_BLOCK - count)
+                    .map_or(rest.len(), |(pos, _)| pos);
+                let (chunk, tail) = rest.split_at(bytes);
+                count += chunk.chars().count();
+                let mut part = span.clone();
+                part.text = chunk.to_owned();
+                group.push(Run {
+                    span: part,
+                    reference,
+                });
+                rest = tail;
+            }
+        }
+        if !group.is_empty() {
+            self.blocks.push(Block::Paragraph(kind, group));
+        }
+        if matches!(kind, TextKind::Heading)
+            && let Some(Block::Paragraph(_, title)) = self.blocks.get(start)
+            && self.headings.len() < MAX_LINKS
+        {
+            let label = title
+                .iter()
+                .flat_map(|r| r.span.text.chars())
+                .take(100)
+                .collect();
+            self.headings.push((start, label));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_unicode_spans_keep_styles_links_and_a_single_outline_entry() {
+        let source = "长段落🍉".repeat(600);
+        let body = Body::prepare(vec![ArticleBlock::Text {
+            kind: TextKind::Heading,
+            spans: vec![ArticleSpan {
+                text: source.clone(),
+                bold: true,
+                link: Some(
+                    "https://www.bilibili.com/read/cv1234?extra=1"
+                        .parse()
+                        .unwrap(),
+                ),
+                ..ArticleSpan::default()
+            }],
+        }])
+        .unwrap();
+        assert_eq!(body.blocks.len(), 4);
+        assert_eq!(body.headings.len(), 1);
+        assert_eq!(body.references.len(), 1);
+        assert_eq!(body.references[0].target.key(), "cv1234");
+        let mut rebuilt = String::new();
+        for block in body.blocks {
+            let Block::Paragraph(_, runs) = block else {
+                panic!()
+            };
+            assert_eq!(runs.len(), 1);
+            let run = &runs[0];
+            assert!(run.span.bold && run.span.link.is_none() && run.reference == Some(0));
+            assert!(run.span.text.chars().count() <= CHARS_PER_BLOCK);
+            rebuilt.push_str(&run.span.text);
+        }
+        assert_eq!(source, rebuilt);
+    }
+
+    #[test]
+    fn external_links_are_plain_text_and_images_obey_the_hdslb_boundary() {
+        let mut span = ArticleSpan {
+            text: "test".into(),
+            link: Some("https://example.org/p".parse().unwrap()),
+            ..ArticleSpan::default()
+        };
+        assert!(target(&mut span).is_none() && span.link.is_none());
+        assert!(image_source("https://i0.hdslb.com/a.jpg").is_some());
+        for value in [
+            "file:///private",
+            "https://hdslb.com.evil.invalid/x",
+            "https://i0.hdslb.com/x?p=1",
+        ] {
+            assert!(image_source(value).is_none());
+        }
+        assert!(Body::prepare(vec![ArticleBlock::Rule; MAX_BLOCKS + 1]).is_err());
+    }
+}
