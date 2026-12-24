@@ -56,6 +56,22 @@ jobs:
       - name: Clippy
         run: cargo clippy --profile ci --locked --workspace --all-targets -- -D warnings
 
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - *checkout
+      - *linux-deps
+
+      - name: Prepare mobile Rust toolchain and NSH
+        run: scripts/mobile/lab host-setup
+
+      - name: Check mobile formatting, tests and Clippy
+        run: scripts/mobile/lab host-test
+
   libmpv:
     uses: ./.github/workflows/linux-libmpv.yml
     with:
@@ -126,6 +142,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - *checkout
+      - name: Test tvOS media handling
+        run: scripts/mobile/tvos media-test
+
       - *install-rust
       - *cache-rust
 
