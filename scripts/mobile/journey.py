@@ -30,7 +30,7 @@ def controls(raw):
         if node.get("package") != bench.PACKAGE or node.get("enabled") != "true":
             continue
         name = node.get("resource-id", "")
-        if not re.fullmatch(r"nav-mine|mine-history|rail-history|history-heading|video-card-0|player-(?:play|unmute)|player|videos|rail-home", name):
+        if not re.fullmatch(r"nav-mine|mine-history|rail-account|history-heading|video-card-0|player-(?:play|unmute)|player|videos|rail-home", name):
             continue
         rect = re.fullmatch(r"\[(\d+),(\d+)]\[(\d+),(\d+)]", node.get("bounds", ""))
         if not rect:
@@ -124,7 +124,7 @@ class Journey:
         return parsed
 
     def activate(self, name, *required):
-        if name not in {"nav-mine", "mine-history", "rail-history", "video-card-0"}:
+        if name not in {"nav-mine", "mine-history", "rail-account", "video-card-0"}:
             raise Interrupted("unavailable_control")
         x1, y1, x2, y2 = self.visible(name, *required)[name]
         self._capture("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
@@ -150,7 +150,8 @@ class Journey:
         started = self.wake_and_launch()
         time.sleep(.9)
         if self.target in {"LabTV", "LabTablet"}:
-            self.activate("rail-history", "rail-home")
+            self.activate("rail-account", "rail-home")
+            self.activate("mine-history", "rail-account")
         else:
             self.activate("nav-mine", "rail-home")
             self.activate("mine-history", "nav-mine")

@@ -73,7 +73,8 @@ fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
     assert!(media_id(ui.screen()).is_none());
 
     // A local hide should not make an intentionally saved upload inaccessible.
-    ui.press("id:rail-history").map_err(|_| "library")?;
+    ui.press("id:rail-account").map_err(|_| "media")?;
+    ui.press("id:mine-history").map_err(|_| "library")?;
     expect(&mut ui, "id:library-section-1")?;
     ui.press("id:library-section-1").map_err(|_| "shelf")?;
     expect(&mut ui, "id:video-card-0")?;

@@ -52,7 +52,8 @@ fn returning_to_history_keeps_the_row_and_updates_its_resume_and_removal_key()
         checkpoint(&mut ui, previous, position)?;
     }
 
-    ui.press("id:rail-history").map_err(|_| "history")?;
+    ui.press("id:rail-account").map_err(|_| "media")?;
+    ui.press("id:mine-history").map_err(|_| "history")?;
     expect(&mut ui, "id:library-sections")?;
     expect(&mut ui, "id:video-card-1")?;
     progress(&mut ui, "看到 00:07")?;

@@ -91,6 +91,13 @@ impl ScrollableTabs {
         effect(move || self.reveal(target()));
         let width = signal(0.);
         let desktop = ctx.get_untracked().family() == crate::policy::UiFamily::LargeScreen;
+        let gap = move || {
+            px(if desktop {
+                if ctx.get().is_tv() { 4. } else { 3. }
+            } else {
+                tokens::space::XS
+            })
+        };
         view()
             .flex_1()
             .min_w_0()
@@ -108,31 +115,17 @@ impl ScrollableTabs {
                         .when(desktop, |row| {
                             row.min_w(move || px(width.get())).justify_center()
                         })
-                        .gap(move || {
-                            px(if ctx.get().is_tv() {
-                                tokens::space::MD
-                            } else {
-                                tokens::space::XS
-                            })
-                        })
+                        .gap(gap)
                         .px(px(tokens::space::XS))
                         .child(dynamic(move || {
                             let tabs = items();
                             self.items
                                 .replace((0..tabs.len()).map(|_| element_ref()).collect());
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(move || {
-                                    px(if ctx.get().is_tv() {
-                                        tokens::space::MD
-                                    } else {
-                                        tokens::space::XS
-                                    })
-                                })
-                                .children(tabs.into_iter().enumerate().map(move |(index, item)| {
+                            view().flex_row().items_center().gap(gap).children(
+                                tabs.into_iter().enumerate().map(move |(index, item)| {
                                     self.render_tab(ctx, index, item, selected, focused, on_select)
-                                }))
+                                }),
+                            )
                         })),
                 ),
             )
@@ -161,10 +154,20 @@ impl ScrollableTabs {
             .flex_col()
             .items_center()
             .justify_center()
-            .h(move || px(ControlScale::for_distance(ctx.get().distance).tab_height))
+            .h(move || {
+                px(if desktop {
+                    if ctx.get().is_tv() {
+                        36.
+                    } else {
+                        ui_model::design::TAB_HEIGHT
+                    }
+                } else {
+                    ControlScale::for_distance(ctx.get().distance).tab_height
+                })
+            })
             .px(move || {
-                px(if ctx.get().is_tv() {
-                    tokens::space::LG
+                px(if desktop {
+                    if ctx.get().is_tv() { 10. } else { 8. }
                 } else {
                     tokens::space::MD
                 })
@@ -214,13 +217,17 @@ impl ScrollableTabs {
                             FontWeight::NORMAL
                         };
                         text(label_text.clone())
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).label),
-                            )
+                            .text_size(move || {
+                                px(if desktop && !ctx.get().is_tv() {
+                                    ui_model::design::TAB_FONT
+                                } else {
+                                    TypeScale::for_distance(ctx.get().distance).label
+                                })
+                            })
                             .text_color(move || {
                                 rgb(if desktop && is_selected() {
                                     tokens::ACCENT
-                                } else if is_selected() || is_focused() {
+                                } else if desktop || is_selected() || is_focused() {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED

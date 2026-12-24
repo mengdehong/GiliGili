@@ -14,15 +14,7 @@ fn narrow_tablet_separates_catalogs_from_home_and_tracks_workspace_history() -> 
     expect(&mut ui, "id:workspace-toolbar")?;
     let mut y = 0.;
     for key in [
-        "home",
-        "social",
-        "live",
-        "anime",
-        "film",
-        "history",
-        "downloads",
-        "settings",
-        "account",
+        "home", "social", "live", "anime", "film", "settings", "account",
     ] {
         let id = format!("id:rail-{key}");
         let slot = ui.screen().layout(&id)?.ok_or(id.clone())?;

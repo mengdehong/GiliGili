@@ -515,8 +515,8 @@ struct Editor {
     save: Task,
 }
 
-pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl IntoElement {
-    let editor = Editor {
+fn editor(shell: Shell) -> Editor {
+    Editor {
         shell,
         rules: rules::Rules::new(shell),
         feed: feed::Panel::new(shell),
@@ -532,7 +532,69 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
         list: element_ref(),
         choices: element_ref(),
         save: Task::new(),
+    }
+}
+
+pub(super) fn recording(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
+    use crate::picker::{Choice, Picker};
+    let editor = editor(shell);
+    let picker = Picker::for_shell(shell);
+    let current = shell.preferences.with_untracked(|p| p.history_mode);
+    picker.set(
+        "本机观看和搜索记录",
+        HistoryMode::ALL
+            .into_iter()
+            .map(|mode| {
+                Choice::new(
+                    mode.label(),
+                    if mode == HistoryMode::Paused {
+                        "下次启动恢复记录"
+                    } else {
+                        ""
+                    },
+                    mode == current,
+                )
+            })
+            .collect(),
+        None,
+    );
+    let back = move || {
+        if !editor.busy.get_untracked() {
+            close()
+        }
     };
+    let choose = move |i| {
+        let prefs = Setting::Remember.apply(&shell.preferences.get_untracked(), i);
+        editor.persist_then(prefs, close);
+    };
+    on_host_event("lab.key", move |event| {
+        if let Some(key) = event.as_str() {
+            picker.key(key, back, choose)
+        }
+    });
+    on_back_press(move || {
+        back();
+        true
+    });
+    view()
+        .absolute()
+        .inset_0()
+        .child(picker.view(back, choose))
+        .child(when(
+            move || !editor.message.get().is_empty(),
+            move || {
+                view()
+                    .absolute()
+                    .bottom(px(12.))
+                    .w_full()
+                    .items_center()
+                    .child(text(move || editor.message.get()).text_color(rgb(tokens::INK)))
+            },
+        ))
+}
+
+pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl IntoElement {
+    let editor = editor(shell);
     on_host_event("lab.key", move |event| {
         if lifecycle() != Lifecycle::Background
             && !editor.account_open.get_untracked()

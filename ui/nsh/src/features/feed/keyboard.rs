@@ -14,6 +14,14 @@ impl Browser {
                 return;
             }
             self.confirm.cancel();
+            if e.as_str() == Some("alt-right")
+                && self.shell.family == UiFamily::LargeScreen
+                && self.sheet.get_untracked().is_none()
+            {
+                self.shell.note_key_input();
+                self.travel(true);
+                return;
+            }
             let Some(action) = e.as_str().and_then(shortcuts::default_app) else {
                 return;
             };

@@ -1,6 +1,6 @@
 use super::{
     InputContext,
-    controls::icon_button,
+    controls::{icon_button, sized_icon_button},
     focus::{focus_chrome, shows_focus},
     style::{icon, selection},
 };
@@ -155,6 +155,8 @@ pub fn destinations<T: Copy + 'static>(
             .child(icon(glyph, design::RAIL_ICON * scale, move || {
                 rgb(if shows_focus(ctx.get(), focused()) || active() {
                     tokens::ACCENT
+                } else if policy.family() == crate::policy::UiFamily::LargeScreen {
+                    tokens::INK
                 } else {
                     tokens::MUTED
                 })
@@ -251,6 +253,8 @@ pub fn toolbar(
     center: impl IntoElement,
     trailing: impl IntoElement,
 ) -> View {
+    let left = signal(0.);
+    let right = signal(0.);
     let inset = move || {
         if ctx.get().content_width() < 560. {
             2.
@@ -273,21 +277,41 @@ pub fn toolbar(
                 .flex_row()
                 .h(move || px(ctx.get().top_bar_height()))
                 .items_center()
-                .child(leading)
+                .child(
+                    actions()
+                        .on_layout(move |b: &Bounds<Points>| left.set(b.size.width.0))
+                        .child(leading),
+                )
                 .child(
                     view()
                         .flex_1()
+                        .pl(move || {
+                            let p = ctx.get();
+                            let pad = p.rail_width() + right.get() - left.get();
+                            px(pad.clamp(
+                                0.,
+                                (p.content_width() - left.get() - right.get() - 460.).max(0.),
+                            ))
+                        })
                         .min_w_0()
                         .overflow_hidden()
                         .justify_center()
                         .child(center),
                 )
-                .child(trailing),
+                .child(
+                    actions()
+                        .on_layout(move |b: &Bounds<Points>| right.set(b.size.width.0))
+                        .child(trailing),
+                ),
         )
 }
 
 pub fn actions() -> View {
-    view().flex_row().flex_none().items_center()
+    view()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::space::XS))
 }
 
 pub fn toolbar_button(
@@ -298,6 +322,16 @@ pub fn toolbar_button(
     active: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
+    let policy = ctx.get_untracked();
+    if policy.family() == crate::policy::UiFamily::LargeScreen {
+        let size = if policy.is_tv() {
+            40.
+        } else {
+            design::TOOLBAR_BUTTON
+        };
+        return sized_icon_button(ctx, glyph, label, size, focused, active, press)
+            .rounded(px(tokens::radius::SM));
+    }
     icon_button(ctx, glyph, label, focused, active, press).size(move || {
         let policy = ctx.get();
         px(ControlScale::for_distance(policy.distance)

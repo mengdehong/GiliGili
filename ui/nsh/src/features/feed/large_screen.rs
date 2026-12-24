@@ -6,7 +6,13 @@ impl Browser {
         let Focus::Tool(id) = current else {
             return false;
         };
-        let tools = [BACK_TOOL, FORWARD_TOOL, SEARCH_TOOL, REFRESH_TOOL];
+        let tools = [
+            BACK_TOOL,
+            FORWARD_TOOL,
+            SEARCH_TOOL,
+            REFRESH_TOOL,
+            RECORD_TOOL,
+        ];
         let ordered: Vec<_> = tools
             .into_iter()
             .filter(|&id| match id {
@@ -144,20 +150,6 @@ impl Browser {
             })
         });
         let actions = chrome::actions()
-            .child(when(
-                move || self.shows_feed_button(ctx.get(), &route.get()),
-                move || {
-                    crate::kit::navigation::toolbar_button(
-                        self.shell.ui_ctx,
-                        FILTER,
-                        "过滤",
-                        move || self.focused(Focus::Tool(FEED_TOOL)),
-                        move || self.shell.preferences.with(|p| p.feed.filters.active()),
-                        move || self.select_tool(FEED_TOOL),
-                    )
-                    .test_id("feed-filter-open")
-                },
-            ))
             .child(when(contextual, move || {
                 dynamic(move || match route.get() {
                     Browse::History(_) => self.history_tools(),
@@ -167,27 +159,58 @@ impl Browser {
                     _ => self.tool_icon(SEARCH_TOOL, FILTER, "在当前栏目搜索", "section-find"),
                 })
             }))
-            .child(self.search_pill(
-                move || {
-                    self.focused(Focus::Tool(if contextual() {
-                        GLOBAL_TOOL
-                    } else {
-                        SEARCH_TOOL
-                    }))
-                },
-                move || {
-                    self.shell.note_touch_input();
-                    self.search.set(true);
-                },
-            ))
+            .child(
+                chrome::toolbar_button(
+                    ctx,
+                    SEARCH,
+                    "搜索",
+                    move || {
+                        self.focused(Focus::Tool(if contextual() {
+                            GLOBAL_TOOL
+                        } else {
+                            SEARCH_TOOL
+                        }))
+                    },
+                    || false,
+                    move || {
+                        self.shell.note_touch_input();
+                        self.search.set(true)
+                    },
+                )
+                .test_id("search-open"),
+            )
             .child(when(
                 move || !self.history.editing.get(),
                 move || self.tool_icon(REFRESH_TOOL, REFRESH, "刷新", "refresh"),
+            ))
+            .child(when(
+                move || route.with(|r| self.shows_recording(ctx.get(), r)),
+                move || {
+                    dynamic(move || {
+                        let recording = self.shell.preferences.with(|prefs| prefs.remember());
+                        chrome::toolbar_button(
+                            ctx,
+                            if recording { EYE } else { HIDDEN },
+                            "本机观看和搜索记录",
+                            move || self.focused(Focus::Tool(RECORD_TOOL)),
+                            move || !recording,
+                            move || {
+                                self.shell.note_touch_input();
+                                self.select_tool(RECORD_TOOL);
+                            },
+                        )
+                        .test_id("recording-mode")
+                    })
+                },
             ));
         let travel = chrome::actions()
             .child(self.history_arrow(false))
             .child(self.history_arrow(true));
         chrome::toolbar(ctx, travel, tabs, actions).test_id("workspace-toolbar")
+    }
+
+    pub(super) fn shows_recording(self, ctx: UiContext, r: &Browse) -> bool {
+        self.local_tool(r).is_none() || ctx.content_width() >= 640.
     }
 
     pub(super) fn local_tool(self, r: &Browse) -> Option<usize> {

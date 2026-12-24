@@ -69,7 +69,7 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     assert!(!ui.shows("搜索"));
     assert!(!ui.shows("设置"));
     assert!(ui.screen().id("id:search-open").is_ok());
-    assert!(ui.screen().id("id:feed-filter-open").is_ok());
+    assert!(ui.screen().id("id:recording-mode").is_ok());
 
     ui.drag(
         "id:videos",
@@ -88,7 +88,8 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     assert!(selected(&ui, "id:search-hot"));
     ui.send_host_event("lab.key", json!("back"))?;
 
-    ui.press("id:rail-history")?;
+    ui.press("id:rail-account")?;
+    ui.press("id:mine-history")?;
     ui.wait_for("id:library-section-1")?;
     ui.press("id:library-section-1")?;
     ui.wait_for("id:grid-empty")?;

@@ -114,7 +114,8 @@ fn remote_discovery_and_return() -> Result<(), &'static str> {
     .map_err(|_| "save did not finish")?;
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:detail").is_err());
-    ui.press("id:rail-history").map_err(|_| "library")?;
+    ui.press("id:rail-account").map_err(|_| "media")?;
+    ui.press("id:mine-history").map_err(|_| "library")?;
     expect(&mut ui, "id:library-sections")?;
     assert!(ui.screen().id("id:library-section-2").is_err());
     ui.press("id:library-section-1").map_err(|_| "saved list")?;

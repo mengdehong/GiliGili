@@ -296,8 +296,10 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     assert!(selected(ui.screen(), "id:nav-tab-1"));
     steps(&mut ui, &["back", "back", "back"])?;
     assert!(selected(ui.screen(), "id:video-card-1"));
-    ui.press("id:rail-history").map_err(|_| "history")?;
+    ui.press("id:rail-account").map_err(|_| "media")?;
+    ui.press("id:mine-history").map_err(|_| "history")?;
     expect(&mut ui, "id:history-heading")?;
+    key(&mut ui, "back")?;
     key(&mut ui, "back")?;
     key(&mut ui, "tab")?;
     assert!(selected(ui.screen(), "id:video-card-1"));
@@ -314,7 +316,8 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
         "id:rail-live",
         "id:rail-anime",
         "id:rail-film",
-        "id:rail-history",
+        "id:rail-settings",
+        "id:rail-account",
     ] {
         key(&mut ui, "down")?;
         assert!(selected(ui.screen(), id), "{id}");

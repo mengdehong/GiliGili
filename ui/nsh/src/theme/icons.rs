@@ -21,7 +21,7 @@ icons!(
     COPY: "copy", EDIT: "edit-pencil", ERASE: "trash", DONE: "check",
     SAVE: "bookmark", LIST: "list", SHIELD: "shield",
     SOUND: "sound-high", MUTE: "sound-off",
-    BROADCAST: "antenna-signal", ANIME: "tv", FILM: "cinema-old",
+    ACTIVITY: "activity", BROADCAST: "antenna-signal", ANIME: "tv", FILM: "cinema-old",
     LIVE: "tv", FILTER: "filter-list", STATS: "stats-report", CLOCK: "clock",
     NEXT: "skip-next", PREV: "skip-prev",
     MOVE_UP: "arrow-up", MOVE_DOWN: "arrow-down", HIDDEN: "eye-closed",

@@ -26,7 +26,7 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
         })?;
         ui.wait_for("id:side-rail")?;
         for id in [
-            "id:rail-history",
+            "id:rail-account",
             "id:rail-live",
             "id:rail-settings",
             "id:search-open",
@@ -51,7 +51,9 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     assert!(ui.screen().id("id:rail-brand").is_err());
     assert!(ui.screen().id("id:rail-search").is_err());
     assert!(ui.screen().id("id:search-open").is_ok());
-    assert!(ui.shows("搜索视频、番剧、UP主"));
+    assert!(!ui.shows("搜索视频、番剧、UP主"));
+    assert!(ui.screen().id("id:rail-history").is_err());
+    assert!(ui.screen().id("id:rail-downloads").is_err());
     assert!(!ui.shows("GiliGili"));
     assert!(!ui.shows("首页"));
     assert!(!ui.shows("设置"));
@@ -69,6 +71,18 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     let toolbar = ui.screen().layout("id:workspace-toolbar")?.unwrap().bounds;
     let rail = ui.screen().layout("id:side-rail")?.unwrap().bounds;
     assert!(toolbar.size.width.0 >= 1279. && rail.origin.y.0 >= toolbar.size.height.0);
+    let bounds = |id| ui.screen().layout(id).unwrap().unwrap().bounds;
+    let first = bounds("id:home-tab-0");
+    let last = bounds("id:home-tab-4");
+    let center = (first.origin.x.0 + last.origin.x.0 + last.size.width.0) / 2.;
+    assert!(
+        (center - (toolbar.size.width.0 + rail.size.width.0) / 2.).abs() < 3.,
+        "tabs center {center}"
+    );
+    assert!((toolbar.size.height.0 - 42.).abs() < 2.);
+    ui.press("id:recording-mode")?;
+    ui.wait_for("text:本机观看和搜索记录")?;
+    key(&mut ui, "back")?;
     ui.press("id:home-tab-1")?;
     ui.press("id:workspace-back")?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
@@ -77,15 +91,18 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
             .accessibility_state("id:workspace-forward")?
             .disabled
     );
-    ui.press("id:workspace-forward")?;
+    ui.send_host_event("lab.shortcut", json!("alt-right"))?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
     ui.press("id:workspace-back")?;
-    ui.press("id:rail-history")?;
+    ui.press("id:rail-account")?;
+    ui.press("id:mine-history")?;
     assert!(
         ui.screen()
             .accessibility_state("id:workspace-forward")?
             .disabled
     );
+    ui.press("id:workspace-back")?;
+    ui.wait_for("id:media-library")?;
     ui.press("id:workspace-back")?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
 
@@ -96,7 +113,8 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     ui.press("id:rail-social")?;
     ui.wait_for("id:social-tab-0")?;
     assert!(position(ui.screen(), "id:social-tab-0").is_some());
-    ui.press("id:rail-history")?;
+    ui.press("id:rail-account")?;
+    ui.press("id:mine-history")?;
     ui.wait_for("id:grid-empty")?;
     key(&mut ui, "up")?;
     key(&mut ui, "right")?;

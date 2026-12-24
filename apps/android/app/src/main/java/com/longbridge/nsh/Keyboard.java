@@ -9,7 +9,11 @@ final class Keyboard {
     static String chord(KeyEvent event) {
         int code = event.getKeyCode();
         if (event.hasModifiers(KeyEvent.META_ALT_ON)) {
-            return code == KeyEvent.KEYCODE_DPAD_LEFT ? "alt-left" : null;
+            return switch(code) {
+                case KeyEvent.KEYCODE_DPAD_LEFT -> "alt-left";
+                case KeyEvent.KEYCODE_DPAD_RIGHT -> "alt-right";
+                default -> null;
+            };
         }
         if (event.hasModifiers(KeyEvent.META_CTRL_ON)) {
             return switch (code) {

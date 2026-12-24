@@ -28,7 +28,12 @@ impl Chrome {
                 prefs.tabs().map(Tab::Feed).collect(),
                 prefs
                     .primary()
-                    .filter(|&item| item != Primary::Account && supported(item))
+                    .filter(|&item| {
+                        !matches!(
+                            item,
+                            Primary::Account | Primary::Downloads | Primary::History
+                        ) && supported(item)
+                    })
                     .chain([Primary::Mine])
                     .collect(),
             )
@@ -138,7 +143,7 @@ pub(super) fn tool(tab: Tab) -> usize {
 
 fn primary(ctx: UiContext, item: Primary) -> Primary {
     match item {
-        Primary::History if ctx.family() == UiFamily::Phone => Primary::Mine,
+        Primary::History => Primary::Mine,
         Primary::Live if ctx.family() == UiFamily::Phone => Primary::Home,
         _ => item,
     }
@@ -274,7 +279,9 @@ impl Browser {
             .copied()
             .map(|value| {
                 let (glyph, id) =
-                    if value == Primary::Mine && self.shell.family == UiFamily::LargeScreen {
+                    if value == Primary::Social && self.shell.family == UiFamily::LargeScreen {
+                        (ACTIVITY, "rail-social")
+                    } else if value == Primary::Mine && self.shell.family == UiFamily::LargeScreen {
                         (PROFILE, "rail-account")
                     } else {
                         rail_icon(value)
@@ -434,7 +441,7 @@ mod tests {
         );
         assert_eq!(
             chrome.focus(tv, Primary::History),
-            Focus::Rail(Primary::Home)
+            Focus::Rail(Primary::Mine)
         );
         assert!(!chrome.visible(&Browse::Home(Home::Weekly)));
         assert!(chrome.visible(&Browse::History(String::new())));
@@ -454,7 +461,7 @@ mod tests {
         let custom = desktop(&prefs);
         assert!(custom.uses_rail(full) && custom.uses_rail(split));
         assert_eq!(custom.primary, default.primary);
-        assert_eq!(custom.primary.len(), 9);
+        assert_eq!(custom.primary.len(), 7);
     }
 
     #[test]

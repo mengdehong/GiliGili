@@ -51,7 +51,7 @@ const FORWARD_TOOL: usize = SEARCH_TOOL + 6;
 const GLOBAL_TOOL: usize = SEARCH_TOOL + 7;
 const BACK_TOOL: usize = SEARCH_TOOL + 2;
 const FIND_TOOL: usize = SEARCH_TOOL + 3;
-const FEED_TOOL: usize = SEARCH_TOOL + 4;
+const RECORD_TOOL: usize = SEARCH_TOOL + 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sheet {
@@ -69,6 +69,7 @@ enum Sheet {
     Account,
     Settings,
     Feed,
+    Recording,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -661,6 +662,7 @@ pub(crate) fn page(shell: Shell) -> View {
                             close,
                         )
                         .into_element(),
+                        Sheet::Recording => settings::recording(shell, close).into_element(),
                         Sheet::Feed => settings::feed::page(shell, close).into_element(),
                         Sheet::Settings => settings::page(shell, close).into_element(),
                         Sheet::Shortcuts => keyboard::help(b).into_element(),
@@ -1342,7 +1344,7 @@ impl Browser {
                 self.travel(false);
             }
             GLOBAL_TOOL => self.search.set(true),
-            FEED_TOOL => self.sheet.set(Some(Sheet::Feed)),
+            RECORD_TOOL => self.sheet.set(Some(Sheet::Recording)),
             FIND_TOOL => self.sheet.set(Some(Sheet::Find)),
             SEARCH_TOOL if matches!(self.route.get_untracked(), Browse::History(_)) => {
                 if self.count.get_untracked() > 0 {
@@ -1389,19 +1391,10 @@ impl Browser {
         }
     }
 
-    fn shows_feed_button(self, ctx: UiContext, route: &Browse) -> bool {
-        ctx.family() == UiFamily::LargeScreen
-            && ctx.content_width() >= 440.
-            && matches!(route.tab(), Some(Home::Recommended | Home::Popular))
-    }
-
     fn home_tools(self, ctx: UiContext, nav: &Chrome, route: &Browse) -> Vec<usize> {
         let mut list: Vec<usize> = nav.tabs.iter().copied().map(navigation::tool).collect();
         if matches!(route, Browse::Live(..)) {
             list.push(AREAS_TOOL);
-        }
-        if self.shows_feed_button(ctx, route) {
-            list.push(FEED_TOOL);
         }
         list.push(SEARCH_TOOL);
         if ctx.shows_top_bar_refresh() {
@@ -1514,6 +1507,9 @@ impl Browser {
                 tools.push(GLOBAL_TOOL);
             }
             tools.push(REFRESH_TOOL);
+            if self.shows_recording(ctx, &route) {
+                tools.push(RECORD_TOOL);
+            }
         }
         let top = match active_rail {
             Primary::Live if self.shell.family == UiFamily::Phone => LIVE_TOOL,

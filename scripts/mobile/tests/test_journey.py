@@ -34,7 +34,7 @@ class Replay(unittest.TestCase):
     @patch("journey.time.sleep")
     def test_history_uses_the_visible_navigation_for_each_device(self, _sleep):
         handheld = [call("nav-mine", "rail-home"), call("mine-history", "nav-mine")]
-        sidebar = [call("rail-history", "rail-home")]
+        sidebar = [call("rail-account", "rail-home"), call("mine-history", "rail-account")]
         for target, path in [("LabTV", sidebar), ("LabTablet", sidebar),
                              ("LabPhone", handheld), ("PJE110", handheld)]:
             with self.subTest(target=target):

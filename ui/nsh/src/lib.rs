@@ -204,8 +204,7 @@ impl Shell {
 
     fn supports(self, item: Primary) -> bool {
         match item {
-            Primary::Search => false,
-            Primary::Downloads => self.offline,
+            Primary::Search | Primary::Downloads | Primary::History => false,
             Primary::Account => self.secure_storage,
             _ => true,
         }

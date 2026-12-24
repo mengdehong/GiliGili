@@ -6,7 +6,7 @@ pub(super) const fn metrics(ctx: UiContext) -> Metrics {
     let narrow = matches!(ctx.window, WindowClass::Compact);
     Metrics {
         rail_width: if tv { 68. } else { design::RAIL_WIDTH },
-        bar_height: if tv { 60. } else { 52. },
+        bar_height: if tv { 52. } else { 42. },
         grid_margin: if narrow {
             design::ITEM_GAP
         } else {

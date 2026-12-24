@@ -53,7 +53,8 @@ fn a_short_source_keeps_completion_and_resume_out_of_history() -> Result<(), &'s
         Command::Native {name,..} if name.as_ref()=="play")));
     key(&mut ui, "back")?;
     expect(&mut ui, "id:video-card-0")?;
-    ui.press("id:rail-history").map_err(|_| "history")?;
+    ui.press("id:rail-account").map_err(|_| "media")?;
+    ui.press("id:mine-history").map_err(|_| "history")?;
     expect(&mut ui, "id:library-sections")?;
     expect(&mut ui, "id:grid-empty")?;
     Ok(())
