@@ -8,6 +8,7 @@ use app_core::{
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Channel {
+    Following(BrowseKind),
     Rank(RankCategory),
     Weekly(WeeklyIssue),
     Schedule { day: u64, label: String },
@@ -17,6 +18,8 @@ pub enum Channel {
 impl Channel {
     pub fn tab(&self) -> Home {
         match self {
+            Self::Following(BrowseKind::Anime) => Home::Anime,
+            Self::Following(BrowseKind::Film) => Home::Film,
             Self::Rank(_) => Home::Ranking,
             Self::Weekly(_) => Home::Weekly,
             Self::Schedule { .. } | Self::Index(IndexCategory::Anime, _) => Home::Anime,
@@ -29,12 +32,16 @@ impl Channel {
         app: &Application,
         cursor: Option<&Cursor>,
         rules: &Filters,
-    ) -> Result<Page, RequestError> {
+    ) -> Result<Loaded, RequestError> {
         let number = page_number(cursor)?;
-        if number != NonZeroU32::MIN && !matches!(self, Self::Index(..)) {
+        if number != NonZeroU32::MIN && !matches!(self, Self::Index(..) | Self::Following(_)) {
             return Err(RequestError::Unavailable("此列表没有下一页。".into()));
         }
-        match self {
+        let page = match self {
+            Self::Following(kind) => {
+                let (page, identity) = series::following(app, *kind, number)?;
+                return Ok(Loaded::owned(seasons(page), identity));
+            }
             Self::Rank(category) => {
                 let reader = Reader::selected(app, Purpose::Recommendations)?;
                 feed::list(
@@ -63,7 +70,8 @@ impl Channel {
             Self::Index(category, filters) => Ok(seasons(series::index_page(
                 app, *category, filters, number,
             )?)),
-        }
+        }?;
+        Ok(page.into())
     }
 }
 

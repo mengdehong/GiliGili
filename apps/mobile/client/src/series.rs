@@ -2,7 +2,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use app_core::{
     Application, RequestError, VideoDetail,
-    accounts::PlaybackAccount,
+    accounts::{Identity, PlaybackAccount, Purpose},
+    feed::Reader,
     pgc::{Season, SeasonEpisode, SeasonKind, SeasonLink},
     pgc_browse::{AirDay, BrowseKind, CardPage, IndexCategory, IndexFilters, PgcCard},
     streams::{CatalogRequest, StreamCatalog},
@@ -42,6 +43,42 @@ pub fn recommendations(
             .pgc_recommendations(kind, number, cookie.as_ref())?,
         number,
     )
+}
+
+pub(crate) fn following(
+    app: &Application,
+    kind: BrowseKind,
+    number: NonZeroU32,
+) -> Result<(Page, Identity), RequestError> {
+    let reader = Reader::selected(app, Purpose::Main)?;
+    let (Some(uid), Some(cookie)) = (reader.uid(), reader.cookie()) else {
+        return Err(RequestError::SignIn("请登录并选择主账号".into()));
+    };
+    let result =
+        app.season_directory()
+            .pgc_follows(kind, u64::from(number.get()), uid, &cookie, None)?;
+    let identity = Identity::Saved(uid);
+    app.verify_reader(Purpose::Main, identity)?;
+    let cards = result
+        .items
+        .into_iter()
+        .map(|item| {
+            let update = item.has_update();
+            let mut card = item.card;
+            if update {
+                card.details.insert(0, "有更新".into());
+            }
+            card
+        })
+        .collect();
+    let loaded = page(
+        CardPage {
+            cards,
+            has_next: result.has_next,
+        },
+        number,
+    )?;
+    Ok((loaded, identity))
 }
 
 pub fn index_filters(

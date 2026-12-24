@@ -403,13 +403,18 @@ pub fn browse_with_feed(
     prefs: &FeedPrefs,
 ) -> Result<Loaded, RequestError> {
     let mut issue = None;
+    let mut identity = None;
     let mut page = match route {
         Browse::Home(home) => {
             let loaded = home_page(app, *home, cursor, prefs, None)?;
             issue = loaded.issue;
             loaded.page
         }
-        Browse::Channel(channel) => channel.page(app, cursor, &prefs.filters)?,
+        Browse::Channel(channel) => {
+            let loaded = channel.page(app, cursor, &prefs.filters)?;
+            identity = loaded.identity;
+            loaded.page
+        }
         Browse::Search(query) => search::results(app, query, page_number(cursor)?)?,
         Browse::Creator(query) => {
             let cursor = match cursor {
@@ -469,6 +474,7 @@ pub fn browse_with_feed(
     }
     Ok(Loaded {
         issue,
+        identity,
         ..page.into()
     })
 }

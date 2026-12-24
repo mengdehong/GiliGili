@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use app_core::{
     feed::RankCategory,
-    pgc_browse::{FilmCategory, IndexCategory, IndexFilters},
+    pgc_browse::{BrowseKind, FilmCategory, IndexCategory, IndexFilters},
 };
 use mobile_client::{
     catalog::channels::{self as directory, BroadcastDay, Year},
@@ -43,7 +43,43 @@ pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
     }
 }
 
+pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> {
+    let (active, last) = controls(route)?;
+    if b.shell.family == UiFamily::LargeScreen
+        && matches!(route.tab(), Some(Home::Anime | Home::Film))
+    {
+        let active = if matches!(route, Browse::Channel(Channel::Following(_))) {
+            1
+        } else if active > 0 {
+            active + 1
+        } else {
+            0
+        };
+        return Some((active, last + 1));
+    }
+    Some((active, last))
+}
+
 pub(super) fn activate(b: Browser, tab: Home, index: usize) {
+    if b.shell.family == UiFamily::LargeScreen
+        && matches!(tab, Home::Anime | Home::Film)
+        && index > 0
+    {
+        if index == 1 {
+            let kind = if tab == Home::Anime {
+                BrowseKind::Anime
+            } else {
+                BrowseKind::Film
+            };
+            b.go(Browse::Channel(Channel::Following(kind)));
+            return;
+        }
+        return select(b, tab, index - 1);
+    }
+    select(b, tab, index)
+}
+
+fn select(b: Browser, tab: Home, index: usize) {
     let panel = match (tab, index) {
         (Home::Ranking | Home::Weekly, 1) => return b.offer_queue(None),
         (Home::Ranking, _) => Directory::Ranks,
@@ -65,7 +101,7 @@ pub(super) fn open(b: Browser) {
     if let Some((active, _)) = controls(&route)
         && let Some(tab) = route.tab()
     {
-        activate(
+        select(
             b,
             tab,
             if matches!(tab, Home::Anime | Home::Film) {
@@ -144,6 +180,62 @@ pub(super) fn bar(b: Browser) -> View {
                 tokens::space::SM
             })
         });
+    if b.shell.family == UiFamily::LargeScreen {
+        return row.child(
+            when(
+                move || matches!(b.route.with(Browse::tab), Some(Home::Anime | Home::Film)),
+                move || {
+                    use crate::kit::tabs::{ScrollableTabs, TabItem};
+                    ScrollableTabs::new().view(
+                        ctx,
+                        move || {
+                            let titles: &[&str] = if b.route.with(Browse::tab) == Some(Home::Anime)
+                            {
+                                &["精选", "我的追番", "时间表", "全部番剧"]
+                            } else {
+                                &["精选", "我的追剧", "全部影视"]
+                            };
+                            titles
+                                .iter()
+                                .enumerate()
+                                .map(|(i, title)| {
+                                    TabItem::new(*title).with_test_id(format!("channel-option-{i}"))
+                                })
+                                .collect()
+                        },
+                        move || {
+                            b.route
+                                .with(|route| focus_range(b, route).map_or(0, |range| range.0))
+                        },
+                        move || match b.focus.get() {
+                            Focus::Filter(i) => Some(i),
+                            _ => None,
+                        },
+                        move |index| {
+                            if let Some(tab) = b.route.with_untracked(Browse::tab) {
+                                activate(b, tab, index);
+                            }
+                        },
+                    )
+                },
+            )
+            .otherwise(move || {
+                filters(
+                    b,
+                    view()
+                        .flex_1()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::space::SM)),
+                )
+            }),
+        );
+    }
+    filters(b, row)
+}
+
+fn filters(b: Browser, row: View) -> View {
+    let ctx = b.shell.ui_ctx;
     row.child(dynamic(move || {
         let route = b.route.get();
         let (Some(tab), Some((active, last))) = (route.tab(), controls(&route)) else {

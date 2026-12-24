@@ -812,7 +812,9 @@ impl Browser {
                     if error.needs_sign_in()
                         && matches!(
                             self.route.get_untracked(),
-                            Browse::Library(..) | Browse::Social(_)
+                            Browse::Library(..)
+                                | Browse::Social(_)
+                                | Browse::Channel(Channel::Following(_))
                         )
                     {
                         self.rows.replace(Rows::default());
@@ -1403,7 +1405,7 @@ impl Browser {
                 Some(social::controls(self, q))
             }
             Browse::Social(_) => social::phone_index(&route).map(|i| (i, 2)),
-            _ => library::focus_range(self, &route).or_else(|| channels::controls(&route)),
+            _ => library::focus_range(self, &route).or_else(|| channels::focus_range(self, &route)),
         };
         let active_rail = navigation::destination(&route);
         let nav = self.chrome.get_untracked();
