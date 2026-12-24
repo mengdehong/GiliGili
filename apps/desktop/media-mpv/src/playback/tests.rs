@@ -2,54 +2,21 @@ pub(super) mod network;
 
 use std::{
     future::Future,
+    path::Path,
     pin::pin,
     task::{Context, Poll, Waker},
+    time::Instant,
 };
 
-use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start};
+use libmpv2::events::Event;
+use media_core::{
+    playback::{Buffer, HardwareDecode, OutputOptions, Phase, Start, Status},
+    source::{AudioCandidates, LocalMedia, LocalTracks, Media, MediaCandidate, TrackVolume},
+};
+use media_mpv::{AudioAdd, AudioMeter, PlaybackPause, wake::Wake};
 use media_output::Update;
-use media_core::source::{LocalMedia, Media, TrackVolume};
 
 use super::*;
-
-#[test]
-fn observed_properties_merge_without_invalidating_unrelated_groups() {
-    let mut changes = PropertyChanges::default();
-    assert!(!changes.changed());
-    changes.observe("volume", PropertyData::Double(13.2));
-    changes.observe("volume", PropertyData::Double(23.7));
-    changes.observe("speed", PropertyData::Double(1.5));
-    changes.observe("seekable", PropertyData::Flag(true));
-    assert!(changes.changed());
-    assert!(!changes.geometry && !changes.subtitle && !changes.transport);
-    let mut status = Status::default();
-    changes.apply(&mut status);
-    assert_eq!(status.volume, Some(24));
-    assert_eq!(status.speed, 1.5);
-    assert!(status.seekable);
-    changes.observe("sub-text", PropertyData::None);
-    assert!(changes.subtitle && !changes.geometry && !changes.transport);
-    changes.observe("video-out-params/rotate", PropertyData::Int64(90));
-    assert!(changes.geometry && changes.subtitle && !changes.transport);
-}
-
-#[test]
-fn transport_and_unavailable_values_require_a_synchronous_snapshot() {
-    for name in [
-        "pause",
-        "seeking",
-        "paused-for-cache",
-        "eof-reached",
-        "duration",
-        "volume",
-        "speed",
-    ] {
-        let mut changes = PropertyChanges::default();
-        changes.observe(name, PropertyData::None);
-        changes.observe("volume", PropertyData::Double(45.0));
-        assert!(changes.transport);
-    }
-}
 
 fn cached_player(paused: bool) -> Mpv {
     let (mpv, configured) = initialize_mpv(|init| {
@@ -100,7 +67,7 @@ fn audio_meter_tracks_real_pcm_and_detaches_without_changing_gain() {
         std::thread::sleep(Duration::from_millis(20));
     }
     mpv.command("seek", &["5", "absolute+exact"]).unwrap();
-    while meter.level > 0. {
+    while meter.level() > 0. {
         assert!(Instant::now() < deadline, "meter did not settle on silent PCM");
         meter.sample(&mpv, &gate, true);
         std::thread::sleep(Duration::from_millis(20));
@@ -150,20 +117,21 @@ fn fade_changes_only_gain_and_delays_pause_until_silent() {
     pause.begin_fade(&mpv, -4., false);
     let gain = || mpv.get_property::<f64>("volume-gain").unwrap();
     assert!(gain() <= -90.);
-    assert!(pause.tick(&mpv, false).unwrap().is_none());
-    assert!(pause.tick(&mpv, true).unwrap().is_some());
-    pause.fade.as_mut().unwrap().last = Some(Instant::now() - Duration::from_millis(160));
-    pause.tick(&mpv, true).unwrap();
+    let now = Instant::now();
+    let faded_in = now + Duration::from_millis(160);
+    let faded_out = faded_in + Duration::from_millis(160);
+    assert!(pause.tick(&mpv, false, now).unwrap().is_none());
+    assert!(pause.tick(&mpv, true, now).unwrap().is_some());
+    assert!(pause.tick(&mpv, true, faded_in).unwrap().is_none());
     assert_eq!(gain(), -4.);
-    pause.paused = true;
-    pause.apply(&mpv).unwrap();
+    pause.set_paused(&mpv, true).unwrap();
+    assert!(pause.tick(&mpv, true, faded_in).unwrap().is_some());
     assert!(!read_flag(&mpv, "pause").unwrap());
-    pause.fade.as_mut().unwrap().last = Some(Instant::now() - Duration::from_millis(160));
-    pause.tick(&mpv, true).unwrap();
+    assert!(pause.tick(&mpv, true, faded_out).unwrap().is_none());
     assert!(read_flag(&mpv, "pause").unwrap());
     assert!(gain() <= -90.);
     pause.resume(&mpv, false).unwrap();
-    assert!(pause.tick(&mpv, true).unwrap().is_some());
+    assert!(pause.tick(&mpv, true, faded_out).unwrap().is_some());
     assert_eq!(mpv.get_property::<f64>("volume").unwrap(), 61.);
 }
 
@@ -230,7 +198,7 @@ fn changing_the_shader_restarts_profiling_before_the_next_sample() {
         .unwrap();
     player.resize(64., 64., 1.);
     for mode in [SuperResolution::Fsr, SuperResolution::Anime4kS] {
-        player.send(Command::SetSuperResolution(mode));
+        player.send(Command::Video(VideoCommand::SetSuperResolution(mode)));
         let switching = next_matching(&mut updates, |update| {
             update.status.as_ref().is_some_and(|status| {
                 status.super_resolution.selected == mode && status.phase == Phase::Playing
@@ -263,7 +231,7 @@ fn playing_video_delivers_original_frames_before_upscaling() {
     let (player, mut updates) = start(&backend, video.path(), false);
     player.resize(64., 64., 1.);
     next_matching(&mut updates, |u| u.frame.is_some());
-    player.send(Command::SetSuperResolution(SuperResolution::Fsrcnnx));
+    player.send(Command::Video(VideoCommand::SetSuperResolution(SuperResolution::Fsrcnnx)));
     let mut originals = 0;
     next_matching(&mut updates, |update| {
         if let Some(Frame::Shared(frame)) = &update.frame {
@@ -294,7 +262,7 @@ fn paused_resize_switches_between_restore_and_upscale() {
     player.resize(640., 360., 1.);
     next_matching(&mut updates, |u| u.frame.is_some());
     for mode in [Anime4kS, Anime4kM, Fsrcnnx, ArtCnnC4F16, ClassicAnime(Quality)] {
-        player.send(Command::SetSuperResolution(mode));
+        player.send(Command::Video(VideoCommand::SetSuperResolution(mode)));
         for (width, height, size) in [
             (640., 360., [640, 360]),
             (641., 361., [1280, 720]),
@@ -371,7 +339,7 @@ fn paused_player_repaints_when_switching_enhancement() {
         ArtCnnC4F16,
         Off,
     ] {
-        player.send(Command::SetSuperResolution(mode));
+        player.send(Command::Video(VideoCommand::SetSuperResolution(mode)));
         let (position, pixels) = picture(mode);
         assert_eq!(position, paused_at);
         assert!(pixels != previous, "unchanged after switching to {mode:?}");
@@ -560,7 +528,7 @@ fn backup_audio_wakes_the_worker_and_finishes_with_configured_output() {
     }
 
     let wake = Wake::new();
-    let (_sender, commands) = mpsc::channel();
+    let (_sender, commands) = mpsc::channel::<()>();
     let missing = audio.path().with_extension("missing");
     let mut failed = AudioAdd::start(&mpv, &wake, missing.to_str().unwrap()).unwrap();
     loop {
@@ -954,7 +922,7 @@ fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() 
     });
     player.send(Command::SeekTo { position: 8., revision: 1 });
     prefs.quality = Quality::Performance;
-    player.send(Command::SetInterpolation(prefs));
+    player.send(Command::Video(VideoCommand::SetInterpolation(prefs)));
     player.send(Command::SetSpeed(1.));
     let resumed = next_matching(&mut updates, |u| {
         u.status.as_ref().is_some_and(|s| {
@@ -969,12 +937,12 @@ fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() 
     let (clock, _) = status.danmaku_clock.position(Instant::now()).unwrap();
     assert!(clock >= 8. && (clock - status.position).abs() < 0.1);
     prefs.enabled = false;
-    player.send(Command::SetInterpolation(prefs));
+    player.send(Command::Video(VideoCommand::SetInterpolation(prefs)));
     next_matching(&mut updates, |u| {
         u.status.as_ref().is_some_and(|s| s.interpolation.state == State::Off)
     });
     prefs.enabled = true;
-    player.send(Command::SetInterpolation(prefs));
+    player.send(Command::Video(VideoCommand::SetInterpolation(prefs)));
     next_matching(&mut updates, |u| {
         u.status
             .as_ref()
@@ -1048,7 +1016,7 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     };
     let normal = capture(first);
     assert!(normal.get_pixel(8, 8)[0] < normal.get_pixel(56, 8)[0]);
-    player.send(Command::SetMirror(true));
+    player.send(Command::Video(VideoCommand::SetMirror(true)));
     let mirrored = shared(&mut updates);
     let image = capture(mirrored.clone());
     assert!(image.get_pixel(8, 8)[0] > image.get_pixel(56, 8)[0]);
@@ -1061,52 +1029,6 @@ fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
     assert!(image.get_pixel(8, 8)[0] > image.get_pixel(image.width() - 8, 8)[0]);
     drop(player);
     backend.wait_for_stopped_players();
-}
-
-#[test]
-fn rapid_online_seeks_only_dispatch_the_latest_target_without_blocking_controls() {
-    for interval in [16, 50] {
-        let mut queue = SeekQueue::default();
-        let start = Instant::now();
-        for revision in 1..=20 {
-            let now = start + Duration::from_millis(revision * interval);
-            assert!(queue.update(None, now).is_none());
-            let command = Command::SeekTo { position: revision as f64 * 5., revision };
-            assert!(queue.update(Some(command), now).is_none());
-        }
-        let deadline = queue.deadline().unwrap();
-        assert!(matches!(
-            queue.update(Some(Command::SetPaused(true)), deadline),
-            Some(Command::SetPaused(true))
-        ));
-        assert!(matches!(
-            queue.update(None, deadline),
-            Some(Command::SeekTo { position: 100., revision: 20 })
-        ));
-        assert!(queue.update(None, deadline).is_none());
-    }
-}
-
-#[test]
-fn slower_seek_repeats_extend_the_window_and_replay_cancels_the_target() {
-    let mut queue = SeekQueue::default();
-    let start = Instant::now();
-    let seek = |revision| Some(Command::SeekTo { position: 5., revision });
-    queue.update(seek(1), start);
-    assert!(matches!(
-        queue.update(None, start + SEEK_COALESCE),
-        Some(Command::SeekTo { revision: 1, .. })
-    ));
-    for revision in 2..=5 {
-        let now = start + Duration::from_millis((revision - 1) * 125);
-        assert!(queue.update(None, now).is_none());
-        queue.update(seek(revision), now);
-    }
-    assert!(matches!(
-        queue.update(Some(Command::Replay { revision: 6 }), start + Duration::from_millis(520)),
-        Some(Command::Replay { revision: 6 })
-    ));
-    assert!(queue.deadline().is_none());
 }
 
 #[test]
@@ -1170,7 +1092,7 @@ fn switching_modes_starts_at_compensated_gain_and_preserves_mute_and_rate() {
     mpv.set_property("speed", 1.25f64).unwrap();
     let mut pause = PlaybackPause::new(&mpv, false, None);
     pause.begin_fade(&mpv, -3., true);
-    assert!(pause.tick(&mpv, true).unwrap().is_none());
+    assert!(pause.tick(&mpv, true, Instant::now()).unwrap().is_none());
     assert_eq!(mpv.get_property::<f64>("volume-gain").unwrap(), -3.);
     assert!(read_flag(&mpv, "mute").unwrap());
     assert_eq!(mpv.get_property::<f64>("speed").unwrap(), 1.25);
@@ -1302,9 +1224,9 @@ fn dolby_vision_uses_native_hdr_and_sdr_output() {
             pts.unwrap()
         };
         let pts = next(Transfer::Pq);
-        player.send(Command::SetHdrOutput(HdrOutput::Off));
+        player.send(Command::Video(VideoCommand::SetHdrOutput(HdrOutput::Off)));
         assert_eq!(next(Transfer::Bt1886), pts);
-        player.send(Command::SetHdrOutput(HdrOutput::Auto));
+        player.send(Command::Video(VideoCommand::SetHdrOutput(HdrOutput::Auto)));
         assert_eq!(next(Transfer::Pq), pts);
         drop(player);
         backend.wait_for_stopped_players();

@@ -21,7 +21,7 @@ fn workspace_dependencies_respect_architecture_boundaries() {
                 "adapter",
                 "app-core",
                 "app-ui",
-                "media-mpv",
+                "media-mpv-desktop",
                 "memory-allocator",
                 "platform",
                 "storage",
@@ -101,7 +101,14 @@ fn workspace_dependencies_respect_architecture_boundaries() {
             "ui-model" => &["app-core", "media-core"],
             "danmaku-core" => &["app-core"],
             "app-core" => &["media-core"],
-            "media-mpv" => &["media-core", "media-output", "memory-allocator", "gpui_video_frame"],
+            "media-mpv" => &["media-core"],
+            "media-mpv-desktop" => &[
+                "media-core",
+                "media-mpv",
+                "media-output",
+                "memory-allocator",
+                "gpui_video_frame",
+            ],
             "media-core" => &[],
             "media-output" => &["media-core", "gpui_video_frame"],
             "bench" | "memory-allocator" | "xtask" => &[],
@@ -133,7 +140,7 @@ fn workspace_dependencies_respect_architecture_boundaries() {
                 );
             }
             assert!(!dep.starts_with("nsh-"), "{name} must not depend on {dep}");
-            if shared {
+            if shared || name == "media-mpv" {
                 assert!(
                     !matches!(dep, "gpui" | "gpui-kit" | "wry" | "tao"),
                     "{name} must not depend on {dep}"

@@ -449,7 +449,7 @@ impl<'mpv> RenderContext<'mpv> {
     }
 
     fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
-        let callback = wake.as_ref().map(|_| Wake::on_render as _);
+        let callback = wake.as_ref().map(|_| on_render as _);
         let context = wake.as_ref().map_or(ptr::null_mut(), Wake::context);
         unsafe {
             sys::mpv_render_context_set_update_callback(self.context.as_ptr(), callback, context);
@@ -545,6 +545,11 @@ fn check(code: i32) -> Result<(), String> {
         return Err(sys::mpv_error_str(code).into());
     }
     Ok(())
+}
+
+unsafe extern "C" fn on_render(context: *mut std::ffi::c_void) {
+    let wake = unsafe { &*context.cast::<Wake>() };
+    wake.request_render();
 }
 
 #[cfg(test)]

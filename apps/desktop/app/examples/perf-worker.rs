@@ -66,7 +66,7 @@ fn main() {
         };
         return app_ui::soak::run_danmaku(
             backup::LocalFiles,
-            media_mpv::MpvBackend::default(),
+            media_mpv_desktop::MpvBackend::default(),
             |prefs| {
                 let cache = Cache::open_or_memory(prefs.cache_max_bytes);
                 let remote = adapter::connect(prefs, cache, adapter::MediaBudget::Standard)?;
@@ -84,7 +84,7 @@ fn main() {
     }
     app_ui::soak::run_perf(
         backup::LocalFiles,
-        media_mpv::MpvBackend::default(),
+        media_mpv_desktop::MpvBackend::default(),
         |prefs| {
             let cache = Cache::open_or_memory(prefs.cache_max_bytes);
             Ok(app_core::Application::new(

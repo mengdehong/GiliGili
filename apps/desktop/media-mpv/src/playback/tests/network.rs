@@ -273,7 +273,7 @@ fn https_rejects_untrusted_local_certificate() {
 }
 
 fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
-    assert_eq!(BACKWARD_CACHE_MIB, 8);
+    assert_eq!(media_mpv::BACKWARD_CACHE_MIB, 8);
     let log = serve(wave(), tls, |port, log| {
         play(format!("{scheme}://127.0.0.1:{port}/start"), |player, updates| {
             next_matching(updates, |update| {

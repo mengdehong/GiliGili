@@ -89,17 +89,21 @@ pub enum Command<C = std::convert::Infallible> {
     SetSpeed(f64),
     SetVolume(u16),
     SetSegmentMute(bool),
+    Video(VideoCommand),
+    CaptureFrame(C),
+    Rotate(u16),
+    SetSubtitle { file: Option<SubtitleFile>, revision: u64 },
+    SeekTo { position: f64, revision: u64 },
+    Replay { revision: u64 },
+}
+
+pub enum VideoCommand {
     SetSuperResolution(SuperResolution),
     SetHdrOutput(HdrOutput),
     SetInterpolation(Interpolation),
     Resize([u32; 2]),
     SetDisplay(Option<DisplayTiming>),
-    CaptureFrame(C),
-    Rotate(u16),
     SetMirror(bool),
-    SetSubtitle { file: Option<SubtitleFile>, revision: u64 },
-    SeekTo { position: f64, revision: u64 },
-    Replay { revision: u64 },
 }
 
 pub struct Options<T = ()> {

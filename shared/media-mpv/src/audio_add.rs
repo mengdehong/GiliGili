@@ -11,7 +11,7 @@ use super::{Wake, external_audio_selected};
 
 const ATTACH_AUDIO: u64 = 1;
 
-pub(super) struct AudioAdd<'mpv> {
+pub struct AudioAdd<'mpv> {
     client: NonNull<sys::mpv_handle>,
     pending: bool,
     mpv: &'mpv Mpv,
@@ -19,7 +19,7 @@ pub(super) struct AudioAdd<'mpv> {
 }
 
 impl<'mpv> AudioAdd<'mpv> {
-    pub(super) fn start(mpv: &'mpv Mpv, wake: &Arc<Wake>, url: &str) -> Option<Self> {
+    pub fn start(mpv: &'mpv Mpv, wake: &Arc<Wake>, url: &str) -> Option<Self> {
         let url = CString::new(url).ok()?;
         let client = NonNull::new(unsafe { sys::mpv_create_client(mpv.ctx.as_ptr(), ptr::null()) })?;
         let mut command = Self { client, pending: false, mpv, _wake: wake.clone() };
@@ -32,7 +32,7 @@ impl<'mpv> AudioAdd<'mpv> {
         command.pending.then_some(command)
     }
 
-    pub(super) fn poll(&mut self) -> Option<bool> {
+    pub fn poll(&mut self) -> Option<bool> {
         while self.pending {
             let event = unsafe { *sys::mpv_wait_event(self.client.as_ptr(), 0.0) };
             match event.event_id {

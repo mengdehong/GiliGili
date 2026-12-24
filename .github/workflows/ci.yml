@@ -162,7 +162,7 @@ jobs:
         run: *build-playback
 
       - name: Check playback network and TLS
-        run: cargo test --profile ci --locked -p media-mpv --lib playback::tests::network
+        run: cargo test --profile ci --locked -p media-mpv-desktop --lib playback::tests::network
 
       - name: Check playback controls, video and audio
         timeout-minutes: 4

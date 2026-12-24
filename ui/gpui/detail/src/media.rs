@@ -44,7 +44,7 @@ use ui_kit::ui::{
     theme::Palette,
 };
 use media_core::{
-    playback::{Enhancement, EnhancementState, Phase, SuperResolution},
+    playback::{Enhancement, EnhancementState, Phase, SuperResolution, VideoCommand},
     source::Source,
 };
 use media_output::Command;
@@ -268,13 +268,13 @@ impl DetailView {
         if let Playback::Active { player, .. } = &self.playback {
             let mode = self.super_resolution(cx);
             if previous != mode {
-                player.send(Command::SetSuperResolution(mode));
+                player.send(Command::Video(VideoCommand::SetSuperResolution(mode)));
             }
             if previous_interpolation != prefs.interpolation {
-                player.send(Command::SetInterpolation(prefs.interpolation));
+                player.send(Command::Video(VideoCommand::SetInterpolation(prefs.interpolation)));
             }
             if previous_hdr != prefs.hdr {
-                player.send(Command::SetHdrOutput(prefs.hdr));
+                player.send(Command::Video(VideoCommand::SetHdrOutput(prefs.hdr)));
             }
         }
         cx.notify();
@@ -1148,7 +1148,9 @@ impl DetailView {
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.media.super_resolution = preset;
                     if let Playback::Active { player, .. } = &view.playback {
-                        player.send(Command::SetSuperResolution(view.super_resolution(cx)));
+                        player.send(Command::Video(VideoCommand::SetSuperResolution(
+                            view.super_resolution(cx),
+                        )));
                     }
                     cx.notify();
                 }))
