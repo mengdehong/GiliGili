@@ -99,11 +99,11 @@ fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
     for step in ["up", "menu", "pageDown", "pageDown", "ok"] {
         key(&mut ui, step)?;
     }
-    expect(&mut ui, "text:本机屏蔽  ·  1 人")?;
+    expect(&mut ui, "text:本机屏蔽名单 · 1 人")?;
     for step in ["ok", "down", "ok"] {
         key(&mut ui, step)?;
     }
-    expect(&mut ui, "text:本机屏蔽  ·  0 人")?;
+    expect(&mut ui, "text:本机屏蔽名单 · 0 人")?;
     key(&mut ui, "back")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:video-card-0")?;
