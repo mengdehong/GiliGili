@@ -44,7 +44,6 @@ pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR_TRANSITION: Duration = Duration::from_millis(160);
 const RAIL: f32 = ui_core::design::RAIL_WIDTH;
 const RAIL_BUTTON_SIZE: f32 = ui_core::design::RAIL_BUTTON;
-const SIDEBAR_BUTTON_SIZE: f32 = 36.;
 const SIDEBAR_ICON: f32 = ui_core::design::RAIL_ICON;
 const SIDEBAR_BUTTON_INSET: f32 = ui_core::design::SMALL_GAP;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
@@ -798,16 +797,12 @@ impl RenderOnce for TopIcon {
     }
 }
 
-fn sidebar_button_height(reveal: f32) -> f32 {
-    RAIL_BUTTON_SIZE + (SIDEBAR_BUTTON_SIZE - RAIL_BUTTON_SIZE) * reveal
-}
-
 fn sidebar_spacing(height: f32, scale: f32, reveal: f32, count: usize) -> [f32; 3] {
-    let gap = ui_core::design::ITEM_GAP - 4. * reveal;
-    let inset = ui_core::design::GUTTER - 4. * reveal;
+    let ui_core::design::SidebarMetrics { button, gap, inset } =
+        ui_core::design::sidebar_metrics(reveal);
     let separator = ui_core::design::RAIL_SEPARATOR;
     let spacing = gap * count.saturating_sub(2) as f32 + 2. * (inset + separator);
-    let remaining = height - 1. - sidebar_button_height(reveal) * count as f32 * scale;
+    let remaining = height - 1. - button * count as f32 * scale;
     let factor = (remaining / spacing).clamp(0.25 * scale, scale);
     [gap * factor, inset * factor, separator * factor]
 }
@@ -815,6 +810,7 @@ fn sidebar_spacing(height: f32, scale: f32, reveal: f32, count: usize) -> [f32; 
 #[test]
 fn sidebar_spacing_contracts_before_scrolling() {
     assert_eq!(sidebar_spacing(760., 1., 0., 8), [12., 16., 10.]);
+    assert_eq!(sidebar_spacing(760., 1., 1., 8), [8., 12., 10.]);
     for scale in [1.5, 1.75, 2.] {
         let [gap, inset, separator] = sidebar_spacing(720., scale, 0., 8);
         let total = 8. * RAIL_BUTTON_SIZE * scale + 6. * gap + 2. * (inset + separator) + 1.;
@@ -835,7 +831,7 @@ fn nav_button(
     let bottom = sidebar_label_reveal.is_none();
     let (height, radius) = match sidebar_label_reveal {
         None => (BOTTOM_HEIGHT, 0.),
-        Some(reveal) => (sidebar_button_height(reveal), 6. - 2. * reveal),
+        Some(reveal) => (ui_core::design::sidebar_metrics(reveal).button, 6. - 2. * reveal),
     };
     let content = div()
         .flex()

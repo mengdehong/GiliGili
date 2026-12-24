@@ -37,6 +37,22 @@ pub const TITLE_LINE: f32 = 22.;
 pub const METADATA_HEIGHT: f32 = 28.;
 pub const ROW_GAP: f32 = 24.;
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct SidebarMetrics {
+    pub button: f32,
+    pub gap: f32,
+    pub inset: f32,
+}
+
+pub fn sidebar_metrics(label_reveal: f32) -> SidebarMetrics {
+    let reduction = 4. * label_reveal;
+    SidebarMetrics {
+        button: RAIL_BUTTON - reduction,
+        gap: ITEM_GAP - reduction,
+        inset: GUTTER - reduction,
+    }
+}
+
 pub fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
     let growth = (width / (280. * scale)).sqrt().clamp(1., 1.65) - 1.;
     (scale * (1. + 0.75 * growth), scale * (1. + growth))

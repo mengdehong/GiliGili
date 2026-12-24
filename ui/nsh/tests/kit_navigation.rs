@@ -9,8 +9,17 @@ use ui_nsh::{
 
 #[component]
 fn NavigationFixture() -> impl IntoElement {
+    fixture_for_device(DeviceKind::AndroidTv)
+}
+
+#[component]
+fn TabletNavigation() -> impl IntoElement {
+    fixture_for_device(DeviceKind::Handheld)
+}
+
+fn fixture_for_device(device: DeviceKind) -> impl IntoElement {
     let keys = signal(true);
-    let ctx = reactive_context(DeviceKind::AndroidTv, keys, Some(540.));
+    let ctx = reactive_context(device, keys, Some(800.));
     let input = InputContext {
         ui_ctx: ctx,
         keys,
@@ -229,5 +238,38 @@ fn fixed_phone_tabs_and_thumb_targets_fit_at_320dp() -> Result<(), String> {
     ui.press("id:me")?;
     assert!(ui.screen().accessibility_state("id:tab-4")?.selected);
     assert!(ui.screen().accessibility_state("id:me")?.selected);
+    Ok(())
+}
+
+#[test]
+fn tablet_rail_ends_above_the_system_bar_and_pins_utility_buttons() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<TabletNavigation>());
+    cfg.environment.os = Os::Android;
+    cfg.environment.safe_area.bottom = px(56.);
+    cfg.viewport = Size {
+        width: px(1280.),
+        height: px(800.),
+    };
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    for height in [800., 390., 680.] {
+        ui.set_viewport(Size {
+            width: px(1280.),
+            height: px(height),
+        })?;
+        let bottom = |id: &str| -> Result<f32, String> {
+            let row = ui.screen().layout(id)?.ok_or("missing row")?;
+            assert!(!row.hidden && !row.clipped, "{id}");
+            Ok(row.bounds.origin.y.0 + row.bounds.size.height.0)
+        };
+        let end = bottom("id:side-rail")?;
+        assert_eq!(end, height - 56.);
+        let gap = end - bottom("id:nine")?;
+        assert!((4.0..=16.1).contains(&gap), "{gap}");
+        if height >= 680. {
+            assert_eq!(gap, 16.);
+        }
+        bottom("id:seven")?;
+    }
     Ok(())
 }

@@ -111,25 +111,40 @@ pub fn destinations<T: Copy + 'static>(
     let count = (browse_items.len() + utility_items.len()) as f32;
     let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
     let scale = if policy.is_tv() { 1.2 } else { 1. };
-    let natural = design::RAIL_BUTTON * scale;
     let measured = signal(policy.content_height() - policy.top_bar_height());
-    let ideal = 2. * design::GUTTER
-        + design::ITEM_GAP * gaps as f32
-        + if has_groups {
-            2. * design::RAIL_SEPARATOR
+    let metrics = computed(move || {
+        design::sidebar_metrics(if ctx.get().shows_rail_labels() {
+            1.
         } else {
             0.
-        };
-    let button = computed(move || {
-        ((measured.get() - 2. - ideal * 0.25) / count.max(1.))
-            .floor()
-            .clamp(if policy.is_tv() { 40. } else { 36. }, natural)
+        })
     });
-
+    let padding = move || {
+        metrics.get().inset * if policy.is_tv() { 1. } else { 2. }
+            + if has_groups {
+                2. * design::RAIL_SEPARATOR
+            } else {
+                0.
+            }
+    };
+    let ideal = move || padding() + metrics.get().gap * gaps as f32;
+    let button = computed(move || {
+        ((measured.get() - 2. - ideal() * 0.25) / count.max(1.))
+            .floor()
+            .clamp(
+                if policy.is_tv() { 40. } else { 36. },
+                metrics.get().button * scale,
+            )
+    });
     let spacing = computed(move || {
-        let button = button.get();
-        let room = measured.get() - button * count - 1.;
-        (room / ideal).clamp(0.25, button / design::RAIL_BUTTON)
+        let room = measured.get() - button.get() * count - 1.;
+        (room / ideal()).clamp(0.25, scale)
+    });
+    let utility_count = utility_items.len() as f32;
+    let pinned = computed(move || {
+        let tools =
+            button.get() * utility_count + (utility_count - 1.) * metrics.get().gap * spacing.get();
+        has_groups && measured.get() >= tools + padding() * spacing.get() + 1. + button.get()
     });
     let render_item = move |RailItem {
                                 value,
@@ -221,10 +236,24 @@ pub fn destinations<T: Copy + 'static>(
                 0.
             })
         })
-        .pb(move || px(ctx.get().overscan_padding().bottom))
+        .mb(move || {
+            px(if policy.is_tablet() {
+                ctx.get().safe_area.bottom
+            } else {
+                0.
+            })
+        })
+        .pb(move || {
+            px(if policy.is_tablet() {
+                0.
+            } else {
+                ctx.get().overscan_padding().bottom
+            })
+        })
         .child(
-            scroll()
+            view()
                 .flex_1()
+                .min_h_0()
                 .w(move || {
                     let p = ctx.get();
                     px(p.rail_width() + p.overscan_padding().left - p.safe_area.left - 1.)
@@ -234,40 +263,55 @@ pub fn destinations<T: Copy + 'static>(
                         measured.set(bounds.size.height.0);
                     }
                 })
-                .child(
-                    view()
+                .child(dynamic(move || {
+                    let group = |items: &[RailItem<T>]| {
+                        view()
+                            .flex_none()
+                            .flex_col()
+                            .items_center()
+                            .gap(move || px(metrics.get().gap * spacing.get()))
+                            .children(items.iter().copied().map(render_item))
+                    };
+                    let main = group(&browse_items);
+                    let tools = group(&utility_items);
+                    let separator = has_groups.then(|| {
+                        view()
+                            .flex_none()
+                            .items_center()
+                            .py(move || px(design::RAIL_SEPARATOR * spacing.get()))
+                            .child(
+                                view()
+                                    .w(move || px(button.get()))
+                                    .h(px(1.))
+                                    .bg(tokens::hairline()),
+                            )
+                    });
+                    let stack = view()
                         .w_full()
-                        .min_h(move || px(measured.get()))
                         .flex_col()
-                        .items_center()
-                        .py(move || px(design::GUTTER * spacing.get()))
-                        .child(
-                            view()
-                                .flex_none()
-                                .flex_col()
-                                .gap(move || px(design::ITEM_GAP * spacing.get()))
-                                .children(browse_items.into_iter().map(render_item)),
+                        .pt(move || px(metrics.get().inset * spacing.get()))
+                        .pb(move || {
+                            px(if policy.is_tv() {
+                                0.
+                            } else {
+                                metrics.get().inset * spacing.get()
+                            })
+                        });
+                    if pinned.get() {
+                        stack
+                            .flex_1()
+                            .min_h_0()
+                            .child(scroll().flex_1().min_h_0().child(main.w_full()))
+                            .child(separator)
+                            .child(tools)
+                    } else {
+                        view().flex_1().min_h_0().child(
+                            scroll()
+                                .flex_1()
+                                .child(stack.child(main).child(separator).child(tools)),
                         )
-                        .children(has_groups.then(|| {
-                            view()
-                                .flex_grow(1.)
-                                .justify_end()
-                                .py(move || px(design::RAIL_SEPARATOR * spacing.get()))
-                                .child(
-                                    view()
-                                        .w(move || px(button.get()))
-                                        .h(px(1.))
-                                        .bg(tokens::hairline()),
-                                )
-                        }))
-                        .child(
-                            view()
-                                .flex_none()
-                                .flex_col()
-                                .gap(move || px(design::ITEM_GAP * spacing.get()))
-                                .children(utility_items.into_iter().map(render_item)),
-                        ),
-                ),
+                    }
+                })),
         )
 }
 

@@ -38,6 +38,18 @@ fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), Stri
             height: px(700.),
         })?;
         assert_eq!(rail(&ui)?, expected);
+        let account = ui
+            .screen()
+            .layout("id:rail-account")?
+            .ok_or("account")?
+            .bounds;
+        let (button, inset) = if expected == 56. {
+            (40., 16.)
+        } else {
+            (36., 12.)
+        };
+        assert_eq!(account.size.height.0, button);
+        assert_eq!(account.origin.y.0 + button, 700. - inset);
     }
     ui.drag(
         "id:sidebar-divider",
