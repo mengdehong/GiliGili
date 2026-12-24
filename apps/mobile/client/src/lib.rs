@@ -10,6 +10,7 @@ pub mod incoming;
 pub mod library;
 pub mod live;
 pub mod live_chat;
+pub mod maintenance;
 pub mod mine;
 pub mod overlay;
 pub mod playback;
@@ -34,7 +35,7 @@ use std::{
 };
 
 use app_core::{
-    Application, NetworkPrefs, RequestError,
+    Application, RequestError,
     network::{Priority, ReadScope},
 };
 use async_channel::{Sender, bounded};
@@ -112,19 +113,6 @@ impl Client {
         }
         #[expect(deprecated, reason = "Keep the mobile ring provider shared with NSH")]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let prefs = NetworkPrefs {
-            cache_max_bytes: 64 << 20,
-            ..NetworkPrefs::default()
-        };
-        let cache = Cache::open_or_memory(prefs.cache_max_bytes);
-        let app = Application::new(
-            adapter::connect(&prefs, cache, adapter::MediaBudget::Compact)
-                .map_err(|_| failure())?,
-            storage::Repositories,
-            WebDav,
-            LocalFiles,
-        )
-        .with_snapshots(PageSnapshots::open_or_memory());
         let preferences = Preferences::load().unwrap_or_else(|_| {
             log::warn!("using safe defaults for unreadable preferences");
             Preferences {
@@ -134,6 +122,15 @@ impl Client {
                 ..Preferences::default()
             }
         });
+        let prefs = &preferences.network;
+        let cache = Cache::open_or_memory(prefs.cache_max_bytes);
+        let app = Application::new(
+            adapter::connect(prefs, cache, adapter::MediaBudget::Compact).map_err(|_| failure())?,
+            storage::Repositories,
+            WebDav,
+            LocalFiles,
+        )
+        .with_snapshots(PageSnapshots::open_or_memory());
         preferences.apply_history(&app);
         let downloads = offline
             .then(|| {
@@ -206,6 +203,7 @@ impl Client {
             {
                 snapshots::invalidate();
             }
+            maintenance::apply(app, &expected.network, &value.network);
             watch.configure(&value);
             if expected.remember() != value.remember() {
                 value.apply_history(app);

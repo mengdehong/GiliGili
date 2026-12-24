@@ -179,6 +179,7 @@ pub struct Preferences {
     pub dynamics: app_core::dynamics::Filters,
     pub feed: FeedPrefs,
     pub navigation: navigation::Navigation,
+    pub network: app_core::NetworkPrefs,
     pub appearance: appearance::Appearance,
     pub card_density: CardDensity,
     pub sidebars: SidebarWidths,
@@ -216,6 +217,10 @@ impl Default for Preferences {
             dynamics: Default::default(),
             feed: FeedPrefs::default(),
             navigation: navigation::Navigation::default(),
+            network: app_core::NetworkPrefs {
+                cache_max_bytes: crate::maintenance::DEFAULT_CACHE_LIMIT,
+                ..Default::default()
+            },
             appearance: Default::default(),
             card_density: CardDensity::default(),
             sidebars: SidebarWidths::default(),
@@ -359,6 +364,18 @@ impl Preferences {
     }
 
     pub fn normalized(mut self) -> Self {
+        self.network.retry_count = self
+            .network
+            .retry_count
+            .min(app_core::NetworkPrefs::MAX_RETRY_COUNT);
+        self.network.retry_delay_ms = self
+            .network
+            .retry_delay_ms
+            .min(app_core::NetworkPrefs::MAX_RETRY_DELAY_MS);
+        self.network.cache_max_bytes = self
+            .network
+            .cache_max_bytes
+            .min(app_core::NetworkPrefs::MAX_CACHE_BYTES);
         self.appearance.normalize();
         self.navigation.normalize();
         self.comments.normalize();
@@ -416,6 +433,24 @@ impl Preferences {
             dynamics: field(&map, "dynamics", default.dynamics),
             feed: field(&map, "feed", default.feed),
             navigation: field(&map, "navigation", default.navigation),
+            network: match map.get("network").and_then(Value::as_object) {
+                None => default.network,
+                Some(network) => app_core::NetworkPrefs {
+                    proxy: field(network, "proxy", default.network.proxy),
+                    http2: field(network, "http2", default.network.http2),
+                    retry_delay_ms: field(
+                        network,
+                        "retry_delay_ms",
+                        default.network.retry_delay_ms,
+                    ),
+                    retry_count: field(network, "retry_count", default.network.retry_count),
+                    cache_max_bytes: field(
+                        network,
+                        "cache_max_bytes",
+                        default.network.cache_max_bytes,
+                    ),
+                },
+            },
             appearance: field(&map, "appearance", default.appearance),
             card_density: field(&map, "card_density", default.card_density),
             sidebars: field(&map, "sidebars", default.sidebars),
@@ -672,6 +707,26 @@ mod tests {
         let saved = Preferences::decode(prefs.encode(Value::Null).unwrap()).unwrap();
         assert_eq!(saved.video.target(main), Some(folder));
         assert_eq!(saved.video.target(other), None);
+    }
+
+    #[test]
+    fn network_decode_keeps_the_mobile_limit_and_valid_overrides() {
+        let legacy = Preferences::decode(json!({"network":{"http2":false, "retry_count":99, "retry_delay_ms":9000,"proxy":"ftp://host"}})).unwrap();
+        assert_eq!(legacy.network.cache_max_bytes, 64 << 20);
+        assert_eq!(
+            legacy.network.retry_count,
+            app_core::NetworkPrefs::MAX_RETRY_COUNT
+        );
+        assert_eq!(
+            legacy.network.retry_delay_ms,
+            app_core::NetworkPrefs::MAX_RETRY_DELAY_MS
+        );
+        assert_eq!(legacy.network.proxy, app_core::network::ProxyMode::System);
+        assert!(!legacy.network.http2);
+        assert_eq!(
+            Preferences::decode(legacy.encode(Value::Null).unwrap()).unwrap(),
+            legacy
+        );
     }
 
     #[test]

@@ -23,6 +23,8 @@ impl Hit {
         let aliases = match self.setting {
             Setting::More(Detail::Navigation) => "启动页 首页 导航栏 侧栏宽度",
             Setting::Rules => "正则 关键词 UID 用户 黑名单",
+            Setting::Proxy => "SOCKS5 SOCKS5H HTTP 直连",
+            Setting::CacheUsage => "缓存用量 占用 大小 空间",
             Setting::Remember => "无痕 隐私",
             Setting::WatchSync => "历史 跨端 云端 续播 记录",
             Setting::ManageAccounts => "登录 用途 游客",

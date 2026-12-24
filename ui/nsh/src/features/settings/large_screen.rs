@@ -73,6 +73,7 @@ impl Editor {
             self.viewing.replace(root);
         }
         self.category.set(cat);
+        self.network.enter(self.shell, cat);
         self.message.set(String::new());
         if let Some(first) = cat.items(false).find(|&item| self.visible(item)) {
             self.focus_item(first);

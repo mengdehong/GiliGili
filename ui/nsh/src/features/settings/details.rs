@@ -14,6 +14,8 @@ pub(super) enum Detail {
     Posts,
     Navigation,
     Typeface,
+    Network,
+    Cache,
 }
 
 impl Detail {
@@ -24,6 +26,8 @@ impl Detail {
             Self::Posts => ("settings-post-filter", "动态屏蔽"),
             Self::Video => ("settings-feed", "视频过滤"),
             Self::Typeface => ("settings-danmaku-style", "弹幕字号与样式"),
+            Self::Network => ("settings-network", "网络连接"),
+            Self::Cache => ("settings-cache", "缓存管理"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
         }
     }
@@ -33,12 +37,18 @@ impl Detail {
             Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
             Self::Navigation => Category::Appearance,
             Self::Typeface => Category::Danmaku,
+            Self::Network | Self::Cache => Category::Privacy,
         }
     }
 
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Network => &[
+                ("接口请求", &[Proxy, Http2]),
+                ("网络重试", &[RetryCount, RetryDelay]),
+            ],
+            Self::Cache => &[("请求与页面缓存", &[CacheUsage, CacheLimit, ClearCache])],
             Self::Typeface => &[
                 (
                     "弹幕字号",
@@ -145,6 +155,8 @@ impl Detail {
                 usize::from(p.dynamics.hide_commercial) + p.dynamics.hidden_cards.len(),
             ),
             Self::Navigation => p.navigation.home_start.label().into(),
+            Self::Network => network::proxy_name(&p.network.proxy).into(),
+            Self::Cache => Setting::CacheLimit.value(p),
             Self::Typeface => format!(
                 "{} / {}",
                 Control::WindowSize.value(&p.danmaku),
@@ -208,6 +220,8 @@ impl Editor {
                 Detail::Video => "feed-settings",
                 Detail::Navigation => "navigation-settings",
                 Detail::Typeface => "danmaku-settings",
+                Detail::Cache => "cache-settings",
+                Detail::Network => "network-settings",
             })
             .flex_none()
             .w_full()
@@ -267,6 +281,10 @@ impl Editor {
             .shell
             .preferences
             .with_untracked(|prefs| match setting {
+                Setting::Proxy => match &prefs.network.proxy {
+                    app_core::network::ProxyMode::Manual(url) => url.to_string(),
+                    _ => String::new(),
+                },
                 Setting::CommentWords => prefs.comments.keywords.join(","),
                 Setting::PostWords => prefs.dynamics.keywords.join(","),
                 Setting::Rates => prefs
@@ -300,6 +318,16 @@ impl Editor {
         }
         let client = self.shell.client.get();
         let mut prefs = self.shell.preferences.get_untracked();
+        if setting == Setting::Proxy {
+            match value.parse() {
+                Ok(proxy) => {
+                    prefs.network.proxy = app_core::network::ProxyMode::Manual(proxy);
+                    self.persist_then(prefs, move || self.close_text());
+                }
+                Err(error) => self.text.error.set(String::from(error)),
+            }
+            return;
+        }
         if setting == Setting::Rates {
             match prefs.set_rates(value) {
                 Ok(()) => self.persist_then(prefs.normalized(), move || self.close_text()),
@@ -357,6 +385,11 @@ impl Editor {
                 "settings-words",
                 "多个词用逗号分隔，忽略大小写。留空可清除。",
                 MAX_INPUT,
+            ),
+            Setting::Proxy => (
+                "settings-proxy-input",
+                "输入地址和端口，如 http://127.0.0.1:7890。支持 HTTP、SOCKS5 和 SOCKS5H，不含账号密码。",
+                512,
             ),
             Setting::Rates => (
                 "settings-rates-input",

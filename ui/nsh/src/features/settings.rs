@@ -4,6 +4,7 @@ pub(crate) mod feed;
 mod fields;
 mod large_screen;
 mod navigation;
+mod network;
 mod phone;
 mod preview;
 mod rules;
@@ -170,7 +171,11 @@ impl Category {
                 ),
             ],
             Self::Privacy if phone => &[("记录与隐私", &[Remember])],
-            Self::Privacy => &[("记录与隐私", &[Remember]), ("操作", &[Shortcuts])],
+            Self::Privacy => &[
+                ("记录与隐私", &[Remember]),
+                ("操作", &[Shortcuts]),
+                ("网络与数据", &[More(Detail::Network), More(Detail::Cache)]),
+            ],
             Self::Content => &[
                 ("首页推荐", &[Source, Keep]),
                 (
@@ -239,6 +244,7 @@ struct Editor {
     viewing: Stored<Category>,
     anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
     accounts: accounts::Panel,
+    network: network::Panel,
     search: search::Search,
     offset: Stored<Points>,
     origin: Stored<Option<(Category, Points)>>,
@@ -270,6 +276,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         viewing: stored(Category::Playback),
         anchors: stored(Default::default()),
         accounts: accounts::Panel::new(shell),
+        network: network::Panel::new(),
         search: search::Search::new(),
         offset: stored(px(0.)),
         origin: stored(None),
@@ -387,6 +394,7 @@ pub(super) fn page(
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
                         || editor.accounts.open.get()
+                        || editor.network.confirm.get()
                         || editor.shortcuts_open.get()
                         || editor.text.setting.get().is_some()
                         || editor.search.open.get()
@@ -460,6 +468,7 @@ pub(super) fn page(
             move || editor.navigation.open(),
             move || editor.navigation_view(),
         ))
+        .child(when(editor.network.confirm, move || editor.cache_dialog()))
         .child(when(editor.accounts.open, move || editor.folder_view()))
         .child(when(editor.shortcuts_open, move || {
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
@@ -584,6 +593,7 @@ impl Editor {
             let value = move || {
                 self.shell.preferences.with(|prefs| match setting {
                     Setting::ManageAccounts => self.accounts.name(),
+                    Setting::CacheUsage => self.network.summary(),
                     Setting::FavoriteFolder => self.accounts.folder(prefs),
                     Setting::Order(group) => group.summary(prefs, self.shell),
                     _ => setting.value(prefs),
@@ -643,6 +653,7 @@ impl Editor {
             && self.focus.get() == area
             && self.picker.get().is_none()
             && !self.accounts.open.get()
+            && !self.network.confirm.get()
             && !self.shortcuts_open.get()
             && !self.search.open.get()
             && self.text.setting.get().is_none()
@@ -654,6 +665,10 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.network.confirm.get_untracked() {
+            self.network.confirm.set(false);
+            return;
+        }
         if self.accounts.open.get_untracked() {
             self.close_folders();
             return;
@@ -705,6 +720,10 @@ impl Editor {
             match result {
                 Ok(()) => {
                     self.shell.preferences.set(prefs.normalized());
+                    if self.category.get_untracked() == Category::Detail(Detail::Cache) {
+                        self.network
+                            .enter(self.shell, self.category.get_untracked());
+                    }
                     self.message.set("已保存".into());
                     saved();
                 }
@@ -728,6 +747,12 @@ impl Editor {
             return;
         }
         match setting {
+            Setting::CacheUsage => {
+                return self
+                    .network
+                    .enter(self.shell, Category::Detail(Detail::Cache));
+            }
+            Setting::ClearCache => return self.network.ask(),
             Setting::FavoriteFolder => return self.open_folders(),
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
@@ -815,12 +840,15 @@ impl Editor {
             } else {
                 (current + count - 1) % count
             };
-            self.persist(setting.apply(&prefs, choice));
+            self.choose_option(setting, choice);
         }
     }
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
+        if self.network.confirm.get_untracked() {
+            return self.cache_key(key);
+        }
         if self.accounts.open.get_untracked() {
             return self.folder_key(key);
         }
@@ -859,9 +887,7 @@ impl Editor {
             match key {
                 "up" | "left" => self.choice.set(selected.saturating_sub(1)),
                 "down" | "right" => self.choice.set((selected + 1).min(count - 1)),
-                "ok" => {
-                    self.persist(setting.apply(&self.shell.preferences.get_untracked(), selected))
-                }
+                "ok" => self.choose_option(setting, selected),
                 _ => {}
             }
             self.choices.scroll_to_index(
@@ -948,7 +974,7 @@ impl Editor {
                     self.shell.note_touch_input();
                     let index = at.index();
                     self.choice.set(index);
-                    self.persist(setting.apply(&self.shell.preferences.get_untracked(), index));
+                    self.choose_option(setting, index);
                 },
             )
             .h(move || px(ctx.get().sheet_row_height()))

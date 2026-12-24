@@ -21,6 +21,13 @@ pub(super) enum Setting {
     Hold,
     Quality,
     Remember,
+    Proxy,
+    Http2,
+    RetryCount,
+    RetryDelay,
+    CacheUsage,
+    CacheLimit,
+    ClearCache,
     WatchSync,
     EndBehavior,
     Skip,
@@ -154,6 +161,13 @@ impl Setting {
             Self::PreferredCodec => ("settings-codec", "首选视频编码"),
             Self::Hold => ("settings-hold", "长按临时倍速"),
             Self::Quality => ("settings-quality", "默认清晰度"),
+            Self::Proxy => ("settings-proxy", "代理服务器"),
+            Self::Http2 => ("settings-http2", "启用 HTTP/2"),
+            Self::RetryCount => ("settings-retry-count", "失败重试次数"),
+            Self::RetryDelay => ("settings-retry-delay", "重试间隔"),
+            Self::CacheUsage => ("settings-cache-usage", "HTTP 缓存 / 页面缓存"),
+            Self::CacheLimit => ("settings-cache-limit", "HTTP 缓存上限"),
+            Self::ClearCache => ("settings-clear-cache", "清理缓存"),
             Self::Remember => ("settings-remember", "本机观看和搜索记录"),
             Self::WatchSync => ("settings-watch-sync", "同步观看进度到哔哩哔哩"),
             Self::EndBehavior => ("settings-end-behavior", "播完后"),
@@ -217,6 +231,9 @@ impl Setting {
             Self::WatchSync => {
                 "使用观看记录账号续播并上报进度。游客、不记记录或云端暂停记录时不同步。"
             }
+            Self::Proxy => "用于应用接口请求，不改变系统图片加载或原生播放器的网络设置。",
+            Self::CacheUsage => "点击刷新用量，不含离线下载和系统图片缓存。",
+            Self::ClearCache => "清理请求与页面缓存，保留下载和个人数据。",
             Self::Remember => {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
             }
@@ -363,6 +380,72 @@ impl Setting {
                 |p, v| p.card_density = v,
             ),
             Self::WatchSync => toggle(p.watch_sync, |p, b| p.watch_sync = b),
+            Self::Proxy => {
+                use app_core::network::ProxyMode;
+                Menu {
+                    selected: match p.network.proxy {
+                        ProxyMode::System => 0,
+                        ProxyMode::Direct => 1,
+                        ProxyMode::Manual(_) => 2,
+                    },
+                    labels: ["跟随系统", "直连", "手动代理"].map(String::from).to_vec(),
+                    write: Box::new(|p, i| match i {
+                        0 => p.network.proxy = ProxyMode::System,
+                        1 => p.network.proxy = ProxyMode::Direct,
+                        _ => {}
+                    }),
+                }
+            }
+            Self::Http2 => toggle(p.network.http2, |p, b| p.network.http2 = b),
+            Self::RetryCount => choices(
+                p.network.retry_count,
+                (0..=app_core::NetworkPrefs::MAX_RETRY_COUNT).map(|v| {
+                    (
+                        v,
+                        if v == 0 {
+                            "不重试".into()
+                        } else {
+                            format!("{v} 次")
+                        },
+                    )
+                }),
+                |p, v| p.network.retry_count = v,
+            ),
+            Self::RetryDelay => {
+                let mut delays: Vec<_> = (0..=app_core::NetworkPrefs::MAX_RETRY_DELAY_MS)
+                    .step_by(100)
+                    .collect();
+                delays.push(p.network.retry_delay_ms);
+                delays.sort_unstable();
+                delays.dedup();
+                choices(
+                    p.network.retry_delay_ms,
+                    delays.into_iter().map(|v| (v, format!("{v} 毫秒"))),
+                    |p, v| p.network.retry_delay_ms = v,
+                )
+            }
+            Self::CacheLimit => {
+                let mut limits = mobile_client::maintenance::CACHE_LIMITS.to_vec();
+                limits.push(p.network.cache_max_bytes);
+                limits.sort_unstable();
+                limits.dedup();
+                choices(
+                    p.network.cache_max_bytes,
+                    limits.into_iter().map(|v| {
+                        (
+                            v,
+                            if v == 0 {
+                                "已停用".into()
+                            } else {
+                                ui_model::format::format_bytes(v)
+                            },
+                        )
+                    }),
+                    |p, v| p.network.cache_max_bytes = v,
+                )
+            }
+            Self::CacheUsage => Link(String::new()),
+            Self::ClearCache => Link("清理".into()),
             Self::Remember => choices(
                 p.history_mode,
                 HistoryMode::ALL.map(|v| (v, v.label())),
