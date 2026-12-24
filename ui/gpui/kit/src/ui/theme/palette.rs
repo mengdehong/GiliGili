@@ -425,15 +425,10 @@ impl Palette {
     }
 
     fn mica_colors(self, fill: Rgba) -> [Rgba; 3] {
-        let strength = 1. / fill.a.sqrt().max(0.5);
-        let (light, shade) = if self.is_dark() {
-            (0.085, 0.09)
-        } else {
-            (0.38, 0.045)
-        };
-        let highlight = fill.blend(rgb(0xffffff).opacity(light * strength));
-        let shade = rgb(0).opacity(shade * strength);
-        let shadow = fill.blend(rgb(self.accent).opacity(0.035 * strength)).blend(shade);
+        let [light, tint, shade] = design::mica_opacities(self.is_dark(), fill.a);
+        let highlight = fill.blend(rgb(0xffffff).opacity(light));
+        let shade = rgb(0).opacity(shade);
+        let shadow = fill.blend(rgb(self.accent).opacity(tint)).blend(shade);
         [highlight, shadow, shade]
     }
 

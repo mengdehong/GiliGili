@@ -22,6 +22,22 @@ fn rail_previews_collapses_and_restores_across_split_screen() -> Result<(), Stri
     assert_eq!(rail(&ui)?, 56.);
     ui.drag_and_hold(
         "id:sidebar-divider",
+        point(px(24.), px(0.)),
+        DragOptions::default(),
+    )?;
+    let home = ui.screen().layout("id:rail-home")?.unwrap().bounds;
+    assert_eq!(home.size.width.0, rail(&ui)? - 16.);
+    assert_eq!(home.size.height.0, 38.);
+    ui.drop_held()?;
+    assert_eq!(rail(&ui)?, 104.);
+    ui.drag(
+        "id:sidebar-divider",
+        point(px(-48.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(rail(&ui)?, 56.);
+    ui.drag_and_hold(
+        "id:sidebar-divider",
         point(px(70.), px(0.)),
         DragOptions::default(),
     )?;

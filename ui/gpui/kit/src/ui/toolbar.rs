@@ -143,7 +143,7 @@ impl ToolbarTab {
     }
 
     pub fn width(&self) -> f32 {
-        14. * self.label.chars().count() as f32 + 18.
+        ui_core::design::toolbar_tab_width(self.label)
     }
 
     pub fn segment(self, scale: f32, palette: Palette) -> Tab {

@@ -1,6 +1,6 @@
 use super::{
     InputContext,
-    controls::render_icon_button,
+    controls::icon_button_base,
     focus::{focus_chrome, shows_focus},
     style::{icon, selection},
 };
@@ -8,8 +8,99 @@ use crate::{
     policy::UiContext,
     tokens::{self, ControlScale},
 };
-use nsh_core::prelude::*;
+use nsh_core::{element::ImageSrc, prelude::*};
 use ui_model::design;
+
+fn navigation_surface(ctx: Memo<UiContext>, vertical: bool) -> View {
+    if !ctx.get_untracked().is_tablet() {
+        return view().bg(tokens::CHROME);
+    }
+    let colors = computed(|| {
+        let fill = tokens::CHROME.rgba();
+        let [light, tint, shade] = design::mica_opacities(dark(), 1.);
+        [
+            fill.blend(rgb(0xffffff).opacity(light)),
+            fill.blend(tokens::ACCENT.rgba().opacity(tint))
+                .blend(rgb(0).opacity(shade)),
+        ]
+    });
+    let surface = if vertical {
+        view().bg_linear_to_b()
+    } else {
+        view().bg_linear_to_r()
+    };
+    surface
+        .gradient_from(move || colors.get()[0])
+        .gradient_to(move || colors.get()[1])
+        .child(navigation_grain())
+}
+
+fn navigation_grain() -> View {
+    use design::{GRAIN_EDGE, GRAIN_OPACITY};
+    static TILE: std::sync::OnceLock<ImageSrc> = std::sync::OnceLock::new();
+    let tile = TILE.get_or_init(|| {
+        let mut next = design::grain_pixels();
+        let bytes = (0..GRAIN_EDGE * GRAIN_EDGE)
+            .flat_map(|_| {
+                let gray = next();
+                [gray, gray, gray, (255. * GRAIN_OPACITY).round() as u8]
+            })
+            .collect::<Vec<_>>();
+        ImageSrc::rgba(GRAIN_EDGE, GRAIN_EDGE, bytes)
+    });
+    let size = signal((0., 0.));
+    let grid = computed(move || {
+        let edge = GRAIN_EDGE as f32 / pixel_ratio().max(1.);
+        let (w, h) = size.get();
+        (edge, (w / edge).ceil() as usize, (h / edge).ceil() as usize)
+    });
+    view()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .on_layout(move |b: &Bounds<Points>| size.set((b.size.width.0, b.size.height.0)))
+        .child(dynamic(move || {
+            let (edge, cols, rows) = grid.get();
+            (0..rows)
+                .map(|_| {
+                    view()
+                        .flex_none()
+                        .flex_row()
+                        .children((0..cols).map(|_| image(tile.clone()).size(px(edge)).flex_none()))
+                })
+                .collect::<Vec<_>>()
+        }))
+}
+
+pub(super) fn navigation_button(
+    base: View,
+    ctx: Memo<UiContext>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    selected: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    super::focus::focus_ring_only(base, ctx, focused, tokens::radius::SM)
+        .bg(move || {
+            if selected() {
+                tokens::SELECTION.rgba()
+            } else if shows_focus(ctx.get(), focused()) {
+                tokens::FOCUS_SURFACE.rgba()
+            } else {
+                tokens::transparent()
+            }
+        })
+        .hover(|s| {
+            s.bg(move || {
+                if selected() {
+                    tokens::SELECTION.rgba()
+                } else {
+                    tokens::HOVER.rgba()
+                }
+            })
+        })
+        .active(|s| s.bg(tokens::PRESSED))
+}
 
 #[derive(Clone, PartialEq)]
 pub struct RailProfile {
@@ -17,11 +108,67 @@ pub struct RailProfile {
     pub avatar: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reselect {
+    Open,
+    Top,
+    Refresh,
+    Loading,
+}
+
+fn notification_badge(ctx: Memo<UiContext>, count: Memo<u64>) -> impl IntoElement {
+    when(
+        move || count.get() > 0,
+        move || {
+            let badge = view()
+                .test_id("rail-unread")
+                .absolute()
+                .pointer_events(PointerEvents::None);
+            let policy = ctx.get_untracked();
+            if !policy.is_tablet() {
+                return badge
+                    .top(px(4.))
+                    .right(px(4.))
+                    .size(px(8. * policy.rail_scale()))
+                    .rounded(px(5.))
+                    .bg(tokens::status::DANGER);
+            }
+            let compact = move || !ctx.get().shows_rail_labels();
+            let height = move || px(if compact() { 12. } else { 16. });
+            badge
+                .top_0()
+                .right_0()
+                .min_w(height)
+                .h(height)
+                .px(move || px(if compact() { 2. } else { 4. }))
+                .rounded(px(4.))
+                .bg(tokens::ACCENT)
+                .items_center()
+                .justify_center()
+                .child(
+                    text(move || {
+                        let max = if compact() { 9 } else { 99 };
+                        if count.get() > max {
+                            format!("{max}+")
+                        } else {
+                            count.get().to_string()
+                        }
+                    })
+                    .text_color(tokens::ON_ACCENT)
+                    .text_size(move || px(if compact() { 9. } else { 11. }))
+                    .line_height(height)
+                    .number_of_lines(1),
+                )
+        },
+    )
+}
+
 #[derive(Clone, Copy)]
 pub struct RailItem<T> {
     pub value: T,
     pub profile: Option<Memo<Option<RailProfile>>>,
-    pub unread: Option<Memo<bool>>,
+    pub unread: Option<Memo<u64>>,
+    pub reselect: Option<Memo<Reselect>>,
     pub id: &'static str,
     pub glyph: &'static str,
     pub label: &'static str,
@@ -120,13 +267,8 @@ pub fn destinations<T: Copy + 'static>(
     let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
     let scale = if policy.is_tv() { 1.2 } else { 1. };
     let measured = signal(policy.content_height() - policy.top_bar_height());
-    let metrics = computed(move || {
-        design::sidebar_metrics(if ctx.get().shows_rail_labels() {
-            1.
-        } else {
-            0.
-        })
-    });
+    let reveal = computed(move || ctx.get().rail_label_reveal());
+    let metrics = computed(move || design::sidebar_metrics(reveal.get()));
     let padding = move || {
         metrics.get().inset * if policy.is_tv() { 1. } else { 2. }
             + if has_groups {
@@ -144,6 +286,14 @@ pub fn destinations<T: Copy + 'static>(
                 metrics.get().button * scale,
             )
     });
+    let item_width = move || {
+        let p = ctx.get();
+        if p.is_tablet() || p.shows_rail_labels() {
+            p.rail_width() - 2. * design::SMALL_GAP
+        } else {
+            button.get()
+        }
+    };
     let spacing = computed(move || {
         let room = measured.get() - button.get() * count - 1.;
         (room / ideal()).clamp(0.25, scale)
@@ -158,32 +308,60 @@ pub fn destinations<T: Copy + 'static>(
                                 value,
                                 profile,
                                 unread,
+                                reselect,
                                 glyph,
                                 id,
                                 label,
                             }: RailItem<T>| {
         let focused = move || focused(value);
         let active = move || active(value);
+        let action = move || reselect.map_or(Reselect::Open, |state| state.get());
         let hint = move || {
+            if let Some(count) = unread.map(|count| count.get()).filter(|n| *n > 0) {
+                return format!("{label} · {count} 条未读");
+            }
             profile
                 .and_then(|p| p.get())
                 .map_or_else(|| label.to_string(), |p| format!("{label} · {}", p.name))
         };
+        let tooltip = move || match action() {
+            Reselect::Top => "单击回到顶部，双击刷新".to_owned(),
+            Reselect::Refresh => "双击刷新".to_owned(),
+            Reselect::Loading => "正在刷新".to_owned(),
+            Reselect::Open => hint(),
+        };
         let size = design::RAIL_ICON * scale;
         let glyph = move || {
-            icon(glyph, size, move || {
-                (if shows_focus(ctx.get(), focused()) || active() {
-                    tokens::ACCENT
-                } else if policy.family() == crate::policy::UiFamily::LargeScreen {
-                    tokens::INK
-                } else {
-                    tokens::MUTED
+            let source = if policy.is_tablet() {
+                ImageSrc::svg_markup(&design::sidebar_icon(glyph))
+            } else {
+                ImageSrc::svg_markup(glyph)
+            };
+            svg(source)
+                .size(px(size))
+                .flex_none()
+                .text_color(move || {
+                    (if shows_focus(ctx.get(), focused()) || active() {
+                        tokens::ACCENT
+                    } else if policy.family() == crate::policy::UiFamily::LargeScreen {
+                        tokens::INK
+                    } else {
+                        tokens::MUTED
+                    })
+                    .rgba()
                 })
-                .rgba()
-            })
-            .into_element()
+                .into_element()
         };
+        let hovered = signal(false);
         let visual = match profile {
+            None if reselect.is_some() => dynamic(move || {
+                if hovered.get() && action() == Reselect::Top {
+                    icon(tokens::icons::MOVE_UP, size, || tokens::ACCENT.rgba()).into_element()
+                } else {
+                    glyph()
+                }
+            })
+            .into_element(),
             Some(profile) => dynamic(move || match profile.get().and_then(|p| p.avatar) {
                 Some(url) => super::media::avatar(Some(&url), size).into_element(),
                 None => glyph(),
@@ -195,47 +373,43 @@ pub fn destinations<T: Copy + 'static>(
             .test_id(id)
             .element_ref(&super::focus::reveal_focused(ctx, focused))
             .h(move || px(button.get()))
-            .w(move || {
-                px(if ctx.get().shows_rail_labels() {
-                    ctx.get().rail_width() - 16.
-                } else {
-                    button.get()
-                })
-            })
+            .w(move || px(item_width()))
             .flex_row()
             .gap(px(design::SMALL_GAP))
             .flex_none()
             .items_center()
-            .justify_center()
+            .when(policy.is_tablet(), |row| {
+                row.overflow_hidden().pl(px(
+                    (design::RAIL_BUTTON - size) / 2. - tokens::focus::POINTER_BORDER
+                ))
+            })
+            .when(!policy.is_tablet(), |row| row.justify_center())
             .role(AccessibilityRole::Button)
             .label(hint)
-            .tooltip(super::controls::icon_hint(hint))
+            .tooltip(super::controls::icon_hint(tooltip))
+            .when(reselect.is_some(), |row| {
+                row.on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+                    .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+            })
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
             .on_press(move || {
                 input.note_touch();
                 press(value);
             })
             .child(visual);
-        let base = base.child(unread.map(|visible| {
-            when(
-                move || visible.get(),
-                move || {
-                    view()
-                        .test_id("rail-unread")
-                        .absolute()
-                        .top(px(4.))
-                        .right(px(4.))
-                        .size(px(8. * scale))
-                        .rounded(px(5.))
-                        .bg(tokens::status::DANGER)
-                },
-            )
-        }));
+        let base = base.child(unread.map(|count| notification_badge(ctx, count)));
         let base = base.child(when(
-            move || ctx.get().shows_rail_labels(),
+            move || reveal.get() > 0.,
             move || {
                 text(label)
-                    .text_size(px(14. * scale))
+                    .when(policy.is_tablet(), |label| {
+                        label.flex_none().opacity(move || reveal.get())
+                    })
+                    .text_size(px(if policy.is_tablet() {
+                        design::TAB_FONT
+                    } else {
+                        14. * scale
+                    }))
                     .number_of_lines(1)
                     .text_color(move || {
                         (if active() {
@@ -247,16 +421,33 @@ pub fn destinations<T: Copy + 'static>(
                     })
             },
         ));
-        focus_chrome(base, ctx, focused, active, tokens::radius::SM)
+        if policy.is_tablet() {
+            navigation_button(base, ctx, focused, active)
+                .rounded(move || px(design::TAB_RADIUS - 2. * reveal.get()))
+        } else {
+            focus_chrome(base, ctx, focused, active, tokens::radius::SM)
+        }
     };
 
-    view()
+    navigation_surface(ctx, true)
         .test_id("side-rail")
-        .bg(tokens::CHROME)
         .flex_none()
         .flex_col()
-        .border_r_1()
-        .border_color(tokens::hairline)
+        .when(!policy.is_tablet(), |rail| {
+            rail.border_r_1().border_color(tokens::hairline)
+        })
+        .when(policy.is_tablet(), |rail| {
+            rail.child(
+                view()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(1.))
+                    .bg(tokens::BORDER)
+                    .pointer_events(PointerEvents::None),
+            )
+        })
         .pl(move || px(ctx.get().safe_area.left))
         .pt(move || {
             px(if policy.family() == crate::policy::UiFamily::Phone {
@@ -285,7 +476,9 @@ pub fn destinations<T: Copy + 'static>(
                 .min_h_0()
                 .w(move || {
                     let p = ctx.get();
-                    px(p.rail_width() + p.overscan_padding().left - p.safe_area.left - 1.)
+                    px(p.rail_width() + p.overscan_padding().left
+                        - p.safe_area.left
+                        - if p.is_tablet() { 0. } else { 1. })
                 })
                 .on_layout(move |bounds: &Bounds<Points>| {
                     if bounds.size.height.0 > 0. {
@@ -310,9 +503,21 @@ pub fn destinations<T: Copy + 'static>(
                             .py(move || px(design::RAIL_SEPARATOR * spacing.get()))
                             .child(
                                 view()
-                                    .w(move || px(button.get()))
+                                    .w(move || {
+                                        px(if policy.is_tablet() {
+                                            item_width()
+                                        } else {
+                                            button.get()
+                                        })
+                                    })
                                     .h(px(1.))
-                                    .bg(tokens::hairline),
+                                    .bg(move || {
+                                        if policy.is_tablet() {
+                                            tokens::BORDER.rgba()
+                                        } else {
+                                            tokens::hairline()
+                                        }
+                                    }),
                             )
                     });
                     let stack = view()
@@ -392,10 +597,21 @@ pub fn toolbar_at(
             8.
         }
     };
-    view()
+    let shift = computed(move || {
+        let p = ctx.get();
+        let align = align_content();
+        let offset = if align { p.rail_width() } else { 0. };
+        let minimum = if p.is_tablet() && align {
+            320. + 2. * inset()
+        } else {
+            460.
+        };
+        let room = (p.content_width() - left.get() - right.get() - minimum).max(0.);
+        (offset + right.get() - left.get()).clamp(-room, room)
+    });
+    navigation_surface(ctx, false)
         .w_full()
         .flex_none()
-        .bg(tokens::CHROME)
         .pt(move || px(ctx.get().overscan_padding().top))
         .pl(move || px(ctx.get().overscan_padding().left + inset()))
         .pr(move || px(ctx.get().overscan_padding().right + inset()))
@@ -415,24 +631,8 @@ pub fn toolbar_at(
                 .child(
                     view()
                         .flex_1()
-                        .pl(move || {
-                            let p = ctx.get();
-                            let pad = if align_content() { p.rail_width() } else { 0. }
-                                + right.get()
-                                - left.get();
-                            px(pad.clamp(
-                                0.,
-                                (p.content_width() - left.get() - right.get() - 460.).max(0.),
-                            ))
-                        })
-                        .pr(move || {
-                            let p = ctx.get();
-                            let offset = if align_content() { p.rail_width() } else { 0. };
-                            px((left.get() - right.get() - offset).clamp(
-                                0.,
-                                (p.content_width() - left.get() - right.get() - 460.).max(0.),
-                            ))
-                        })
+                        .pl(move || px(shift.get().max(0.)))
+                        .pr(move || px((-shift.get()).max(0.)))
                         .min_w_0()
                         .overflow_hidden()
                         .justify_center()
@@ -480,7 +680,12 @@ fn toolbar_action(
     } else {
         design::TOOLBAR_BUTTON
     });
-    let button = render_icon_button(ctx, glyph, label, size, focused, active, enabled, press);
+    let button = icon_button_base(ctx, glyph, label, size, focused, active, enabled, press);
+    let focused = move || enabled() && focused();
+    if policy.is_tablet() {
+        return navigation_button(button, ctx, focused, active);
+    }
+    let button = focus_chrome(button, ctx, focused, active, tokens::radius::MD);
     if size.is_some() {
         button.rounded(px(tokens::radius::SM))
     } else {

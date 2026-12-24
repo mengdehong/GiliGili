@@ -232,6 +232,10 @@ pub(super) fn large_swipe(b: Browser, swipe: Swipe) -> bool {
 pub(super) fn large_toolbar(b: Browser) -> View {
     let ctx = b.shell.ui_ctx;
     use crate::kit::tabs::{ScrollableTabs, TabItem};
+    let selected = move || {
+        b.route
+            .with(|route| focus_range(b, route).map_or(0, |range| range.0))
+    };
     ScrollableTabs::new().view(
         ctx,
         move || {
@@ -246,19 +250,16 @@ pub(super) fn large_toolbar(b: Browser) -> View {
                 .map(|(i, title)| TabItem::new(*title).with_test_id(format!("channel-option-{i}")))
                 .collect()
         },
-        move || {
-            b.route
-                .with(|route| focus_range(b, route).map_or(0, |range| range.0))
-        },
+        selected,
         move || match b.focus.get() {
             Focus::Filter(i) => Some(i),
             _ => None,
         },
-        move |index| {
+        b.grid_tab_press(selected, move |index| {
             if let Some(tab) = b.route.with_untracked(Browse::tab) {
                 activate(b, tab, index);
             }
-        },
+        }),
     )
 }
 

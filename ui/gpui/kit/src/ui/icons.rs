@@ -235,9 +235,7 @@ impl AssetSource for Icons {
                 return Ok(None);
             };
             let svg = std::str::from_utf8(bytes)?;
-            return Ok(Some(Cow::Owned(
-                svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#).into_bytes(),
-            )));
+            return Ok(Some(Cow::Owned(ui_core::design::sidebar_icon(svg).into_bytes())));
         }
         if let Some(name) = path.strip_prefix("iconoir/").or_else(|| path.strip_prefix("icons/")) {
             if name == "LICENSE" {

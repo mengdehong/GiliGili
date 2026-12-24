@@ -1,6 +1,6 @@
 use super::*;
 use crate::kit::{
-    navigation::{RailItem, RailPlacement, destinations},
+    navigation::{RailItem, RailPlacement, Reselect, destinations},
     tabs::{ScrollableTabs, TabItem},
 };
 use mobile_client::preferences::navigation::Navigation;
@@ -301,7 +301,69 @@ pub(super) fn rail_icon(item: Primary) -> (&'static str, &'static str) {
     }
 }
 
+fn double_tap<T: Copy + Eq + 'static>() -> impl Fn(T) -> bool + Copy {
+    use std::time::{Duration, Instant};
+    let last = stored(None::<(T, Instant)>);
+    move |item| {
+        let now = Instant::now();
+        if last.get().is_some_and(|(previous, at)| {
+            previous == item && now.duration_since(at) <= Duration::from_millis(350)
+        }) {
+            last.replace(None);
+            true
+        } else {
+            last.replace(Some((item, now)));
+            false
+        }
+    }
+}
+
 impl Browser {
+    fn grid_top(self) {
+        if self.away.get_untracked() {
+            self.focus.set(Focus::Card(0));
+            self.anchor.replace(0);
+            self.list.scroll_to_offset(px(0.), !reduce_motion());
+        }
+    }
+
+    pub(super) fn grid_tab_press(
+        self,
+        selected: impl Fn() -> usize + Copy + 'static,
+        activate: impl Fn(usize) + Copy + 'static,
+    ) -> impl Fn(usize) + Copy {
+        let double = double_tap();
+        move |index| {
+            self.shell.note_touch_input();
+            if self.shell.policy_untracked().is_tablet() && selected() == index {
+                if double(index) {
+                    self.grid_top();
+                }
+            } else {
+                activate(index);
+            }
+        }
+    }
+
+    fn rail_action(self, item: Primary) -> Reselect {
+        let current = self.route.with(|route| {
+            destination(route, self.shell.family) == item
+                && (matches!(
+                    route,
+                    Browse::Home(_) | Browse::Channel(_) | Browse::Live(..)
+                ) || social::timeline(route))
+        });
+        if !current {
+            Reselect::Open
+        } else if self.away.get() {
+            Reselect::Top
+        } else if self.loading.get() {
+            Reselect::Loading
+        } else {
+            Reselect::Refresh
+        }
+    }
+
     pub(super) fn reconcile_navigation(self, nav: &Chrome) {
         if !self.route.with_untracked(|r| nav.visible(r)) {
             self.home(Tab::Feed(nav.home));
@@ -488,6 +550,9 @@ impl Browser {
                 main: nav.side_rail_groups().0.len(),
             }
         };
+        let reselect =
+            matches!(owner, RailOwner::Browse) && self.shell.policy_untracked().is_tablet();
+        let double = double_tap();
         let items = nav
             .primary
             .iter()
@@ -510,7 +575,17 @@ impl Browser {
                     value,
                     profile: (value == Primary::Mine && self.shell.family == UiFamily::LargeScreen)
                         .then(|| self.mine_state.rail_profile()),
-                    unread: (value == Primary::Notifications).then_some(self.notices.any),
+                    unread: (value == Primary::Notifications).then_some(self.notices.total),
+                    reselect: (reselect
+                        && matches!(
+                            value,
+                            Primary::Home
+                                | Primary::Anime
+                                | Primary::Film
+                                | Primary::Social
+                                | Primary::Live
+                        ))
+                    .then(|| computed(move || self.rail_action(value))),
                     id,
                     glyph,
                     label,
@@ -546,7 +621,13 @@ impl Browser {
                         self.search.set(false);
                         dismiss_keyboard();
                     }
-                    self.select_rail(item)
+                    if !reselect || self.rail_action(item) == Reselect::Open {
+                        self.select_rail(item);
+                    } else if double(item) && !self.loading.get_untracked() {
+                        self.fetch(Load::Refresh);
+                    } else {
+                        self.grid_top();
+                    }
                 }
             },
         )
@@ -585,15 +666,14 @@ impl Browser {
                 .with(|nav| nav.tabs.iter().position(|&t| tool(t) == id)),
             _ => None,
         };
-        let on_select = move |index: usize| {
-            self.shell.note_touch_input();
+        let on_select = self.grid_tab_press(selected, move |index: usize| {
             let tab = self
                 .chrome
                 .with_untracked(|nav| nav.tabs.get(index).copied());
             if let Some(tab) = tab {
                 self.select_tool(tool(tab));
             }
-        };
+        });
         tabs_ctl.view(ctx, items, selected, focused, on_select)
     }
 }

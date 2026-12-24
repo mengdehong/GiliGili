@@ -78,8 +78,29 @@ pub(crate) fn render_icon_button(
     enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
+    let base = icon_button_base(ctx, glyph, name, size, focused, active, enabled, press);
+    focus_chrome(
+        base,
+        ctx,
+        move || enabled() && focused(),
+        active,
+        tokens::radius::MD,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn icon_button_base(
+    ctx: Memo<UiContext>,
+    glyph: &'static str,
+    name: &'static str,
+    size: Option<f32>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
     let focused = move || enabled() && focused();
-    let base = action(view(), ctx, focused, active, enabled, press)
+    action(view(), ctx, focused, active, enabled, press)
         .size(move || {
             px(size.unwrap_or_else(|| ControlScale::for_distance(ctx.get().distance).button))
         })
@@ -98,8 +119,7 @@ pub(crate) fn render_icon_button(
                 })
                 .rgba()
             })
-        }));
-    focus_chrome(base, ctx, focused, active, tokens::radius::MD)
+        }))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -19,7 +19,7 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
     let left = point(px(-156.), px(12.));
     let right = point(px(156.), px(-12.));
-    for width in [800., 640., 390.] {
+    for width in [1280., 800., 640., 390.] {
         ui.set_viewport(Size {
             width: px(width),
             height: px(800.),
@@ -41,6 +41,17 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
             "id:bottom-nav",
         ] {
             assert!(ui.screen().id(id).is_err(), "{id}");
+        }
+        if width >= 640. {
+            let rail = ui.screen().layout("id:side-rail")?.unwrap().bounds;
+            let bounds = |id| ui.screen().layout(id).unwrap().unwrap().bounds;
+            let first = bounds("id:home-tab-0");
+            let last = bounds("id:home-tab-4");
+            let center = (first.origin.x.0 + last.origin.x.0 + last.size.width.0) / 2.;
+            assert!(
+                (center - (width + rail.size.width.0) / 2.).abs() < 3.,
+                "tabs center {center}"
+            );
         }
         assert!(!ui.shows("GiliGili"));
     }
@@ -72,14 +83,6 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     let toolbar = ui.screen().layout("id:workspace-toolbar")?.unwrap().bounds;
     let rail = ui.screen().layout("id:side-rail")?.unwrap().bounds;
     assert!(toolbar.size.width.0 >= 1279. && rail.origin.y.0 >= toolbar.size.height.0);
-    let bounds = |id| ui.screen().layout(id).unwrap().unwrap().bounds;
-    let first = bounds("id:home-tab-0");
-    let last = bounds("id:home-tab-4");
-    let center = (first.origin.x.0 + last.origin.x.0 + last.size.width.0) / 2.;
-    assert!(
-        (center - (toolbar.size.width.0 + rail.size.width.0) / 2.).abs() < 3.,
-        "tabs center {center}"
-    );
     assert!((toolbar.size.height.0 - 42.).abs() < 2.);
     ui.press("id:recording-mode")?;
     ui.wait_for("text:本机观看和搜索记录")?;
@@ -111,6 +114,16 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     assert!(selected(ui.screen(), "id:home-tab-1"));
     ui.drag("id:videos", right, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.press("id:rail-live")?;
+    ui.wait_for("id:areas-open")?;
+    ui.press("id:rail-live")?;
+    assert!(!ui.shows("直播分区"));
+    ui.press("id:areas-open")?;
+    ui.wait_for("text:直播分区")?;
+    key(&mut ui, "back")?;
+    ui.press("id:workspace-back")?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+
     ui.press("id:rail-social")?;
     ui.wait_for("id:topic-search")?;
     assert!(position(ui.screen(), "id:topic-search").is_some());

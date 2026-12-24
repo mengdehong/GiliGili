@@ -10,14 +10,15 @@ use app_core::messages::{NoticeCursor, NoticeKind, Notification, UnreadCounts};
 #[derive(Clone, Copy)]
 pub(super) struct Badges {
     counts: Signal<UnreadCounts>,
-    pub(super) any: Memo<bool>,
+    pub(super) total: Memo<u64>,
     request: Task,
 }
 
-fn has_unread(counts: UnreadCounts) -> bool {
+fn unread_total(counts: UnreadCounts) -> u64 {
     NoticeKind::ALL
         .into_iter()
-        .any(|kind| counts.for_notice(kind) > 0)
+        .map(|kind| counts.for_notice(kind))
+        .fold(0, u64::saturating_add)
 }
 
 impl Badges {
@@ -25,7 +26,7 @@ impl Badges {
         let counts = signal_with(UnreadCounts::default(), SignalEquals::Never);
         let badges = Self {
             counts,
-            any: computed(move || has_unread(counts.get())),
+            total: computed(move || unread_total(counts.get())),
             request: Task::new(),
         };
         if shell.family == UiFamily::LargeScreen {

@@ -20,7 +20,10 @@ use material_colors::{
     score::Score,
     theme::Schemes,
 };
-use ui_core::preferences::WallpaperAdjustments;
+use ui_core::{
+    design::{GRAIN_EDGE, GRAIN_OPACITY, grain_pixels},
+    preferences::WallpaperAdjustments,
+};
 
 use super::{ImageCache, Palette, cover_size, raster};
 
@@ -408,17 +411,12 @@ fn reduced_copy(
     )
 }
 
-const GRAIN_EDGE: u32 = 128;
-
 pub fn navigation_texture() -> &'static Arc<RenderImage> {
     static GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
     GRAIN.get_or_init(|| {
-        let mut state = 0x9e3779b9u32;
+        let mut next = grain_pixels();
         raster::render_bgra(RgbaImage::from_fn(GRAIN_EDGE, GRAIN_EDGE, |_, _| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            let gray = (state >> 24) as u8;
+            let gray = next();
             image::Rgba([gray, gray, gray, 255])
         }))
     })
@@ -431,7 +429,7 @@ pub fn navigation_grain(palette: Palette) -> Option<Div> {
     }
     let grain = navigation_texture();
     Some(
-        div().absolute().inset_0().opacity(0.024 * alpha.sqrt()).child(
+        div().absolute().inset_0().opacity(GRAIN_OPACITY * alpha.sqrt()).child(
             gpui_kit::canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {

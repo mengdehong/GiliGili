@@ -42,7 +42,8 @@ fn fixture_for_device(device: DeviceKind) -> impl IntoElement {
                 })
             })
         }),
-        unread: (value == 0).then(|| computed(move || current.get() == 0)),
+        unread: (value == 0).then(|| computed(move || if current.get() == 0 { 37 } else { 0 })),
+        reselect: None,
         value,
         id,
         label: id,
@@ -200,6 +201,7 @@ fn PhoneFixture() -> impl IntoElement {
         .map(|(value, id)| RailItem {
             profile: None,
             unread: None,
+            reselect: None,
             value,
             id,
             label: id,
@@ -262,6 +264,11 @@ fn tablet_rail_ends_above_the_system_bar_and_pins_utility_buttons() -> Result<()
     };
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
+    assert!(ui.shows("9+"));
+    assert_eq!(
+        ui.screen().accessibility(Some("id:one"))?.unwrap().name,
+        "one · 37 条未读"
+    );
     for height in [800., 390., 680.] {
         ui.set_viewport(Size {
             width: px(1280.),

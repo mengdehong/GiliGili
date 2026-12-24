@@ -10,7 +10,15 @@ fn badge_is_limited_to_the_visible_notification_categories() {
         conversations: 4,
         ..Default::default()
     };
-    assert!(!has_unread(counts));
+    assert_eq!(unread_total(counts), 0);
+    assert_eq!(
+        unread_total(UnreadCounts {
+            reply: 2,
+            mention: 5,
+            ..counts
+        }),
+        7
+    );
     for value in [
         UnreadCounts { reply: 1, ..counts },
         UnreadCounts {
@@ -23,7 +31,7 @@ fn badge_is_limited_to_the_visible_notification_categories() {
             ..counts
         },
     ] {
-        assert!(has_unread(value));
+        assert_eq!(unread_total(value), 1);
     }
 }
 

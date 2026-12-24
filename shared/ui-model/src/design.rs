@@ -39,6 +39,33 @@ pub const TITLE_LINE: f32 = 22.;
 pub const METADATA_HEIGHT: f32 = 28.;
 pub const ROW_GAP: f32 = 24.;
 
+pub const GRAIN_EDGE: u32 = 128;
+pub const GRAIN_OPACITY: f32 = 0.024;
+
+pub fn grain_pixels() -> impl FnMut() -> u8 {
+    let mut state = 0x9e3779b9u32;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 24) as u8
+    }
+}
+
+pub fn mica_opacities(dark: bool, alpha: f32) -> [f32; 3] {
+    let strength = 1. / alpha.sqrt().max(0.5);
+    let (light, shade) = if dark { (0.085, 0.09) } else { (0.38, 0.045) };
+    [light * strength, 0.035 * strength, shade * strength]
+}
+
+pub fn sidebar_icon(svg: &str) -> String {
+    svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#)
+}
+
+pub fn toolbar_tab_width(label: &str) -> f32 {
+    14. * label.chars().count() as f32 + 18.
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct SidebarMetrics {
     pub button: f32,

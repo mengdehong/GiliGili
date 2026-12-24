@@ -432,6 +432,17 @@ impl UiContext {
         58.
     }
 
+    pub(crate) fn rail_label_reveal(&self) -> f32 {
+        if self.is_tablet() {
+            let base = self.metrics().rail_width;
+            ((self.rail_width() - base) / (f32::from(SidebarWidths::RAIL_MIN) - base)).clamp(0., 1.)
+        } else if self.shows_rail_labels() {
+            1.
+        } else {
+            0.
+        }
+    }
+
     pub fn shows_rail_labels(&self) -> bool {
         self.rail_width() > self.metrics().rail_width
             && self

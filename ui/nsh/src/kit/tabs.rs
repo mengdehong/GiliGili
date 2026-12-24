@@ -141,6 +141,8 @@ impl ScrollableTabs {
         on_select: impl Fn(usize) + Copy + 'static,
     ) -> View {
         let desktop = ctx.get_untracked().family() == crate::policy::UiFamily::LargeScreen;
+        let tablet = ctx.get_untracked().is_tablet();
+        let width = ui_model::design::toolbar_tab_width(&item.label);
         let is_selected = move || selected() == index;
         let is_focused = move || shows_focus(ctx.get(), focused() == Some(index));
         let label_text = item.label.clone();
@@ -166,32 +168,44 @@ impl ScrollableTabs {
                 })
             })
             .px(move || {
-                px(if desktop {
-                    if ctx.get().is_tv() { 10. } else { 8. }
+                px(if tablet {
+                    6.
+                } else if desktop {
+                    10.
                 } else {
                     tokens::space::MD
                 })
             })
-            .rounded(px(tokens::radius::SM))
-            .border(move || px(focus_border_width(ctx.get())))
-            .border_color(move || {
-                if is_focused() {
-                    tokens::FOCUS_RING.rgba()
-                } else {
-                    tokens::transparent()
-                }
+            .when(tablet, |tab| {
+                super::navigation::navigation_button(
+                    tab.group().min_w(px(width)),
+                    ctx,
+                    is_focused,
+                    is_selected,
+                )
             })
-            .bg(move || {
-                if is_focused() {
-                    tokens::FOCUS_SURFACE.rgba()
-                } else if desktop && is_selected() {
-                    tokens::SELECTION.rgba()
-                } else {
-                    tokens::transparent()
-                }
+            .when(!tablet, |tab| {
+                tab.rounded(px(tokens::radius::SM))
+                    .border(move || px(focus_border_width(ctx.get())))
+                    .border_color(move || {
+                        if is_focused() {
+                            tokens::FOCUS_RING.rgba()
+                        } else {
+                            tokens::transparent()
+                        }
+                    })
+                    .bg(move || {
+                        if is_focused() {
+                            tokens::FOCUS_SURFACE.rgba()
+                        } else if desktop && is_selected() {
+                            tokens::SELECTION.rgba()
+                        } else {
+                            tokens::transparent()
+                        }
+                    })
+                    .hover(|s| s.bg(move || tokens::HOVER.rgba().opacity(0.65)))
+                    .active(|s| s.opacity(0.75))
             })
-            .hover(|s| s.bg(move || tokens::HOVER.rgba().opacity(0.65)))
-            .active(|s| s.opacity(0.75))
             .role(AccessibilityRole::Tab)
             .label(label_text.clone())
             .accessibility_state(move || selection(is_selected() || is_focused()))
@@ -227,12 +241,23 @@ impl ScrollableTabs {
                             .text_color(move || {
                                 (if desktop && is_selected() {
                                     tokens::ACCENT
-                                } else if desktop || is_selected() || is_focused() {
+                                } else if (desktop && !tablet) || is_selected() || is_focused() {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED
                                 })
                                 .rgba()
+                            })
+                            .when(tablet, |label| {
+                                label.group_hover(|style| {
+                                    style.text_color(move || {
+                                        if is_selected() {
+                                            tokens::ACCENT.rgba()
+                                        } else {
+                                            tokens::INK.rgba()
+                                        }
+                                    })
+                                })
                             })
                             .font_weight(weight)
                             .number_of_lines(1)
