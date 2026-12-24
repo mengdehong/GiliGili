@@ -44,6 +44,14 @@ enum Phase {
     Saving,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginDisplay {
+    Unavailable,
+    Protected,
+    #[cfg(debug_assertions)]
+    EmulatorPreview,
+}
+
 #[derive(Clone, Copy)]
 struct AccountPage<C: Fn() + Copy + 'static> {
     shell: Shell,
@@ -60,7 +68,7 @@ struct AccountPage<C: Fn() + Copy + 'static> {
     image: Signal<Option<ImageSrc>>,
     flow: Stored<Option<QrLogin>>,
     foreground: Stored<Option<QrForeground>>,
-    secured: Signal<bool>,
+    display: Signal<LoginDisplay>,
     request: Task,
     polling: Task,
     expiry: Task,
@@ -83,7 +91,7 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
         image: signal_with(None, SignalEquals::Never),
         flow: stored(None),
         foreground: stored(None),
-        secured: signal(false),
+        display: signal(LoginDisplay::Unavailable),
         request: Task::new(),
         polling: Task::new(),
         expiry: Task::new(),
@@ -92,12 +100,14 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
     page.rebuild();
     page.reload();
     spawn(async move {
-        let secured = matches!(
-            host_call("lab.secure", Value::Bool(true)).await,
-            Ok(Value::Bool(true))
-        );
-        page.secured.set(secured);
-        if !secured {
+        let display = match host_call("lab.secure", Value::Bool(true)).await {
+            Ok(Value::Bool(true)) => LoginDisplay::Protected,
+            #[cfg(debug_assertions)]
+            Ok(Value::String(mode)) if mode == "emulator-preview" => LoginDisplay::EmulatorPreview,
+            _ => LoginDisplay::Unavailable,
+        };
+        page.display.set(display);
+        if display == LoginDisplay::Unavailable {
             page.message
                 .set("无法保护登录画面，二维码登录暂不可用。".into());
         }
@@ -516,7 +526,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
 
     fn begin(self) {
         if lifecycle() != Lifecycle::Active
-            || !self.secured.get_untracked()
+            || self.display.get_untracked() == LoginDisplay::Unavailable
             || !self.shell.secure_storage
         {
             self.message
@@ -542,7 +552,16 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     self.image
                         .set(Some(ImageSrc::rgba(qr.width, qr.height, qr.rgba)));
                     self.phase.set(Phase::Waiting);
-                    self.message.set("请用哔哩哔哩 App 扫码".into());
+                    self.message.set(
+                        match self.display.get_untracked() {
+                            #[cfg(debug_assertions)]
+                            LoginDisplay::EmulatorPreview => {
+                                "模拟器可投屏，请在私密环境用哔哩哔哩 App 扫码"
+                            }
+                            _ => "请用哔哩哔哩 App 扫码",
+                        }
+                        .into(),
+                    );
                     self.expiry.start(async move {
                         timer(qr.expires_at.saturating_duration_since(Instant::now())).await;
                         self.stop_qr();

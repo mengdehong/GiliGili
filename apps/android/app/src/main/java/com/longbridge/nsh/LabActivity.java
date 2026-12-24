@@ -3,8 +3,10 @@ package com.longbridge.nsh;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.MutableContextWrapper;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -18,6 +20,7 @@ import io.github.giligili.lab.ListeningService;
 import io.github.giligili.lab.WindowRotation;
 import io.github.giligili.lab.CredentialStore;
 import io.github.giligili.lab.LabPictureInPicture;
+import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -104,6 +107,12 @@ public final class LabActivity extends Activity {
         }
     }
 
+    private boolean accountPreviewEnabled() {
+        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                && "ranchu".equals(Build.HARDWARE)
+                && new File(getFilesDir(), "allow-account-preview").isFile();
+    }
+
     private Map<String, Object> environmentPayload() {
         Map<String, Object> launch = new HashMap<>();
         launch.put("report_home", launchTiming != null);
@@ -155,6 +164,11 @@ public final class LabActivity extends Activity {
             int flag = WindowManager.LayoutParams.FLAG_SECURE;
             int generation = ++secureGeneration;
             if (secure) {
+                if ((getWindow().getAttributes().flags & flag) == 0 && accountPreviewEnabled()) {
+                    pip.secureActivated();
+                    reply.resolve("emulator-preview");
+                    return;
+                }
                 getWindow().addFlags(flag);
                 pip.secureActivated();
                 reply.resolve((getWindow().getAttributes().flags & flag) != 0);
