@@ -11,9 +11,16 @@ use crate::{
 use nsh_core::prelude::*;
 use ui_model::design;
 
+#[derive(Clone, PartialEq)]
+pub struct RailProfile {
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
 #[derive(Clone, Copy)]
 pub struct RailItem<T> {
     pub value: T,
+    pub profile: Option<Memo<Option<RailProfile>>>,
     pub unread: Option<Memo<bool>>,
     pub id: &'static str,
     pub glyph: &'static str,
@@ -148,6 +155,7 @@ pub fn destinations<T: Copy + 'static>(
     });
     let render_item = move |RailItem {
                                 value,
+                                profile,
                                 unread,
                                 glyph,
                                 id,
@@ -155,6 +163,32 @@ pub fn destinations<T: Copy + 'static>(
                             }: RailItem<T>| {
         let focused = move || focused(value);
         let active = move || active(value);
+        let hint = move || {
+            profile
+                .and_then(|p| p.get())
+                .map_or_else(|| label.to_string(), |p| format!("{label} · {}", p.name))
+        };
+        let size = design::RAIL_ICON * scale;
+        let glyph = move || {
+            icon(glyph, size, move || {
+                rgb(if shows_focus(ctx.get(), focused()) || active() {
+                    tokens::ACCENT
+                } else if policy.family() == crate::policy::UiFamily::LargeScreen {
+                    tokens::INK
+                } else {
+                    tokens::MUTED
+                })
+            })
+            .into_element()
+        };
+        let visual = match profile {
+            Some(profile) => dynamic(move || match profile.get().and_then(|p| p.avatar) {
+                Some(url) => super::media::avatar(Some(&url), size).into_element(),
+                None => glyph(),
+            })
+            .into_element(),
+            None => glyph(),
+        };
         let base = view()
             .test_id(id)
             .element_ref(&super::focus::reveal_focused(ctx, focused))
@@ -172,22 +206,14 @@ pub fn destinations<T: Copy + 'static>(
             .items_center()
             .justify_center()
             .role(AccessibilityRole::Button)
-            .label(label)
-            .tooltip(super::controls::icon_hint(label))
+            .label(hint)
+            .tooltip(super::controls::icon_hint(hint))
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
             .on_press(move || {
                 input.note_touch();
                 press(value);
             })
-            .child(icon(glyph, design::RAIL_ICON * scale, move || {
-                rgb(if shows_focus(ctx.get(), focused()) || active() {
-                    tokens::ACCENT
-                } else if policy.family() == crate::policy::UiFamily::LargeScreen {
-                    tokens::INK
-                } else {
-                    tokens::MUTED
-                })
-            }));
+            .child(visual);
         let base = base.child(unread.map(|visible| {
             when(
                 move || visible.get(),

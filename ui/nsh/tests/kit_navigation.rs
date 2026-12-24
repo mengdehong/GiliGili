@@ -34,6 +34,14 @@ fn fixture_for_device(device: DeviceKind) -> impl IntoElement {
     .into_iter()
     .enumerate()
     .map(|(value, id)| RailItem {
+        profile: (value == 8).then(|| {
+            computed(move || {
+                (current.get() == 8).then(|| RailProfile {
+                    name: "测试用户".into(),
+                    avatar: Some("https://i0.hdslb.com/bfs/face/test.jpg".into()),
+                })
+            })
+        }),
         unread: (value == 0).then(|| computed(move || current.get() == 0)),
         value,
         id,
@@ -189,6 +197,7 @@ fn PhoneFixture() -> impl IntoElement {
         .into_iter()
         .enumerate()
         .map(|(value, id)| RailItem {
+            profile: None,
             unread: None,
             value,
             id,
@@ -271,5 +280,27 @@ fn tablet_rail_ends_above_the_system_bar_and_pins_utility_buttons() -> Result<()
         }
         bottom("id:seven")?;
     }
+    let name = |ui: &Headless| -> Result<String, String> {
+        Ok(ui
+            .screen()
+            .accessibility(Some("id:nine"))?
+            .ok_or("account")?
+            .name)
+    };
+    let images = |ui: &Headless| {
+        ui.screen()
+            .layout_nodes()
+            .into_iter()
+            .filter(|node| node.kind == nsh_core::ViewKind::Image)
+            .count()
+    };
+    let initial = images(&ui);
+    assert_eq!(name(&ui)?, "nine");
+    ui.press("id:nine")?;
+    assert_eq!(images(&ui), initial + 1);
+    assert_eq!(name(&ui)?, "nine · 测试用户");
+    ui.press("id:one")?;
+    assert_eq!(images(&ui), initial);
+    assert_eq!(name(&ui)?, "nine");
     Ok(())
 }

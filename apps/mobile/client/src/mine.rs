@@ -7,6 +7,7 @@ use crate::{
 use app_core::{
     Application, RequestError,
     accounts::{Identity, Purpose},
+    snapshots::{SnapshotLoad, account_profile},
     space::content::{ContentKind, ContentPage},
 };
 
@@ -21,16 +22,70 @@ pub struct Summary {
     pub likes: Vec<Card>,
 }
 
-pub fn badges(app: &Application, mid: NonZeroU64) -> Result<(bool, Option<String>), RequestError> {
-    use app_core::space::account::Membership;
+pub struct MainAccount {
+    pub mid: NonZeroU64,
+    pub name: String,
+    pub badges: Option<Badges>,
+    pub refresh: bool,
+}
+
+pub struct Badges {
+    pub avatar: Option<String>,
+    pub vip: bool,
+    pub coins: Option<String>,
+}
+
+impl From<app_core::space::account::ProfileSummary> for Badges {
+    fn from(data: app_core::space::account::ProfileSummary) -> Self {
+        use app_core::space::account::Membership;
+        Self {
+            avatar: data.avatar.as_deref().and_then(image_source),
+            vip: matches!(
+                data.membership.at(chrono::Utc::now()),
+                Membership::Active { .. }
+            ),
+            coins: data.coin_balance.map(|v| v.to_string()),
+        }
+    }
+}
+
+pub fn main_account(
+    app: &Application,
+    with_badges: bool,
+) -> Result<Option<MainAccount>, RequestError> {
+    let unavailable = |_| RequestError::Retryable("读取主账号失败".into());
+    let accounts = app.accounts().map_err(unavailable)?;
+    let Identity::Saved(mid) = accounts.selected(Purpose::Main).map_err(unavailable)? else {
+        return Ok(None);
+    };
+    let name = accounts
+        .accounts()
+        .map_err(unavailable)?
+        .into_iter()
+        .find(|a| a.mid == mid)
+        .map(|a| a.name)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("UID {mid}"));
+    let (cached, refresh) = if with_badges {
+        SnapshotLoad::Open.plan(|| account_profile(mid).read(app.snapshots()))
+    } else {
+        (None, false)
+    };
+    Ok(Some(MainAccount {
+        mid,
+        name,
+        badges: cached.map(Into::into),
+        refresh,
+    }))
+}
+
+pub fn badges(app: &Application, mid: NonZeroU64) -> Result<Badges, RequestError> {
     app.verify_reader(Purpose::Main, Identity::Saved(mid))?;
+    let revision = app.snapshots().revision();
     let data = app.account_summary(mid)?;
     app.verify_reader(Purpose::Main, Identity::Saved(mid))?;
-    let vip = matches!(
-        data.membership.at(chrono::Utc::now()),
-        Membership::Active { .. }
-    );
-    Ok((vip, data.coin_balance.map(|v| v.to_string())))
+    account_profile(mid).write_at(app.snapshots(), revision, &data);
+    Ok(data.into())
 }
 
 pub fn profile(app: &Application, mid: NonZeroU64) -> Result<Summary, RequestError> {

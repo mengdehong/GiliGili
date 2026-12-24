@@ -1,5 +1,6 @@
 use super::*;
-use app_core::accounts::{Identity, Purpose};
+use crate::kit::navigation::RailProfile;
+use app_core::accounts::Identity;
 use mobile_client::{
     downloads,
     playlist::{Entries, Start},
@@ -26,6 +27,16 @@ pub(super) struct User {
     pub following: Option<u64>,
     pub vip: bool,
     pub coins: Option<String>,
+}
+
+impl User {
+    fn apply(&mut self, badges: mobile_client::mine::Badges) {
+        if badges.avatar.is_some() {
+            self.avatar = badges.avatar;
+        }
+        self.vip = badges.vip;
+        self.coins = badges.coins;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -133,10 +144,93 @@ impl State {
         );
     }
 
+    pub(in crate::features::feed) fn rail_profile(self) -> Memo<Option<RailProfile>> {
+        computed(move || {
+            self.user.with(|u| {
+                u.id.map(|_| RailProfile {
+                    name: u.name.clone(),
+                    avatar: u.avatar.clone(),
+                })
+            })
+        })
+    }
+
+    pub(in crate::features::feed) fn observe_account(self, shell: Shell) {
+        let account = Task::new();
+        let summary = Task::new();
+        let large = shell.family == UiFamily::LargeScreen;
+        let last_refresh = stored(self.refresh.get_untracked());
+        effect(move || {
+            let epoch = shell.identity_epoch.get();
+            let refresh = self.refresh.get();
+            account.cancel();
+            summary.cancel();
+            self.reset(epoch);
+            if !shell.secure_storage || lifecycle() == Lifecycle::Background {
+                return;
+            }
+            let forced = last_refresh.replace(refresh) != refresh;
+            let current = move || shell.identity_epoch.get_untracked() == epoch;
+            shell.load(
+                account,
+                Priority::Interactive,
+                move |app| mobile_client::mine::main_account(app, large),
+                move |result| {
+                    if !current() {
+                        return;
+                    }
+                    let account = match result {
+                        Ok(Some(account)) => account,
+                        other => {
+                            self.user.set(User {
+                                name: if other.is_err() {
+                                    "账号暂不可用"
+                                } else {
+                                    "登录"
+                                }
+                                .into(),
+                                ..Default::default()
+                            });
+                            return;
+                        }
+                    };
+                    let mid = account.mid;
+                    if self.user.with_untracked(|user| user.id) != Some(mid) {
+                        let mut user = User {
+                            id: Some(mid),
+                            name: account.name,
+                            ..Default::default()
+                        };
+                        if let Some(data) = account.badges {
+                            user.apply(data);
+                        }
+                        self.user.set(user);
+                    }
+                    if large && (account.refresh || forced) {
+                        shell.load(
+                            summary,
+                            Priority::Background,
+                            move |app| mobile_client::mine::badges(app, mid),
+                            move |result| {
+                                if current()
+                                    && let Ok(data) = result
+                                {
+                                    self.user.update(|u| u.apply(data));
+                                }
+                            },
+                        );
+                    }
+                },
+            );
+        });
+    }
+
     pub(super) fn observe(self, b: Browser) {
         let shell = b.shell;
-        let tasks: [Task; 7] = std::array::from_fn(|_| Task::new());
-        self.reset(shell.identity_epoch.get_untracked());
+        if shell.family == UiFamily::Phone {
+            self.observe_account(shell);
+        }
+        let tasks: [Task; 3] = std::array::from_fn(|_| Task::new());
         effect(move || {
             self.refresh.get();
             let epoch = shell.identity_epoch.get();
@@ -144,13 +238,12 @@ impl State {
                 task.cancel();
             }
             self.queue.cancel();
-            self.reset(epoch);
             if b.covered() || lifecycle() == Lifecycle::Background {
                 return;
             }
             let current = move || shell.identity_epoch.get_untracked() == epoch;
             let client = shell.client.get();
-            let [history, saved, offline, account, profile, later, summary] = tasks;
+            let [history, saved, offline] = tasks;
             let local = client.clone();
             history.start(async move {
                 let result = local
@@ -193,108 +286,69 @@ impl State {
                     },
                 );
             }
-            if !shell.secure_storage {
+        });
+        let profile = Task::new();
+        let later = Task::new();
+        let identity = computed(move || self.user.with(|u| u.id));
+        effect(move || {
+            self.refresh.get();
+            let epoch = shell.identity_epoch.get();
+            profile.cancel();
+            later.cancel();
+            if b.covered() || lifecycle() == Lifecycle::Background {
                 return;
             }
+            let Some(mid) = identity.get() else {
+                return;
+            };
+            let current = move || {
+                shell.identity_epoch.get_untracked() == epoch
+                    && self.user.with_untracked(|u| u.id) == Some(mid)
+            };
             shell.load(
-                account,
+                later,
                 Priority::Interactive,
-                |app| {
-                    mobile_client::account::snapshot(app)
-                        .map_err(|_| RequestError::Retryable("读取账号失败".into()))
+                move |app| {
+                    let loaded = catalog::browse(app, &library::section(2), None)?;
+                    if loaded.identity != Some(Identity::Saved(mid)) {
+                        return Err(RequestError::Unavailable("主账号已变更".into()));
+                    }
+                    Ok(loaded.page.items)
                 },
+                move |result| {
+                    if current() {
+                        self.update(b, Rail::Later, result);
+                    }
+                },
+            );
+            shell.load(
+                profile,
+                Priority::Background,
+                move |app| mobile_client::mine::profile(app, mid),
                 move |result| {
                     if !current() {
                         return;
                     }
-                    let Ok(accounts) = result else {
-                        self.user.set(User {
-                            name: "账号暂不可用".into(),
-                            ..Default::default()
-                        });
-                        return;
-                    };
-                    let Identity::Saved(mid) = accounts.selected[Purpose::Main.index()].1 else {
-                        self.user.set(User {
-                            name: "登录".into(),
-                            ..Default::default()
-                        });
-                        return;
-                    };
-                    if self.user.with_untracked(|user| user.id) != Some(mid) {
-                        self.user.set(User {
-                            id: Some(mid),
-                            name: accounts
-                                .accounts
-                                .into_iter()
-                                .find(|a| a.mid == mid)
-                                .map(|a| a.name)
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or_else(|| format!("UID {mid}")),
-                            ..Default::default()
-                        });
+                    let Ok(data) = result else { return };
+                    self.user.update(|user| {
+                        if !data.name.trim().is_empty() {
+                            user.name = data.name;
+                        }
+                        if data.avatar.is_some() {
+                            user.avatar = data.avatar;
+                        }
+                        user.level = data.level;
+                        user.followers = data.followers;
+                        user.following = data.following;
+                    });
+                    if data.coins.is_empty() && !data.likes.is_empty() {
+                        self.reaction.set(Rail::Likes);
                     }
-                    if shell.family == UiFamily::LargeScreen {
-                        shell.load(
-                            summary,
-                            Priority::Background,
-                            move |app| mobile_client::mine::badges(app, mid),
-                            move |result| {
-                                if current()
-                                    && let Ok((vip, coins)) = result
-                                {
-                                    self.user.update(|u| {
-                                        u.vip = vip;
-                                        u.coins = coins;
-                                    });
-                                }
-                            },
-                        );
+                    if data.likes.is_empty() && !data.coins.is_empty() {
+                        self.reaction.set(Rail::Coins);
                     }
-                    shell.load(
-                        later,
-                        Priority::Interactive,
-                        move |app| {
-                            let loaded = catalog::browse(app, &library::section(2), None)?;
-                            if loaded.identity != Some(Identity::Saved(mid)) {
-                                return Err(RequestError::Unavailable("主账号已变更".into()));
-                            }
-                            Ok(loaded.page.items)
-                        },
-                        move |result| {
-                            if current() {
-                                self.update(b, Rail::Later, result);
-                            }
-                        },
-                    );
-                    shell.load(
-                        profile,
-                        Priority::Background,
-                        move |app| mobile_client::mine::profile(app, mid),
-                        move |result| {
-                            if !current() {
-                                return;
-                            }
-                            let Ok(data) = result else { return };
-                            self.user.update(|user| {
-                                if !data.name.trim().is_empty() {
-                                    user.name = data.name;
-                                }
-                                user.avatar = data.avatar;
-                                user.level = data.level;
-                                user.followers = data.followers;
-                                user.following = data.following;
-                            });
-                            if data.coins.is_empty() && !data.likes.is_empty() {
-                                self.reaction.set(Rail::Likes);
-                            }
-                            if data.likes.is_empty() && !data.coins.is_empty() {
-                                self.reaction.set(Rail::Coins);
-                            }
-                            self.update(b, Rail::Coins, Ok(data.coins));
-                            self.update(b, Rail::Likes, Ok(data.likes));
-                        },
-                    );
+                    self.update(b, Rail::Coins, Ok(data.coins));
+                    self.update(b, Rail::Likes, Ok(data.likes));
                 },
             );
         });

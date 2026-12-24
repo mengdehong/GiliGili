@@ -507,6 +507,8 @@ impl Browser {
                 };
                 RailItem {
                     value,
+                    profile: (value == Primary::Mine && self.shell.family == UiFamily::LargeScreen)
+                        .then(|| self.mine_state.rail_profile()),
                     unread: (value == Primary::Notifications).then_some(self.notices.any),
                     id,
                     glyph,

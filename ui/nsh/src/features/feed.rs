@@ -498,6 +498,9 @@ pub(crate) fn page(shell: Shell) -> View {
         banner_timeout: Task::new(),
         anchor: stored(0),
     };
+    if shell.family == UiFamily::LargeScreen {
+        b.mine_state.observe_account(shell);
+    }
     b.confirm.listen(b);
     b.history.listen(b);
     b.listen_for_shortcuts();

@@ -218,26 +218,4 @@ impl Links {
     }
 }
 
-pub(super) fn avatar(raw: Option<&str>, size: f32) -> impl IntoElement {
-    let source = raw.and_then(|s| rich::thumbnail(s, 96));
-    let show_icon = signal(true);
-    view()
-        .size(px(size))
-        .flex_none()
-        .overflow_hidden()
-        .rounded(px(size * 0.5))
-        .bg(rgb(RAISED))
-        .items_center()
-        .justify_center()
-        .child(when(show_icon, move || {
-            icon(PROFILE, size * 0.76, || rgb(MUTED))
-        }))
-        .child(source.map(|s| {
-            image(ImageSrc::from(s))
-                .on_load(move |_: &Size<DevicePixels>| show_icon.set(false))
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ResizeMode::Cover)
-        }))
-}
+pub(super) use crate::kit::media::avatar;
