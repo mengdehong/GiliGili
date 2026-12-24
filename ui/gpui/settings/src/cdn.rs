@@ -1,7 +1,6 @@
 use app_core::{
-    Application, RequestError,
-    links::VideoLink,
-    streams::{CdnEndpoint, CdnMeasurement, StreamOptions},
+    RequestError,
+    streams::{CdnMeasurement, CdnTarget},
 };
 use gpui_kit::{
     Context, Div, Entity, Task, Window,
@@ -18,7 +17,6 @@ use ui_core::playback::CdnSample;
 
 use crate::{
     SettingsView,
-    preferences::media::StreamPrefs,
     ui::settings::{inset_input, SettingRow, RowLayout, SECTION_GAP, section, hint},
 };
 
@@ -34,53 +32,6 @@ enum CdnTest {
         _task: Task<()>,
     },
     Done(Result<CdnResults, RequestError>),
-}
-
-enum CdnTarget {
-    Recent(CdnSample),
-    Video(VideoLink),
-}
-
-impl CdnTarget {
-    fn endpoints(
-        self,
-        app: &Application,
-        prefs: &StreamPrefs,
-    ) -> Result<Vec<CdnEndpoint>, RequestError> {
-        let account = app.playback_account()?;
-        let (bvid, cid, episode, track) = match self {
-            Self::Recent(sample) => {
-                (sample.bvid, sample.cid, sample.episode, Some((sample.quality, sample.codec)))
-            }
-            Self::Video(link) => {
-                let detail = app.catalog().detail_for_playback(
-                    &link.id,
-                    account.cookie.as_ref(),
-                    account.authenticated,
-                )?;
-                let cid = detail.part(link.part).map_err(RequestError::Unavailable)?.cid;
-                (detail.bvid, cid, None, None)
-            }
-        };
-        let catalog = app.streams().stream_catalog(
-            &bvid,
-            cid,
-            episode,
-            StreamOptions {
-                guest_1080: true,
-                authenticated: account.authenticated,
-                cookie: account.cookie.as_ref(),
-                translation: None,
-            },
-        )?;
-        let mut selection = catalog.default_selection(prefs.video_quality, prefs.audio, &prefs.codecs);
-        if let Some((quality, codec)) = track
-            && let Some(video) = catalog.video_for_quality(quality, codec, &prefs.codecs)
-        {
-            selection.video = video;
-        }
-        Ok(catalog.cdn_probes(selection))
-    }
 }
 
 pub(crate) struct CdnSettings {
@@ -196,11 +147,7 @@ impl SettingsView {
             return;
         }
         let value = self.cdn_settings.input.read(cx).value();
-        let target = if value.trim().is_empty() {
-            self.cdn_settings.sample.clone().map(CdnTarget::Recent)
-        } else {
-            VideoLink::parse(&value).map(CdnTarget::Video)
-        };
+        let target = CdnTarget::parse(&value, self.cdn_settings.sample.as_ref());
         let Some(target) = target else {
             self.cdn_settings.test =
                 CdnTest::Done(Err(RequestError::Unavailable("请输入有效的视频链接或 BV 号。".into())));
@@ -213,7 +160,9 @@ impl SettingsView {
             let resolve = api.clone();
             let endpoints = cx
                 .background_executor()
-                .spawn(async move { target.endpoints(&resolve, &prefs) })
+                .spawn(async move {
+                    target.endpoints(&resolve, prefs.video_quality, prefs.audio, &prefs.codecs)
+                })
                 .await;
             let result = match endpoints {
                 Ok(endpoints) => {

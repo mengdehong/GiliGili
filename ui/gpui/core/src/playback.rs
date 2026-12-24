@@ -1,11 +1,4 @@
-use std::num::NonZeroU64;
-
-use app_core::{
-    Episode, VideoCard,
-    links::{Bvid, CommentAnchor},
-    pgc::PlaybackEpisode,
-    streams::Codec,
-};
+use app_core::{Episode, VideoCard, links::CommentAnchor};
 use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
 use media_core::{playback::Phase, playlist::Playlist};
 
@@ -55,15 +48,7 @@ impl PlaybackWindow {
     }
 }
 
-#[derive(Clone)]
-pub struct CdnSample {
-    pub bvid: Bvid,
-    pub cid: NonZeroU64,
-    pub episode: Option<PlaybackEpisode>,
-    pub title: String,
-    pub quality: u32,
-    pub codec: Option<Codec>,
-}
+pub use app_core::streams::CdnSample;
 
 pub use media_core::playback::FITS;
 
