@@ -138,7 +138,15 @@ impl VideoCover {
         let compact = format == Format::Compact;
         let url = computed(move || data.with(|v| v.cover.clone()));
         let failed = signal(None);
-        let badge = computed(move || data.with(|v| v.badge(grid && !large)));
+        let badge = computed(move || {
+            data.with(|v| {
+                if grid && large && v.duration.is_none() {
+                    None
+                } else {
+                    v.badge(grid && !large)
+                }
+            })
+        });
         let radius = if large {
             design::COVER_RADIUS
         } else if grid || format == Format::Rail {
@@ -222,7 +230,7 @@ impl VideoCover {
                         .absolute()
                         .bottom_0()
                         .left_0()
-                        .h(px(if grid { 3. } else { 2. }))
+                        .h(px(if grid && !large { 3. } else { 2. }))
                         .bg(rgb(tokens::ACCENT))
                         .w(move || relative(data.with(|v| v.fraction())))
                 },
@@ -244,8 +252,8 @@ impl VideoCover {
                                 .right(px(if grid { 6. } else { 4. }))
                                 .bottom(px(if grid { 6. } else { 4. }))
                                 .when(!compact, |v| {
-                                    v.px(px(if grid { 6. } else { 4. }))
-                                        .py(px(2.))
+                                    v.px(px(if grid && !large { 6. } else { 4. }))
+                                        .py(px(if grid && large { 0. } else { 2. }))
                                         .rounded(px(if large {
                                             design::COVER_RADIUS
                                         } else {
@@ -256,6 +264,9 @@ impl VideoCover {
                                 })
                                 .child(
                                     text(move || badge.get().unwrap_or_default())
+                                        .when(grid && large, |v| {
+                                            v.line_height(move || px(size() * 14. / 11.))
+                                        })
                                         .text_size(move || px(size()))
                                         .text_color(rgb(tokens::player::INK))
                                         .number_of_lines(1),
@@ -278,6 +289,18 @@ pub struct TileMetrics {
 
 impl TileMetrics {
     pub const INSET: f32 = 5.;
+    fn menu_width(self) -> f32 {
+        if self.width / self.scale >= 208. {
+            28. * self.scale
+        } else {
+            22. * self.scale
+        }
+    }
+    pub fn fits_title(self, title: &str) -> bool {
+        !title.contains('\n')
+            && measure_text(&format!("600 {}px sans-serif", self.title), title).0
+                <= self.width - 2. * Self::INSET - 2.
+    }
     pub fn row_gap(self) -> f32 {
         design::ROW_GAP * self.scale - 2. * Self::INSET
     }

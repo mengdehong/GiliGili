@@ -44,10 +44,25 @@ impl Browser {
             item
         });
         let has_menu = move || {
-            ctx.get().card_shows_overflow_button()
+            (ctx.get().card_shows_overflow_button() || ctx.get().is_tv())
                 && !self.route.with(|r| matches!(r, Browse::History(_)))
                 && read().is_some_and(|c| matches!(c.target, Target::Online(_)))
         };
+        let single = computed(move || {
+            if self.shell.family == UiFamily::Phone {
+                return false;
+            }
+            self.revision.get();
+            let layout = geo.get();
+            let row = at.index() / layout.columns * layout.columns;
+            self.rows.with(|rows| {
+                rows.items
+                    .iter()
+                    .skip(row)
+                    .take(layout.columns)
+                    .all(|c| layout.metrics.fits_title(&c.display_title()))
+            })
+        });
         VideoTile {
             cover,
             metrics: computed(move || geo.get().metrics),
@@ -59,6 +74,9 @@ impl Browser {
                 ranked: ranked(),
                 editing: self.history.editing.get(),
                 has_menu: has_menu(),
+                creator: !self.history.editing.get()
+                    && read().is_some_and(|c| c.owner_id.is_some() && !c.owner.is_empty()),
+                single_line: single.get(),
             },
             move || {
                 self.shell.note_touch_input();
@@ -67,6 +85,13 @@ impl Browser {
             move || {
                 self.shell.note_touch_input();
                 self.options(at.index())
+            },
+            move || {
+                if let Some(uid) = read().and_then(|c| c.owner_id) {
+                    self.shell.note_touch_input();
+                    self.focus.set(Focus::Card(at.index()));
+                    self.open(Target::Creator(uid.into()));
+                }
             },
         )
     }

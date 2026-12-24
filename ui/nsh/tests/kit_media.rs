@@ -74,9 +74,12 @@ fn MediaFixture() -> impl IntoElement {
                         ranked: true,
                         editing: false,
                         has_menu: true,
+                        creator: true,
+                        single_line: false,
                     },
                     move || pressed.set("播放"),
                     move || pressed.set("菜单"),
+                    move || pressed.set("作者"),
                 )),
         )
         .child(
@@ -151,6 +154,8 @@ fn media_targets_react_independently_at_tablet_and_split_widths() -> Result<(), 
     assert!(ui.shows("· 昨天"));
     ui.press("id:video-card-0")?;
     assert!(ui.shows("加载中"));
+    ui.press("id:card-owner-0")?;
+    assert!(ui.shows("作者"));
     ui.press("id:card-more-0")?;
     assert!(ui.shows("菜单") && ui.shows("读取失败"));
     ui.press("role:button[重试]")?;
