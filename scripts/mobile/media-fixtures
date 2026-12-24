@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+out="$root/.lab/build/fixtures/media"
+mkdir -p "$out"
+for part in 1 2; do
+    duration=4
+    hue=0
+    frequency=440
+    if [[ "$part" == 2 ]]; then duration=5; hue=90; frequency=880; fi
+    ffmpeg -hide_banner -loglevel error -nostdin -y \
+        -f lavfi -i 'smptebars=size=640x360:rate=30' \
+        -f lavfi -i "sine=frequency=$frequency:sample_rate=48000" \
+        -t "$duration" -vf "hue=h=$hue" -c:v libx264 -preset veryfast \
+        -pix_fmt yuv420p -g 30 -bf 0 -c:a aac -ar 48000 -ac 2 \
+        -movflags +faststart "$out/segment$part.mp4"
+done
+ffmpeg -hide_banner -loglevel error -nostdin -y \
+    -f lavfi -i 'testsrc2=size=640x360:rate=30' -t 10 -an \
+    -c:v libx264 -preset veryfast -pix_fmt yuv420p -g 30 -bf 0 \
+    -movflags +faststart "$out/video.mp4"
+ffmpeg -hide_banner -loglevel error -nostdin -y \
+    -f lavfi -i 'sine=frequency=660:sample_rate=48000' -t 10 -vn \
+    -c:a aac -ar 48000 -ac 2 -movflags +faststart "$out/audio.m4a"
+# Asymmetric, static quadrants allow a paused-frame orientation check.
+ffmpeg -hide_banner -loglevel error -nostdin -y \
+    -f lavfi -i 'color=red:size=640x360:rate=25' -t 5 -an \
+    -vf 'drawbox=320:0:320:180:lime:fill,drawbox=0:180:320:180:blue:fill,drawbox=320:180:320:180:yellow:fill' \
+    -c:v libx264 -preset veryfast -pix_fmt yuv420p -g 25 -bf 0 \
+    -movflags +faststart "$out/orientation.mp4"
+printf 'Generated synthetic media in %s\n' "$out"
