@@ -1,5 +1,7 @@
 pub(crate) mod feed;
+mod large_screen;
 mod navigation;
+mod phone;
 mod rules;
 
 use app_core::segments::{PgcKind, Policy};
@@ -32,6 +34,7 @@ enum Category {
     Danmaku,
     Subtitles,
     Privacy,
+    Content,
 }
 
 impl Category {
@@ -50,16 +53,7 @@ impl Category {
             Self::Danmaku => "弹幕与屏蔽",
             Self::Subtitles => "字幕设置",
             Self::Privacy => "记录与隐私",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Playback => PLAY,
-            Self::Appearance => HOME,
-            Self::Danmaku => CHAT,
-            Self::Subtitles => SUBTITLE,
-            Self::Privacy => SHIELD,
+            Self::Content => "内容",
         }
     }
 
@@ -102,10 +96,17 @@ impl Category {
                 Setting::CaptionScale,
             ],
             Self::Privacy => &[Setting::Remember],
+            Self::Content => &[Setting::Feed],
         }
     }
 
     fn flat_offset(self) -> usize {
+        if self == Self::Content {
+            return Setting::ALL
+                .iter()
+                .position(|s| *s == Setting::Feed)
+                .expect("feed setting");
+        }
         let mut offset = 0;
         for cat in Self::ALL {
             if cat == self {
@@ -487,7 +488,8 @@ const QUALITIES: [VideoQualityPreference; 5] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusArea {
     Back,
-    Category(usize),
+    Category(large_screen::Section),
+    Tab(Category),
     Item(usize),
 }
 
@@ -498,7 +500,8 @@ struct Editor {
     feed: feed::Panel,
     navigation: navigation::Panel,
     feed_open: Signal<bool>,
-    category: Signal<usize>,
+    category: Signal<Category>,
+    account_open: Signal<bool>,
     focus: Signal<FocusArea>,
     picker: Signal<Option<Setting>>,
     choice: Signal<usize>,
@@ -516,7 +519,8 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
         feed: feed::Panel::new(shell),
         navigation: navigation::Panel::new(shell),
         feed_open: signal(false),
-        category: signal(0),
+        category: signal(Category::Playback),
+        account_open: signal(false),
         focus: signal(FocusArea::Item(0)),
         picker: signal(None),
         choice: signal(0),
@@ -528,13 +532,14 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
     };
     on_host_event("lab.key", move |event| {
         if lifecycle() != Lifecycle::Background
+            && !editor.account_open.get_untracked()
             && let Some(key) = event.as_str()
         {
             editor.key(step_key(key, false), close);
         }
     });
     on_back_press(move || {
-        if lifecycle() == Lifecycle::Background {
+        if lifecycle() == Lifecycle::Background || editor.account_open.get_untracked() {
             return false;
         }
         editor.back(close);
@@ -542,7 +547,6 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
     });
 
     let ctx = shell.ui_ctx;
-    let two_pane = computed(move || ctx.get().settings_two_pane());
 
     view()
         .test_id("settings")
@@ -553,7 +557,8 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                 .flex_1()
                 .flex_col()
                 .accessibility_elements_hidden(move || {
-                    editor.picker.get().is_some()
+                    editor.account_open.get()
+                        || editor.picker.get().is_some()
                         || editor.rules.open.get()
                         || editor.feed_open.get()
                         || editor.navigation.open()
@@ -616,10 +621,10 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                                 ),
                         ),
                 )
-                .child(
-                    when(two_pane, move || editor.two_pane_body())
-                        .otherwise(move || editor.grouped_body()),
-                ),
+                .child(match shell.family {
+                    UiFamily::Phone => editor.phone(),
+                    UiFamily::LargeScreen => editor.large_screen(),
+                }),
         )
         .child(dynamic(move || {
             editor
@@ -631,6 +636,9 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
             move || editor.navigation.open(),
             move || editor.navigation_view(),
         ))
+        .child(when(editor.account_open, move || {
+            account::page(shell, false, move || editor.account_open.set(false))
+        }))
         .child(when(editor.rules.open, move || editor.rules.view()))
         .child(when(editor.feed_open, move || {
             editor.feed.view(move || editor.feed_open.set(false))
@@ -638,162 +646,6 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
 }
 
 impl Editor {
-    fn two_pane_body(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        let rail = view()
-            .flex_none()
-            .flex_col()
-            .bg(rgb(tokens::CHROME))
-            .border_r_1()
-            .border_color(tokens::hairline())
-            .pl(move || px(ctx.get().overscan_padding().left))
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .child(
-                scroll()
-                    .w(move || px(if ctx.get().is_tv() { 228. } else { 200. }))
-                    .flex_1()
-                    .child(
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .p(px(tokens::space::SM))
-                            .gap(px(tokens::space::XS))
-                            .children(Category::ALL.into_iter().enumerate().map(
-                                move |(idx, cat)| {
-                                    let selected = move || self.category.get() == idx;
-                                    let focused = move || self.focused(FocusArea::Category(idx));
-                                    let base = view()
-                                        .test_id(&format!("settings-cat-{idx}"))
-                                        .element_ref(&reveal_focused(ctx, move || {
-                                            focused() || selected()
-                                        }))
-                                        .w_full()
-                                        .h(move || px(ctx.get().sheet_row_height()))
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(tokens::space::SM))
-                                        .px(px(tokens::space::MD))
-                                        .role(AccessibilityRole::Tab)
-                                        .label(cat.title())
-                                        .accessibility_state(move || {
-                                            selection(
-                                                selected() || shows_focus(ctx.get(), focused()),
-                                            )
-                                        })
-                                        .on_press(move || {
-                                            self.shell.note_touch_input();
-                                            self.category.set(idx);
-                                            self.focus.set(FocusArea::Item(cat.flat_offset()));
-                                            self.list.scroll_to_offset(px(0.), false);
-                                        })
-                                        .child(dynamic(move || {
-                                            let size =
-                                                ControlScale::for_distance(ctx.get().distance).icon
-                                                    * 0.85;
-                                            icon(cat.icon(), size, move || {
-                                                let is_focused = shows_focus(ctx.get(), focused());
-                                                rgb(if is_focused || selected() {
-                                                    tokens::ACCENT
-                                                } else {
-                                                    tokens::MUTED
-                                                })
-                                            })
-                                        }))
-                                        .child(
-                                            text(cat.title())
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(move || {
-                                                    px(TypeScale::for_distance(ctx.get().distance)
-                                                        .label)
-                                                })
-                                                .text_color(move || {
-                                                    let is_focused =
-                                                        shows_focus(ctx.get(), focused());
-                                                    rgb(if is_focused {
-                                                        tokens::INK
-                                                    } else if selected() {
-                                                        tokens::ACCENT
-                                                    } else {
-                                                        tokens::INK
-                                                    })
-                                                })
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .number_of_lines(1),
-                                        );
-                                    focus_chrome(base, ctx, focused, selected, tokens::radius::MD)
-                                },
-                            )),
-                    ),
-            );
-
-        let detail = view()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex_col()
-            .pr(move || px(ctx.get().overscan_padding().right))
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .child(
-                scroll()
-                    .element_ref(&self.list)
-                    .flex_1()
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-                    .child(
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .px(px(tokens::space::LG))
-                            .pt(px(tokens::space::SM))
-                            .pb(px(tokens::space::XXL))
-                            .child(dynamic(move || {
-                                self.settings_group(Category::ALL[self.category.get()], false)
-                            })),
-                    ),
-            );
-
-        view()
-            .flex_1()
-            .min_h_0()
-            .flex_row()
-            .child(rail)
-            .child(detail)
-    }
-
-    fn grouped_body(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        view()
-            .flex_1()
-            .min_h_0()
-            .pl(move || px(ctx.get().overscan_padding().left))
-            .pr(move || px(ctx.get().overscan_padding().right))
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .child(
-                scroll()
-                    .flex_1()
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-                    .child(
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .gap(px(tokens::space::XS))
-                            .py(px(tokens::space::SM))
-                            .px(move || {
-                                px(if ctx.get().is_phone() {
-                                    tokens::space::MD
-                                } else {
-                                    tokens::space::LG
-                                })
-                            })
-                            .children(
-                                Category::ALL.into_iter().map(move |cat| {
-                                    dynamic(move || self.settings_group(cat, true))
-                                }),
-                            ),
-                    ),
-            )
-    }
-
     fn settings_group(self, cat: Category, show_title: bool) -> View {
         let ctx = self.shell.ui_ctx;
         let input = ctx.get().input;
@@ -803,6 +655,11 @@ impl Editor {
             .iter()
             .copied()
             .enumerate()
+            .filter(move |(_, setting)| {
+                self.shell.family == UiFamily::Phone
+                    || cat != Category::Appearance
+                    || *setting != Setting::Feed
+            })
             .map(move |(local, setting)| {
                 self.setting_row(start + local, setting, input, local + 1 < items.len())
             });
@@ -861,20 +718,47 @@ impl Editor {
             )
         } else {
             let value = move || self.shell.preferences.with(|prefs| setting.value(prefs));
+            let selector = self.shell.family == UiFamily::LargeScreen
+                && !matches!(
+                    setting,
+                    Setting::Rules | Setting::Navigation | Setting::Feed
+                );
             let trailing = view()
+                .when(selector, |v| {
+                    v.min_h(move || px(if ctx.get().is_tv() { 36. } else { 28. }))
+                        .px(px(7.))
+                        .rounded(px(tokens::radius::SM))
+                        .border_1()
+                        .border_color(tokens::hairline_strong())
+                        .bg(rgb(tokens::INPUT))
+                })
                 .flex_row()
                 .items_center()
                 .gap(px(tokens::space::XS))
                 .child(
                     text(value)
-                        .max_w(move || px((ctx.get().safe_width() * 0.4).min(250.)))
+                        .max_w(move || {
+                            px(if selector {
+                                (ctx.get().safe_width() * 0.18).clamp(52., 180.)
+                            } else {
+                                (ctx.get().safe_width() * 0.33).min(204.)
+                            })
+                        })
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
                         .text_color(rgb(tokens::MUTED))
                         .number_of_lines(1),
                 )
                 .child(dynamic(move || {
                     let size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
-                    icon(tokens::icons::CHEVRON_RIGHT, size, || rgb(tokens::META))
+                    icon(
+                        if selector {
+                            tokens::icons::CHEVRON_DOWN
+                        } else {
+                            tokens::icons::CHEVRON_RIGHT
+                        },
+                        size,
+                        || rgb(tokens::META),
+                    )
                 }));
             grouped_row(
                 ctx, None, title, subtitle, trailing, false, 0., focused, press,
@@ -887,7 +771,13 @@ impl Editor {
             .flex_col()
             .element_ref(&reveal_focused(ctx, focused))
             .child(row.test_id(setting.id()))
-            .children(show_divider.then(|| inset_divider(tokens::space::LG)))
+            .children(show_divider.then(|| {
+                if self.shell.family == UiFamily::LargeScreen {
+                    crate::kit::controls::divider()
+                } else {
+                    inset_divider(tokens::space::LG)
+                }
+            }))
     }
 
     fn focused(self, area: FocusArea) -> bool {
@@ -895,7 +785,13 @@ impl Editor {
     }
 
     fn focus_item(self, flat: usize) {
-        self.category.set(Category::locate(flat).0);
+        self.category.set(
+            if self.shell.family == UiFamily::LargeScreen && Setting::ALL[flat] == Setting::Feed {
+                Category::Content
+            } else {
+                Category::ALL[Category::locate(flat).0]
+            },
+        );
         self.focus.set(FocusArea::Item(flat));
     }
 
@@ -1037,38 +933,21 @@ impl Editor {
             return;
         }
 
-        let two_pane = self.shell.policy_untracked().settings_two_pane();
+        let two_pane = self.shell.family == UiFamily::LargeScreen;
         let total = Setting::ALL.len();
         let focus = self.focus.get_untracked();
+        if two_pane && self.large_key(key, focus) {
+            return;
+        }
         match (focus, key) {
             (FocusArea::Back, "ok") => self.back(close),
             (FocusArea::Back, "down") => {
                 let target = if two_pane {
-                    Category::ALL[self.category.get_untracked()].flat_offset()
+                    self.category.get_untracked().flat_offset()
                 } else {
                     0
                 };
                 self.focus_item(target);
-            }
-            (FocusArea::Category(cat), "up") => {
-                if cat == 0 {
-                    self.focus.set(FocusArea::Back);
-                } else {
-                    let prev = cat - 1;
-                    self.category.set(prev);
-                    self.focus.set(FocusArea::Category(prev));
-                    self.list.scroll_to_offset(px(0.), false);
-                }
-            }
-            (FocusArea::Category(cat), "down") => {
-                let next = (cat + 1).min(Category::ALL.len() - 1);
-                self.category.set(next);
-                self.focus.set(FocusArea::Category(next));
-                self.list.scroll_to_offset(px(0.), false);
-            }
-            (FocusArea::Category(cat), "right" | "ok") => {
-                let first = Category::ALL[cat].flat_offset();
-                self.focus_item(first);
             }
             (FocusArea::Item(0), "up") => {
                 self.focus.set(FocusArea::Back);
@@ -1088,11 +967,6 @@ impl Editor {
             (FocusArea::Item(idx), "pageDown") => {
                 let next = (idx + 4).min(total - 1);
                 self.focus_item(next);
-            }
-            (FocusArea::Item(idx), "left") if two_pane => {
-                let (cat, _) = Category::locate(idx);
-                self.category.set(cat);
-                self.focus.set(FocusArea::Category(cat));
             }
             (FocusArea::Item(idx), "left" | "right") => {
                 self.adjust(Setting::ALL[idx], key == "right");
