@@ -11,6 +11,7 @@ pub enum Channel {
     Following(BrowseKind),
     Rank(RankCategory),
     Weekly(WeeklyIssue),
+    Today,
     Schedule { day: u64, label: String },
     Index(IndexCategory, Arc<IndexFilters>),
 }
@@ -22,7 +23,9 @@ impl Channel {
             Self::Following(BrowseKind::Film) => Home::Film,
             Self::Rank(_) => Home::Ranking,
             Self::Weekly(_) => Home::Weekly,
-            Self::Schedule { .. } | Self::Index(IndexCategory::Anime, _) => Home::Anime,
+            Self::Today | Self::Schedule { .. } | Self::Index(IndexCategory::Anime, _) => {
+                Home::Anime
+            }
             Self::Index(IndexCategory::Film(_), _) => Home::Film,
         }
     }
@@ -60,6 +63,11 @@ impl Channel {
                 };
                 feed::list(app, listing, &reader, PageRequest::Initial, rules)
             }
+            Self::Today => schedule(app)?
+                .into_iter()
+                .find(|entry| entry.today)
+                .map(|entry| entry.page)
+                .ok_or_else(|| RequestError::Unavailable("暂无今日安排，请选择其他日期。".into())),
             Self::Schedule { day, .. } => schedule(app)?
                 .into_iter()
                 .find(|entry| entry.day == *day)

@@ -32,7 +32,7 @@ pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
         Home::Ranking | Home::Weekly => Some((0, usize::from(!route.portrait()))),
         Home::Anime => Some((
             match route {
-                Browse::Channel(Channel::Schedule { .. }) => 1,
+                Browse::Channel(Channel::Today | Channel::Schedule { .. }) => 1,
                 Browse::Channel(Channel::Index(..)) => 2,
                 _ => 0,
             },
@@ -74,7 +74,17 @@ pub(super) fn activate(b: Browser, tab: Home, index: usize) {
             b.go(Browse::Channel(Channel::Following(kind)));
             return;
         }
-        return select(b, tab, index - 1);
+        if b.route
+            .with_untracked(|r| focus_range(b, r).is_some_and(|(active, _)| active == index))
+        {
+            return select(b, tab, index - 1);
+        }
+        let channel = match (tab, index) {
+            (Home::Anime, 2) => Channel::Today,
+            (Home::Anime, _) => Channel::Index(IndexCategory::Anime, Arc::default()),
+            _ => Channel::Index(IndexCategory::Film(FilmCategory::All), Arc::default()),
+        };
+        return b.go(Browse::Channel(channel));
     }
     select(b, tab, index)
 }
@@ -180,58 +190,63 @@ pub(super) fn bar(b: Browser) -> View {
                 tokens::space::SM
             })
         });
-    if b.shell.family == UiFamily::LargeScreen {
-        return row.child(
-            when(
-                move || matches!(b.route.with(Browse::tab), Some(Home::Anime | Home::Film)),
-                move || {
-                    use crate::kit::tabs::{ScrollableTabs, TabItem};
-                    ScrollableTabs::new().view(
-                        ctx,
-                        move || {
-                            let titles: &[&str] = if b.route.with(Browse::tab) == Some(Home::Anime)
-                            {
-                                &["精选", "我的追番", "时间表", "全部番剧"]
-                            } else {
-                                &["精选", "我的追剧", "全部影视"]
-                            };
-                            titles
-                                .iter()
-                                .enumerate()
-                                .map(|(i, title)| {
-                                    TabItem::new(*title).with_test_id(format!("channel-option-{i}"))
-                                })
-                                .collect()
-                        },
-                        move || {
-                            b.route
-                                .with(|route| focus_range(b, route).map_or(0, |range| range.0))
-                        },
-                        move || match b.focus.get() {
-                            Focus::Filter(i) => Some(i),
-                            _ => None,
-                        },
-                        move |index| {
-                            if let Some(tab) = b.route.with_untracked(Browse::tab) {
-                                activate(b, tab, index);
-                            }
-                        },
-                    )
-                },
-            )
-            .otherwise(move || {
-                filters(
-                    b,
-                    view()
-                        .flex_1()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(tokens::space::SM)),
-                )
-            }),
-        );
-    }
     filters(b, row)
+}
+
+pub(super) fn large_swipe(b: Browser, swipe: Swipe) -> bool {
+    let route = b.route.get_untracked();
+    let Some(tab @ (Home::Anime | Home::Film)) = route.tab() else {
+        return false;
+    };
+    if let Some((active, last)) = focus_range(b, &route)
+        && let Some(index) = swipe.adjacent(active, last + 1)
+    {
+        activate(b, tab, index);
+    }
+    true
+}
+
+pub(super) fn large_toolbar(b: Browser) -> View {
+    let ctx = b.shell.ui_ctx;
+    use crate::kit::tabs::{ScrollableTabs, TabItem};
+    ScrollableTabs::new().view(
+        ctx,
+        move || {
+            let titles: &[&str] = if b.route.with(Browse::tab) == Some(Home::Anime) {
+                &["精选", "我的追番", "时间表", "全部番剧"]
+            } else {
+                &["精选", "我的追剧", "全部影视"]
+            };
+            titles
+                .iter()
+                .enumerate()
+                .map(|(i, title)| {
+                    let current = b
+                        .route
+                        .with(|r| focus_range(b, r).is_some_and(|(idx, _)| idx == i));
+                    let label = if i >= 2 && current {
+                        format!("{title} ▾")
+                    } else {
+                        title.to_string()
+                    };
+                    TabItem::new(label).with_test_id(format!("channel-option-{i}"))
+                })
+                .collect()
+        },
+        move || {
+            b.route
+                .with(|route| focus_range(b, route).map_or(0, |range| range.0))
+        },
+        move || match b.focus.get() {
+            Focus::Filter(i) => Some(i),
+            _ => None,
+        },
+        move |index| {
+            if let Some(tab) = b.route.with_untracked(Browse::tab) {
+                activate(b, tab, index);
+            }
+        },
+    )
 }
 
 fn filters(b: Browser, row: View) -> View {
