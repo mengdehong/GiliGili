@@ -1,0 +1,46 @@
+plugins { id 'com.android.application' version '9.5.3' }
+
+def lab = file('../../.lab')
+def isolated = file('../../.lab/build/overlaybench')
+layout.buildDirectory = file("${isolated}/build")
+android {
+    namespace = 'io.github.giligili.lab.overlaybench'
+    compileSdk = 36
+    packaging.jniLibs.keepDebugSymbols += ['**/liblab_overlay.so']
+    defaultConfig {
+        applicationId = 'io.github.giligili.lab.overlaybench'
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = '1.0'
+    }
+    buildFeatures { buildConfig = true }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    signingConfigs.debug.storeFile = file("${lab}/runtime/android/debug.keystore")
+    flavorDimensions += 'renderer'
+    productFlavors {
+        a { dimension = 'renderer'; buildConfigField 'int', 'RENDERER', '0' }
+        b { dimension = 'renderer'; buildConfigField 'int', 'RENDERER', '1' }
+    }
+    sourceSets {
+        main.assets.srcDir "${isolated}/assets"
+        main.java.srcDir "${isolated}/generated/common"
+        main.jniLibs.srcDir "${isolated}/native"
+        a.java.srcDir "${isolated}/generated/a"
+        b.java.srcDir "${isolated}/generated/b"
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.debug
+            minifyEnabled = false
+        }
+    }
+    androidResources { noCompress += 'mp4' }
+}
+dependencies {
+    compileOnly 'androidx.annotation:annotation:1.9.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+}

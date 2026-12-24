@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+lab="$root/.lab"
+out="$lab/build/overlaybench"
+variant="${1:-both}"
+case "$variant" in a|b|both) ;; *) echo 'Use a, b, or both' >&2; exit 2;; esac
+[[ $# -le 1 ]] || exit 2
+[[ -x "$lab/toolchains/gradle-9.6.0/bin/gradle" && -f "$lab/runtime/android/debug.keystore" ]] || { echo 'Install the existing isolated lab toolchain first' >&2; exit 2; }
+mkdir -p "$out"/{assets,generated/{a,b,common}/io/github/giligili/lab,home,gradle,project-cache,tmp}
+exec 9>"$out/build.lock"
+flock -n 9 || { echo 'An isolated OverlayBench build is already running' >&2; exit 2; }
+# Both arms use the same Rust planner, picture transform, fixture and player.
+# Only the Java renderer comes from the reference revision vs the working tree.
+baseline=${LAB_OVERLAY_BASE:-fd08d9685fbc930c0678f7e499788e896fe25a4a}
+[[ $baseline =~ ^[0-9a-f]{40}$ ]] || { echo 'LAB_OVERLAY_BASE requires a full commit hash' >&2; exit 2; }
+overlay=android/app/src/main/java/io/github/giligili/lab/VideoOverlay.java
+reference=$overlay
+if git -C "$root" cat-file -e "$baseline:apps/$overlay" 2>/dev/null; then
+    reference=apps/$overlay
+elif git -C "$root" cat-file -e "$baseline:mobile/$overlay" 2>/dev/null; then
+    reference=mobile/$overlay
+fi
+git -C "$root" cat-file -e "$baseline:$reference" 2>/dev/null || {
+    echo 'The offline benchmark needs a reference commit from the GiliGili 0.2 branch.' >&2
+    exit 2
+}
+git -C "$root" show "$baseline:$reference" > "$out/generated/a/io/github/giligili/lab/VideoOverlay.java"
+cp "$root/apps/$overlay" "$out/generated/b/io/github/giligili/lab/VideoOverlay.java"
+cp "$root/apps/${overlay%/*}/PictureTransform.java" "$out/generated/common/io/github/giligili/lab/"
+for abi in arm64-v8a x86_64; do
+    case "$abi" in
+        arm64-v8a) target=aarch64-linux-android ;;
+        x86_64) target=x86_64-linux-android ;;
+    esac
+    "$root/scripts/mobile/lab" cargo build --release --locked --offline -p native-overlay --target "$target"
+    mkdir -p "$out/native/$abi"
+    "$root/scripts/mobile/lab" run llvm-strip --strip-unneeded -o "$out/native/$abi/liblab_overlay.so" \
+        "$lab/build/target/$target/release/libnative_overlay.so"
+done
+if [[ ! -s "$out/assets/fixture.mp4" ]]; then
+    ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi \
+        -i 'testsrc2=size=1920x1080:rate=30' -t 20 -an -c:v libx264 \
+        -preset veryfast -crf 23 -threads 2 -pix_fmt yuv420p -g 30 -bf 0 \
+        -movflags +faststart "$out/assets/fixture.part.mp4"
+    mv "$out/assets/fixture.part.mp4" "$out/assets/fixture.mp4"
+fi
+# Share only the read-only module cache, never the main Gradle user/project cache or lock.
+export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
+export ANDROID_HOME="$lab/toolchains/sdk" ANDROID_USER_HOME="$lab/runtime/android"
+export GRADLE_USER_HOME="$out/gradle" GRADLE_RO_DEP_CACHE="$lab/build/gradle/caches"
+export TMPDIR="$out/tmp"
+export LAB_MAVEN_MIRROR="${LAB_MAVEN_MIRROR:-aliyun}"
+export JAVA_OPTS="-Duser.home=$out/home ${JAVA_OPTS:-}"
+tasks=()
+case "$variant" in a) tasks=(assembleARelease);; b) tasks=(assembleBRelease);; both) tasks=(assembleARelease assembleBRelease);; esac
+"$lab/toolchains/gradle-9.6.0/bin/gradle" -p "$root/tools/overlay-bench" \
+    --project-cache-dir "$out/project-cache" --offline --no-daemon --max-workers=2 \
+    -Dorg.gradle.jvmargs="-Xmx2g -Dfile.encoding=UTF-8 -Duser.home=$out/home" "${tasks[@]}"
+python3 - "$out" "$variant" "$baseline" <<'PY'
+import hashlib,json,pathlib,sys,zipfile
+base=pathlib.Path(sys.argv[1])
+def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+result={'schema':2,'baseline_revision':sys.argv[3],'video_sha256':sha(base/'assets/fixture.mp4'),
+        'a_overlay_sha256':sha(base/'generated/a/io/github/giligili/lab/VideoOverlay.java'),
+        'b_overlay_sha256':sha(base/'generated/b/io/github/giligili/lab/VideoOverlay.java'),
+        'apks':{}}
+shared={'assets/fixture.mp4':result['video_sha256']}
+for abi in ('arm64-v8a','x86_64'):
+    digest=sha(base/'native'/abi/'liblab_overlay.so')
+    result[abi+'_sha256']=digest
+    shared[f'lib/{abi}/liblab_overlay.so']=digest
+for variant in (('a','b') if sys.argv[2] == 'both' else (sys.argv[2],)):
+    apk=base/'build/outputs/apk'/variant/'release'/f'GiliGiliOverlayBench-{variant}-release.apk'
+    with zipfile.ZipFile(apk) as archive:
+        if any(hashlib.sha256(archive.read(path)).hexdigest()!=expected for path,expected in shared.items()):
+            raise SystemExit('Unexpected native library or fixture in benchmark')
+    result['apks'][variant]=sha(apk)
+(base/'build-manifest.json').write_text(json.dumps(result,indent=2)+'\n')
+print('Built isolated OverlayBench; artifacts and hashes are under .lab/build/overlaybench.')
+PY
