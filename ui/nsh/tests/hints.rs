@@ -60,17 +60,13 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     ui.first_render().map_err(|e| e.to_string())?;
 
     ui.wait_for("id:side-rail")?;
-    for (id, name) in [
-        ("rail-home", "首页"),
-        ("rail-search", "搜索"),
-        ("rail-settings", "设置"),
-    ] {
-        assert_eq!(
-            ui.screen()
-                .id(&format!("id:side-rail >> role:button[{name}]"))?,
-            ui.screen().id(&format!("id:{id}"))?
-        );
-    }
+    assert!(ui.screen().id("id:rail-brand").is_ok());
+    assert!(ui.screen().id("id:rail-home").is_ok());
+    assert!(ui.screen().id("id:rail-search").is_ok());
+    assert!(ui.screen().id("id:rail-settings").is_ok());
+    assert!(!ui.shows("首页"));
+    assert!(!ui.shows("搜索"));
+    assert!(!ui.shows("设置"));
     assert!(ui.screen().id("id:search-open").is_err());
     assert!(ui.screen().id("id:feed-filter-open").is_ok());
 

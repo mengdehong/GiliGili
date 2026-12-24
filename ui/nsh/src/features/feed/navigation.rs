@@ -6,7 +6,7 @@
 use super::*;
 use crate::{
     kit::{
-        focus::{focus_chrome, shows_focus},
+        focus::{focus_chrome, nav_icon_pill, shows_focus},
         sheet::{SheetConfig, adaptive_sheet, sheet_key, sheet_row},
         tabs::{ScrollableTabs, TabItem},
     },
@@ -43,7 +43,11 @@ impl Chrome {
     }
 
     pub(super) fn search_in_rail(&self, ctx: crate::policy::UiContext) -> bool {
-        self.uses_rail(ctx) && self.primary.contains(&Primary::Search)
+        self.uses_rail(ctx) && ctx.rail_includes_search() && self.primary.contains(&Primary::Search)
+    }
+
+    pub(super) fn shows_rail_brand(&self, ctx: crate::policy::UiContext) -> bool {
+        self.uses_rail(ctx) && !ctx.is_phone()
     }
 
     /// Split enabled destinations into directly visible items and overflow items
@@ -74,16 +78,29 @@ impl Chrome {
                 (candidates, Vec::new())
             }
         } else {
-            (self.primary.clone(), Vec::new())
+            let items = self
+                .primary
+                .iter()
+                .copied()
+                .filter(|&item| ctx.rail_includes_search() || item != Primary::Search)
+                .collect();
+            (items, Vec::new())
         }
     }
 
     /// Group side-rail destinations into Primary Browse (top) and System Utilities
     /// (bottom), preserving user order within each group.
-    pub(super) fn side_rail_groups(&self) -> (Vec<Primary>, Vec<Primary>) {
+    pub(super) fn side_rail_groups(
+        &self,
+        ctx: crate::policy::UiContext,
+    ) -> (Vec<Primary>, Vec<Primary>) {
+        let include_search = ctx.rail_includes_search();
         let mut browse = Vec::new();
         let mut utility = Vec::new();
         for &item in &self.primary {
+            if item == Primary::Search && !include_search {
+                continue;
+            }
             if matches!(
                 item,
                 Primary::Downloads | Primary::Account | Primary::Settings
@@ -98,7 +115,12 @@ impl Chrome {
 
     pub(super) fn focus(&self, ctx: crate::policy::UiContext, item: Primary) -> Focus {
         let horizontal = self.uses_bottom(ctx);
-        if horizontal && !ctx.bottom_nav_includes_search() && item == Primary::Search {
+        let search_excluded = if horizontal {
+            !ctx.bottom_nav_includes_search()
+        } else {
+            !ctx.rail_includes_search()
+        };
+        if search_excluded && item == Primary::Search {
             return Focus::Tool(SEARCH_TOOL);
         }
         let (direct, overflow) = self.split_primary(ctx, horizontal);
@@ -126,7 +148,7 @@ impl Chrome {
             }
             list
         } else {
-            let (browse, utility) = self.side_rail_groups();
+            let (browse, utility) = self.side_rail_groups(ctx);
             browse.into_iter().chain(utility).map(Focus::Rail).collect()
         };
         let Some(index) = slots.iter().position(|&slot| slot == current) else {
@@ -235,7 +257,6 @@ impl Browser {
         let policy = ctx.get();
         let (direct, overflow) = nav.split_primary(policy, horizontal);
         let has_overflow = !overflow.is_empty();
-        let show_labels = horizontal || policy.shows_rail_labels();
 
         if horizontal {
             let overflow_stored = stored(overflow);
@@ -245,37 +266,40 @@ impl Browser {
             };
             let more_focused = move || self.focused(Focus::NavMore);
             let more_button = move || {
-                let base = view()
+                view()
                     .test_id("rail-more")
                     .flex_1()
-                    .h(px(policy.bottom_nav_height() - 8.))
+                    .h(move || px(ctx.get().bottom_nav_height() - 4.))
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(2.))
+                    .gap(px(3.))
                     .role(AccessibilityRole::Button)
                     .label("更多导航入口")
                     .accessibility_state(move || {
                         selection(shows_focus(ctx.get(), more_focused()) || more_active())
                     })
+                    .active(|s| s.opacity(0.76))
                     .on_press(move || {
                         self.shell.note_touch_input();
                         self.sheet.set(Some(Sheet::NavMore));
                     })
-                    .child(dynamic(move || {
-                        let size = ControlScale::for_distance(ctx.get().distance).icon;
-                        icon(tokens::icons::MORE_HORIZ, size, move || {
-                            let is_focused = shows_focus(ctx.get(), more_focused());
-                            rgb(if is_focused || more_active() {
-                                tokens::ACCENT
-                            } else {
-                                tokens::MUTED
+                    .child(nav_icon_pill(ctx, more_active, more_focused).child(dynamic(
+                        move || {
+                            let size = ControlScale::for_distance(ctx.get().distance).icon;
+                            icon(tokens::icons::MORE_HORIZ, size, move || {
+                                let is_focused = shows_focus(ctx.get(), more_focused());
+                                rgb(if is_focused || more_active() {
+                                    tokens::ACCENT
+                                } else {
+                                    tokens::MUTED
+                                })
                             })
-                        })
-                    }))
+                        },
+                    )))
                     .child(
                         text("更多")
-                            .text_size(px(11.))
+                            .text_size(px(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || {
                                 let is_focused = shows_focus(ctx.get(), more_focused());
@@ -286,8 +310,7 @@ impl Browser {
                                 })
                             })
                             .number_of_lines(1),
-                    );
-                focus_chrome(base, ctx, more_focused, more_active, tokens::radius::LG)
+                    )
             };
 
             return view()
@@ -313,37 +336,41 @@ impl Browser {
                             let focused = move || self.focused(Focus::Rail(item));
                             let active =
                                 move || self.route.with(|route| destination(route) == item);
-                            let base = view()
+                            view()
                                 .test_id(id)
                                 .flex_1()
-                                .h(move || px(ctx.get().bottom_nav_height() - 8.))
+                                .h(move || px(ctx.get().bottom_nav_height() - 4.))
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(2.))
+                                .gap(px(3.))
                                 .role(AccessibilityRole::Button)
                                 .label(item.label())
                                 .accessibility_state(move || {
                                     selection(shows_focus(ctx.get(), focused()) || active())
                                 })
+                                .active(|s| s.opacity(0.76))
                                 .on_press(move || {
                                     self.shell.note_touch_input();
                                     self.select_rail(item);
                                 })
-                                .child(dynamic(move || {
-                                    let size = ControlScale::for_distance(ctx.get().distance).icon;
-                                    icon(glyph, size, move || {
-                                        let is_focused = shows_focus(ctx.get(), focused());
-                                        rgb(if is_focused || active() {
-                                            tokens::ACCENT
-                                        } else {
-                                            tokens::MUTED
+                                .child(nav_icon_pill(ctx, active, focused).child(dynamic(
+                                    move || {
+                                        let size =
+                                            ControlScale::for_distance(ctx.get().distance).icon;
+                                        icon(glyph, size, move || {
+                                            let is_focused = shows_focus(ctx.get(), focused());
+                                            rgb(if is_focused || active() {
+                                                tokens::ACCENT
+                                            } else {
+                                                tokens::MUTED
+                                            })
                                         })
-                                    })
-                                }))
+                                    },
+                                )))
                                 .child(
                                     text(short_label(item))
-                                        .text_size(px(11.))
+                                        .text_size(px(10.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(move || {
                                             let is_focused = shows_focus(ctx.get(), focused());
@@ -354,35 +381,38 @@ impl Browser {
                                             })
                                         })
                                         .number_of_lines(1),
-                                );
-                            focus_chrome(base, ctx, focused, active, tokens::radius::LG)
+                                )
                         }))
                         .children(has_overflow.then(more_button)),
                 );
         }
 
-        // Side rail (TV 92dp labeled, Tablet 76dp labeled, Landscape Phone 56dp compact).
-        // Grouped visually into Primary Browse (top) and System Utilities (bottom).
-        let (browse_items, utility_items) = nav.side_rail_groups();
+        let (browse_items, utility_items) = nav.side_rail_groups(policy);
         let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
+        let show_brand = nav.shows_rail_brand(policy);
         let count = (browse_items.len() + utility_items.len()).max(1) as f32;
         let intra_gaps =
             browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
         let measured = signal(None::<f32>);
-        let item_height = move || {
+        let item_size = move || {
             let p = ctx.get();
             let room = measured
                 .get()
                 .unwrap_or_else(|| (p.content_height() - p.top_bar_height()).max(120.));
-            let target = if p.is_tv() || show_labels { 54. } else { 44. };
-            let v_pad = if p.is_tv() { 26. } else { 16. };
-            let group_spacer = if has_groups {
-                if p.is_tv() { 12. } else { 10. }
+            let target = if p.is_tv() { 48. } else { 40. };
+            let brand_slot = if show_brand {
+                if p.is_tv() { 44. } else { 40. }
             } else {
                 0.
             };
-            let gaps = intra_gaps as f32 * if p.is_tv() { 4. } else { 3. };
-            ((room - v_pad - group_spacer - gaps) / count).clamp(34., target)
+            let v_pad = if p.is_tv() { 22. } else { 18. };
+            let group_spacer = if has_groups {
+                if p.is_tv() { 10. } else { 8. }
+            } else {
+                0.
+            };
+            let gaps = intra_gaps as f32 * 4.;
+            ((room - brand_slot - v_pad - group_spacer - gaps) / count).clamp(32., target)
         };
         let render_item = move |item: Primary| {
             let (glyph, id) = rail_icon(item);
@@ -390,12 +420,11 @@ impl Browser {
             let active = move || self.route.with(|route| destination(route) == item);
             let base = view()
                 .test_id(id)
-                .w_full()
-                .h(move || px(item_height()))
-                .flex_col()
+                .w(move || px(if ctx.get().is_tv() { 48. } else { 40. }))
+                .h(move || px(item_size()))
+                .flex_none()
                 .items_center()
                 .justify_center()
-                .gap(px(2.))
                 .role(AccessibilityRole::Button)
                 .label(item.label())
                 .accessibility_state(move || {
@@ -406,14 +435,7 @@ impl Browser {
                     self.select_rail(item);
                 })
                 .child(dynamic(move || {
-                    let p = ctx.get();
-                    let size = if p.is_tv() {
-                        22.
-                    } else if p.is_tablet() {
-                        21.
-                    } else {
-                        20.
-                    };
+                    let size = if ctx.get().is_tv() { 24. } else { 22. };
                     icon(glyph, size, move || {
                         let is_focused = shows_focus(ctx.get(), focused());
                         rgb(if is_focused || active() {
@@ -422,27 +444,8 @@ impl Browser {
                             tokens::MUTED
                         })
                     })
-                }))
-                .children(show_labels.then(move || {
-                    text(short_label(item))
-                        .text_size(move || {
-                            let p = ctx.get();
-                            px(if p.is_tv() { 13. } else { 12. })
-                        })
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            let is_focused = shows_focus(ctx.get(), focused());
-                            rgb(if is_focused {
-                                tokens::INK
-                            } else if active() {
-                                tokens::ACCENT
-                            } else {
-                                tokens::MUTED
-                            })
-                        })
-                        .number_of_lines(1)
                 }));
-            focus_chrome(base, ctx, focused, active, tokens::radius::MD)
+            focus_chrome(base, ctx, focused, active, tokens::radius::LG)
         };
 
         view()
@@ -460,16 +463,9 @@ impl Browser {
                     .flex_col()
                     .w(move || px(ctx.get().rail_width()))
                     .items_center()
-                    .px(move || {
-                        px(if ctx.get().is_tv() {
-                            tokens::space::SM
-                        } else {
-                            tokens::space::XS
-                        })
-                    })
                     .pt(move || {
                         px(if ctx.get().is_tv() {
-                            14.
+                            12.
                         } else {
                             tokens::space::SM
                         })
@@ -478,7 +474,7 @@ impl Browser {
                         px(if ctx.get().is_tv() {
                             12.
                         } else {
-                            tokens::space::SM
+                            tokens::space::SM + 2.
                         })
                     })
                     .on_layout(move |bounds: &Bounds<Points>| {
@@ -486,23 +482,39 @@ impl Browser {
                             measured.set(Some(bounds.size.height.0));
                         }
                     })
-                    .child(
+                    .children(show_brand.then(move || {
                         view()
+                            .test_id("rail-brand")
+                            .flex_none()
                             .w_full()
-                            .flex_col()
-                            .gap(move || px(if ctx.get().is_tv() { 4. } else { 3. }))
-                            .children(browse_items.into_iter().map(render_item)),
-                    )
-                    .children(has_groups.then(|| {
-                        view()
-                            .flex_grow(1.)
-                            .min_h(move || px(if ctx.get().is_tv() { 12. } else { 10. }))
+                            .pb(move || px(if ctx.get().is_tv() { 14. } else { 12. }))
+                            .items_center()
+                            .justify_center()
+                            .pointer_events(PointerEvents::None)
+                            .child(dynamic(move || {
+                                let size = if ctx.get().is_tv() { 30. } else { 26. };
+                                icon(tokens::icons::BRAND_MARK, size, || rgb(tokens::INK))
+                            }))
                     }))
                     .child(
                         view()
                             .w_full()
                             .flex_col()
-                            .gap(move || px(if ctx.get().is_tv() { 4. } else { 3. }))
+                            .items_center()
+                            .gap(px(4.))
+                            .children(browse_items.into_iter().map(render_item)),
+                    )
+                    .children(has_groups.then(|| {
+                        view()
+                            .flex_grow(1.)
+                            .min_h(move || px(if ctx.get().is_tv() { 10. } else { 8. }))
+                    }))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
                             .children(utility_items.into_iter().map(render_item)),
                     ),
             )
@@ -703,6 +715,98 @@ impl Browser {
             );
         focus_chrome(base, ctx, focused, active, tokens::radius::MD)
     }
+
+    pub(super) fn search_pill(
+        self,
+        focused: impl Fn() -> bool + Copy + 'static,
+        press: impl Fn() + 'static,
+    ) -> View {
+        let ctx = self.shell.ui_ctx;
+        let full_pill = move || {
+            let p = ctx.get();
+            p.is_tablet() && (self.chrome.with(|nav| nav.uses_rail(p)) || p.safe_width() >= 720.)
+        };
+        let show_short_label = move || full_pill() || ctx.get().safe_width() >= 360.;
+        view()
+            .test_id("search-open")
+            .h(px(34.))
+            .flex_none()
+            .flex_row()
+            .items_center()
+            .justify_start()
+            .gap(px(tokens::space::XS + 2.))
+            .w(move || {
+                if full_pill() {
+                    let p = ctx.get();
+                    Length::from(px(if self.chrome.with(|nav| nav.uses_rail(p)) {
+                        236.
+                    } else {
+                        212.
+                    }))
+                } else {
+                    auto()
+                }
+            })
+            .px(move || {
+                px(if full_pill() {
+                    tokens::space::MD
+                } else {
+                    tokens::space::SM + 2.
+                })
+            })
+            .rounded(px(tokens::radius::PILL))
+            .border(move || {
+                px(if shows_focus(ctx.get(), focused()) {
+                    crate::kit::focus::focus_border_width(ctx.get())
+                } else {
+                    1.
+                })
+            })
+            .border_color(move || {
+                if shows_focus(ctx.get(), focused()) {
+                    rgb(tokens::FOCUS_RING)
+                } else {
+                    tokens::hairline()
+                }
+            })
+            .bg(move || {
+                if shows_focus(ctx.get(), focused()) {
+                    rgb(tokens::FOCUS_SURFACE)
+                } else {
+                    rgb(tokens::SURFACE)
+                }
+            })
+            .hover(|s| s.bg(rgb(tokens::RAISED)))
+            .active(|s| s.opacity(0.76))
+            .role(AccessibilityRole::Button)
+            .label("搜索")
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+            .on_press(press)
+            .child(dynamic(move || {
+                let size = if full_pill() { 16. } else { 15. };
+                icon(SEARCH, size, move || {
+                    rgb(if shows_focus(ctx.get(), focused()) {
+                        tokens::ACCENT
+                    } else {
+                        tokens::MUTED
+                    })
+                })
+            }))
+            .child(when(show_short_label, move || {
+                text(move || {
+                    if full_pill() {
+                        "搜索视频、番剧、UP主"
+                    } else {
+                        "搜索"
+                    }
+                })
+                .flex_shrink(1.)
+                .min_w_0()
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                .text_color(rgb(tokens::META))
+                .number_of_lines(1)
+            }))
+    }
 }
 
 #[cfg(test)]
@@ -792,7 +896,7 @@ mod tests {
         assert!(chrome.uses_rail(tv));
         assert!(chrome.search_in_rail(tv));
         assert!(!tv.shows_top_bar_search(chrome.search_in_rail(tv)));
-        let (browse, utility) = chrome.side_rail_groups();
+        let (browse, utility) = chrome.side_rail_groups(tv);
         assert_eq!(
             browse,
             [
@@ -806,6 +910,53 @@ mod tests {
         assert_eq!(
             utility,
             [Primary::Downloads, Primary::Account, Primary::Settings]
+        );
+        assert!(chrome.shows_rail_brand(tv));
+        assert!(!tv.shows_rail_labels());
+
+        let tablet_hd = ctx(DeviceKind::Handheld, 1280., 800., Some(800.));
+        assert!(chrome.uses_rail(tablet_hd));
+        assert!(chrome.shows_rail_brand(tablet_hd));
+        assert!(!tablet_hd.shows_rail_labels());
+        assert!(!chrome.search_in_rail(tablet_hd));
+        assert!(tablet_hd.shows_top_bar_search(chrome.search_in_rail(tablet_hd)));
+        assert!(tablet_hd.uses_top_search_pill());
+        let (tab_rail_browse, tab_rail_utility) = chrome.side_rail_groups(tablet_hd);
+        assert!(!tab_rail_browse.contains(&Primary::Search));
+        assert_eq!(
+            tab_rail_browse,
+            [
+                Primary::Home,
+                Primary::History,
+                Primary::Live,
+                Primary::Social
+            ]
+        );
+        assert_eq!(
+            tab_rail_utility,
+            [Primary::Downloads, Primary::Account, Primary::Settings]
+        );
+        assert_eq!(
+            chrome.focus(tablet_hd, Primary::Search),
+            Focus::Tool(SEARCH_TOOL)
+        );
+        assert_eq!(
+            chrome.adjacent(tablet_hd, Focus::Rail(Primary::Home), true),
+            Focus::Rail(Primary::History)
+        );
+
+        let shortwide = ctx(DeviceKind::Handheld, 915., 412., Some(412.));
+        assert!(chrome.uses_rail(shortwide));
+        assert!(!chrome.shows_rail_brand(shortwide));
+        assert!(!shortwide.shows_rail_labels());
+        assert!(chrome.search_in_rail(shortwide));
+        assert!(!shortwide.shows_top_bar_search(chrome.search_in_rail(shortwide)));
+        assert!(!shortwide.uses_top_search_pill());
+        assert!(
+            chrome
+                .side_rail_groups(shortwide)
+                .0
+                .contains(&Primary::Search)
         );
 
         let tablet_bottom = Chrome::new(

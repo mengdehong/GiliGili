@@ -125,7 +125,12 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     })?;
     ui.wait_for("id:side-rail")?;
     assert!(ui.screen().id("id:bottom-nav").is_err());
+    assert!(ui.screen().id("id:rail-brand").is_err());
+    assert!(ui.screen().id("id:rail-search").is_ok());
     assert!(ui.screen().id("id:rail-settings").is_ok());
+    assert!(ui.screen().id("id:search-open").is_err());
+    assert!(!ui.shows("首页"));
+    assert!(!ui.shows("设置"));
 
     // 3. Resize to 50/50 Split-Screen Tablet (Medium, 640x800) -> 5-slot bottom bar (4 + 更多), zero duplicate Search, no Refresh, brand visible.
     ui.set_viewport(Size {
@@ -146,7 +151,13 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
         height: px(800.),
     })?;
     ui.wait_for("id:side-rail")?;
-    assert!(ui.screen().id("id:search-open").is_err());
+    assert!(ui.screen().id("id:rail-brand").is_ok());
+    assert!(ui.screen().id("id:rail-search").is_err());
+    assert!(ui.screen().id("id:search-open").is_ok());
+    assert!(ui.shows("搜索视频、番剧、UP主"));
+    assert!(!ui.shows("GiliGili"));
+    assert!(!ui.shows("首页"));
+    assert!(!ui.shows("设置"));
     assert!(ui.screen().id("id:refresh").is_err());
 
     // Opening Settings on Expanded Tablet uses 2-pane categorized layout.

@@ -43,6 +43,7 @@ impl Browser {
                 && !self.route.with(|r| matches!(r, Browse::History(_)))
                 && read().is_some_and(|c| matches!(c.target, Target::Online(_)))
         };
+        let compact_more = move || ctx.get().is_phone() || geo.get().width < 210.;
         let compact_stats = move || {
             let p = ctx.get();
             geo.get().width < if p.is_tv() { 245. } else { 226. }
@@ -283,7 +284,15 @@ impl Browser {
                     .gap(px(6.))
                     .items_center()
                     .h(move || px(geo.get().metadata * 2.))
-                    .pr(move || px(if has_menu() { 35. } else { 0. }))
+                    .pr(move || {
+                        px(if !has_menu() {
+                            0.
+                        } else if compact_more() {
+                            18.
+                        } else {
+                            32.
+                        })
+                    })
                     .child(
                         text(move || read().map_or_else(String::new, |c| c.owner.clone()))
                             .number_of_lines(1)
@@ -324,25 +333,51 @@ impl Browser {
             .w_full()
             .child(primary)
             .child(when(has_menu, move || {
-                view()
-                    .absolute()
-                    .bottom_0()
-                    .right_0()
-                    .size(px(44.))
-                    .bind_test_id(move || format!("card-more-{}", at.index()))
-                    .role(AccessibilityRole::Button)
-                    .label("更多卡片操作")
-                    .rounded(px(tokens::radius::MD))
-                    .items_center()
-                    .justify_center()
-                    .pt(move || px(if ctx.get().is_phone() { 10. } else { 6. }))
-                    .hover(|s| s.bg(rgb(tokens::HOVER)))
-                    .active(|s| s.bg(rgb(tokens::PRESSED)))
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        self.options(at.index());
-                    })
-                    .child(icon(MORE, 19., || rgb(tokens::MUTED)))
+                when(compact_more, move || {
+                    view()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(32.))
+                        .h(px(36.))
+                        .flex_row()
+                        .items_end()
+                        .justify_end()
+                        .pr(px(2.))
+                        .pb(move || px(((geo.get().metadata * 2. - 16.) / 2. + 3.).max(4.)))
+                        .bind_test_id(move || format!("card-more-{}", at.index()))
+                        .role(AccessibilityRole::Button)
+                        .label("更多卡片操作")
+                        .rounded(px(tokens::radius::MD))
+                        .hover(|s| s.bg(rgb(tokens::HOVER)))
+                        .active(|s| s.bg(rgb(tokens::PRESSED)))
+                        .on_press(move || {
+                            self.shell.note_touch_input();
+                            self.options(at.index());
+                        })
+                        .child(icon(tokens::icons::MORE_VERT, 16., || rgb(tokens::MUTED)))
+                })
+                .otherwise(move || {
+                    view()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size(px(44.))
+                        .bind_test_id(move || format!("card-more-{}", at.index()))
+                        .role(AccessibilityRole::Button)
+                        .label("更多卡片操作")
+                        .rounded(px(tokens::radius::MD))
+                        .items_center()
+                        .justify_center()
+                        .pt(px(6.))
+                        .hover(|s| s.bg(rgb(tokens::HOVER)))
+                        .active(|s| s.bg(rgb(tokens::PRESSED)))
+                        .on_press(move || {
+                            self.shell.note_touch_input();
+                            self.options(at.index());
+                        })
+                        .child(icon(MORE, 19., || rgb(tokens::MUTED)))
+                })
             }))
     }
 }

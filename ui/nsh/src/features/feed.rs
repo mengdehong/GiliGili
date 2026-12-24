@@ -1256,7 +1256,15 @@ impl Browser {
         };
         let active_rail = navigation::destination(&route);
         let nav = self.chrome.get_untracked();
-        let rail_focus = nav.focus(ctx, active_rail);
+        let rail_focus = match nav.focus(ctx, active_rail) {
+            Focus::Tool(_) if !geo.bottom => nav
+                .side_rail_groups(ctx)
+                .0
+                .into_iter()
+                .next()
+                .map_or(Focus::Rail(Primary::Home), Focus::Rail),
+            other => other,
+        };
         let tools: Vec<usize> =
             if matches!(route, Browse::History(_)) && !self.history.editing.get_untracked() {
                 let mut list = vec![BACK_TOOL, FIND_TOOL, SEARCH_TOOL];
@@ -1293,7 +1301,11 @@ impl Browser {
             (_, "tab" | "shiftTab") if !had_keys => restore(),
             (_, "tab" | "shiftTab") => {
                 let mut chrome: Vec<_> = if is_search_results {
-                    let mut row = vec![Focus::Tool(BACK_TOOL), Focus::Tool(SEARCH_TOOL)];
+                    let mut row = if ctx.is_tv() {
+                        vec![Focus::Tool(SEARCH_TOOL)]
+                    } else {
+                        vec![Focus::Tool(BACK_TOOL), Focus::Tool(SEARCH_TOOL)]
+                    };
                     if let Some((_, last)) = filter {
                         row.extend((0..=last).map(Focus::Filter));
                     }
@@ -1362,7 +1374,11 @@ impl Browser {
             (Focus::Rail(_) | Focus::NavMore, "up") if geo.bottom => restore(),
             (Focus::Rail(Primary::Home), "up") => {
                 if is_search_results {
-                    Focus::Tool(BACK_TOOL)
+                    if ctx.is_tv() {
+                        Focus::Tool(SEARCH_TOOL)
+                    } else {
+                        Focus::Tool(BACK_TOOL)
+                    }
                 } else {
                     Focus::Tool(top)
                 }
@@ -1375,7 +1391,13 @@ impl Browser {
             // Single-row Search Results header: Back -> Query Pill -> Categories..Filter -> Refresh
             (Focus::Tool(BACK_TOOL), "left") if is_search_results => rail_focus,
             (Focus::Tool(BACK_TOOL), "right") if is_search_results => Focus::Tool(SEARCH_TOOL),
-            (Focus::Tool(SEARCH_TOOL), "left") if is_search_results => Focus::Tool(BACK_TOOL),
+            (Focus::Tool(SEARCH_TOOL), "left") if is_search_results => {
+                if ctx.is_tv() {
+                    rail_focus
+                } else {
+                    Focus::Tool(BACK_TOOL)
+                }
+            }
             (Focus::Tool(SEARCH_TOOL), "right") if is_search_results => Focus::Filter(0),
             (Focus::Tool(REFRESH_TOOL), "left") if is_search_results => {
                 filter.map_or(Focus::Tool(SEARCH_TOOL), |(_, last)| Focus::Filter(last))
@@ -1493,7 +1515,10 @@ impl Browser {
                 self.search.set(false);
                 self.open(target);
             }
-            Some(Destination::Results(query)) => self.go(Browse::Search(query)),
+            Some(Destination::Results(query)) => {
+                self.search.set(false);
+                self.go(Browse::Search(query));
+            }
         })
     }
 
@@ -1531,7 +1556,10 @@ impl Browser {
         let search_route = computed(move || matches!(self.route.get(), Browse::Search(_)));
         let show_brand = computed(move || {
             let p = ctx.get();
-            p.is_tv() || p.is_tablet() || !self.shell.preferences.with(|prefs| prefs.remember())
+            if !self.shell.preferences.with(|prefs| prefs.remember()) {
+                return true;
+            }
+            p.is_tablet() && self.chrome.with(|nav| nav.uses_bottom(p))
         });
         let show_home_search = computed(move || {
             let p = ctx.get();
@@ -1806,29 +1834,42 @@ impl Browser {
                                                         },
                                                     )
                                                     .otherwise(move || {
-                                                        self.toolbar_button(
-                                                            SEARCH,
-                                                            "搜索",
-                                                            focused,
-                                                            || false,
-                                                            activate,
+                                                        when(
+                                                            move || {
+                                                                home.get()
+                                                                    && ctx
+                                                                        .get()
+                                                                        .uses_top_search_pill()
+                                                            },
+                                                            move || {
+                                                                self.search_pill(focused, activate)
+                                                            },
                                                         )
-                                                        .label(move || {
-                                                            if matches!(
-                                                                self.route.get(),
-                                                                Browse::Social(_)
-                                                            ) {
-                                                                "搜索话题"
-                                                            } else if self
-                                                                .route
-                                                                .with(creator::searchable)
-                                                            {
-                                                                "在此栏目搜索"
-                                                            } else {
-                                                                "搜索"
-                                                            }
+                                                        .otherwise(move || {
+                                                            self.toolbar_button(
+                                                                SEARCH,
+                                                                "搜索",
+                                                                focused,
+                                                                || false,
+                                                                activate,
+                                                            )
+                                                            .label(move || {
+                                                                if matches!(
+                                                                    self.route.get(),
+                                                                    Browse::Social(_)
+                                                                ) {
+                                                                    "搜索话题"
+                                                                } else if self
+                                                                    .route
+                                                                    .with(creator::searchable)
+                                                                {
+                                                                    "在此栏目搜索"
+                                                                } else {
+                                                                    "搜索"
+                                                                }
+                                                            })
+                                                            .test_id("search-open")
                                                         })
-                                                        .test_id("search-open")
                                                     })
                                                 })
                                             },

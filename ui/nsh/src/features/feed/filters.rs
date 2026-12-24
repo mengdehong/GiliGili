@@ -93,8 +93,8 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         .flex_row()
         .items_center()
         .gap(px(tokens::space::XS))
-        .px(px(tokens::space::SM))
-        .rounded(px(tokens::radius::MD))
+        .px(px(tokens::space::MD))
+        .rounded(px(tokens::radius::PILL))
         .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
         .border_color(move || {
             if shows_focus(ctx.get(), query_focused()) {
@@ -173,14 +173,19 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                 tokens::space::SM
             })
         })
-        .child(b.toolbar_button(
-            BACK,
-            "返回",
-            move || b.focused(Focus::Tool(BACK_TOOL)),
-            || false,
+        .child(when(
+            move || !ctx.get().is_tv(),
             move || {
-                b.shell.note_touch_input();
-                b.back();
+                b.toolbar_button(
+                    BACK,
+                    "返回",
+                    move || b.focused(Focus::Tool(BACK_TOOL)),
+                    || false,
+                    move || {
+                        b.shell.note_touch_input();
+                        b.back();
+                    },
+                )
             },
         ))
         .child(query_pill)
