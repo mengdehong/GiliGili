@@ -19,6 +19,7 @@ nsh-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ui-model.workspace = true
+ui-nsh-widgets = { path = "widgets" }
 
 [dev-dependencies]
 nsh-testing.workspace = true

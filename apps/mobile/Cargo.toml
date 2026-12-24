@@ -38,6 +38,9 @@ nsh-testing = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-testing"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 log = "0.4"
 
+[patch.crates-io]
+nsh-core = { path = "../../.lab/build/sources/nsh-runtime/crates/nsh-core" }
+
 [profile.dev]
 debug = 0
 

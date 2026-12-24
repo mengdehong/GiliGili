@@ -180,3 +180,78 @@ fn media_targets_react_independently_at_tablet_and_split_widths() -> Result<(), 
     );
     Ok(())
 }
+
+#[component]
+fn RelatedFixture() -> impl IntoElement {
+    related_fixture_for_device(DeviceKind::Handheld)
+}
+
+#[component]
+fn TvRelatedFixture() -> impl IntoElement {
+    related_fixture_for_device(DeviceKind::AppleTv)
+}
+
+fn related_fixture_for_device(device: DeviceKind) -> impl IntoElement {
+    let ctx = reactive_context(device, signal(true), Some(720.));
+    let opened = signal(false);
+    let menu = signal(false);
+    let cover = VideoCover::new(ctx, move || {
+        let mut card = video();
+        if opened.get() {
+            card.title = "下一条推荐".into();
+            card.owner = "新作者".into();
+        }
+        card
+    });
+    let row = VideoRow {
+        cover,
+        width: computed(move || if ctx.get().is_tv() { 115. } else { 96. }),
+    };
+    view()
+        .size_full()
+        .child(row.sidebar(
+            || 4,
+            move || opened.get(),
+            move || opened.set(true),
+            move || menu.set(true),
+        ))
+        .child(text(move || if menu.get() { "已打开更多" } else { "" }))
+}
+
+#[test]
+fn sidebar_updates_both_labels_and_keeps_the_menu_independent() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<RelatedFixture>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size::new(px(320.), px(200.));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    assert!(ui.shows("山川") && ui.shows("小林"));
+    ui.press("id:detail-related-menu-4")?;
+    assert!(ui.shows("已打开更多") && !ui.shows("下一条推荐"));
+    ui.press("text:山川")?;
+    assert!(ui.shows("下一条推荐") && ui.shows("新作者"));
+    assert!(!ui.shows("山川") && !ui.shows("小林"));
+    Ok(())
+}
+
+#[test]
+fn tv_sidebar_only_shows_more_on_focus_and_long_press_does_not_play() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<TvRelatedFixture>());
+    cfg.environment.os = Os::Ios;
+    cfg.viewport = Size::new(px(360.), px(200.));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    let menu = "id:detail-related-menu-4";
+    assert!(ui.screen().id(menu).is_err());
+    ui.long_press("text:山川")?;
+    assert!(ui.shows("已打开更多") && ui.shows("山川"));
+    assert!(ui.screen().id(menu).is_err());
+    ui.press("text:山川")?;
+    assert!(ui.shows("下一条推荐") && ui.shows("新作者"));
+    assert!(
+        ui.screen()
+            .layout(menu)?
+            .is_some_and(|l| !l.hidden && !l.clipped)
+    );
+    Ok(())
+}

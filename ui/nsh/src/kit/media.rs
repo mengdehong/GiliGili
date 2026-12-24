@@ -399,41 +399,27 @@ impl VideoRow {
         let ctx = self.cover.ctx;
         let data = self.cover.data;
         let scale = if ctx.get_untracked().is_tv() { 1.2 } else { 1. };
-        let row = view()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .gap(px(12.))
-            .p(px(4.))
-            .role(AccessibilityRole::Button)
-            .label(move || data.get().summary())
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .on_press(press)
-            .on_long_press(options)
-            .child(
-                self.cover
-                    .thumbnail()
-                    .w(move || px(self.width.get()))
-                    .flex_none(),
-            )
-            .child(
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.))
-                    .child(
-                        text(move || data.get().title.clone())
-                            .number_of_lines(2)
-                            .text_color(rgb(tokens::INK))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(14. * scale))
-                            .line_height(px(22. * scale)),
-                    )
-                    .child(
-                        label(move || data.get().owner.clone(), 12. * scale, tokens::META)
-                            .mr(px(30.)),
-                    ),
-            );
+        let row = ui_nsh_widgets::RelatedStyle {
+            scale,
+            ink: tokens::INK,
+            meta: tokens::META,
+            gap: 12.,
+            inset: 4.,
+            menu: 30.,
+            owner_size: 12.,
+        }
+        .row(
+            self.cover
+                .thumbnail()
+                .w(move || px(self.width.get()))
+                .flex_none(),
+            move || data.get().title.clone(),
+            move || data.get().owner.clone(),
+        )
+        .label(move || data.get().summary())
+        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+        .on_press(press)
+        .on_long_press(options);
         view()
             .w_full()
             .child(focus_chrome(

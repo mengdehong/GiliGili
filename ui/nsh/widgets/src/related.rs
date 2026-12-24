@@ -1,0 +1,63 @@
+use nsh_core::prelude::*;
+
+#[derive(Clone, Copy)]
+pub struct RelatedStyle {
+    pub scale: f32,
+    pub ink: u32,
+    pub meta: u32,
+    pub gap: f32,
+    pub inset: f32,
+    pub menu: f32,
+    pub owner_size: f32,
+}
+
+impl RelatedStyle {
+    pub const fn desktop(ink: u32, meta: u32) -> Self {
+        Self {
+            scale: 1.,
+            ink,
+            meta,
+            gap: 10.5,
+            inset: 3.5,
+            menu: 0.,
+            owner_size: 12.25,
+        }
+    }
+
+    pub fn row(
+        self,
+        cover: impl IntoElement,
+        title: impl IntoReactive<SharedString>,
+        owner: impl IntoReactive<SharedString>,
+    ) -> View {
+        view()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .gap(px(self.gap))
+            .p(px(self.inset))
+            .role(AccessibilityRole::Button)
+            .child(cover)
+            .child(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(self.inset))
+                    .child(
+                        text(title)
+                            .number_of_lines(2)
+                            .text_color(rgb(self.ink))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(14. * self.scale))
+                            .line_height(px(22. * self.scale)),
+                    )
+                    .child(
+                        text(owner)
+                            .text_size(px(self.owner_size * self.scale))
+                            .text_color(rgb(self.meta))
+                            .number_of_lines(1)
+                            .mr(px(self.menu)),
+                    ),
+            )
+    }
+}
