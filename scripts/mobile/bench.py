@@ -687,20 +687,25 @@ def summarize(samples, starts):
     segments = []
     for group in groups:
         rows = group["samples"]
-        cpu_rows = [row for row in rows if not row.get("state_changed")]
-        sources = sorted({row["cpu"]["source"] for row in cpu_rows})
+        stable = [row for row in rows if not row.get("state_changed")]
+        sources = sorted({row["cpu"]["source"] for row in stable})
+        rates = [hz for row in stable if (hz := row.get("refresh", {}).get("hz")) is not None]
+        deadlines = [row["ui"] for row in stable if row["ui"].get("deadline_classified_frames")]
         observed = [row["ui"]["new_frames"] for row in rows if row["ui"]["new_frames"] is not None]
         segments.append({"app": group["key"][0], "screen": group["key"][1], "phase": group["key"][2], "playing": group["key"][3],
                          "released": group["key"][4], "process_generation": group["key"][5],
                          "start_s": group["start_s"], "end_s": group["end_s"], "sample_count": len(rows),
-                         "cpu_single_core_percent": {source: distribution([row["cpu"]["single_core_percent"] for row in cpu_rows if row["cpu"]["source"] == source]) for source in sources},
-                         "cpu_intervals_excluded_at_transition": len(rows) - len(cpu_rows),
+                         "cpu_single_core_percent": {source: distribution([row["cpu"]["single_core_percent"] for row in stable if row["cpu"]["source"] == source]) for source in sources},
+                         "cpu_intervals_excluded_at_transition": len(rows) - len(stable),
                          "pss_kib": distribution([row["memory"]["pss_kib"] for row in rows]),
                          "rss_kib": distribution([row["memory"]["rss_kib"] for row in rows]),
                          "hwui_gpu": gpu_summary(rows),
                          "hwui_gpu_bytes": distribution([row["ui"].get("hwui", {}).get("gpu_bytes") for row in rows]),
                          "attached_views": distribution([row["ui"].get("hwui", {}).get("attached_views") for row in rows]),
                          "collection_ms": distribution([row["collection"]["wall_ms"] for row in rows]),
+                         "refresh_hz_range": [min(rates), max(rates)] if rates else None,
+                         "ui_deadline_classified_frames": sum(ui["deadline_classified_frames"] for ui in deadlines),
+                         "ui_missed_deadline_frames": sum(ui["missed_deadline_frames"] for ui in deadlines) if deadlines else None,
                          "ui_frames_observed": sum(observed) if observed else None})
     valid = [row for row in starts if row["valid_for_requested_kind"]]
     pages = [row["home"] for row in valid if row.get("home")]

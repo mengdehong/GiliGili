@@ -89,6 +89,25 @@ Flags,IntendedVsync,Vsync,FrameDeadline,FrameCompleted,
         self.assertEqual(bench.Frames().consume(text, 60)["missed_deadline_frames"], 1)
         self.assertEqual(bench.Frames().consume(text, 120)["new_frames"], 1)
 
+    def test_segment_deadlines_and_refresh_exclude_transitions_and_unknowns(self):
+        def sample(hz, changed=False):
+            text = "Flags,IntendedVsync,FrameCompleted\n0,100000000,112000000\n"
+            return {"time_s": 1, "state": {"app": "foreground", "screen": "on", "phase": "ready",
+                                           "playing": True, "released": False},
+                    "process_generation": 1, "state_changed": changed, "refresh": {"hz": hz},
+                    "cpu": {"source": "proc", "single_core_percent": 10},
+                    "memory": {"pss_kib": 100, "rss_kib": 200}, "collection": {"wall_ms": 20},
+                    "ui": bench.Frames().consume(text, hz)}
+
+        rows = [sample(144, changed=True), sample(60), sample(None), sample(120)]
+        segment, = bench.summarize(rows, [])["segments"]
+        self.assertEqual(segment["ui_deadline_classified_frames"], 2)
+        self.assertEqual(segment["ui_missed_deadline_frames"], 1)
+        self.assertEqual(segment["refresh_hz_range"], [60, 120])
+        unknown, = bench.summarize([sample(None)], [])["segments"]
+        self.assertIsNone(unknown["ui_missed_deadline_frames"])
+        self.assertIsNone(unknown["refresh_hz_range"])
+
     def test_hwui_bins_use_process_deltas_and_never_treat_overflow_as_a_duration(self):
         def info(since, short, long):
             bins = [f"{i}ms={short if i == 2 else 0}" for i in range(1, 26)]
