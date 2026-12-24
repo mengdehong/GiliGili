@@ -111,7 +111,7 @@ impl ControlLock {
                     })
                     .child(dynamic(move || {
                         let size = tokens::ControlScale::for_distance(ctx.get().distance).icon;
-                        icon(SHIELD, size, || rgb(tokens::ACCENT))
+                        icon(tokens::icons::UNLOCK, size, || rgb(tokens::ACCENT))
                     }))
                     .child(
                         text("解锁控件")
@@ -123,5 +123,18 @@ impl ControlLock {
                             .number_of_lines(1),
                     )
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CLOCK, SHIELD, tokens};
+
+    #[test]
+    fn lock_unlock_and_speed_use_distinct_glyphs() {
+        assert_ne!(tokens::icons::LOCK, SHIELD);
+        assert_ne!(tokens::icons::UNLOCK, SHIELD);
+        assert_ne!(tokens::icons::LOCK, tokens::icons::UNLOCK);
+        assert_ne!(tokens::icons::SPEED, CLOCK);
     }
 }

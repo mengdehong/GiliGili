@@ -88,7 +88,7 @@ enum Tool {
 #[derive(Clone, Copy)]
 struct Room {
     shell: Shell,
-    nav: detail::Navigation,
+    on_back: Stored<Rc<dyn Fn()>>,
     change: Stored<Rc<dyn Fn(bool)>>,
     room: NonZeroU64,
     request: Task,
@@ -133,16 +133,18 @@ struct Room {
 
 pub(super) fn page(
     shell: Shell,
-    nav: detail::Navigation,
+    on_back: impl Fn() + 'static,
+    on_leave: impl FnOnce(Rc<dyn Fn()>),
     room: NonZeroU64,
     has_prev: bool,
     has_next: bool,
     change: impl Fn(bool) + 'static,
 ) -> View {
     let saved = shell.preferences.get_untracked();
+    let on_back: Stored<Rc<dyn Fn()>> = stored(Rc::new(on_back));
     let r = Room {
         shell,
-        nav,
+        on_back,
         change: stored(Rc::new(change)),
         room,
         request: Task::new(),
@@ -229,7 +231,7 @@ pub(super) fn page(
         r.load(saved.autoplay);
     });
     // Register departure cleanup unconditionally (fixes non-incoming / tvOS leak).
-    nav.on_leave(move || r.leave());
+    on_leave(Rc::new(move || r.leave()));
     on_back_press(move || {
         r.back();
         true
@@ -776,7 +778,7 @@ impl Room {
             Some(MoreAction::Statistics),
         );
         push(
-            ToolEntry::action("live-more-lock", SHIELD, "锁定控件"),
+            ToolEntry::action("live-more-lock", tokens::icons::LOCK, "锁定控件"),
             Some(MoreAction::Lock),
         );
 
@@ -943,7 +945,7 @@ impl Room {
             self.reveal();
         } else {
             self.leave();
-            self.nav.pop();
+            self.on_back.with(|f| f());
         }
     }
 
@@ -1128,9 +1130,11 @@ impl Room {
             self.activate(tool);
         };
         match tool {
-            Tool::Lock => floating_pill_button(ctx, SHIELD, "锁定控件", focused, press)
-                .test_id("lock-controls")
-                .into_element(),
+            Tool::Lock => {
+                floating_pill_button(ctx, tokens::icons::LOCK, "锁定控件", focused, press)
+                    .test_id("lock-controls")
+                    .into_element()
+            }
             Tool::Rotate => floating_pill_button(ctx, ROTATE, "旋转屏幕", focused, press)
                 .test_id("rotate-screen")
                 .into_element(),
