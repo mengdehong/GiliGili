@@ -23,13 +23,13 @@ impl Section {
         Self::Content,
         Self::System,
     ];
-    fn label(self) -> (&'static str, &'static str, &'static str) {
+    fn label(self) -> (&'static str, &'static str) {
         match self {
-            Self::Accounts => ("账号", PROFILE, "settings-account"),
-            Self::Appearance => ("外观", HOME, "settings-cat-1"),
-            Self::Viewing => ("观看", PLAY, "settings-viewing"),
-            Self::Content => ("内容", FILTER, "settings-content"),
-            Self::System => ("系统", SETTINGS, "settings-cat-4"),
+            Self::Accounts => ("账号", "settings-account"),
+            Self::Appearance => ("外观", "settings-cat-1"),
+            Self::Viewing => ("观看", "settings-viewing"),
+            Self::Content => ("内容", "settings-content"),
+            Self::System => ("系统", "settings-cat-4"),
         }
     }
     fn for_category(cat: Category) -> Self {
@@ -75,88 +75,33 @@ impl Editor {
             .filter(move |section| *section != Section::Accounts || self.shell.secure_storage)
     }
 
-    fn rail(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        let narrow = move || ctx.get().safe_width() < 540.;
-        view()
-            .flex_none()
-            .bg(rgb(tokens::CHROME))
-            .border_r_1()
-            .border_color(tokens::hairline())
-            .pl(move || px(ctx.get().overscan_padding().left))
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .child(
-                scroll()
-                    .flex_1()
-                    .w(move || {
-                        px(if narrow() {
-                            60.
-                        } else if ctx.get().is_tv() {
-                            190.
-                        } else {
-                            156.
-                        })
+    pub(super) fn categories(self) -> View {
+        use crate::kit::{ScrollableTabs, TabItem};
+        let index = move |section| self.sections().position(|s| s == section);
+        ScrollableTabs::new().view(
+            self.shell.ui_ctx,
+            move || {
+                self.sections()
+                    .map(|section| {
+                        let (label, id) = section.label();
+                        TabItem::new(label).with_test_id(id)
                     })
-                    .child(
-                        view()
-                            .w_full()
-                            .p(px(6.))
-                            .gap(px(3.))
-                            .children(self.sections().map(move |section| {
-                                let (title, glyph, id) = section.label();
-                                let selected =
-                                    move || Section::for_category(self.category.get()) == section;
-                                let focused = move || self.focused(FocusArea::Category(section));
-                                let base = view()
-                                    .test_id(id)
-                                    .w_full()
-                                    .element_ref(&reveal_focused(ctx, move || {
-                                        focused() || selected()
-                                    }))
-                                    .h(move || px(ctx.get().sheet_row_height()))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(tokens::space::SM))
-                                    .px(px(11.))
-                                    .role(AccessibilityRole::Tab)
-                                    .label(title)
-                                    .accessibility_state(move || {
-                                        selection(selected() || shows_focus(ctx.get(), focused()))
-                                    })
-                                    .on_press(move || {
-                                        self.shell.note_touch_input();
-                                        self.open_section(section);
-                                    })
-                                    .child(dynamic(move || {
-                                        icon(
-                                            glyph,
-                                            ControlScale::for_distance(ctx.get().distance).icon
-                                                * 0.85,
-                                            move || {
-                                                rgb(if selected() {
-                                                    tokens::ACCENT
-                                                } else {
-                                                    tokens::MUTED
-                                                })
-                                            },
-                                        )
-                                    }))
-                                    .child(when(
-                                        move || !narrow(),
-                                        move || {
-                                            text(title)
-                                                .text_size(move || {
-                                                    px(TypeScale::for_distance(ctx.get().distance)
-                                                        .label)
-                                                })
-                                                .text_color(rgb(tokens::INK))
-                                                .number_of_lines(1)
-                                        },
-                                    ));
-                                focus_chrome(base, ctx, focused, selected, tokens::radius::SM)
-                            })),
-                    ),
-            )
+                    .collect()
+            },
+            move || index(Section::for_category(self.category.get())).unwrap_or_default(),
+            move || match self.focus.get() {
+                FocusArea::Category(section) if self.focused(FocusArea::Category(section)) => {
+                    index(section)
+                }
+                _ => None,
+            },
+            move |i| {
+                if let Some(section) = self.sections().nth(i) {
+                    self.shell.note_touch_input();
+                    self.open_section(section);
+                }
+            },
+        )
     }
 
     fn viewing_tabs(self) -> View {
@@ -173,10 +118,10 @@ impl Editor {
             .children(TABS.into_iter().map(move |(cat, title, id)| {
                 let selected = move || self.category.get() == cat;
                 let focused = move || self.focused(FocusArea::Tab(cat));
-                crate::kit::tabs::section_tab(self.shell, title, selected, focused, move || {
+                crate::kit::tabs::fixed_tab(self.shell, title, selected, focused, move || {
                     self.select(cat)
                 })
-                .max_w(move || px(if ctx.get().is_tv() { 92. } else { 66. }))
+                .max_w(move || px(if ctx.get().is_tv() { 84. } else { 52. }))
                 .test_id(id)
             }))
     }
@@ -186,15 +131,25 @@ impl Editor {
         view()
             .flex_1()
             .min_h_0()
-            .flex_row()
-            .child(self.rail())
+            .items_center()
+            .pl(move || px(ctx.get().overscan_padding().left))
+            .pr(move || px(ctx.get().overscan_padding().right))
+            .pb(move || px(ctx.get().overscan_padding().bottom))
             .child(
                 view()
+                    .w_full()
                     .flex_1()
-                    .min_w_0()
                     .min_h_0()
-                    .pr(move || px(ctx.get().overscan_padding().right))
-                    .pb(move || px(ctx.get().overscan_padding().bottom))
+                    .max_w(px(
+                        tokens::space::SETTINGS_MAX_WIDTH + 2. * tokens::space::XXL
+                    ))
+                    .px(move || {
+                        px(if ctx.get().safe_width() < 540. {
+                            tokens::space::SM
+                        } else {
+                            tokens::space::XXL
+                        })
+                    })
                     .child(when(
                         move || Section::for_category(self.category.get()) == Section::Viewing,
                         move || self.viewing_tabs(),
@@ -207,19 +162,9 @@ impl Editor {
                                 self.shell.note_touch_input()
                             })
                             .child(
-                                view()
-                                    .w_full()
-                                    .px(move || {
-                                        px(if ctx.get().safe_width() < 540. {
-                                            8.
-                                        } else {
-                                            24.
-                                        })
-                                    })
-                                    .pb(px(tokens::space::XXL))
-                                    .child(dynamic(move || {
-                                        self.settings_group(self.category.get(), true)
-                                    })),
+                                view().w_full().pb(px(tokens::space::XXL)).child(dynamic(
+                                    move || self.settings_group(self.category.get()),
+                                )),
                             ),
                     ),
             )
@@ -227,9 +172,19 @@ impl Editor {
 
     pub(super) fn large_key(self, key: &str, focus: FocusArea) -> bool {
         match (focus, key) {
-            (FocusArea::Category(section), "up" | "down") => {
+            (FocusArea::Shortcuts, "ok" | "right") => self.shortcuts_open.set(true),
+            (FocusArea::Shortcuts, "up" | "pageUp") => {
+                self.focus_item(Category::Privacy.flat_offset())
+            }
+            (FocusArea::Shortcuts, "left") => self.focus.set(FocusArea::Category(Section::System)),
+            (FocusArea::Item(_), "down" | "pageDown")
+                if self.category.get_untracked() == Category::Privacy =>
+            {
+                self.focus.set(FocusArea::Shortcuts)
+            }
+            (FocusArea::Category(section), "left" | "right") => {
                 let mut rows = self.sections();
-                let next = if key == "up" {
+                let next = if key == "left" {
                     rows.take_while(|s| *s != section).last()
                 } else {
                     rows.find(|s| *s == section);
@@ -241,14 +196,17 @@ impl Editor {
                         self.category.set(target);
                         self.list.scroll_to_offset(px(0.), false);
                     }
-                } else if key == "up" {
+                } else if key == "left" {
                     self.focus.set(FocusArea::Back);
                 }
             }
-            (FocusArea::Category(Section::Viewing), "right") => self
+            (FocusArea::Back, "right" | "down") => self.focus.set(FocusArea::Category(
+                Section::for_category(self.category.get_untracked()),
+            )),
+            (FocusArea::Category(Section::Viewing), "down") => self
                 .focus
                 .set(FocusArea::Tab(self.category.get_untracked())),
-            (FocusArea::Category(section), "right" | "ok") => self.open_section(section),
+            (FocusArea::Category(section), "down" | "ok") => self.open_section(section),
             (FocusArea::Tab(cat), "left" | "right") => {
                 let index = TABS.iter().position(|(item, ..)| *item == cat).unwrap_or(0);
                 if key == "left" && index == 0 {
@@ -263,7 +221,7 @@ impl Editor {
                 }
             }
             (FocusArea::Tab(cat), "ok" | "down") => self.select(cat),
-            (FocusArea::Tab(_), "up") => self.focus.set(FocusArea::Back),
+            (FocusArea::Tab(_), "up") => self.focus.set(FocusArea::Category(Section::Viewing)),
             (FocusArea::Item(_), "left") => self.focus.set(FocusArea::Category(
                 Section::for_category(self.category.get_untracked()),
             )),

@@ -20,9 +20,9 @@ impl Editor {
                             .py(px(tokens::space::SM))
                             .px(px(tokens::space::MD))
                             .children(
-                                Category::ALL.into_iter().map(move |cat| {
-                                    dynamic(move || self.settings_group(cat, true))
-                                }),
+                                Category::ALL
+                                    .into_iter()
+                                    .map(move |cat| dynamic(move || self.settings_group(cat))),
                             ),
                     ),
             )

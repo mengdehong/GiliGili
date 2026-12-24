@@ -19,13 +19,13 @@ use crate::{
             grouped_row, grouped_surface, inset_divider, section_header, switch_row,
             value_indicator,
         },
-        focus::{focus_chrome, reveal_focused, shows_focus},
+        focus::reveal_focused,
         navigation::{toolbar, toolbar_button},
         picker::{choice_header, choice_panel},
         sheet::{Popover, option_row},
     },
     policy::{InputMode, UiFamily},
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
 use media_core::playback::{HoldRate, SubtitlePolicy};
 use ui_model::playlist::END_BEHAVIORS;
@@ -503,6 +503,7 @@ const QUALITIES: [VideoQualityPreference; 5] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusArea {
     Back,
+    Shortcuts,
     Category(large_screen::Section),
     Tab(Category),
     Item(usize),
@@ -519,6 +520,7 @@ struct Editor {
     viewing: Stored<Category>,
     anchors: Stored<[ElementRef; Setting::ALL.len()]>,
     account_open: Signal<bool>,
+    shortcuts_open: Signal<bool>,
     focus: Signal<FocusArea>,
     picker: Signal<Option<Setting>>,
     choice: Signal<usize>,
@@ -540,6 +542,7 @@ fn editor(shell: Shell) -> Editor {
         viewing: stored(Category::Playback),
         anchors: stored(std::array::from_fn(|_| element_ref())),
         account_open: signal(false),
+        shortcuts_open: signal(false),
         focus: signal(FocusArea::Item(0)),
         picker: signal(None),
         choice: signal(0),
@@ -614,13 +617,17 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
     on_host_event("lab.key", move |event| {
         if lifecycle() != Lifecycle::Background
             && !editor.account_open.get_untracked()
+            && !editor.shortcuts_open.get_untracked()
             && let Some(key) = event.as_str()
         {
             editor.key(step_key(key, false), close);
         }
     });
     on_back_press(move || {
-        if lifecycle() == Lifecycle::Background || editor.account_open.get_untracked() {
+        if lifecycle() == Lifecycle::Background
+            || editor.account_open.get_untracked()
+            || editor.shortcuts_open.get_untracked()
+        {
             return false;
         }
         editor.back(close);
@@ -639,6 +646,7 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                 .flex_col()
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
+                        || editor.shortcuts_open.get()
                         || editor.picker.get().is_some()
                         || editor.rules.open.get()
                         || editor.feed_open.get()
@@ -658,13 +666,17 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                         },
                     )
                     .test_id("settings-back"),
-                    text("设置")
-                        .text_size(move || {
-                            px(TypeScale::for_distance(ctx.get().distance).page_title)
-                        })
-                        .text_color(rgb(tokens::INK))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(1),
+                    match shell.family {
+                        UiFamily::LargeScreen => editor.categories().into_element(),
+                        UiFamily::Phone => text("设置")
+                            .text_size(move || {
+                                px(TypeScale::for_distance(ctx.get().distance).page_title)
+                            })
+                            .text_color(rgb(tokens::INK))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .number_of_lines(1)
+                            .into_element(),
+                    },
                     text(move || {
                         if editor.busy.get() {
                             "正在保存".to_owned()
@@ -672,7 +684,9 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
                             editor.message.get()
                         }
                     })
-                    .max_w(move || px(ctx.get().safe_width() * 0.6))
+                    .max_w(move || {
+                        px(ctx.get().safe_width() * if ctx.get().is_phone() { 0.6 } else { 0.35 })
+                    })
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
                     .text_color(rgb(tokens::MUTED))
                     .number_of_lines(1),
@@ -692,6 +706,9 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
             move || editor.navigation.open(),
             move || editor.navigation_view(),
         ))
+        .child(when(editor.shortcuts_open, move || {
+            super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
+        }))
         .child(when(editor.account_open, move || {
             account::page(shell, false, move || editor.account_open.set(false))
         }))
@@ -702,31 +719,80 @@ pub(super) fn page(shell: Shell, close: impl Fn() + Copy + 'static) -> impl Into
 }
 
 impl Editor {
-    fn settings_group(self, cat: Category, show_title: bool) -> View {
+    fn settings_group(self, cat: Category) -> View {
         let ctx = self.shell.ui_ctx;
         let input = ctx.get().input;
-        let items = cat.items();
         let start = cat.flat_offset();
-        let rows = cat
-            .visible_items(self.shell.family)
-            .map(move |(local, setting)| {
-                self.setting_row(start + local, setting, input, local + 1 < items.len())
+        let heading = |setting| {
+            if self.shell.family == UiFamily::Phone {
+                return cat.title();
+            }
+            match setting {
+                Setting::Rate | Setting::Hold | Setting::Skip => "播放与交互",
+                Setting::EndBehavior | Setting::Credits(_) => "连播与跳过",
+                Setting::Comment(
+                    Control::Style | Control::Opacity | Control::Area | Control::Subjects,
+                ) => "显示效果",
+                Setting::Comment(
+                    Control::Duration | Control::FixedDuration | Control::FixedSpeed,
+                ) => "速度与时长",
+                Setting::Comment(
+                    Control::Merge | Control::Convert | Control::Massive | Control::Weight,
+                ) => "过滤与处理",
+                Setting::Comment(
+                    Control::Scroll | Control::Top | Control::Bottom | Control::Colored,
+                ) => "弹幕类型",
+                _ => cat.title(),
+            }
+        };
+        let items: Vec<_> = cat.visible_items(self.shell.family).collect();
+        let mut content = view().w_full().items_center();
+        for group in items.chunk_by(|a, b| heading(a.1) == heading(b.1)) {
+            let rows = group.iter().enumerate().map(|(i, &(local, setting))| {
+                self.setting_row(start + local, setting, input, i + 1 < group.len())
             });
-        view()
-            .w_full()
-            .flex_col()
-            .items_center()
-            .children(show_title.then(|| {
-                section_header(cat.title(), ctx)
+            content = content
+                .child(
+                    section_header(heading(group[0].1), ctx)
+                        .w_full()
+                        .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
+                        .px(px(tokens::space::XS))
+                        .pt(px(tokens::space::MD)),
+                )
+                .child(grouped_surface(
+                    ctx,
+                    view().w_full().flex_col().children(rows),
+                ));
+        }
+        if cat == Category::Privacy && self.shell.family == UiFamily::LargeScreen {
+            let focused = move || self.focused(FocusArea::Shortcuts);
+            content = content.child(
+                view()
                     .w_full()
-                    .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
-                    .px(px(tokens::space::XS))
-                    .pt(px(tokens::space::MD))
-            }))
-            .child(grouped_surface(
-                ctx,
-                view().w_full().flex_col().children(rows),
-            ))
+                    .pt(px(tokens::space::LG))
+                    .element_ref(&reveal_focused(ctx, focused))
+                    .child(grouped_surface(
+                        ctx,
+                        grouped_row(
+                            ctx,
+                            None,
+                            "键盘快捷键",
+                            None,
+                            value_indicator(ctx, "查看", false),
+                            false,
+                            0.,
+                            focused,
+                            move || {
+                                self.shell.note_touch_input();
+                                self.focus.set(FocusArea::Shortcuts);
+                                self.shortcuts_open.set(true);
+                            },
+                        )
+                        .test_id("settings-shortcuts"),
+                    )),
+            );
+        }
+        content
     }
 
     fn setting_row(
@@ -796,7 +862,10 @@ impl Editor {
     }
 
     fn focused(self, area: FocusArea) -> bool {
-        self.shell.keys.get() && self.focus.get() == area && self.picker.get().is_none()
+        self.shell.keys.get()
+            && self.focus.get() == area
+            && self.picker.get().is_none()
+            && !self.shortcuts_open.get()
     }
 
     fn focus_item(self, flat: usize) {
@@ -948,16 +1017,16 @@ impl Editor {
             return;
         }
 
-        let two_pane = self.shell.family == UiFamily::LargeScreen;
+        let large = self.shell.family == UiFamily::LargeScreen;
         let total = Setting::ALL.len();
         let focus = self.focus.get_untracked();
-        if two_pane && self.large_key(key, focus) {
+        if large && self.large_key(key, focus) {
             return;
         }
         match (focus, key) {
             (FocusArea::Back, "ok") => self.back(close),
             (FocusArea::Back, "down") => {
-                let target = if two_pane {
+                let target = if large {
                     self.category.get_untracked().flat_offset()
                 } else {
                     0

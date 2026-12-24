@@ -24,11 +24,11 @@ pub fn open_setting(ui: &mut Headless, id: &'static str) -> Result<(), &'static 
     expect(ui, "id:settings")?;
     if ui.screen().id("id:settings-viewing").is_ok() && ui.screen().id(id).is_err() {
         let route: &[&str] = match id {
-            "id:settings-navigation" | "id:settings-density" => &["left", "up", "ok"],
-            "id:settings-feed" => &["left", "down", "ok"],
-            "id:settings-remember" => &["left", "down", "down", "ok"],
-            "id:settings-comment-rules" => &["left", "right", "right", "ok"],
-            "id:settings-subtitles" => &["left", "right", "right", "right", "ok"],
+            "id:settings-navigation" | "id:settings-density" => &["left", "left", "ok"],
+            "id:settings-feed" => &["left", "right", "ok"],
+            "id:settings-remember" => &["left", "right", "right", "ok"],
+            "id:settings-comment-rules" => &["left", "down", "right", "ok"],
+            "id:settings-subtitles" => &["left", "down", "right", "right", "ok"],
             _ => &[],
         };
         for action in route {

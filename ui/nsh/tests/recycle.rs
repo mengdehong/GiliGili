@@ -35,7 +35,7 @@ fn remote_and_touch_after_many_rows() -> Result<(), &'static str> {
     }
     key(&mut ui, "down")?;
     focused(&mut ui, "id:settings-dm-colored")?;
-    for action in ["left", "right", "right", "ok", "down"] {
+    for action in ["left", "down", "right", "ok", "down"] {
         key(&mut ui, action)?;
     }
     focused(&mut ui, "id:settings-caption-position")?;

@@ -722,7 +722,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         Sheet::Recording => settings::recording(shell, close).into_element(),
                         Sheet::Feed => settings::feed::page(shell, close).into_element(),
                         Sheet::Settings => settings::page(shell, close).into_element(),
-                        Sheet::Shortcuts => keyboard::help(b).into_element(),
+                        Sheet::Shortcuts => super::shortcuts::help(shell, close).into_element(),
                         Sheet::Account => account::page(
                             shell,
                             shell.family == UiFamily::Phone

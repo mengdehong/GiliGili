@@ -12,6 +12,7 @@ mod player;
 mod rich;
 mod search;
 mod settings;
+mod shortcuts;
 pub(super) mod sleep_timer;
 mod statistics;
 

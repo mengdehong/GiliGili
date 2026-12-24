@@ -551,10 +551,6 @@ impl UiContext {
         self.metrics().sheet_row_height
     }
 
-    pub const fn settings_two_pane(&self) -> bool {
-        matches!(self.family(), UiFamily::LargeScreen)
-    }
-
     /// Never auto-focus the search input on full-screen native keyboard hosts (Apple TV),
     /// keeping Search History and Hot Search visible until the user explicitly activates input.
     pub const fn search_auto_focus(&self, fullscreen_input: bool) -> bool {
@@ -644,7 +640,6 @@ mod tests {
         assert!(c.player_starts_fullscreen());
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 380.);
-        assert!(c.settings_two_pane());
         assert!(c.shows_top_bar_refresh());
         assert!(!c.card_shows_views_badge(320.));
     }
@@ -681,7 +676,6 @@ mod tests {
         assert!(c.detail_two_pane());
         assert!((c.detail_right_pane_width(844.) - 319.2).abs() < 0.01);
         assert!(c.shows_top_bar_refresh());
-        assert!(c.settings_two_pane());
     }
 
     #[test]
@@ -708,7 +702,6 @@ mod tests {
         assert_eq!(c.detail_right_pane_width(1176.), 320.);
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 340.);
-        assert!(c.settings_two_pane());
         assert!(c.card_shows_overflow_button());
         assert!(!c.card_shows_views_badge(282.));
         assert!(c.shows_top_bar_refresh());
@@ -736,7 +729,6 @@ mod tests {
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
         assert!(!c.prefers_bottom_sheet());
-        assert!(c.settings_two_pane());
         // Sidebar preference honored on portrait tablet when width >= 680dp.
         assert!(c.uses_side_rail(NavigationLayout::Sidebar, 7));
         assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 7));
