@@ -410,6 +410,7 @@ impl SheetState {
         let Browse::Library(query, name) = self.b.route.get_untracked() else {
             return;
         };
+        let label = query.label();
         match query {
             Query::WatchLater {
                 unfinished,
@@ -445,7 +446,7 @@ impl SheetState {
                     Choice::new(
                         "选择收藏夹",
                         if name.is_empty() {
-                            "全部收藏"
+                            label
                         } else {
                             name.as_str()
                         },
@@ -503,16 +504,22 @@ impl SheetState {
                             order,
                             keyword: keyword.clone(),
                         };
-                        let mut rows = vec![(
-                            Choice::new("全部收藏", "", folder.is_none()),
-                            Action::Go(query(None), String::new()),
-                        )];
+                        let mut rows = Vec::new();
+                        if !keyword.is_empty() {
+                            let all = query(None);
+                            rows.push((
+                                Choice::new(all.label(), "", folder.is_none()),
+                                Action::Go(all, String::new()),
+                            ));
+                        }
                         rows.extend(items.into_iter().take(1024).map(|item| {
                             (
                                 Choice::new(
                                     item.title.clone(),
                                     format!("{} 条", item.count),
-                                    Some(item.key) == folder,
+                                    folder.map_or(keyword.is_empty() && item.is_default, |key| {
+                                        key == item.key
+                                    }),
                                 ),
                                 Action::Go(query(Some(item.key)), item.title),
                             )
@@ -552,9 +559,11 @@ mod tests {
         assert_eq!(controls(&section(0), false), Some((0, 2)));
         assert_eq!(controls(&section(1), true), Some((1, 5)));
         assert_eq!(controls(&section(2), true), Some((2, 6)));
+        assert_eq!(heading(&section(3)), "默认收藏夹");
         let searched = with_keyword(section(3), "  test ");
         assert_eq!(keyword(&searched), Some("test"));
         assert_eq!(heading(&searched), "全部收藏  ·  test");
+        assert_eq!(heading(&with_keyword(searched.clone(), "")), "默认收藏夹");
         assert!(reset_account(&searched) == Some(section(3)));
         assert_eq!(controls(&section(4), true), Some((4, 5)));
         assert!(keyword(&Browse::default()).is_none());

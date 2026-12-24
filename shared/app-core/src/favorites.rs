@@ -89,6 +89,13 @@ pub struct Folder {
     pub public: bool,
 }
 
+pub fn default_folder(folders: &[Folder]) -> Option<&Folder> {
+    folders
+        .iter()
+        .find(|folder| folder.is_default())
+        .or_else(|| folders.first())
+}
+
 impl Folder {
     pub fn is_default(&self) -> bool {
         self.default_folder

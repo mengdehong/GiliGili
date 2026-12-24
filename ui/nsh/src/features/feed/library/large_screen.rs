@@ -19,7 +19,7 @@ fn items(b: Browser, route: &Browse, queue: bool) -> Vec<Item> {
     let mut rows = vec![];
     match route {
         Browse::Library(
-            Query::Favorites {
+            query @ Query::Favorites {
                 folder,
                 order,
                 keyword,
@@ -27,7 +27,7 @@ fn items(b: Browser, route: &Browse, queue: bool) -> Vec<Item> {
             name,
         ) => {
             rows.push(Item::Folder(if name.is_empty() {
-                "全部收藏".into()
+                query.label().into()
             } else {
                 name.clone()
             }));

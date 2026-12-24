@@ -7,7 +7,7 @@ use std::{
 use app_core::{
     Application, RequestError,
     accounts::{AccountReader, AccountScope, AccountSelection, Identity, PlaybackAccount, Purpose},
-    favorites::{FavoriteOrder, FavoriteScope},
+    favorites::{FavoriteOrder, FavoriteScope, default_folder},
     list::{AddedOrder, List, WatchLaterFilter, WatchLaterQuery},
 };
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,7 @@ impl fmt::Debug for FolderKey {
 #[derive(Clone)]
 pub struct Folder {
     pub key: FolderKey,
+    pub is_default: bool,
     pub title: String,
     pub cover: Option<String>,
     pub count: u64,
@@ -90,6 +91,11 @@ impl Query {
         match self {
             Self::WatchLater { .. } => "稍后再看",
             Self::History { .. } => "云端历史",
+            Self::Favorites {
+                folder: None,
+                keyword,
+                ..
+            } if keyword.is_empty() => "默认收藏夹",
             Self::Favorites { folder: None, .. } => "全部收藏",
             Self::Favorites { .. } => "收藏夹",
         }
@@ -152,7 +158,10 @@ impl fmt::Debug for Query {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Position {
     List(app_core::list::Cursor),
-    Favorite(NonZeroU32),
+    Favorite {
+        page: NonZeroU32,
+        media_id: NonZeroU64,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,8 +238,10 @@ fn cursor_valid(cursor: &Cursor, query: &Query, account: NonZeroU64) -> bool {
         return false;
     }
     match (&cursor.position, query) {
-        (Position::Favorite(page), Query::Favorites { .. }) => {
-            page.get() >= 2 && page.get() <= u32::from(MAX_PAGES)
+        (Position::Favorite { page, media_id }, Query::Favorites { folder, .. }) => {
+            folder.is_none_or(|key| key.id == *media_id)
+                && page.get() >= 2
+                && page.get() <= u32::from(MAX_PAGES)
         }
         (Position::List(app_core::list::Cursor::Page(page)), Query::WatchLater { .. }) => {
             page.get() >= 2 && page.get() <= u32::from(MAX_PAGES)
@@ -252,9 +263,11 @@ pub fn folders(app: &Application) -> Result<Vec<Folder>, RequestError> {
     let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
     let result = app.favorites().favorite_folders(account.uid, cookie)?;
     check(app, Purpose::Main, &account)?;
+    let default = default_folder(&result).map(|folder| folder.id);
     Ok(result
         .into_iter()
         .map(|folder| Folder {
+            is_default: Some(folder.id) == default,
             key: FolderKey {
                 account: account.uid,
                 id: folder.id,
@@ -292,6 +305,14 @@ fn validate(
     Ok(())
 }
 
+fn favorite_scope(folder: Option<FolderKey>, keyword: &str, media_id: NonZeroU64) -> FavoriteScope {
+    if folder.is_none() && !keyword.is_empty() {
+        FavoriteScope::All(media_id)
+    } else {
+        FavoriteScope::Folder(media_id)
+    }
+}
+
 pub fn page(
     app: &Application,
     query: &Query,
@@ -315,19 +336,27 @@ pub fn page(
         let items = raw.items.into_iter().filter_map(list_card).collect();
         (items, next)
     } else if let Query::Favorites { folder, order, .. } = query {
-        let number = cursor
-            .and_then(|cursor| match cursor.position {
-                Position::Favorite(page) => Some(page),
-                _ => None,
-            })
-            .unwrap_or(NonZeroU32::MIN);
-        let scope = folder.map_or(FavoriteScope::All(account.uid), |folder| {
-            FavoriteScope::Folder(folder.id)
-        });
+        let (number, media_id) = match (cursor.map(|c| &c.position), folder) {
+            (Some(Position::Favorite { page, media_id }), _) => (*page, *media_id),
+            (Some(_), _) => return Err(changed()),
+            (None, Some(key)) => (NonZeroU32::MIN, key.id),
+            (None, None) => {
+                let folders = app.favorites().favorite_folders(account.uid, cookie)?;
+                check(app, query.purpose(), &account)?;
+                let Some(default) = default_folder(&folders) else {
+                    return Ok(Page {
+                        account: account.uid,
+                        items: Vec::new(),
+                        next: None,
+                    });
+                };
+                (NonZeroU32::MIN, default.id)
+            }
+        };
         let raw = app
             .favorites()
             .favorite_page(
-                scope,
+                favorite_scope(*folder, query.keyword(), media_id),
                 query.keyword(),
                 order.core(),
                 u64::from(number.get()),
@@ -337,7 +366,7 @@ pub fn page(
         let next = number
             .checked_add(1)
             .filter(|_| raw.has_more)
-            .map(Position::Favorite);
+            .map(|page| Position::Favorite { page, media_id });
         let items = raw
             .items
             .into_iter()
@@ -474,6 +503,19 @@ mod tests {
         cursor.position = Position::List(app_core::list::Cursor::Local(NonZeroU64::MIN));
         assert!(!cursor_valid(&cursor, &query, NonZeroU64::MIN));
         assert_eq!(format!("{cursor:?}"), "LibraryCursor");
+    }
+
+    #[test]
+    fn only_a_nonempty_search_can_span_folders() {
+        let account = NonZeroU64::MIN;
+        let id = NonZeroU64::new(88).unwrap();
+        assert_eq!(favorite_scope(None, "", id), FavoriteScope::Folder(id));
+        assert_eq!(favorite_scope(None, "rust", id), FavoriteScope::All(id));
+        let key = FolderKey { account, id };
+        assert_eq!(
+            favorite_scope(Some(key), "rust", id),
+            FavoriteScope::Folder(id)
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ use app_core::{
     favorites::{
         FavoriteCategory, FavoriteOrder, FavoritePage, FavoriteResource, FavoriteScope, Folder,
         FolderChange, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE, ResourceId, SubscriptionId,
-        Transfer,
+        Transfer, default_folder,
     },
     links::{LinkTarget, VideoLink},
     list::ListAction,
@@ -1555,7 +1555,7 @@ fn source(
     order: FavoriteOrder,
 ) -> Option<Source> {
     if scope == SearchScope::All && !keyword.is_empty() {
-        let default = directory::default_folder(folders)?;
+        let default = default_folder(folders)?;
         return Some(Source::Favorites(FavoriteScope::All(default.id), keyword.into(), order));
     }
     match location {
@@ -1599,9 +1599,9 @@ mod tests {
     fn directory_prefers_default_and_keeps_folder_and_season_sources_distinct() {
         let uid = NonZeroU64::MIN;
         let folders = [folder(uid, 9, "custom"), folder(uid, 1, "default")];
-        assert_eq!(directory::default_folder(&folders), Some(&folders[1]));
-        assert_eq!(directory::default_folder(&folders[..1]), Some(&folders[0]));
-        assert!(directory::default_folder(&[]).is_none());
+        assert_eq!(default_folder(&folders), Some(&folders[1]));
+        assert_eq!(default_folder(&folders[..1]), Some(&folders[0]));
+        assert!(default_folder(&[]).is_none());
         let subscription = |id| Location::Detail {
             id,
             title: String::new(),
