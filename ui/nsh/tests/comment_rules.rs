@@ -1,0 +1,96 @@
+//! Traverse the real NSH tree. Read only public guest data and retain no
+//! response text, addresses, rule content or accessibility dumps on error.
+mod common;
+use common::*;
+use nsh_testing::{DialogAnswer, Headless, Screen};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn rules(ui: &mut Headless) -> Result<(), &'static str> {
+    expect(ui, "id:rail-settings")?;
+    ui.press("id:rail-settings").map_err(|_| "settings")?;
+    open_setting(ui, "id:settings-comment-rules")?;
+    expect(ui, "id:rule-input")
+}
+
+fn submit(ui: &mut Headless, text: &str) -> Result<(), &'static str> {
+    ui.clear("id:rule-input").map_err(|_| "clear")?;
+    ui.type_text("id:rule-input", text).map_err(|_| "type")?;
+    ui.submit("id:rule-input").map_err(|_| "save")
+}
+
+fn overlay(screen: &Screen) -> Option<Value> {
+    let v = screen.native_component("id:native-player").ok()??;
+    serde_json::from_str(v.props.get("overlay")?.as_str()?).ok()
+}
+
+#[test]
+#[ignore = "needs a public guest video with an accessible comment segment"]
+fn private_rule_edits_and_session_overrides() -> Result<(), &'static str> {
+    let (_private, mut ui) = guest()?;
+    expect(&mut ui, "id:video-card-0")?;
+    rules(&mut ui)?;
+    ui.press("id:rule-mode").map_err(|_| "pattern mode")?;
+    submit(&mut ui, "(")?;
+    expect(&mut ui, "text:正则表达式无效或过于复杂")?;
+    assert!(ui.screen().id("id:rule-0").is_err());
+    submit(&mut ui, "example")?;
+    expect(&mut ui, "id:rule-0")?;
+    ui.press("id:rule-0").map_err(|_| "edit")?;
+    submit(&mut ui, ".*")?;
+    expect(&mut ui, "text:.*")?;
+    expect(&mut ui, "text:1 / 100")?;
+    ui.press("id:rule-erase-0").map_err(|_| "erase")?;
+    expect(&mut ui, "id:rule-confirm")?;
+    key(&mut ui, "ok")?;
+    assert!(ui.screen().id("id:rule-confirm").is_err());
+    expect(&mut ui, "id:rule-0")?;
+    key(&mut ui, "back")?;
+    key(&mut ui, "back")?;
+    ui.answer_dialogs_myself();
+    ui.send_url_scheme("https://www.bilibili.com/video/BV1B7411m7LV?t=12");
+    ui.wait_until("preview", Duration::from_secs(5), |s| {
+        !s.dialogs().is_empty()
+    })
+    .map_err(|_| "preview")?;
+    ui.answer_dialog(DialogAnswer::Press("打开".into()))
+        .map_err(|_| "confirm")?;
+    let id = wait_media(&mut ui, 0)?;
+    ui.native_event(
+        "id:native-player",
+        "status",
+        json!({"id":id,"phase":"ready","foreground":true,
+        "positionMs":12000,"durationMs":589622,"playing":false,"firstFrame":true}),
+    )
+    .map_err(|_| "frame")?;
+    ui.wait_until("window", Duration::from_secs(15), |s| overlay(s).is_some())
+        .map_err(|_| "window")?;
+    assert!(
+        overlay(ui.screen()).is_some_and(|o| o["danmaku"].as_array().is_some_and(Vec::is_empty))
+    );
+    ui.long_press("id:player-danmaku")
+        .map_err(|_| "open controls")?;
+    expect(&mut ui, "id:player-options")?;
+    for step in ["down", "down", "ok", "up", "ok"] {
+        key(&mut ui, step)?;
+    }
+    ui.wait_until("style", Duration::from_secs(5), |s| {
+        overlay(s).is_some_and(|o| o["style"]["opacity"] == 85)
+    })
+    .map_err(|_| "session style")?;
+    expect(&mut ui, "text:弹幕不透明度  ·  85%")?;
+    for _ in 0..3 {
+        key(&mut ui, "back")?;
+    }
+    rules(&mut ui)?;
+    expect(&mut ui, "id:rule-0")?;
+    for step in ["down", "right", "ok", "right", "ok"] {
+        key(&mut ui, step)?;
+    }
+    expect(&mut ui, "text:已删除")?;
+    key(&mut ui, "back")?;
+    key(&mut ui, "down")?;
+    key(&mut ui, "down")?;
+    expect(&mut ui, "text:100%")?;
+    Ok(())
+}
