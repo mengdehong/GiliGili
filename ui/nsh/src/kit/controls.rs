@@ -244,7 +244,7 @@ pub fn grouped_surface(_ctx: Memo<UiContext>, content: impl IntoElement + 'stati
         .w_full()
         .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
         .flex_col()
-        .rounded(px(tokens::radius::XL))
+        .rounded(px(tokens::radius::MD))
         .bg(rgb(tokens::SURFACE))
         .border_1()
         .border_color(tokens::hairline())
@@ -266,16 +266,98 @@ pub fn grouped_row(
     focused: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
+    let row = control_row(ctx, leading_icon, title, subtitle, trailing, focused)
+        .role(AccessibilityRole::Button)
+        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+        .on_press(on_press);
+    row.children(show_divider.then(|| inset_divider(divider_inset).absolute().left_0().bottom_0()))
+}
+
+pub fn switch_state(checked: bool, focused: bool, enabled: bool) -> AccessibilityState {
+    AccessibilityState {
+        checked: Some(if checked {
+            nsh_core::Checked::True
+        } else {
+            nsh_core::Checked::False
+        }),
+        selected: focused,
+        disabled: !enabled,
+        ..Default::default()
+    }
+}
+
+pub fn switch_indicator(ctx: Memo<UiContext>, checked: impl Fn() -> bool + Copy + 'static) -> View {
+    let height = move || if ctx.get().is_tv() { 24. } else { 20. };
+    let travel = move || height() * 0.8;
+    view()
+        .flex_none()
+        .w(move || px(height() + travel()))
+        .h(move || px(height()))
+        .rounded(px(tokens::radius::PILL))
+        .bg(move || {
+            rgb(if checked() {
+                tokens::ACCENT
+            } else {
+                tokens::INPUT
+            })
+        })
+        .p(px(2.))
+        .child(
+            view()
+                .flex_none()
+                .size(move || px(height() - 4.))
+                .ml(move || px(if checked() { travel() } else { 0. }))
+                .rounded(px(tokens::radius::PILL))
+                .bg(rgb(tokens::INK)),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn switch_row(
+    ctx: Memo<UiContext>,
+    leading_icon: Option<&'static str>,
+    title: impl IntoReactive<SharedString>,
+    subtitle: Option<SharedString>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    checked: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    control_row(
+        ctx,
+        leading_icon,
+        title,
+        subtitle,
+        switch_indicator(ctx, checked),
+        focused,
+    )
+    .role(AccessibilityRole::Switch)
+    .disabled(move || !enabled())
+    .opacity(move || if enabled() { 1. } else { 0.45_f32 })
+    .accessibility_state(move || {
+        switch_state(checked(), shows_focus(ctx.get(), focused()), enabled())
+    })
+    .on_press(on_press)
+}
+
+fn control_row(
+    ctx: Memo<UiContext>,
+    leading_icon: Option<&'static str>,
+    title: impl IntoReactive<SharedString>,
+    subtitle: Option<SharedString>,
+    trailing: impl IntoElement + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let title = title.into_reactive();
     let label_a11y = title.clone();
-    let row = view()
+    view()
         .w_full()
         .flex_row()
         .items_center()
         .gap(px(tokens::space::MD))
-        .min_h(move || px(if ctx.get().is_tv() { 58. } else { 52. }))
+        .min_h(move || px(if ctx.get().is_tv() { 56. } else { 48. }))
         .px(px(tokens::space::LG - 4.))
-        .py(px(tokens::space::SM))
+        .py(px(6.))
         .rounded(px(tokens::radius::MD))
         .border(move || px(focus_border_width(ctx.get())))
         .border_color(move || {
@@ -294,10 +376,7 @@ pub fn grouped_row(
         })
         .hover(|s| s.bg(rgb(tokens::HOVER).opacity(0.6)))
         .active(|s| s.bg(rgb(tokens::PRESSED).opacity(0.6)))
-        .role(AccessibilityRole::Button)
         .label(move || label_a11y.get())
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-        .on_press(on_press)
         .children(leading_icon.map(|source| {
             dynamic(move || {
                 let icon_size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
@@ -326,14 +405,8 @@ pub fn grouped_row(
                     text(sub)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
                         .text_color(rgb(tokens::MUTED))
-                        .number_of_lines(2)
+                        .number_of_lines(4)
                 })),
         )
-        .child(view().flex_none().flex_row().items_center().child(trailing));
-
-    view()
-        .w_full()
-        .flex_col()
-        .child(view().w_full().px(px(4.)).py(px(2.)).child(row))
-        .children(show_divider.then(|| inset_divider(divider_inset)))
+        .child(view().flex_none().flex_row().items_center().child(trailing))
 }

@@ -2,7 +2,7 @@
 use crate::*;
 use crate::{
     kit::{
-        controls::icon_button,
+        controls::{icon_button, switch_row},
         focus::{focus_chrome, shows_focus},
         sheet::SheetPresentation,
     },
@@ -15,6 +15,7 @@ pub(crate) struct Choice {
     pub label: String,
     pub detail: String,
     pub selected: bool,
+    checked: Option<bool>,
 }
 
 impl Choice {
@@ -23,6 +24,14 @@ impl Choice {
             label: label.into(),
             detail: detail.into(),
             selected,
+            checked: None,
+        }
+    }
+
+    pub fn toggle(label: impl Into<String>, checked: bool) -> Self {
+        Self {
+            checked: Some(checked),
+            ..Self::new(label, "", false)
         }
     }
 }
@@ -166,54 +175,73 @@ impl Picker {
             let focused = move || self.focus.get() == at.index();
             let row = move || list_item(self.entries, at);
             let selected = move || row().is_some_and(|item| item.selected);
-            let base = view()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::space::MD))
-                .h(move || px(ctx.get().sheet_row_height()))
-                .px(px(tokens::space::MD))
-                .role(AccessibilityRole::Button)
-                .accessibility_state(move || selection(selected()))
-                .label(move || {
-                    row().map_or_else(String::new, |item| {
-                        format!("{} {}", item.label, item.detail)
-                    })
-                })
-                .on_press(move || {
-                    self.note_touch();
-                    choose(at.index());
-                })
-                .child(
-                    text(move || row().map_or_else(String::new, |item| item.label))
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                        .text_color(move || {
-                            let is_focused = shows_focus(ctx.get(), focused());
-                            rgb(if is_focused {
-                                tokens::INK
-                            } else if selected() {
-                                tokens::ACCENT
-                            } else {
-                                tokens::INK
-                            })
+            let press = move || {
+                self.note_touch();
+                choose(at.index());
+            };
+            let checked = move || row().and_then(|item| item.checked);
+            when(
+                move || checked().is_some(),
+                move || {
+                    switch_row(
+                        ctx,
+                        None,
+                        move || row().map_or_else(String::new, |item| item.label),
+                        None,
+                        focused,
+                        move || checked().unwrap_or_default(),
+                        || true,
+                        press,
+                    )
+                },
+            )
+            .otherwise(move || {
+                let base = view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::space::MD))
+                    .h(move || px(ctx.get().sheet_row_height()))
+                    .px(px(tokens::space::MD))
+                    .role(AccessibilityRole::Button)
+                    .accessibility_state(move || selection(selected()))
+                    .label(move || {
+                        row().map_or_else(String::new, |item| {
+                            format!("{} {}", item.label, item.detail)
                         })
-                        .number_of_lines(1),
-                )
-                .child(
-                    text(move || row().map_or_else(String::new, |item| item.detail))
-                        .flex_shrink(1.)
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
-                        .number_of_lines(1),
-                )
-                .child(when(selected, move || {
-                    dynamic(move || {
-                        let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
-                        icon(DONE, size, || rgb(tokens::ACCENT))
                     })
-                }));
-            focus_chrome(base, ctx, focused, selected, tokens::radius::MD)
+                    .on_press(press)
+                    .child(
+                        text(move || row().map_or_else(String::new, |item| item.label))
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
+                            .text_color(move || {
+                                let is_focused = shows_focus(ctx.get(), focused());
+                                rgb(if is_focused {
+                                    tokens::INK
+                                } else if selected() {
+                                    tokens::ACCENT
+                                } else {
+                                    tokens::INK
+                                })
+                            })
+                            .number_of_lines(1),
+                    )
+                    .child(
+                        text(move || row().map_or_else(String::new, |item| item.detail))
+                            .flex_shrink(1.)
+                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                            .text_color(rgb(tokens::MUTED))
+                            .number_of_lines(1),
+                    )
+                    .child(when(selected, move || {
+                        dynamic(move || {
+                            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
+                            icon(DONE, size, || rgb(tokens::ACCENT))
+                        })
+                    }));
+                focus_chrome(base, ctx, focused, selected, tokens::radius::MD)
+            })
         })
         .element_ref(&self.list)
         .flex_1()
