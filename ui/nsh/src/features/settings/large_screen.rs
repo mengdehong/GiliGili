@@ -59,6 +59,9 @@ fn tab_id(page: Page) -> &'static str {
 
 impl Editor {
     pub(super) fn select(self, cat: Category) {
+        if self.busy.get_untracked() {
+            return;
+        }
         self.restore.cancel();
         self.highlight.set(None);
         if let Category::Detail(page) = cat {
@@ -87,6 +90,8 @@ impl Editor {
         self.message.set(String::new());
         if let Some(first) = cat.items(false).find(|&item| self.visible(item)) {
             self.focus_item(first);
+        } else if matches!(cat, Category::Detail(_)) {
+            self.focus.set(FocusArea::Parent);
         }
         self.list.scroll_to_offset(px(0.), false);
     }

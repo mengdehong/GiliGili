@@ -20,6 +20,7 @@ pub(super) enum Detail {
     Network,
     Cache,
     Backup,
+    Diagnostics,
     Sponsor,
 }
 
@@ -37,6 +38,7 @@ impl Detail {
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存管理"),
             Self::Backup => ("settings-backup", "备份与恢复"),
+            Self::Diagnostics => ("settings-diagnostics", "版本与诊断信息"),
             Self::Sponsor => ("settings-sponsor", "空降助手 · SponsorBlock"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
         }
@@ -50,6 +52,7 @@ impl Detail {
             Self::Sponsor => Category::Playback,
             Self::Inbox | Self::Keywords => Category::Accounts,
             Self::Network | Self::Cache | Self::Backup => Category::Data,
+            Self::Diagnostics => Category::Privacy,
         }
     }
 
@@ -63,6 +66,7 @@ impl Detail {
                 ("管理规则", &[CloudCopy, CloudUpload, CloudRemove]),
             ],
             Self::Sponsor => sponsor::GROUPS,
+            Self::Diagnostics => &[("反馈问题", &[CopyInfo])],
             Self::Backup => &[
                 ("本地文件", &[Export, Import]),
                 (
@@ -192,6 +196,7 @@ impl Detail {
             Self::Network => network::proxy_name(&p.network.proxy).into(),
             Self::Cache => Setting::CacheLimit.value(p),
             Self::Backup => "WebDAV".into(),
+            Self::Diagnostics => env!("CARGO_PKG_VERSION").into(),
             Self::Sponsor => if p.sponsor.enabled() {
                 "已开启"
             } else {
@@ -268,6 +273,7 @@ impl Editor {
                 Detail::Cache => "cache-settings",
                 Detail::Network => "network-settings",
                 Detail::Backup => "backup-settings",
+                Detail::Diagnostics => "diagnostic-settings",
                 Detail::Sponsor => "sponsor-settings",
             })
             .flex_none()

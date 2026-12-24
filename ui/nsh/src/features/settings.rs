@@ -2,6 +2,7 @@ mod accounts;
 mod backup;
 mod cloud;
 mod details;
+mod diagnostics;
 pub(crate) mod feed;
 mod fields;
 mod large_screen;
@@ -183,7 +184,13 @@ impl Category {
                 ),
             ],
             Self::Privacy if phone => &[("记录与隐私", &[Remember])],
-            Self::Privacy => &[("记录与隐私", &[Remember])],
+            Self::Privacy => &[
+                ("记录与隐私", &[Remember]),
+                (
+                    "关于 GiliGili",
+                    &[More(Detail::Diagnostics), Feedback, Repository],
+                ),
+            ],
             Self::Keys => &[("键盘操作", &[Shortcuts])],
             Self::Data => &[(
                 "网络与数据",
@@ -559,6 +566,8 @@ impl Editor {
             | Setting::WatchSync
             | Setting::More(Detail::Cloud)
             | Setting::ManageAccounts => self.shell.secure_storage,
+            Setting::Feedback | Setting::Repository => !self.shell.tv,
+            Setting::CopyInfo => self.shell.clipboard,
             Setting::Message(item) => self.messages.available(item),
             Setting::Space(_) => {
                 self.shell.secure_storage && self.shell.policy_untracked().is_tablet()
@@ -599,6 +608,7 @@ impl Editor {
         match cat {
             Category::Detail(Detail::Typeface) => content = content.child(self.preview(false)),
             Category::Subtitles => content = content.child(self.preview(true)),
+            Category::Detail(Detail::Diagnostics) => content = content.child(self.diagnostics()),
             _ => {}
         }
         for &(title, items) in cat.groups(false) {
@@ -865,6 +875,8 @@ impl Editor {
             | Setting::CloudCopy
             | Setting::CloudRemove
             | Setting::CloudUpload => return self.open_cloud(setting),
+            Setting::CopyInfo => return self.copy_info(),
+            Setting::Repository | Setting::Feedback => return self.open_project(setting),
             Setting::SponsorCheck => return self.check_sponsor(),
             Setting::SponsorMinimum | Setting::SponsorServer => return self.edit_text(setting),
             Setting::ClearCache => return self.ask(Confirm::Cache),

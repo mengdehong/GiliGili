@@ -83,6 +83,7 @@ pub unsafe extern "C" fn giligili_install(
         "cache": base.join("cache"),
         "secure_storage": credentials::install(),
         "offline": false,
+        "clipboard": !TV,
         "system_menu": TV,
         "fullscreen_input": TV,
     });
@@ -131,6 +132,7 @@ pub unsafe extern "C" fn giligili_install(
         .capabilities_json(r#"{
           "host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.finish","giligili.secure","giligili.exportSettings","giligili.canBack"],
           "picker":true,
+          "clipboard":true,
           "webview":{"hosts":[]},
           "openUrl":{"schemes":["https"]},
           "network":{"hosts":["hdslb.com","*.hdslb.com"]}

@@ -28,6 +28,9 @@ pub(super) enum Setting {
     CacheUsage,
     CacheLimit,
     ClearCache,
+    CopyInfo,
+    Repository,
+    Feedback,
     Export,
     Import,
     Reset,
@@ -199,6 +202,9 @@ impl Setting {
             Self::CacheUsage => ("settings-cache-usage", "HTTP 缓存 / 页面缓存"),
             Self::CacheLimit => ("settings-cache-limit", "HTTP 缓存上限"),
             Self::ClearCache => ("settings-clear-cache", "清理缓存"),
+            Self::CopyInfo => ("settings-copy-info", "复制诊断信息"),
+            Self::Repository => ("settings-repository", "项目主页"),
+            Self::Feedback => ("settings-feedback", "问题反馈"),
             Self::Export => ("settings-export", "导出设置"),
             Self::Import => ("settings-import", "从文件恢复"),
             Self::Reset => ("settings-reset", "恢复默认设置"),
@@ -285,6 +291,7 @@ impl Setting {
             Self::Proxy => "用于应用接口请求，不改变系统图片加载或原生播放器的网络设置。",
             Self::CacheUsage => "点击刷新用量，不含离线下载和系统图片缓存。",
             Self::ClearCache => "清理请求与页面缓存，保留下载和个人数据。",
+            Self::CopyInfo => "仅复制上方环境信息，不含账号、播放记录或网络地址。",
             Self::Export => {
                 "包含外观、导航、播放和屏蔽规则。文件为明文，不含账号、历史和网络配置。"
             }
@@ -548,6 +555,8 @@ impl Setting {
             | Self::Reset
             | Self::CacheUsage => Link(String::new()),
             Self::ClearCache => Link("清理".into()),
+            Self::CopyInfo => Link("复制".into()),
+            Self::Feedback | Self::Repository => Link("GitHub".into()),
             Self::Remember => choices(
                 p.history_mode,
                 HistoryMode::ALL.map(|v| (v, v.label())),

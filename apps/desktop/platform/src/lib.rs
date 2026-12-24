@@ -12,8 +12,7 @@ pub mod updates;
 #[cfg(windows)]
 pub mod package;
 
-pub const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
-pub const APP_NAME: &str = "GiliGili";
+pub use app_core::{APP_NAME, REPOSITORY_URL};
 
 pub fn flatpak_id() -> Option<String> {
     if cfg!(target_os = "linux") {
