@@ -76,7 +76,7 @@ jobs:
         env:
           FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
         run: |
-          bash scripts/linux/sign-flatpak "$RUNNER_TEMP/giligili-release/release/giligili-linux-x64.flatpak" "$RUNNER_TEMP/flatpak"
+          bash scripts/desktop/linux/sign-flatpak "$RUNNER_TEMP/giligili-release/release/giligili-linux-x64.flatpak" "$RUNNER_TEMP/flatpak"
           tar -C "$RUNNER_TEMP/flatpak" -cf "$RUNNER_TEMP/flatpak.tar" --exclude=tmp --exclude=state --exclude=.lock .
 
       - name: Stage signed Flatpak repository
@@ -281,6 +281,6 @@ jobs:
           printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$ssh_dir/key"
           unset AUR_SSH_PRIVATE_KEY
           printf -v GIT_SSH_COMMAND 'ssh -F /dev/null -i %q -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q' \
-            "$ssh_dir/key" "$PWD/scripts/aur/known_hosts"
+            "$ssh_dir/key" "$PWD/scripts/desktop/aur/known_hosts"
           export GIT_SSH_COMMAND
           "$RUNNER_TEMP/aur-publisher/debug/xtask" aur publish "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$RUNNER_TEMP/giligili-release" "$GITHUB_REF_NAME"

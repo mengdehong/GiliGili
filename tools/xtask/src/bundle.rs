@@ -16,7 +16,7 @@ fn root() -> &'static Path {
 }
 
 fn scripts(platform: &str) -> PathBuf {
-    root().join("scripts").join(platform)
+    Path::new(crate::SCRIPTS).join(platform)
 }
 
 struct Bundle<'a> {

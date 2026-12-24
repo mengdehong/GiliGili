@@ -81,7 +81,7 @@ jobs:
         id: runtime
 
       - name: Test workspace
-        run: xvfb-run -a bash scripts/linux/test-playback check
+        run: xvfb-run -a bash scripts/desktop/linux/test-playback check
 
       - name: Build desktop client and playback tests
         id: playback
@@ -91,12 +91,12 @@ jobs:
       - name: Check X11 playback
         if: "!cancelled() && steps.playback.outcome == 'success'"
         timeout-minutes: 4
-        run: xvfb-run -a bash scripts/linux/test-playback x11
+        run: xvfb-run -a bash scripts/desktop/linux/test-playback x11
 
       - name: Check Wayland playback
         if: "!cancelled() && steps.playback.outcome == 'success'"
         timeout-minutes: 4
-        run: xvfb-run -a bash scripts/linux/test-playback wayland
+        run: xvfb-run -a bash scripts/desktop/linux/test-playback wayland
 
       - &upload-results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -147,6 +147,6 @@ jobs:
 
       - name: Check playback controls, video and audio
         timeout-minutes: 4
-        run: bash scripts/check-playback --macos
+        run: bash scripts/desktop/check-playback --macos
 
       - *upload-results

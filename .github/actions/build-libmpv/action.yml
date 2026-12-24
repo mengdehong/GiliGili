@@ -10,7 +10,7 @@ runs:
         case "$RUNNER_OS" in
           Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
           macOS)
-            versions=$(plutil -extract LSMinimumSystemVersion raw scripts/macos/Info.plist)
+            versions=$(plutil -extract LSMinimumSystemVersion raw scripts/desktop/macos/Info.plist)
             echo "MACOSX_DEPLOYMENT_TARGET=$versions" >> "$GITHUB_ENV"
             ;;
           Windows)
@@ -33,7 +33,7 @@ runs:
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
         path: ${{ runner.temp }}/mpv-sources
-        key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-libmpv', 'scripts/fetch-source') }}
+        key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source') }}
         restore-keys: mpv-sources-${{ env.RUST_TARGET }}-
 
     - name: Cache playback libraries
@@ -41,7 +41,7 @@ runs:
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
         path: ${{ steps.playback-deps.outputs.root }}/build
-        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs') }}
+        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/desktop/build-libmpv', 'scripts/desktop/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs') }}
 
     - name: Build playback libraries
       if: steps.playback-cache.outputs.cache-hit != 'true'

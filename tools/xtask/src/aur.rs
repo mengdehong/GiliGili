@@ -8,8 +8,8 @@ use std::{ffi::OsString, fs, path::Path, process::Command};
 use sha2::{Digest, Sha256};
 
 const HOMEPAGE: &str = "https://giligili.wenmou.top/";
-const SOURCE: &str = include_str!("../../../scripts/aur/PKGBUILD");
-const BINARY: &str = include_str!("../../../scripts/aur/PKGBUILD.bin");
+const SOURCE: &str = include_str!("../../../scripts/desktop/aur/PKGBUILD");
+const BINARY: &str = include_str!("../../../scripts/desktop/aur/PKGBUILD.bin");
 
 pub fn run(args: &[OsString]) -> Result<()> {
     let [action, repository, commit, output, rest @ ..] = args else {

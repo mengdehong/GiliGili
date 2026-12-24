@@ -1,0 +1,54 @@
+[package]
+name = "giligili"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "A native Bilibili desktop client"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[features]
+playback-test = ["app-ui/playback-test", "media-mpv/playback-test"]
+driver = ["platform/driver"]
+memory-soak = ["adapter/memory-soak", "app-ui/memory-soak"]
+
+[[test]]
+name = "playback"
+harness = false
+required-features = ["playback-test"]
+
+[[example]]
+name = "perf-worker"
+required-features = ["memory-soak"]
+
+[[test]]
+name = "memory"
+harness = false
+required-features = ["memory-soak"]
+
+[dependencies]
+adapter.workspace = true
+app-core.workspace = true
+app-ui.workspace = true
+media-mpv.workspace = true
+memory-allocator.workspace = true
+storage.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+platform.workspace = true
+
+[build-dependencies]
+anyhow = "1"
+embed-resource = "3.0.12"
+image = { workspace = true, features = ["ico"] }
+resvg.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dev-dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

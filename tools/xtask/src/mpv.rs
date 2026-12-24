@@ -9,8 +9,10 @@ use sha2::{Digest, Sha256};
 
 use crate::process::{execute, read};
 
-pub const PATCH: &str =
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/macos/libmpv-videotoolbox.patch");
+pub fn patch() -> PathBuf {
+    Path::new(crate::SCRIPTS).join("macos/libmpv-videotoolbox.patch")
+}
+
 pub const LIBRARY: &str = if cfg!(windows) {
     "libmpv-2.dll"
 } else if cfg!(target_os = "linux") {
@@ -18,7 +20,10 @@ pub const LIBRARY: &str = if cfg!(windows) {
 } else {
     "libmpv.2.dylib"
 };
-pub const BUILD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/build-libmpv");
+
+pub fn build_script() -> PathBuf {
+    Path::new(crate::SCRIPTS).join("build-libmpv")
+}
 
 pub fn verify_mpv(path: &Path) -> Result<()> {
     let arch = match env::consts::ARCH {
@@ -64,7 +69,11 @@ fn compile(build: &Path) -> Result<()> {
     } else {
         Command::new("bash")
     };
-    execute(shell.current_dir(staging.path()).arg(BUILD.replace('\\', "/")))?;
+    execute(
+        shell
+            .current_dir(staging.path())
+            .arg(build_script().to_string_lossy().replace('\\', "/")),
+    )?;
     let output = staging.path().join("build");
     verify_output(&output.join(LIBRARY))?;
     if build.try_exists()? {
@@ -105,10 +114,10 @@ pub fn cached_library() -> Result<PathBuf> {
     };
     let mut digest = Sha256::new();
     digest.update(include_bytes!("mpv.rs"));
-    digest.update(fs::read(BUILD)?);
+    digest.update(fs::read(build_script())?);
     if cfg!(target_os = "macos") {
-        digest.update(fs::read(PATCH)?);
-        digest.update(include_bytes!("../../../scripts/macos/Info.plist"));
+        digest.update(fs::read(patch())?);
+        digest.update(include_bytes!("../../../scripts/desktop/macos/Info.plist"));
         digest.update(env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default());
     }
     let key = format!("{}-{}-{:x}", env::consts::OS, env::consts::ARCH, digest.finalize());

@@ -29,7 +29,7 @@ const BRANCH: &str = "main";
 const ARCHITECTURE: &str = "x64";
 const APPX_NAMESPACE: &str = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
 const APPX_MANIFEST: &str = "AppxManifest.xml";
-const MANIFEST_TEMPLATE: &str = include_str!("../../../scripts/windows/AppxManifest.xml");
+const MANIFEST_TEMPLATE: &str = include_str!("../../../scripts/desktop/windows/AppxManifest.xml");
 
 pub fn run() -> Result<()> {
     let submit = match setting("STORE_OPERATION")?.as_str() {

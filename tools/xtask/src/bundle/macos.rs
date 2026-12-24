@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn launch_environment_enables_space_efficient_malloc() -> Result<()> {
         let doc = roxmltree::Document::parse_with_options(
-            include_str!("../../../../scripts/macos/Info.plist"),
+            include_str!("../../../../scripts/desktop/macos/Info.plist"),
             roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() },
         )?;
         let root = doc.root_element();
