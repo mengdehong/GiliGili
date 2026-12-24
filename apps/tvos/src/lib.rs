@@ -83,6 +83,7 @@ pub unsafe extern "C" fn giligili_install(
         "cache": base.join("cache"),
         "secure_storage": credentials::install(),
         "offline": false,
+        "audio_disconnect": true,
         "clipboard": !TV,
         "system_menu": TV,
         "fullscreen_input": TV,
@@ -110,7 +111,9 @@ pub unsafe extern "C" fn giligili_install(
     #[cfg(target_os = "ios")]
     {
         let id = std::ptr::from_ref(parent) as usize;
-        host.handle("giligili.exportSettings", move |call| documents::export(id, call));
+        host.handle("giligili.exportSettings", move |call| {
+            documents::export(id, call)
+        });
     }
     host.handle("giligili.secure", |call| {
         unsafe extern "C" {

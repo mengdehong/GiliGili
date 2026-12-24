@@ -123,6 +123,8 @@ public final class MainActivity extends Activity {
         launch.put("secure_storage", CredentialStore.initialize());
         launch.put("offline", true);
         launch.put("online_audio", true);
+        launch.put("system_media", true);
+        launch.put("audio_disconnect", true);
         launch.put("background_audio", ListeningService.supported(this));
         launch.put("incoming", true);
         launch.put("clipboard", true);

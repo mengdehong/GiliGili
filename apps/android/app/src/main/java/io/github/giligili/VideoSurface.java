@@ -306,7 +306,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             case "toggle" -> desiredPlaying = (foreground || listeningActive()) && !(pendingRetry != null ? desiredPlaying : playRequested(player));
             case "forward", "rewind" -> {
                 long position = player == null ? positionMs : player.getCurrentPosition();
-                command("seek", position + ("forward".equals(name) ? 10000 : -10000));
+                command("seek", position + ("forward".equals(name) ? source.stepMs : -source.stepMs));
                 return;
             }
             case "seek" -> {
@@ -606,7 +606,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                 // Only an active listening service opts into screen-off playback.
                 .setWakeMode(C.WAKE_MODE_NONE)
                 .setAudioAttributes(MEDIA_AUDIO, !muted && volume > 0)
-                .setHandleAudioBecomingNoisy(true)
+                .setHandleAudioBecomingNoisy(source.pauseOnDisconnect)
                 .setLoadControl(new DefaultLoadControl.Builder()
                         .setBufferDurationsMs(5000, 16000, 700, 1500)
                         .setTargetBufferBytes(32 * 1024 * 1024)
@@ -720,6 +720,11 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             long identity = mediaIdentity;
             systemPlayback = new SystemPlayback(context, handler, (name, args) -> {
                 if (identity == mediaIdentity && (foreground || listeningActive()) && attached && !destroyed) {
+                    if (source == null || !(source.systemMedia || listeningActive())) return;
+                    if (source.seekTrackKeys && ("previous".equals(name) || "next".equals(name))) {
+                        if (source.live || player == null || !player.isCurrentMediaItemSeekable()) return;
+                        name = "next".equals(name) ? "forward" : "rewind";
+                    }
                     if ("seek".equals(name) || "forward".equals(name) || "rewind".equals(name)) {
                         externalSeekRevision++;
                     }
@@ -1113,7 +1118,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     record Source(long id, List<Uri> video, List<Uri> audio, String referer,
             String userAgent, String title, String videoMime, String audioMime, List<LocalMedia.Segment> segments, boolean local, boolean live,
             long position, boolean playing, float rate, boolean muted, long limitMs,
-            boolean previous, boolean next) {
+            boolean previous, boolean next, boolean systemMedia, boolean pauseOnDisconnect,
+            boolean seekTrackKeys, long stepMs) {
         boolean audioOnly() { return video.isEmpty() && segments.isEmpty(); }
         long segmentDuration() {
             long total = 0;
@@ -1148,7 +1154,10 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         long position = map.get("positionMs") instanceof Number n ? Math.max(0, n.longValue()) : 0;
         double speed = map.get("speed") instanceof Number n ? n.doubleValue() : 1;
         if (!validRate(speed)) throw new IllegalArgumentException();
-        String title = text(map.get("title"), "GiliGili");
+        boolean systemMedia = !Boolean.FALSE.equals(map.get("systemMedia"));
+        String title = systemMedia ? text(map.get("title"), "GiliGili") : "GiliGili";
+        long step = map.get("skipSeconds") instanceof Number n && n.doubleValue() == n.longValue()
+                && n.longValue() > 0 && n.longValue() <= 60 ? n.longValue() : 10;
         if (title.length() > 2048) title = title.substring(0, 2048);
         String videoMime = mime(map.get("videoMimeType") == null ? map.get("mimeType") : map.get("videoMimeType"));
         String audioMime = mime(map.get("audioMimeType"));
@@ -1169,7 +1178,9 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         }
         return new Source(id.longValue(), video, audio, referer, agent, title, videoMime, audioMime, segments, local, live,
                 position, !Boolean.FALSE.equals(map.get("playing")), (float) speed, Boolean.TRUE.equals(map.get("muted")), limitMs,
-                Boolean.TRUE.equals(map.get("hasPrevious")), Boolean.TRUE.equals(map.get("hasNext")));
+                Boolean.TRUE.equals(map.get("hasPrevious")), Boolean.TRUE.equals(map.get("hasNext")),
+                systemMedia, !Boolean.FALSE.equals(map.get("pauseOnDisconnect")),
+                Boolean.TRUE.equals(map.get("seekTrackKeys")), step * 1000);
     }
 
     private List<Uri> urls(Object value) {
@@ -1209,9 +1220,13 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     private void updateSystem(boolean force) {
         if (systemPlayback != null && player != null && source != null) {
             long duration = player.getDuration() == C.TIME_UNSET ? source.segmentDuration() : Math.max(0, player.getDuration());
-            boolean skip = canNavigate();
+            boolean active = source.systemMedia || listening != null;
+            systemPlayback.setActive(active);
+            if (!active) return;
+            boolean seek = source.seekTrackKeys && !source.live && player.isCurrentMediaItemSeekable();
+            boolean skip = !source.seekTrackKeys && canNavigate();
             systemPlayback.update(player, source.title, source.live ? -1 : duration, source.live,
-                    skip && source.previous, skip && source.next, failure != null, force);
+                    seek || (skip && source.previous), seek || (skip && source.next), failure != null, force);
         }
     }
 

@@ -82,7 +82,12 @@ final class GiliGiliVideoSurface: UIView {
         })
         notifications.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let lost = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-            if lost { Task { @MainActor in self?.pause() } }
+            if lost {
+                Task { @MainActor in
+                    guard let self, self.source?.pauseOnDisconnect == true else { return }
+                    self.pause()
+                }
+            }
         })
         notifications.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -256,8 +261,8 @@ final class GiliGiliVideoSurface: UIView {
     }
 
     func command(_ name: String, value: Any?) {
-        guard !disposed, source != nil else { return }
-        if source?.live == true && ["seek", "forward", "rewind", "rate", "hold"].contains(name) { return }
+        guard !disposed, let source else { return }
+        if source.live && ["seek", "forward", "rewind", "rate", "hold"].contains(name) { return }
         switch name {
         case "statistics":
             if let request = value as? NSNumber { statistics(request) }
@@ -266,7 +271,7 @@ final class GiliGiliVideoSurface: UIView {
             if failure != nil { failure = nil; errorCategory = ""; candidate = 0; retries = 0; attempted.removeAll() }
             if ended {
                 ended = false
-                if source?.live == true { releasePlayback() } else { seek(0) }
+                if source.live { releasePlayback() } else { seek(0) }
             }
             open()
             applyPlayback()
@@ -274,8 +279,8 @@ final class GiliGiliVideoSurface: UIView {
         case "toggle": command(desiredPlaying ? "pause" : "play", value: nil)
         case "stop": desiredPlaying = false; releasePlayback(); status()
         case "seek": if let n = GiliGiliVideoSource.number(value), n >= 0 { seek(Int64(min(n, Double(Int64.max / 2)))) }
-        case "forward": seek(currentPosition() + 10_000)
-        case "rewind": seek(max(0, currentPosition() - 10_000))
+        case "forward": seek(currentPosition() + source.stepMs)
+        case "rewind": seek(max(0, currentPosition() - source.stepMs))
         case "rate":
             if let n = GiliGiliVideoSource.number(value), (0.25...4).contains(n) {
                 heldSpeed = nil

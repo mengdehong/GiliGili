@@ -13,6 +13,8 @@ struct GiliGiliVideoSource: Equatable, Sendable {
     let playing: Bool
     let speed: Float
     let muted: Bool
+    let pauseOnDisconnect: Bool
+    let stepMs: Int64
     let limit: Int64
     let expectedDuration: Double
     let preview: Bool
@@ -51,6 +53,9 @@ struct GiliGiliVideoSource: Equatable, Sendable {
         preview = map["preview"] as? Bool ?? false
         playing = map["playing"] as? Bool ?? true
         muted = map["muted"] as? Bool ?? false
+        pauseOnDisconnect = map["pauseOnDisconnect"] as? Bool ?? true
+        let step = Self.number(map["skipSeconds"]) ?? 10
+        stepMs = (1...60).contains(step) && step.rounded() == step ? Int64(step) * 1000 : 10_000
         let rate = Self.number(map["speed"]) ?? 1
         guard (0.25...4).contains(rate) else { throw GiliGiliMediaFailure.invalid }
         speed = Float(rate)

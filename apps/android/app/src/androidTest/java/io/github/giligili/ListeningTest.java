@@ -5,6 +5,9 @@ import android.app.Instrumentation;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.SystemClock;
 import androidx.media3.common.util.UnstableApi;
@@ -76,6 +79,21 @@ final class ListeningTest {
             await(() -> !yes("playing") && yes("backgroundAudio")
                     && notification() != null && !notification().actions[0].actionIntent.equals(old.actions[0].actionIntent),
                     "pause from notification");
+            var controller = new AtomicReference<MediaController>();
+            runner.runOnMainSync(() -> controller.set(new MediaController(activity, video.listeningSession().system.token())));
+            var session = controller.get();
+            if (!"Settings fixture".equals(session.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE))) {
+                throw new AssertionError("system playback title");
+            }
+            var keys = session.getTransportControls();
+            long skip = PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SKIP_TO_NEXT;
+            if ((session.getPlaybackState().getActions() & skip) != skip) throw new AssertionError("missing seek keys");
+            keys.seekTo(1000);
+            await(() -> Math.abs(position() - 1000) < 400, "system seek");
+            keys.skipToNext();
+            await(() -> Math.abs(position() - 6000) < 600, "custom forward step");
+            keys.skipToPrevious();
+            await(() -> Math.abs(position() - 1000) < 600, "custom rewind step");
             notification().actions[0].actionIntent.send();
             await(() -> yes("playing") && !yes("foreground"), "resume from notification");
             runner.runOnMainSync(() -> {
@@ -86,6 +104,9 @@ final class ListeningTest {
                     && notification() == null, "replacement releases service");
             command("backgroundAudio", 2);
             await(() -> yes("backgroundAudio") && notification() != null, "second service");
+            if (!"GiliGili".contentEquals(notification().extras.getCharSequence(Notification.EXTRA_TITLE, ""))) {
+                throw new AssertionError("private listening title");
+            }
             try { old.actions[1].actionIntent.send(); } catch (PendingIntent.CanceledException ignored) {}
             runner.waitForIdleSync();
             if (!yes("playing") || !yes("backgroundAudio")) throw new AssertionError("stale stop");
@@ -130,8 +151,11 @@ final class ListeningTest {
     }
 
     private Map<String, Object> source(long id, String uri) {
-        return Map.of("id", id, "audio", List.of(uri), "playing", true, "muted", true);
+        return Map.of("id", id, "audio", List.of(uri), "playing", true, "muted", true,
+                "title", "Settings fixture", "systemMedia", id != 2, "skipSeconds", 5, "seekTrackKeys", true);
     }
+
+    private long position() { return ((Number) state.get().get("positionMs")).longValue(); }
 
     private boolean yes(String key) { return Boolean.TRUE.equals(state.get().get(key)); }
 

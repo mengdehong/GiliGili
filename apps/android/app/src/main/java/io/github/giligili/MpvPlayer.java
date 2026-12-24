@@ -121,7 +121,7 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
 
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (!released && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) pause();
+            if (!released && source.pauseOnDisconnect() && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) pause();
         }
     };
 
