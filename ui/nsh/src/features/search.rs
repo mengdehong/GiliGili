@@ -6,6 +6,7 @@ use crate::{
     kit::{
         controls::icon_button,
         focus::{focus_chrome, shows_focus},
+        tabs::swipe_tabs,
     },
     tokens::{self, ControlScale, TypeScale},
 };
@@ -509,13 +510,25 @@ impl Search {
                                 .min_h_0()
                                 .gap(px(tokens::space::XS))
                                 .child(when(move || self.is_global(), move || self.tabs()))
-                                .child(
-                                    when(move || count() > 0, move || self.word_list())
-                                        .otherwise(move || self.prompt()),
-                                )
+                                .child(self.words_content(count))
                         }),
                     ),
             )
+    }
+
+    fn words_content(self, count: impl Fn() -> usize + 'static) -> View {
+        let content = if self.is_global() {
+            swipe_tabs(self.shell, move |swipe| {
+                if let Some(index) = swipe.index(&Tab::ALL, self.words.tab.get_untracked()) {
+                    self.change_tab(Tab::ALL[index], true);
+                }
+            })
+        } else {
+            view()
+        };
+        content.flex_1().min_h_0().child(
+            when(move || count() > 0, move || self.word_list()).otherwise(move || self.prompt()),
+        )
     }
 
     fn confirmation(self) -> View {

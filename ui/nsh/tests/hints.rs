@@ -3,10 +3,10 @@ mod common;
 use common::*;
 use nsh_core::{
     platform::Os,
-    prelude::{Size, px},
+    prelude::{Size, point, px},
 };
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, windowed_root};
+use nsh_testing::{DragOptions, Headless, windowed_root};
 use serde_json::{Value, json};
 
 fn selected(ui: &Headless, id: &str) -> bool {
@@ -69,6 +69,13 @@ fn apple_tv_home_chrome_and_immediate_search_tab_switching() -> Result<(), Strin
     assert!(!ui.shows("设置"));
     assert!(ui.screen().id("id:search-open").is_err());
     assert!(ui.screen().id("id:feed-filter-open").is_ok());
+
+    ui.drag(
+        "id:videos",
+        point(px(-160.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert!(selected(&ui, "id:home-tab-0"));
 
     // Open Search on Apple TV: modal shows History/Hot Search without hijacking fullscreen input,
     // and pressing down -> right switches to Hot Search tab immediately without requiring OK.

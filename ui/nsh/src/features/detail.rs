@@ -20,7 +20,7 @@ use kit::{
     controls::{action_pill, cover_scrim, divider, icon_button},
     focus::{focus_border_width, focus_ring_only, shows_focus},
     sheet::{SheetConfig, adaptive_sheet},
-    tabs::{ScrollableTabs, TabItem},
+    tabs::{ScrollableTabs, TabItem, swipe_tabs},
 };
 use navigation::{Bookmark, GridLink};
 pub(super) use navigation::{Navigation, ReturnPath};
@@ -1473,6 +1473,13 @@ impl Details {
             }))
     }
 
+    fn select_tab(self, index: usize) {
+        if let Some(&tab) = self.tabs.get_untracked().get(index) {
+            self.focus.set(Focus::Tab(index));
+            self.switch(tab);
+        }
+    }
+
     fn sidebar(self) -> View {
         let ctx = self.shell.ui_ctx;
         let g = computed(move || Layout::read(ctx.get(), false, self.player.inline_aspect()));
@@ -1560,10 +1567,7 @@ impl Details {
                                 },
                                 move |i| {
                                     self.shell.note_touch_input();
-                                    self.focus.set(Focus::Tab(i));
-                                    if let Some(&tab) = self.tabs.get_untracked().get(i) {
-                                        self.switch(tab);
-                                    }
+                                    self.select_tab(i);
                                 },
                             )),
                     )
@@ -1573,24 +1577,38 @@ impl Details {
                             && self.count() > 1)
                             .then(|| self.locator_button(false))
                     }))
-                    .child(dynamic(move || match self.tab.get() {
-                        Tab::Queue => self.queue_list().into_element(),
-                        Tab::Collection => self.collection_list().into_element(),
-                        Tab::Seasons => self.seasons().into_element(),
-                        Tab::Chapters => self.chapters().into_element(),
-                        Tab::Related => self.related_list(false).into_element(),
-                        Tab::Parts => self.parts_list().into_element(),
-                        Tab::Comments => self
-                            .discussion
-                            .view(
-                                |list| list.element_ref(&self.panel),
-                                move |index| self.focus.get() == Focus::Row(index),
-                                move |index| self.choose(index),
-                            )
-                            .into_element(),
-                        Tab::Notes => self.note_view().into_element(),
-                        Tab::About => self.about(g).into_element(),
-                    })),
+                    .child(
+                        swipe_tabs(self.shell, move |swipe| {
+                            if !self.discussion.in_replies()
+                                && !self.player.reading()
+                                && !self.player.fills_window()
+                                && let Some(i) = swipe
+                                    .index(&self.tabs.get_untracked(), self.tab.get_untracked())
+                            {
+                                self.select_tab(i);
+                            }
+                        })
+                        .flex_1()
+                        .min_h_0()
+                        .child(dynamic(move || match self.tab.get() {
+                            Tab::Queue => self.queue_list().into_element(),
+                            Tab::Collection => self.collection_list().into_element(),
+                            Tab::Seasons => self.seasons().into_element(),
+                            Tab::Chapters => self.chapters().into_element(),
+                            Tab::Related => self.related_list(false).into_element(),
+                            Tab::Parts => self.parts_list().into_element(),
+                            Tab::Comments => self
+                                .discussion
+                                .view(
+                                    |list| list.element_ref(&self.panel),
+                                    move |index| self.focus.get() == Focus::Row(index),
+                                    move |index| self.choose(index),
+                                )
+                                .into_element(),
+                            Tab::Notes => self.note_view().into_element(),
+                            Tab::About => self.about(g).into_element(),
+                        })),
+                    ),
             )
             .child(when(
                 move || !self.player.fills_window(),
@@ -1624,6 +1642,12 @@ impl Details {
                 if !self.discussion.key("back") {
                     self.player.dismiss_drawer();
                 }
+            };
+            let select = move |tab| {
+                if tab != current && self.discussion.in_replies() {
+                    self.discussion.close_replies();
+                }
+                self.player.drawer.set(Some(tab));
             };
             let tab_bar = has_tabs.then(|| {
                 view()
@@ -1687,11 +1711,8 @@ impl Details {
                         move |idx| {
                             let list = self.drawer_tabs();
                             if let Some(&t) = list.get(idx) {
-                                if t != current && self.discussion.in_replies() {
-                                    self.discussion.close_replies();
-                                }
                                 self.shell.note_touch_input();
-                                self.player.drawer.set(Some(t));
+                                select(t);
                             }
                         },
                     ))
@@ -1702,19 +1723,34 @@ impl Details {
                     self.drawer_episodes_list(backing).into_element()
                 }
                 Tab::Related => self.related_list(true).into_element(),
-                Tab::Comments => view()
-                    .flex_1()
-                    .child(self.discussion.view(
+                Tab::Comments => self
+                    .discussion
+                    .view(
                         |list| self.drawer_list(current, list),
                         move |i| self.drawer_row(current).get() == i,
                         move |i| self.choose_drawer(current, i),
-                    ))
-                    .child(self.discussion.replies())
+                    )
                     .into_element(),
                 _ => waiting("暂无内容").into_element(),
             };
 
-            let body = view().flex_1().flex_col().children(tab_bar).child(content);
+            let panel = if has_tabs {
+                swipe_tabs(self.shell, move |swipe| {
+                    if !self.discussion.in_replies()
+                        && let Some(index) = swipe.index(&tabs, current)
+                    {
+                        select(tabs[index]);
+                    }
+                })
+            } else {
+                view()
+            };
+            let body = view().flex_1().flex_col().children(tab_bar).child(
+                view()
+                    .flex_1()
+                    .child(panel.flex_1().child(content))
+                    .children((backing == Tab::Comments).then(|| self.discussion.replies())),
+            );
 
             Some(adaptive_sheet(ctx, config, dismiss, body))
         })

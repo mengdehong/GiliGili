@@ -213,7 +213,7 @@ fn configurable(route: &Browse) -> bool {
     )
 }
 
-fn sections(secure: bool) -> usize {
+pub(super) fn sections(secure: bool) -> usize {
     if secure { LABELS.len() } else { 2 }
 }
 

@@ -385,6 +385,16 @@ pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
     })
 }
 
+pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
+    if !b.shell.secure_storage || matches!(query.stream, Stream::Topic { .. }) {
+        return;
+    }
+    let (current, more) = controls(b, query);
+    if let Some(index) = swipe.adjacent(current, more) {
+        activate(b, index);
+    }
+}
+
 pub(super) fn activate(b: Browser, index: usize) {
     let Browse::Social(q) = b.route.get_untracked() else {
         return;

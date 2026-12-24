@@ -29,7 +29,7 @@ use nsh_core::element::ImageSrc;
 
 use super::*;
 use crate::{
-    kit::tabs::ScrollableTabs,
+    kit::tabs::{ScrollableTabs, Swipe, swipe_tabs},
     layouts::feed::Geometry,
     policy::UiContext,
     tokens::{self, TypeScale},
@@ -451,12 +451,7 @@ pub(crate) fn page(shell: Shell) -> View {
             view()
                 .flex_1()
                 .flex_col()
-                .accessibility_elements_hidden(move || {
-                    b.detail.current.get().is_some()
-                        || b.search.get()
-                        || b.sheet.get().is_some()
-                        || b.history.confirming()
-                })
+                .accessibility_elements_hidden(move || b.covered())
                 .style_when(opaque_covered, |s| s.invisible())
                 .child(b.toolbar())
                 .child(when(
@@ -523,7 +518,7 @@ pub(crate) fn page(shell: Shell) -> View {
                             move || dynamic(move || b.rail(false)),
                         ))
                         .child(
-                            view()
+                            swipe_tabs(shell, move |swipe| b.swipe(swipe))
                                 .flex_1()
                                 .min_w_0()
                                 .min_h_0()
@@ -955,6 +950,49 @@ impl Browser {
 
     fn go(self, route: Browse) {
         self.navigate(route, None)
+    }
+
+    fn covered(self) -> bool {
+        self.detail.current.get().is_some()
+            || self.search.get()
+            || self.sheet.get().is_some()
+            || self.history.confirming()
+    }
+
+    fn swipe(self, swipe: Swipe) {
+        if self.covered() {
+            return;
+        }
+        let route = self.route.get_untracked();
+        if let Some(tab) = route.tab() {
+            let nav = self.chrome.get_untracked();
+            if let Some(index) = swipe.index(&nav.tabs, tab) {
+                self.home(nav.tabs[index]);
+            }
+        } else if let Some((current, _)) = library::controls(&route, self.shell.secure_storage) {
+            if let Some(index) =
+                swipe.adjacent(current, library::sections(self.shell.secure_storage))
+            {
+                library::select(self, index);
+            }
+        } else {
+            match route {
+                Browse::Search(q) => {
+                    if let Some(index) = swipe.index(&filters::CATEGORIES, q.category) {
+                        filters::select(self, q, index);
+                    }
+                }
+                Browse::Creator(q) => {
+                    if let Some(index) =
+                        swipe.index(&mobile_client::creator::Shelf::MAIN, q.at.shelf.parent())
+                    {
+                        self.creator.activate(self, index);
+                    }
+                }
+                Browse::Social(q) => social::swipe(self, &q, swipe),
+                _ => {}
+            }
+        }
     }
 
     fn home(self, tab: Home) {

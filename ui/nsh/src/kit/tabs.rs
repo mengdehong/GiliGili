@@ -1,7 +1,7 @@
 //! Sleek underlined horizontal scrollable tab strip with full labels (zero truncation)
 //! and automatic scroll-into-view on active or keyboard/remote focus changes.
 
-use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase, prelude::*};
 
 use crate::{
     kit::focus::{focus_border_width, shows_focus},
@@ -266,5 +266,91 @@ impl ScrollableTabs {
             tab = tab.bind_test_id(move || id.to_string());
         }
         tab
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Swipe {
+    Previous,
+    Next,
+}
+
+impl Swipe {
+    fn from_pan(event: &PanEvent) -> Option<Self> {
+        let x = event.translation.x.0;
+        let y = event.translation.y.0;
+        if event.cancelled || x.abs() < 48. || x.abs() < 2. * y.abs() {
+            return None;
+        }
+        Some(if x < 0. { Self::Next } else { Self::Previous })
+    }
+
+    pub(crate) fn adjacent(self, current: usize, count: usize) -> Option<usize> {
+        if current >= count {
+            return None;
+        }
+        match self {
+            Self::Previous => current.checked_sub(1),
+            Self::Next => (current + 1 < count).then_some(current + 1),
+        }
+    }
+
+    pub(crate) fn index<T: PartialEq>(self, tabs: &[T], current: T) -> Option<usize> {
+        self.adjacent(tabs.iter().position(|item| *item == current)?, tabs.len())
+    }
+}
+
+pub(crate) fn swipe_tabs(shell: crate::Shell, on_swipe: impl Fn(Swipe) + 'static) -> View {
+    if shell.device_kind.is_tv() {
+        return view();
+    }
+    let single = stored(false);
+    view()
+        .pan_activation(PanActivation::horizontal(px(14.), px(10.)))
+        .on_touch(move |event: &TouchEvent| {
+            if event.phase == TouchPhase::Cancel || event.points.len() != 1 {
+                single.replace(false);
+            } else if event.phase == TouchPhase::Start {
+                single.replace(event.points[0].pointer_type == PointerType::Touch);
+            }
+        })
+        .on_pan_end(move |event: &PanEvent| {
+            if single.get()
+                && let Some(swipe) = Swipe::from_pan(event)
+            {
+                shell.note_touch_input();
+                on_swipe(swipe);
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swipe_requires_a_completed_horizontal_pan() {
+        let drag = |x, y, cancelled| {
+            Swipe::from_pan(&PanEvent {
+                translation: point(px(x), px(y)),
+                cancelled,
+                ..Default::default()
+            })
+        };
+        assert_eq!(drag(-80., 12., false), Some(Swipe::Next));
+        assert_eq!(drag(80., -12., false), Some(Swipe::Previous));
+        assert_eq!(drag(40., 0., false), None);
+        assert_eq!(drag(80., 56., false), None);
+        assert_eq!(drag(-80., -5., true), None);
+    }
+
+    #[test]
+    fn swipe_follows_visible_order_without_wrapping_or_entering_menus() {
+        let tabs = [4, 1, 3];
+        assert_eq!(Swipe::Next.index(&tabs, 4), Some(1));
+        assert_eq!(Swipe::Previous.index(&tabs, 4), None);
+        assert_eq!(Swipe::Next.index(&tabs, 3), None);
+        assert_eq!(Swipe::Previous.index(&tabs, 2), None);
+        assert_eq!(Swipe::Previous.adjacent(3, 3), None);
     }
 }

@@ -12,7 +12,7 @@ use app_core::search::{
 };
 use mobile_client::search::Query;
 
-const CATEGORIES: [Category; 6] = Category::ALL;
+pub(super) const CATEGORIES: [Category; 6] = Category::ALL;
 
 pub(super) fn index(category: Category) -> usize {
     CATEGORIES

@@ -4,10 +4,10 @@ mod common;
 use common::*;
 use nsh_core::{
     platform::Os,
-    prelude::{Size, px},
+    prelude::{Size, point, px},
 };
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, Screen, windowed_root};
+use nsh_testing::{DragOptions, Headless, Screen, windowed_root};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -90,6 +90,30 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     assert!(ui.shows("每周必看"));
     assert!(ui.shows("入站必刷"));
 
+    let left = point(px(-156.), px(12.));
+    let right = point(px(156.), px(-12.));
+    for delta in [right, point(px(-18.), px(0.)), point(px(-80.), px(-160.))] {
+        ui.drag("id:videos", delta, DragOptions::default())?;
+        assert!(selected(ui.screen(), "id:home-tab-0"));
+    }
+    ui.drag("id:home-tab-1", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.drag_and_hold("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.drop_held()?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+
+    ui.press("id:search-open")?;
+    ui.wait_for("id:search-recent")?;
+    ui.drag(
+        "text:暂无搜索记录。支持 BV、av、cv、图文、直播和 UP 主空间链接。",
+        left,
+        DragOptions::default(),
+    )?;
+    assert!(selected(ui.screen(), "id:search-hot"));
+    ui.send_host_event("lab.key", json!("back"))?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+
     // Open "更多" Bottom Sheet -> Settings and Downloads are reachable.
     ui.press("id:rail-more")?;
     ui.wait_for("id:nav-more-sheet")?;
@@ -159,6 +183,17 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     assert!(!ui.shows("首页"));
     assert!(!ui.shows("设置"));
     assert!(ui.screen().id("id:refresh").is_err());
+
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.press("id:rail-history")?;
+    ui.wait_for("id:grid-empty")?;
+    ui.drag("id:grid-empty", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:library-section-1"));
+    ui.drag("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:library-section-1"));
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:library-section-0"));
 
     // Opening Settings on Expanded Tablet uses 2-pane categorized layout.
     ui.press("id:rail-settings")?;
