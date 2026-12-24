@@ -108,6 +108,7 @@ enum Format {
     Rail,
     Row,
     Compact,
+    Playlist,
 }
 
 impl VideoCover {
@@ -118,6 +119,46 @@ impl VideoCover {
         }
     }
 
+    pub fn playlist_entry(self, selected: impl Fn() -> bool + Copy + 'static) -> View {
+        let ctx = self.ctx;
+        let data = self.data;
+        let tv = ctx.get_untracked().is_tv();
+        let width = if tv { 76. } else { 60. };
+        view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                self.render(Format::Playlist, || 0., || false)
+                    .w(px(width))
+                    .flex_none(),
+            )
+            .child(
+                text(move || data.get().title.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(if tv { 16. } else { 13. }))
+                    .number_of_lines(1)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || {
+                        rgb(if selected() {
+                            tokens::ACCENT
+                        } else {
+                            tokens::INK
+                        })
+                    }),
+            )
+            .child(label(
+                move || {
+                    data.get()
+                        .duration
+                        .map_or_else(String::new, |d| clock(d.as_secs()))
+                },
+                if tv { 14. } else { 12. },
+                tokens::META,
+            ))
+    }
     pub fn thumbnail(self) -> View {
         self.render(
             Format::Row,
@@ -140,7 +181,7 @@ impl VideoCover {
         let failed = signal(None);
         let badge = computed(move || {
             data.with(|v| {
-                if grid && large && v.duration.is_none() {
+                if format == Format::Playlist || (grid && large && v.duration.is_none()) {
                     None
                 } else {
                     v.badge(grid && !large)
@@ -348,6 +389,75 @@ pub struct VideoRow {
     pub width: Memo<f32>,
 }
 impl VideoRow {
+    pub fn sidebar(
+        self,
+        index: impl Fn() -> usize + Copy + 'static,
+        focused: impl Fn() -> bool + Copy + 'static,
+        press: impl Fn() + 'static,
+        options: impl Fn() + Copy + 'static,
+    ) -> View {
+        let ctx = self.cover.ctx;
+        let data = self.cover.data;
+        let scale = if ctx.get_untracked().is_tv() { 1.2 } else { 1. };
+        let row = view()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .gap(px(12.))
+            .p(px(4.))
+            .role(AccessibilityRole::Button)
+            .label(move || data.get().summary())
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+            .on_press(press)
+            .on_long_press(options)
+            .child(
+                self.cover
+                    .thumbnail()
+                    .w(move || px(self.width.get()))
+                    .flex_none(),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        text(move || data.get().title.clone())
+                            .number_of_lines(2)
+                            .text_color(rgb(tokens::INK))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(14. * scale))
+                            .line_height(px(22. * scale)),
+                    )
+                    .child(
+                        label(move || data.get().owner.clone(), 12. * scale, tokens::META)
+                            .mr(px(30.)),
+                    ),
+            );
+        view()
+            .w_full()
+            .child(focus_chrome(
+                row,
+                ctx,
+                focused,
+                || false,
+                tokens::radius::SM,
+            ))
+            .child(when(
+                move || !ctx.get().is_tv() || focused(),
+                move || {
+                    more_button("更多操作", options)
+                        .bind_test_id(move || format!("detail-related-menu-{}", index()))
+                        .right_0()
+                        .bottom_0()
+                        .size(px(34.))
+                        .items_center()
+                        .justify_center()
+                        .child(icon(MORE_HORIZ, 16., || rgb(tokens::MUTED)))
+                },
+            ))
+    }
+
     pub fn compact(
         self,
         index: impl Fn() -> usize + Copy + 'static,
