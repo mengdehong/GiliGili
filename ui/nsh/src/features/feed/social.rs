@@ -25,6 +25,18 @@ pub(super) fn reset_account(route: &Browse) -> Option<Browse> {
     None
 }
 
+pub(super) fn phone_index(route: &Browse) -> Option<usize> {
+    match route {
+        Browse::Social(Query {
+            stream: Stream::Timeline(filter),
+            ..
+        }) => [Filter::All, Filter::Video, Filter::Pictures]
+            .iter()
+            .position(|f| f == filter),
+        _ => None,
+    }
+}
+
 pub(super) fn filtered(route: &Browse) -> bool {
     matches!(route, Browse::Social(Query{stream: Stream::Topics(term),..}) if !term.is_empty())
 }

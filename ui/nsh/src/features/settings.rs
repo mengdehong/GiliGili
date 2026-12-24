@@ -832,6 +832,11 @@ impl Editor {
     ) -> View {
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(FocusArea::Item(flat_index));
+        let title = if self.shell.phone_navigation && setting == Setting::Navigation {
+            "启动时打开"
+        } else {
+            setting.title()
+        };
         let help = setting.description(input);
         let subtitle = (!help.is_empty()).then(|| SharedString::from(help));
         let press = move || {
@@ -843,7 +848,7 @@ impl Editor {
             switch_row(
                 ctx,
                 None,
-                setting.title(),
+                title,
                 subtitle,
                 focused,
                 move || {
@@ -872,17 +877,9 @@ impl Editor {
                     icon(tokens::icons::CHEVRON_RIGHT, size, || rgb(tokens::META))
                 }));
             grouped_row(
-                ctx,
-                None,
-                setting.title(),
-                subtitle,
-                trailing,
-                false,
-                0.,
-                focused,
-                press,
+                ctx, None, title, subtitle, trailing, false, 0., focused, press,
             )
-            .label(move || format!("{}，{}", setting.title(), value()))
+            .label(move || format!("{}，{}", title, value()))
             .disabled(move || self.busy.get())
         };
         view()

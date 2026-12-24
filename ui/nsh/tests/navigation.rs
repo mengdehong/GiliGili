@@ -100,8 +100,32 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     ui.press("id:rail-social")?;
     ui.wait_for("id:social-heading")?;
     ui.press("id:rail-home")?;
-    assert!(ui.shows("每周必看"));
-    assert!(ui.shows("入站必刷"));
+    assert!(!ui.shows("每周必看"));
+    assert!(!ui.shows("入站必刷"));
+    ui.set_viewport(Size {
+        width: px(320.),
+        height: px(660.),
+    })?;
+    let mut last = 0.;
+    for item in ["live", "0", "1", "5", "6"] {
+        let id = format!("id:home-tab-{item}");
+        let bounds = ui.screen().layout(&id)?.ok_or("tab")?;
+        assert!(
+            !bounds.clipped && !bounds.hidden && bounds.bounds.origin.x.0 >= last,
+            "{id}"
+        );
+        last = bounds.bounds.origin.x.0 + bounds.bounds.size.width.0;
+    }
+    let button = ui.screen().layout("id:search-open")?.ok_or("search")?;
+    assert_eq!(
+        button.bounds.size,
+        Size {
+            width: px(48.),
+            height: px(48.)
+        }
+    );
+    assert!(button.bounds.origin.x.0 >= last - 0.1);
+    assert!(!ui.shows("搜索"));
 
     let left = point(px(-156.), px(12.));
     let right = point(px(156.), px(-12.));
@@ -128,6 +152,24 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     ui.drop_held()?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
 
+    for i in [1, 2, 3] {
+        let id = format!("id:popular-chip-{i}");
+        assert!(position(ui.screen(), &id).is_some());
+        ui.press(&id)?;
+        assert!(selected(ui.screen(), "id:home-tab-1"));
+        assert!(selected(ui.screen(), &id));
+        assert_eq!(ui.screen().id("id:channel-bar").is_ok(), i != 3);
+    }
+    ui.drag("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-5"));
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:popular-chip-3"));
+    key(&mut ui, "back")?;
+    assert!(selected(ui.screen(), "id:popular-chip-0"));
+    ui.set_viewport(Size {
+        width: px(412.),
+        height: px(915.),
+    })?;
     ui.press("id:search-open")?;
     ui.wait_for("id:search-recent")?;
     ui.drag("text:暂无搜索记录", left, DragOptions::default())?;

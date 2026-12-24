@@ -23,16 +23,16 @@ impl Chrome {
         desktop: bool,
         supported: impl Fn(Primary) -> bool,
     ) -> Self {
-        let mut tabs: Vec<_> = prefs.tabs().map(Tab::Feed).collect();
-        let primary = if desktop {
-            prefs.primary().filter(|&item| supported(item)).collect()
+        let (tabs, primary) = if desktop {
+            (
+                prefs.tabs().map(Tab::Feed).collect(),
+                prefs.primary().filter(|&item| supported(item)).collect(),
+            )
         } else {
-            let index = tabs
-                .iter()
-                .position(|&tab| tab == Tab::Feed(Home::Recommended))
-                .unwrap_or(0);
-            tabs.insert(index, Tab::Live);
-            vec![Primary::Home, Primary::Social, Primary::Mine]
+            (
+                PHONE_TABS.to_vec(),
+                vec![Primary::Home, Primary::Social, Primary::Mine],
+            )
         };
         Self {
             start: prefs.home_start,
@@ -99,11 +99,19 @@ impl Chrome {
         slots.get(next).copied().unwrap_or(current)
     }
 
+    pub(super) fn primary_tab(&self, tab: Tab) -> Tab {
+        if self.tabs.contains(&Tab::Live) {
+            tab.primary()
+        } else {
+            tab
+        }
+    }
+
     fn visible(&self, route: &Browse) -> bool {
         route
             .tab()
             .map(Tab::Feed)
-            .is_none_or(|tab| self.tabs.contains(&tab))
+            .is_none_or(|tab| self.tabs.contains(&self.primary_tab(tab)))
     }
 }
 
@@ -168,10 +176,13 @@ impl Browser {
         }
         self.tabs.with(|tabs| {
             tabs.saved.retain(|saved| nav.visible(&saved.route));
-            if !nav.tabs.contains(&Tab::Feed(tabs.last_feed)) {
+            if !nav
+                .tabs
+                .contains(&nav.primary_tab(Tab::Feed(tabs.last_feed)))
+            {
                 tabs.last_feed = nav.start;
             }
-            if !nav.tabs.contains(&tabs.active) {
+            if !nav.tabs.contains(&nav.primary_tab(tabs.active)) {
                 tabs.active = Tab::Feed(nav.start);
             }
         });
@@ -690,17 +701,12 @@ mod tests {
         prefs.toggle_home(Home::Weekly);
         let nav = Chrome::new(&prefs, false, |_| true);
         assert_eq!(nav.start, Home::Popular);
+        assert_eq!(nav.tabs, PHONE_TABS);
+        assert!(nav.visible(&Browse::Home(Home::Weekly)));
         assert_eq!(
-            nav.tabs[..3],
-            [
-                Tab::Feed(Home::Film),
-                Tab::Live,
-                Tab::Feed(Home::Recommended)
-            ]
+            nav.primary_tab(Tab::Feed(Home::Ranking)),
+            Tab::Feed(Home::Popular)
         );
-        prefs.toggle_home(Home::Recommended);
-        assert_eq!(Chrome::new(&prefs, false, |_| true).tabs[0], Tab::Live);
-        assert!(!nav.visible(&Browse::Home(Home::Weekly)));
         assert_eq!(nav.primary, [Primary::Home, Primary::Social, Primary::Mine]);
         for policy in [
             ctx(DeviceKind::Handheld, 412., 915., Some(412.)),

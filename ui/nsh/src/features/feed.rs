@@ -13,6 +13,7 @@ mod library;
 mod listen_test;
 mod mine;
 mod navigation;
+mod phone_tabs;
 use navigation::Chrome;
 mod playlist;
 mod social;
@@ -69,6 +70,7 @@ enum Focus {
     Mine(mine::Entry),
     Tool(usize),
     Filter(usize),
+    Popular(usize),
     Card(usize),
 }
 
@@ -146,7 +148,35 @@ enum Tab {
     Live,
 }
 
+const PHONE_TABS: [Tab; 5] = [
+    Tab::Live,
+    Tab::Feed(Home::Recommended),
+    Tab::Feed(Home::Popular),
+    Tab::Feed(Home::Anime),
+    Tab::Feed(Home::Film),
+];
+const POPULAR_TABS: [Home; 4] = [Home::Popular, Home::Ranking, Home::Weekly, Home::Classics];
+
+fn popular_index(route: &Browse) -> Option<usize> {
+    let tab = route.tab()?;
+    POPULAR_TABS.iter().position(|&t| t == tab)
+}
+
 impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Live => "直播",
+            Self::Feed(home) => home.label(),
+        }
+    }
+
+    fn primary(self) -> Self {
+        match self {
+            Self::Feed(home) if POPULAR_TABS.contains(&home) => Self::Feed(Home::Popular),
+            _ => self,
+        }
+    }
+
     fn of(route: &Browse) -> Option<Self> {
         match route {
             Browse::Live(..) => Some(Self::Live),
@@ -172,6 +202,7 @@ impl Default for Tab {
 struct Tabs {
     active: Tab,
     last_feed: Home,
+    popular: Option<Home>,
     saved: VecDeque<SavedTab>,
 }
 
@@ -206,6 +237,9 @@ impl Tabs {
         self.active = Tab::of(route)?;
         if let Tab::Feed(home) = self.active {
             self.last_feed = home;
+            if POPULAR_TABS.contains(&home) {
+                self.popular = Some(home);
+            }
         }
         let index = self.saved.iter().position(|entry| entry.route == *route)?;
         self.saved.remove(index)
@@ -276,6 +310,7 @@ pub(crate) fn page(shell: Shell) -> View {
         tabs: stored(Tabs {
             active: Tab::Feed(start),
             last_feed: start,
+            popular: POPULAR_TABS.contains(&start).then_some(start),
             ..Default::default()
         }),
         home_tabs: ScrollableTabs::new(),
@@ -419,6 +454,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 || b.sheet.get().is_some()
                 || b.search.get()
                 || b.away.get()
+                || (shell.phone_navigation && b.route.with(popular_index).is_some_and(|i| i > 0))
                 || !matches!(b.route.get(), Browse::Home(_))
         });
         effect(move || host_post("lab.canBack", Value::Bool(can_back.get())));
@@ -508,7 +544,23 @@ pub(crate) fn page(shell: Shell) -> View {
                                 })
                                 .child(when(
                                     move || route.get() != Browse::Mine,
-                                    move || b.toolbar(inline),
+                                    move || {
+                                        when(
+                                            move || {
+                                                shell.phone_navigation
+                                                    && route.with(Tab::of).is_some()
+                                            },
+                                            move || b.phone_header(false),
+                                        )
+                                        .otherwise(move || b.toolbar(inline))
+                                    },
+                                ))
+                                .child(when(
+                                    move || {
+                                        shell.phone_navigation
+                                            && route.with(popular_index).is_some()
+                                    },
+                                    move || b.popular_chips(),
                                 ))
                                 .child(when(
                                     move || {
@@ -1042,8 +1094,8 @@ impl Browser {
         let route = self.route.get_untracked();
         if let Some(tab) = Tab::of(&route) {
             let nav = self.chrome.get_untracked();
-            if let Some(index) = swipe.index(&nav.tabs, tab) {
-                self.home(nav.tabs[index]);
+            if let Some(index) = swipe.index(&nav.tabs, nav.primary_tab(tab)) {
+                self.select_home(nav.tabs[index]);
             }
         } else if let Some((current, _)) = library::controls(&route, self.shell.secure_storage) {
             if let Some(index) =
@@ -1068,6 +1120,19 @@ impl Browser {
                 Browse::Social(q) => social::swipe(self, &q, swipe),
                 _ => {}
             }
+        }
+    }
+
+    fn select_home(self, tab: Tab) {
+        if self.shell.phone_navigation && tab == Tab::Feed(Home::Popular) {
+            if self.route.with_untracked(popular_index).is_some() {
+                return;
+            }
+            self.home(Tab::Feed(
+                self.tabs.with(|tabs| tabs.popular.unwrap_or(Home::Popular)),
+            ));
+        } else {
+            self.home(tab);
         }
     }
 
@@ -1282,6 +1347,13 @@ impl Browser {
         } else if self.shell.phone_navigation
             && self
                 .route
+                .with_untracked(popular_index)
+                .is_some_and(|i| i > 0)
+        {
+            self.home(Tab::Feed(Home::Popular));
+        } else if self.shell.phone_navigation
+            && self
+                .route
                 .with_untracked(|r| navigation::destination(r) == Primary::History)
         {
             self.go(Browse::Mine);
@@ -1341,7 +1413,7 @@ impl Browser {
             }
             _ => {
                 if let Some(home) = Home::ALL.get(index) {
-                    self.home(Tab::Feed(*home));
+                    self.select_home(Tab::Feed(*home));
                 }
             }
         }
@@ -1395,6 +1467,7 @@ impl Browser {
             }
             return;
         }
+        let popular = popular_index(&route).filter(|_| self.shell.phone_navigation);
         let is_search_results = matches!(route, Browse::Search(_));
         let filter = match &route {
             Browse::Search(query) => Some((
@@ -1437,6 +1510,7 @@ impl Browser {
         let top = match active_rail {
             Primary::Live if self.shell.phone_navigation => LIVE_TOOL,
             Primary::Home => Tab::of(&route)
+                .map(|t| nav.primary_tab(t))
                 .map_or_else(|| tools.first().copied().unwrap_or(0), navigation::tool),
             Primary::History => BACK_TOOL,
             _ => SEARCH_TOOL,
@@ -1453,6 +1527,9 @@ impl Browser {
         let inline = untracked(|| self.inline_sections());
         let toolbar = || {
             let mut row: Vec<_> = tools.iter().copied().map(Focus::Tool).collect();
+            if popular.is_some() {
+                row.extend((0..POPULAR_TABS.len()).map(Focus::Popular));
+            }
             if let Some((_, last)) = filter {
                 let index = if inline { 1 } else { row.len() };
                 row.splice(index..index, (0..=last).map(Focus::Filter));
@@ -1517,6 +1594,14 @@ impl Browser {
             (Focus::Card(i), "ok") => return self.confirm.down(self, i),
             (Focus::Card(i), "toggle") => return self.show(i),
             (Focus::Tool(i), "ok") => return self.select_tool(i),
+            (Focus::Popular(i), "ok") => return self.home(Tab::Feed(POPULAR_TABS[i])),
+            (Focus::Popular(i), "left") => Focus::Popular(i.saturating_sub(1)),
+            (Focus::Popular(i), "right") => Focus::Popular((i + 1).min(POPULAR_TABS.len() - 1)),
+            (Focus::Popular(_), "up") => Focus::Tool(top),
+            (Focus::Popular(_), "down") => filter.map_or_else(restore, |(i, _)| Focus::Filter(i)),
+            (Focus::Tool(_), "down") if popular.is_some() => {
+                Focus::Popular(popular.unwrap_or_default())
+            }
             (Focus::Rail(i), "ok") => return self.select_rail(i),
             (Focus::Rail(_), "left") if geo.bottom => nav.adjacent(ctx, current, false),
             (Focus::Rail(_), "right") if geo.bottom => nav.adjacent(ctx, current, true),
@@ -1618,11 +1703,12 @@ impl Browser {
                 }
                 return;
             }
-            (Focus::Filter(_), "up") => Focus::Tool(top),
+            (Focus::Filter(_), "up") => popular.map_or(Focus::Tool(top), Focus::Popular),
             (Focus::Filter(_), "down") => restore(),
-            (Focus::Card(i), "up") if i < columns => {
-                filter.map_or(Focus::Tool(top), |(active, _)| Focus::Filter(active))
-            }
+            (Focus::Card(i), "up") if i < columns => filter.map_or_else(
+                || popular.map_or(Focus::Tool(top), Focus::Popular),
+                |(active, _)| Focus::Filter(active),
+            ),
             (Focus::Card(i), "left") if i.is_multiple_of(columns) => rail_focus,
             (Focus::Card(i), "down")
                 if geo.bottom
@@ -1735,6 +1821,65 @@ impl Browser {
         } else {
             0.
         }
+    }
+
+    fn phone_header(self, social: bool) -> View {
+        let ctx = self.shell.ui_ctx;
+        let live = move || matches!(self.route.get(), Browse::Live(..));
+        let private = move || !self.shell.preferences.with(|prefs| prefs.remember());
+        view()
+            .w_full()
+            .flex_none()
+            .bg(rgb(tokens::CHROME))
+            .border_b_1()
+            .border_color(tokens::hairline())
+            .pt(move || px(ctx.get().overscan_padding().top))
+            .pl(move || px(self.left_inset()))
+            .pr(move || px(ctx.get().overscan_padding().right))
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .h(px(48.))
+                    .child(self.phone_tabs(social))
+                    .child(self.phone_search()),
+            )
+            .child(when(
+                move || !social && (live() || private()),
+                move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::space::MD))
+                        .px(px(tokens::space::SM))
+                        .pb(px(tokens::space::XS))
+                        .child(when(live, move || {
+                            self.toolbar_pill(
+                                Some(FILTER),
+                                move || match self.route.get() {
+                                    Browse::Live(
+                                        mobile_client::live::Browse::Area { .. },
+                                        name,
+                                    ) => name.chars().take(10).collect::<String>(),
+                                    _ => "直播分区".to_owned(),
+                                },
+                                move || self.focused(Focus::Tool(AREAS_TOOL)),
+                                || false,
+                                move || {
+                                    self.shell.note_touch_input();
+                                    self.select_tool(AREAS_TOOL);
+                                },
+                            )
+                            .test_id("areas-open")
+                        }))
+                        .child(when(private, move || {
+                            text(move || self.shell.preferences.with(|p| p.history_mode.label()))
+                                .text_color(rgb(tokens::status::WARNING))
+                                .text_size(px(13.))
+                        }))
+                },
+            ))
     }
 
     fn toolbar(self, inline: Memo<bool>) -> View {
@@ -1932,35 +2077,6 @@ impl Browser {
                                         .flex_none()
                                         .items_center()
                                         .gap(px(tokens::space::XS))
-                                        .child(when(
-                                            move || {
-                                                self.shell.phone_navigation
-                                                    && matches!(self.route.get(), Browse::Live(..))
-                                            },
-                                            move || {
-                                                self.toolbar_pill(
-                                                    Some(FILTER),
-                                                    move || match self.route.get() {
-                                                        Browse::Live(
-                                                            mobile_client::live::Browse::Area {
-                                                                ..
-                                                            },
-                                                            name,
-                                                        ) => {
-                                                            name.chars().take(5).collect::<String>()
-                                                        }
-                                                        _ => "分区".to_owned(),
-                                                    },
-                                                    move || self.focused(Focus::Tool(AREAS_TOOL)),
-                                                    || false,
-                                                    move || {
-                                                        self.shell.note_touch_input();
-                                                        self.select_tool(AREAS_TOOL);
-                                                    },
-                                                )
-                                                .test_id("areas-open")
-                                            },
-                                        ))
                                         .child(when(show_feed, move || {
                                             let active = move || {
                                                 self.shell

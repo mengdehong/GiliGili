@@ -149,10 +149,25 @@ impl Panel {
     }
 }
 
+fn start_choices(nav: &Navigation, phone: bool) -> Vec<Home> {
+    if phone {
+        Home::ALL.to_vec()
+    } else {
+        nav.tabs().collect()
+    }
+}
+
 impl Editor {
     pub(super) fn open_navigation(self) {
         self.message.set(String::new());
-        self.show_navigation(Step::Main, 0);
+        self.show_navigation(
+            if self.shell.phone_navigation {
+                Step::Start
+            } else {
+                Step::Main
+            },
+            0,
+        );
     }
 
     fn show_navigation(self, step: Step, focus: usize) {
@@ -193,8 +208,8 @@ impl Editor {
                     picker.set("首页与导航", items, Some(focus));
                 }
                 Step::Start => {
-                    let items = nav
-                        .tabs()
+                    let items = start_choices(nav, phone)
+                        .into_iter()
                         .map(|tab| Choice::new(tab.label(), "", tab == nav.home_start))
                         .collect();
                     picker.set("启动时打开", items, None);
@@ -255,6 +270,7 @@ impl Editor {
                 panel.reveal.cancel();
                 panel.step.set(None);
             }
+            Some(Step::Start) if self.shell.phone_navigation => panel.step.set(None),
             Some(Step::Start) => self.show_navigation(Step::Main, 0),
             Some(Step::Order(Group::Tabs)) => self.show_navigation(Step::Main, 1),
             Some(Step::Order(Group::Rail)) => self.show_navigation(Step::Main, 2),
@@ -287,9 +303,12 @@ impl Editor {
                 return self.show_navigation(next, 0);
             }
             Step::Start => {
-                let Some(tab) = nav.tabs().nth(index) else {
+                let Some(tab) = start_choices(nav, phone).get(index).copied() else {
                     return;
                 };
+                if !nav.tabs().any(|t| t == tab) {
+                    nav.toggle_home(tab);
+                }
                 nav.home_start = tab;
             }
             Step::Layout => {
