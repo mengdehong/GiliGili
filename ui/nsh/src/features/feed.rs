@@ -263,15 +263,19 @@ impl Tabs {
             return self.take(route);
         }
         let index = Self::workspace(route)?;
-        if index == 0
-            && let Some(tab) = route.tab()
-        {
-            self.active = Tab::Feed(tab);
-            self.last_feed = tab;
+        let saved = self.workspaces[index].take();
+        if index != 0 {
+            return saved.filter(|page| page.route == *route && !page.rows.items.is_empty());
         }
-        self.workspaces[index]
-            .take()
-            .filter(|saved| saved.route == *route && !saved.rows.items.is_empty())
+        let prior = self.take(route);
+        if let Some(page) = saved {
+            if page.route.tab() != route.tab() {
+                self.stash(page);
+            } else if page.route == *route && !page.rows.items.is_empty() {
+                return Some(page);
+            }
+        }
+        prior
     }
 
     fn stash(&mut self, entry: SavedTab) {
@@ -2439,6 +2443,17 @@ mod tests {
                 offset: 100. * i as f32,
             });
         }
+        let other = Browse::Home(Home::Recommended);
+        assert!(tabs.enter(&other, UiFamily::LargeScreen).is_none());
+        let mut restored = tabs.saved.front().unwrap().clone();
+        restored.route = other.clone();
+        restored.offset = 400.;
+        tabs.workspaces[0] = Some(restored);
+        assert!(tabs.last(Tab::Feed(Home::Popular)) == home);
+        assert!(tabs.restore_section(Primary::Home, Home::Popular) == other);
+        let restored = tabs.enter(&home, UiFamily::LargeScreen).unwrap();
+        assert_eq!(restored.offset, 0.);
+        tabs.workspaces[0] = Some(restored);
         for (item, route, expected) in [
             (Primary::Film, film, 200.),
             (Primary::Anime, anime, 100.),

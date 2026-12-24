@@ -73,6 +73,10 @@ fn remote_discovery_and_return() -> Result<(), &'static str> {
     expect(&mut ui, "text:分区榜  ·  科技")?;
     assert!(selected(&ui, "id:video-card-1"));
     key(&mut ui, "back")?;
+    assert!(selected(&ui, "id:home-tab-0"));
+    key(&mut ui, "back")?;
+    expect(&mut ui, "text:分区榜  ·  科技")?;
+    key(&mut ui, "back")?;
     expect(&mut ui, "text:分区榜  ·  全站")?;
     ui.press("id:play-list").map_err(|_| "open queue")?;
     expect(&mut ui, "text:顺序播放")?;
