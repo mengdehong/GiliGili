@@ -27,6 +27,10 @@ pub struct VideoTile {
     title_margin: Pixels,
     pub title_size: Pixels,
     pub title_line: Pixels,
+    pub title_weight: FontWeight,
+    pub title_lines: usize,
+    pub owner_size: Pixels,
+    pub owner_weight: FontWeight,
     metadata_height: Pixels,
     metric_size: Pixels,
     metadata_gap: Pixels,
@@ -42,6 +46,20 @@ impl VideoTile {
 
     pub fn feed(width: f32, scale: f32, window: &Window) -> Self {
         Self::feed_metrics(width, scale, |value| window.pixel_snap(px(value)))
+    }
+
+    #[cfg(feature = "nsh")]
+    pub fn with_grid_style(mut self, tile: &ui::nsh::GridCard, scale: f32, window: &Window) -> Self {
+        let (_, title_scale) = Self::feed_scales(self.width, scale);
+        self.title_margin = window.pixel_snap(px(tile.title_gap * self.scale));
+        self.title_size = px(tile.title.size * title_scale);
+        self.title_line = window.pixel_snap(px(tile.title.line_height * title_scale));
+        self.title_weight = FontWeight(f32::from(tile.title.weight));
+        self.title_lines = tile.title.max_lines;
+        self.metadata_height = window.pixel_snap(px(tile.metadata_height * self.scale));
+        self.owner_size = px(tile.owner.size * self.scale);
+        self.owner_weight = FontWeight(f32::from(tile.owner.weight));
+        self
     }
 
     pub(crate) fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
@@ -75,6 +93,10 @@ impl VideoTile {
             title_margin: snap(design::TITLE_GAP * scale),
             title_size: px(design::CARD_TITLE * title_scale),
             title_line: snap(design::TITLE_LINE * title_scale),
+            title_weight: Self::TITLE_WEIGHT,
+            title_lines: 2,
+            owner_size: px(12. * scale),
+            owner_weight: FontWeight::MEDIUM,
             metadata_height: snap(design::METADATA_HEIGHT * scale),
             metric_size: px(metric_size * scale),
             metadata_gap: px(metadata_gap * scale),
@@ -196,9 +218,9 @@ impl VideoTile {
             .h(height)
             .overflow_hidden()
             .text_size(self.title_size)
-            .font_weight(Self::TITLE_WEIGHT)
+            .font_weight(self.title_weight)
             .line_height(self.title_line)
-            .line_clamp(2)
+            .line_clamp(self.title_lines)
             .text_overflow(TextOverflow::Truncate("...".into()))
     }
 
@@ -255,8 +277,8 @@ impl VideoTile {
                     .flex_1()
                     .min_w(px(12. * self.scale))
                     .truncate()
-                    .text_size(px(12. * self.scale))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(self.owner_size)
+                    .font_weight(self.owner_weight)
                     .text_color(rgb(palette.panel_ink()))
                     .child(creator),
             )

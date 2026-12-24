@@ -29,6 +29,16 @@ pub(super) struct Preview {
 }
 
 impl MainView {
+    #[cfg(feature = "playback-test")]
+    pub(crate) fn sampled_preview(&self, cx: &gpui_kit::App) -> Option<(&VideoId, bool, bool)> {
+        let preview = self.home_feeds.preview.as_ref()?;
+        Some((
+            &preview.id,
+            preview.request.is_some() || preview.player.is_some(),
+            preview.frame.read(cx).current.is_some(),
+        ))
+    }
+
     pub(super) fn hover_feed_cover(
         &mut self,
         card: &Card,

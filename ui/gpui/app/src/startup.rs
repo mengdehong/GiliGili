@@ -3,7 +3,12 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use app_core::{Application, NetworkPrefs, accounts::Purpose, backup::LocalData};
+use app_core::{
+    Application, NetworkPrefs,
+    accounts::Purpose,
+    backup::LocalData,
+    feed::{RankCategory, Source},
+};
 use ui_account::SavedAccounts;
 use ui_core::{preferences::Settings, services::LocalHistory};
 use ui_kit::ui::{
@@ -26,10 +31,15 @@ fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
     Some(rx)
 }
 
+pub(super) struct PreparedSession {
+    pub session: crate::navigation::Session,
+    pub home: Option<(Source, RankCategory, crate::content::FeedPage)>,
+}
+
 pub(super) struct Data {
     pub settings: Settings,
     pub accounts: Result<SavedAccounts, String>,
-    pub session: Option<crate::navigation::Session>,
+    pub session: Option<PreparedSession>,
     pub settings_error: Option<String>,
     pub wallpaper: Option<WallpaperJob>,
     pub api: Application,
@@ -88,6 +98,13 @@ impl Data {
                     Purpose::ALL.map(|purpose| saved.selected(purpose)),
                     crate::HomeFeeds::source_for(&settings.feed, account),
                 )
+            })
+            .map(|mut session| {
+                let home = session
+                    .home
+                    .take()
+                    .map(|(source, region, page)| (source, region, page.into()));
+                PreparedSession { session, home }
             });
         Ok(Self {
             settings,

@@ -38,10 +38,18 @@ fn main() -> Result<()> {
             Input::Journey(input.into(), second.into())
         } else if env::var_os("GILIGILI_PLAYBACK_CONTROLS").is_some() {
             Input::Controls(input.into())
-        } else if env::var("GILIGILI_TEST_RELATED").as_deref() == Ok("finished") {
-            Input::Finished(input.to_str().and_then(Bvid::parse).ok_or("播完推荐需要 BV 号")?)
-        } else if env::var_os("GILIGILI_TEST_RELATED").is_some() {
-            related(input.to_str().ok_or("推荐编号无效")?)?
+        } else if let Ok(mode) = env::var("GILIGILI_TEST_CARDS") {
+            match mode.as_str() {
+                "home" if input == "home" => Input::Home(None),
+                "home" => {
+                    Input::Home(Some(input.to_str().and_then(Bvid::parse).ok_or("预览测试需要 BV 号")?))
+                }
+                "finished" => {
+                    Input::Finished(input.to_str().and_then(Bvid::parse).ok_or("播完推荐需要 BV 号")?)
+                }
+                "related" => related(input.to_str().ok_or("推荐编号无效")?)?,
+                _ => return Err("无效的卡片测试类型".into()),
+            }
         } else if let Some(bvid) = input.to_str().and_then(Bvid::parse) {
             Input::Online(bvid)
         } else {
@@ -50,24 +58,31 @@ fn main() -> Result<()> {
         return worker(input);
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args
-        .first()
-        .is_some_and(|arg| matches!(arg.as_str(), "--related" | "--finished"))
-    {
-        let [flag, id] = args.as_slice() else {
-            return Err("用法：--related BV号|ep号|ss号 或 --finished BV号".into());
-        };
-        let mode = if flag == "--finished" {
-            Bvid::parse(id).ok_or("播完推荐需要 BV 号")?;
-            Mode::Finished
-        } else {
-            related(id)?;
-            Mode::Related
+    if let Some(flag @ ("--home" | "--related" | "--finished")) = args.first().map(String::as_str) {
+        let (mode, input) = match (flag, &args[1..]) {
+            ("--home", []) => (CardTest::Home, "home"),
+            ("--home", [id]) => {
+                Bvid::parse(id).ok_or("预览测试需要 BV 号")?;
+                (CardTest::Home, id.as_str())
+            }
+            ("--related", [id]) => {
+                related(id)?;
+                (CardTest::Related, id.as_str())
+            }
+            ("--finished", [id]) => {
+                Bvid::parse(id).ok_or("播完推荐需要 BV 号")?;
+                (CardTest::Finished, id.as_str())
+            }
+            _ => {
+                return Err(
+                    "用法：--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号".into()
+                );
+            }
         };
         if !cfg!(feature = "nsh") {
-            return Err("推荐对比需要 --features playback-test,nsh".into());
+            return Err("卡片对比需要 --features playback-test,nsh".into());
         }
-        return run(id, mode);
+        return run(input, Mode::Cards(mode));
     }
     if args == ["--journey"] {
         return run("local", Mode::Journey);
@@ -98,10 +113,16 @@ fn main() -> Result<()> {
 
 enum Mode {
     Metrics,
-    Related,
-    Finished,
+    Cards(CardTest),
     Controls,
     Journey,
+}
+
+#[derive(Clone, Copy)]
+enum CardTest {
+    Home,
+    Related,
+    Finished,
 }
 
 fn generate(file: &Path, source: &str, seconds: &str) -> Result<()> {
@@ -143,7 +164,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
     let mut command = Command::new(env::current_exe()?);
     let source = if input == "local" {
         let (name, source, seconds) = match mode {
-            Mode::Related | Mode::Finished => return Err("相关推荐测试需要 BV、ep 或 ss 号".into()),
+            Mode::Cards(_) => return Err("相关推荐测试需要 BV、ep 或 ss 号".into()),
             Mode::Metrics => ("1080p60.mp4", "testsrc2=size=1920x1080:rate=60", "15"),
             Mode::Controls => ("controls.mp4", "testsrc2=size=320x180:rate=30", "15"),
             Mode::Journey => ("first.mp4", "testsrc2=size=320x180:rate=30", "20"),
@@ -156,7 +177,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
             command.env("GILIGILI_PLAYBACK_SECOND", second);
         }
         file
-    } else if matches!(mode, Mode::Related | Mode::Finished)
+    } else if matches!(mode, Mode::Cards(_))
         || matches!(mode, Mode::Metrics) && Bvid::parse(input).is_some()
     {
         input.into()
@@ -167,7 +188,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
     if matches!(mode, Mode::Controls) {
         command.env("GILIGILI_PLAYBACK_CONTROLS", "1");
     }
-    if matches!(mode, Mode::Related | Mode::Finished) {
+    if let Mode::Cards(test) = mode {
         let accounts = env::var_os("GILIGILI_TEST_ACCOUNTS").ok_or("需要只读测试账号库")?;
         command.env("GILIGILI_TEST_ACCOUNTS", Path::new(&accounts).canonicalize()?);
         if let Some(output) = env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
@@ -175,11 +196,11 @@ fn run(input: &str, mode: Mode) -> Result<()> {
             command.env("GILIGILI_PLAYBACK_OUTPUT", Path::new(&output).canonicalize()?);
         }
         command.env(
-            "GILIGILI_TEST_RELATED",
-            if matches!(mode, Mode::Finished) {
-                "finished"
-            } else {
-                "list"
+            "GILIGILI_TEST_CARDS",
+            match test {
+                CardTest::Related => "related",
+                CardTest::Finished => "finished",
+                CardTest::Home => "home",
             },
         );
     }
@@ -194,8 +215,8 @@ fn run(input: &str, mode: Mode) -> Result<()> {
     let deadline = Instant::now()
         + Duration::from_secs(match mode {
             Mode::Controls => 25,
-            Mode::Journey | Mode::Related => 45,
-            Mode::Finished => 90,
+            Mode::Journey | Mode::Cards(CardTest::Related) => 45,
+            Mode::Cards(_) => 90,
             Mode::Metrics => 135,
         });
     loop {
@@ -221,17 +242,23 @@ fn worker(input: Input) -> Result<()> {
         }
         Input::Online(id) | Input::Related(id) | Input::Finished(id) => id.to_string(),
         Input::RelatedSeason(link) => link.address(),
+        Input::Home(id) => id.as_ref().map_or_else(|| "home".into(), ToString::to_string),
     };
     let purposes: &[Purpose] = match input {
         Input::Related(_) => &[Purpose::Recommendations],
         Input::RelatedSeason(_) => &[Purpose::Playback],
-        Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
+        Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],
     };
     if !purposes.is_empty() {
         let root = env::current_dir()?;
         storage::set_roots(root.join("files"), root.join("cache"))?;
     }
+    let preview = if let Input::Home(id) = &input {
+        id.clone()
+    } else {
+        None
+    };
     let offline_ui = matches!(input, Input::Journey(..) | Input::Controls(_));
     playback_test::run(
         backup::LocalFiles,
@@ -246,12 +273,13 @@ fn worker(input: Input) -> Result<()> {
             let remote = adapter::connect(&prefs, cache, adapter::MediaBudget::Standard)?;
             if !purposes.is_empty() {
                 let profile = RecommendationProfile::verified(&remote, purposes)?;
-                return Ok(app_core::Application::new(
-                    remote,
-                    profile,
-                    backup::WebDav,
-                    offline::LocalFiles,
-                ));
+                let app =
+                    app_core::Application::new(remote, profile, backup::WebDav, offline::LocalFiles)
+                        .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory());
+                if let Some(id) = preview {
+                    cache_preview(&app, id)?;
+                }
+                return Ok(app);
             }
             let app = app_core::Application::new(
                 remote,
@@ -315,6 +343,55 @@ fn assess(source: &str, sample: Sample) -> bool {
         })
     );
     failures.is_empty()
+}
+
+fn cache_preview(app: &app_core::Application, id: Bvid) -> std::result::Result<(), String> {
+    use app_core::{
+        accounts::AccountScope,
+        feed::{Card, CardTarget, Page, Source},
+        links::VideoId,
+        snapshots,
+    };
+    let viewer = app
+        .read_account(Purpose::Recommendations, AccountScope::SavedOnly)?
+        .session
+        .ok_or("缺少推荐账号")?;
+    let playback = app.playback_account().map_err(|e| e.diagnostic())?;
+    let target = VideoId::Bv(id);
+    let video = app
+        .catalog()
+        .detail_for_playback(&target, playback.cookie.as_ref(), playback.authenticated)
+        .map_err(|e| e.diagnostic())?;
+    let part = video.part(None)?;
+    let card = Card {
+        target: CardTarget::Video(target),
+        cid: Some(part.cid),
+        duration: part.duration.map(|d| d.as_secs()),
+        title: video.title,
+        owner: video.owner,
+        cover: video.cover,
+        owner_id: video.owner_id,
+        aid: video.aid,
+        published: video.published_at.and_then(|v| v.try_into().ok()),
+        views: video.stats.as_ref().and_then(|stats| stats.views),
+        danmaku: video.stats.as_ref().and_then(|stats| stats.danmaku),
+        likes: video.stats.as_ref().and_then(|stats| stats.likes),
+        categories: Vec::new(),
+        reason: None,
+        badge: None,
+        followed: false,
+        app_feedback: None,
+    };
+    let source = Source::for_account(Some(viewer.account().method));
+    if matches!(
+        snapshots::home_feed(Some(source))
+            .for_reader(Some(viewer.account().mid))
+            .write(app.snapshots(), &Page { cards: vec![card], next: None }),
+        snapshots::SnapshotWrite::Skipped
+    ) {
+        return Err("无法保存测试预览页".into());
+    }
+    Ok(())
 }
 
 fn seed_home(app: &app_core::Application) -> std::result::Result<(), String> {

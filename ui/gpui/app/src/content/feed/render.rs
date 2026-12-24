@@ -9,7 +9,7 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Pixels, Window,
+    AnyElement, Context, Div, Pixels, Window,
     assets::IconName,
     component::{
         button::{Button, ButtonVariants},
@@ -33,10 +33,21 @@ use crate::{
     },
 };
 
-use super::{AppendTrigger, CardFocus, Feed, LoadKind, Status, actions::Feedback};
+use super::{AppendTrigger, CardFocus, Feed, FeedItem, LoadKind, Status, actions::Feedback};
+
+#[cfg(feature = "nsh")]
+impl FeedItem {
+    fn grid_card(&self, _cx: &gpui_kit::App) -> Option<&ui::nsh::GridCard> {
+        #[cfg(feature = "playback-test")]
+        if crate::playback_test::home_reference(_cx) {
+            return None;
+        }
+        self.tile.as_ref()
+    }
+}
 
 struct FeedCard<'a> {
-    card: &'a Card,
+    item: &'a FeedItem,
     now: DateTime<Local>,
     background: Div,
     keyboard: &'a std::cell::RefCell<super::super::GridSelection<CardTarget>>,
@@ -252,6 +263,10 @@ impl MainView {
         if any {
             let scale = self.settings.scale();
             let card = VideoTile::feed(grid.width, scale, window);
+            #[cfg(feature = "nsh")]
+            let card = state.cards[indices[0]]
+                .grid_card(cx)
+                .map_or(card, |tile| card.with_grid_style(tile, scale, window));
             let columns = usize::from(grid.columns);
             let mut cache = state.titles.borrow_mut();
             let layout = TitleLayout::prepare(
@@ -259,7 +274,7 @@ impl MainView {
                 state.cards.len(),
                 card.width,
                 card.title_size,
-                self.card_title_style(VideoTile::TITLE_WEIGHT, window, cx),
+                self.card_title_style(card.title_weight, window, cx),
             );
             let now = Local::now();
             let mut cards = |first, indices: Vec<usize>| {
@@ -267,7 +282,7 @@ impl MainView {
                     let wraps = row
                         .iter()
                         .any(|&index| layout.wraps(index, &state.cards[index].title, window));
-                    let lines = if wraps { 2. } else { 1. };
+                    let lines = if wraps { card.title_lines as f32 } else { 1. };
                     card.height_without_title() + card.title_line * lines
                 });
                 let preview = self.home_feeds.preview.as_ref().and_then(|preview| {
@@ -339,7 +354,7 @@ impl MainView {
                                     .clone();
                                 view.feed_card(
                                     FeedCard {
-                                        card: item,
+                                        item,
                                         now,
                                         background: background(),
                                         keyboard: &state.keyboard,
@@ -526,7 +541,7 @@ impl MainView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let FeedCard {
-            card,
+            item,
             now,
             background,
             keyboard,
@@ -538,6 +553,12 @@ impl MainView {
             title_height,
         } = input;
         let (width, scale) = (layout.width, layout.scale);
+        let card = &item.card;
+        let (title, owner) = (&card.title, &card.owner);
+        #[cfg(feature = "nsh")]
+        let tile = item.grid_card(cx);
+        #[cfg(feature = "nsh")]
+        let (title, owner) = tile.map_or((title, owner), |tile| (&tile.title.text, &tile.owner.text));
         let target = card.target.clone();
         let (video, preview, later) = match &card.target {
             CardTarget::Video(id) => {
@@ -560,22 +581,22 @@ impl MainView {
                 .max_w_full()
                 .justify_start()
                 .text_color(rgb(palette.panel_ink()))
-                .tooltip(format!("打开 {} 的主页", card.owner))
+                .tooltip(format!("打开 {owner} 的主页"))
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12. * scale))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(layout.owner_size)
+                        .font_weight(layout.owner_weight)
                         .line_height(px(18. * scale))
-                        .child(card.owner.clone()),
+                        .child(owner.clone()),
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.open_space(SpaceLink::home(uid), window, cx);
                 }))
                 .into_any_element(),
-            None => card.owner.clone().into_any_element(),
+            None => owner.clone().into_any_element(),
         };
         let shared = Rc::new(card.clone());
         let hover_card = shared.clone();
@@ -584,7 +605,6 @@ impl MainView {
         let opener = menu.window_opener();
         let hover_end = hover_card.clone();
         let play_focus = focus.play.clone();
-        let title = card.title.clone();
         let cover_badge = match &card.target {
             CardTarget::Season(_) => card.badge.as_deref().or(Some("番剧")),
             CardTarget::Dynamic(_) => Some("动态"),
@@ -668,7 +688,20 @@ impl MainView {
                 }
             }))
             .child(cover);
-        let element = div()
+        let element = div();
+        #[cfg(feature = "playback-test")]
+        let element = crate::playback_test::track_card(
+            element,
+            card,
+            palette.has_wallpaper(),
+            selected,
+            #[cfg(feature = "nsh")]
+            tile.is_some(),
+            #[cfg(not(feature = "nsh"))]
+            false,
+            cx,
+        );
+        let element = element
             .id(id)
             .group(CardOverlay::GROUP)
             .relative()
@@ -677,7 +710,7 @@ impl MainView {
             .min_w_0()
             .child(
                 layout
-                    .play_button(cover, title, title_height, palette, visual.text)
+                    .play_button(cover, title.clone(), title_height, palette, visual.text)
                     .track_focus(&focus.play)
                     .on_click(open),
             )

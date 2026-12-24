@@ -16,6 +16,8 @@ use super::{
     playlist_frame as frame,
 };
 
+use super::snapshot::{self, hover, settle, scroll_list};
+
 type Row = (RelatedTarget, Bounds<Pixels>);
 type Rows = Vec<Row>;
 
@@ -293,14 +295,6 @@ async fn open(
     Ok(())
 }
 
-async fn settle(cx: &mut AsyncWindowContext) -> Result<()> {
-    let start = Instant::now();
-    while start.elapsed() < ui_kit::ui::motion::SIDEBAR {
-        frame(cx).await?;
-    }
-    frame(cx).await
-}
-
 async fn open_windows(
     main: &WeakEntity<MainView>,
     detail: &Detail,
@@ -339,15 +333,6 @@ async fn open_windows(
     Ok(())
 }
 
-fn hover(position: gpui::Point<Pixels>, cx: &mut AsyncWindowContext) -> Result<()> {
-    cx.update(|window, cx| {
-        window.dispatch_event(
-            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() }),
-            cx,
-        );
-    })
-}
-
 async fn pointer(
     detail: &Detail,
     row: &Bounds<Pixels>,
@@ -360,76 +345,6 @@ async fn pointer(
     context_menu(detail, position, "context-menu", cx).await?;
     scroll_list(scroll, position, cx).await?;
     println!("已验证悬停、右键菜单、Escape 焦点恢复、滚轮与触控板");
-    Ok(())
-}
-
-async fn context_menu(
-    detail: &Detail,
-    position: gpui::Point<Pixels>,
-    name: &str,
-    cx: &mut AsyncWindowContext,
-) -> Result<()> {
-    let focus = cx.update(|window, cx| window.focused(cx))?;
-    let mut original = None;
-    for reference in [true, false] {
-        capture(detail, reference, cx).await?;
-        cx.update(|window, cx| match &focus {
-            Some(focus) => window.focus(focus, cx),
-            None => window.blur(cx),
-        })?;
-        click_button(position, MouseButton::Right, cx)?;
-        settle(cx).await?;
-        let menu = cx.update(|window, cx| window.focused(cx))?;
-        if menu.is_none() || menu == focus {
-            return Err(io::Error::other("右键未打开菜单").into());
-        }
-        if !reference {
-            compare(detail, name, cx).await?;
-        }
-        key("escape", cx)?;
-        settle(cx).await?;
-        let restored = cx.update(|window, cx| window.focused(cx))?;
-        if restored == menu || restored.is_none() {
-            return Err(io::Error::other("Escape 未关闭菜单并恢复焦点").into());
-        }
-        if reference {
-            original = restored;
-        } else if original != restored {
-            return Err(io::Error::other("Escape 关闭菜单后焦点落点与迁移前不同").into());
-        }
-    }
-    Ok(())
-}
-
-async fn scroll_list(
-    scroll: &ScrollHandle,
-    position: gpui::Point<Pixels>,
-    cx: &mut AsyncWindowContext,
-) -> Result<()> {
-    for (source, delta) in [
-        (gpui::ScrollSource::Wheel, gpui::ScrollDelta::Lines(point(0., -3.))),
-        (
-            gpui::ScrollSource::Trackpad,
-            gpui::ScrollDelta::Pixels(point(px(0.), px(-46.))),
-        ),
-    ] {
-        let before = scroll.offset().y;
-        cx.update(|window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
-                    position,
-                    delta,
-                    source,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        })?;
-        settle(cx).await?;
-        if scroll.offset().y >= before {
-            return Err(io::Error::other(format!("推荐列表未响应滚动 {source:?}")).into());
-        }
-    }
     Ok(())
 }
 
@@ -549,21 +464,7 @@ async fn resize(
         return Err(io::Error::other("浅色主题或 120% 缩放未生效").into());
     }
     compare(detail, "light-120", cx).await?;
-    let background = cx
-        .background_executor()
-        .spawn(async {
-            let file = tempfile::Builder::new().suffix(".png").tempfile()?;
-            image::RgbImage::from_pixel(64, 64, image::Rgb([86, 123, 169])).save(file.path())?;
-            Ok::<_, image::ImageError>(file)
-        })
-        .await?;
-    main.update_in(cx, |main, window, cx| {
-        main.edit_settings(window, cx, |settings| {
-            settings.theme.set_mode(AppearanceMode::Dark);
-            settings.wallpaper.path = Some(background.path().to_owned());
-        });
-        main.settings_view(window, cx);
-    })?;
+    let _wallpaper = snapshot::wallpaper(main, cx).await?;
     let start = Instant::now();
     while !detail.read_with(cx, |view, _| view.sampled_palette().has_wallpaper())? {
         if start.elapsed() > Duration::from_secs(4) {
@@ -659,172 +560,32 @@ async fn capture(detail: &Detail, reference: bool, cx: &mut AsyncWindowContext) 
     }
 }
 
+async fn layout(
+    detail: &Detail,
+    reference: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<snapshot::Layout<Row>> {
+    let sample = capture(detail, reference, cx).await?;
+    let area = if let Some(overlay) = sample.overlay {
+        overlay
+    } else {
+        let scroll = scroll(detail, cx)?;
+        visible(&sample.rows, &scroll)?;
+        scroll.bounds()
+    };
+    Ok(snapshot::Layout { area, action: sample.replay, items: sample.rows })
+}
+
 async fn compare(detail: &Detail, name: &str, cx: &mut AsyncWindowContext) -> Result<Rows> {
-    for _ in 0..5 {
-        let before = capture(detail, true, cx).await?;
-        let area = if let Some(overlay) = before.overlay {
-            overlay
-        } else {
-            let scroll = scroll(detail, cx)?;
-            visible(&before.rows, &scroll)?;
-            scroll.bounds()
-        };
-        let old = screenshot(area, name, "gpui", cx).await?;
-        let after = capture(detail, false, cx).await?;
-        if before.rows != after.rows || before.overlay != after.overlay || before.replay != after.replay
-        {
-            return Err(io::Error::other(format!("{name} 迁移前后推荐项或逐行位置不同")).into());
-        }
-        let Some(old) = old else {
-            println!("已验证 {name} 的 {} 行布局相同，未截图", after.rows.len());
-            return Ok(after.rows);
-        };
-        let new = screenshot(area, name, "nsh", cx).await?;
-        if new.as_ref() == Some(&old) {
-            println!(
-                "已验证 {name} 的 {} 行布局和 {} × {} 像素完全相同",
-                after.rows.len(),
-                old.width(),
-                old.height()
-            );
-            return Ok(after.rows);
-        }
-        capture(detail, true, cx).await?;
-        if screenshot(area, name, "gpui", cx).await?.as_ref() == Some(&old) {
-            let changed = new
-                .iter()
-                .flat_map(|image| image.pixels())
-                .zip(old.pixels())
-                .filter(|(a, b)| a != b)
-                .count();
-            return Err(io::Error::other(format!("{name} 推荐区域有 {changed} 个像素不同")).into());
-        }
-    }
-    Err(io::Error::other(format!("{name} 原始画面一直变化，无法对比")).into())
+    snapshot::compare(name, cx, async |reference, cx| layout(detail, reference, cx).await).await
 }
 
-async fn screenshot(
-    area: Bounds<Pixels>,
+async fn context_menu(
+    detail: &Detail,
+    position: gpui::Point<Pixels>,
     name: &str,
-    kind: &str,
     cx: &mut AsyncWindowContext,
-) -> Result<Option<image::RgbaImage>> {
-    let output = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT");
-    if !cfg!(target_os = "macos") && output.is_none() {
-        return Ok(None);
-    }
-    let rect = cx.update(|window, _| {
-        let to_px = |n: Pixels| (f32::from(n) * window.scale_factor()).round() as u32;
-        [area.left(), area.top(), area.size.width, area.size.height].map(to_px)
-    })?;
-    let shot = capture_pixels(rect, cx).await?;
-    let path = output.map(|output| std::path::Path::new(&output).join(format!("{name}-{kind}.png")));
-    cx.background_executor()
-        .spawn(async move {
-            if shot.width() != rect[2]
-                || shot.height() != rect[3]
-                || shot.pixels().all(|p| p == shot.get_pixel(0, 0))
-            {
-                return Err(io::Error::other("推荐截图为空或范围不完整").into());
-            }
-            if let Some(path) = path {
-                shot.save(path)?;
-            }
-            Ok(Some(shot))
-        })
+) -> Result<()> {
+    snapshot::context_menu(position, name, cx, async |reference, cx| layout(detail, reference, cx).await)
         .await
-}
-
-#[cfg(target_os = "macos")]
-async fn capture_pixels(
-    [x, y, w, h]: [u32; 4],
-    cx: &mut AsyncWindowContext,
-) -> Result<image::RgbaImage> {
-    cx.update(|window, _| {
-        Ok(image::imageops::crop_imm(&window.render_to_image()?, x, y, w, h).to_image())
-    })?
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-async fn capture_pixels(_: [u32; 4], _: &mut AsyncWindowContext) -> Result<image::RgbaImage> {
-    Err(io::Error::other("当前平台不支持截图").into())
-}
-
-#[cfg(target_os = "linux")]
-async fn capture_pixels(
-    [x, y, w, h]: [u32; 4],
-    cx: &mut AsyncWindowContext,
-) -> Result<image::RgbaImage> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let xid = cx.update(|window, _| -> Result<Option<u32>> {
-        window.refresh();
-        match HasWindowHandle::window_handle(window)?.as_raw() {
-            RawWindowHandle::Xcb(handle) => Ok(Some(handle.window.get())),
-            RawWindowHandle::Wayland(_) => Ok(None),
-            _ => Err(io::Error::other("截图需要 X11 或无头 Weston").into()),
-        }
-    })??;
-    cx.background_executor().timer(Duration::from_millis(100)).await;
-    cx.background_executor()
-        .spawn(async move {
-            match xid {
-                Some(id) => capture_x11(id, x, y, w, h),
-                None => capture_weston(x, y, w, h),
-            }
-        })
-        .await
-}
-
-#[cfg(target_os = "linux")]
-fn capture_x11(window: u32, x: u32, y: u32, w: u32, h: u32) -> Result<image::RgbaImage> {
-    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
-    let (connection, _) = x11rb::connect(None)?;
-    let snapshot = connection
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            window,
-            x.try_into()?,
-            y.try_into()?,
-            w.try_into()?,
-            h.try_into()?,
-            u32::MAX,
-        )?
-        .reply()?;
-    let mut pixels = snapshot.data;
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
-    }
-    image::RgbaImage::from_raw(w, h, pixels).ok_or_else(|| io::Error::other("X11 需要 32 位像素").into())
-}
-
-#[cfg(target_os = "linux")]
-fn capture_weston(x: u32, y: u32, w: u32, h: u32) -> Result<image::RgbaImage> {
-    use std::process::Command;
-    let graph = Command::new("weston-debug").arg("scene-graph").output()?;
-    let graph = std::str::from_utf8(&graph.stdout)?;
-    if !graph.contains("Output 0 (headless):") || graph.contains("Output 1 (") {
-        return Err(io::Error::other("Wayland 截图测试只支持单屏无头 Weston --debug").into());
-    }
-    let pid = format!("PID {},", std::process::id());
-    let mut lines = graph.lines();
-    let position = lines
-        .find(|line| line.contains("role xdg_toplevel,") && line.contains(&pid))
-        .and_then(|_| lines.next())
-        .and_then(|line| line.trim().strip_prefix("position: ("))
-        .and_then(|line| line.split_once(')'))
-        .and_then(|(start, _)| start.split_once(", "))
-        .ok_or_else(|| io::Error::other("无法定位 Weston 测试窗口"))?;
-    let left = u32::try_from(i64::from(position.0.parse::<i32>()?) + i64::from(x))?;
-    let top = u32::try_from(i64::from(position.1.parse::<i32>()?) + i64::from(y))?;
-    let dir = tempfile::tempdir()?;
-    let status = Command::new("weston-screenshooter").current_dir(dir.path()).status()?;
-    if !status.success() {
-        return Err(io::Error::other("无法截取 Weston 画面").into());
-    }
-    let path = std::fs::read_dir(dir.path())?
-        .next()
-        .ok_or_else(|| io::Error::other("未找到 Weston 截图"))??
-        .path();
-    Ok(image::open(path)?.crop_imm(left, top, w, h).into_rgba8())
 }

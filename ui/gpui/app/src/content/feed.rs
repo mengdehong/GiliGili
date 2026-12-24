@@ -94,7 +94,7 @@ impl DesktopFeed for Feed {
                 {
                     let (cached, refresh) = LoadMode::Open.plan(|| snapshot.read(api.snapshots()));
                     if let Some(page) = cached {
-                        return Ok(FeedResponse { page, revalidate: refresh });
+                        return Ok(FeedResponse { page: page.into(), revalidate: refresh });
                     }
                 }
                 self.response(&api, operation, &reader, revision)
@@ -117,7 +117,7 @@ impl DesktopFeed for Feed {
         if let Some(snapshot) = snapshot {
             snapshot.write_at(api.snapshots(), revision, &page);
         }
-        Ok(FeedResponse { page, revalidate: false })
+        Ok(FeedResponse { page: page.into(), revalidate: false })
     }
 }
 
@@ -159,8 +159,44 @@ struct FeedRequest {
 }
 
 struct FeedResponse {
-    page: CardPage,
+    page: FeedPage,
     revalidate: bool,
+}
+
+struct FeedItem {
+    card: Card,
+    #[cfg(feature = "nsh")]
+    tile: Option<ui_kit::ui::nsh::GridCard>,
+}
+
+impl std::ops::Deref for FeedItem {
+    type Target = Card;
+
+    fn deref(&self) -> &Card {
+        &self.card
+    }
+}
+
+pub(crate) struct FeedPage {
+    cards: Vec<FeedItem>,
+    next: Option<u32>,
+}
+
+impl From<CardPage> for FeedPage {
+    fn from(page: CardPage) -> Self {
+        #[cfg(feature = "nsh")]
+        let mut tiles = ui_kit::ui::nsh::home_grid(&page.cards).into_iter().flatten();
+        let cards = page
+            .cards
+            .into_iter()
+            .map(|card| FeedItem {
+                #[cfg(feature = "nsh")]
+                tile: tiles.next(),
+                card,
+            })
+            .collect();
+        Self { cards, next: page.next }
+    }
 }
 
 enum AppendTrigger {
@@ -182,12 +218,12 @@ enum Status {
 
 struct FeedState {
     keyboard: RefCell<super::GridSelection<CardTarget>>,
-    cards: Vec<Card>,
+    cards: Vec<FeedItem>,
     next: Option<Continuation>,
     mixed_identity: bool,
     loaded_cursors: VecDeque<u32>,
     retained: Option<Range<usize>>,
-    refresh_buffer: Vec<Card>,
+    refresh_buffer: Vec<FeedItem>,
     cover_reveal: RefCell<CoverReveal>,
     titles: RefCell<Option<super::TitleLayout>>,
     status: Status,
@@ -229,11 +265,18 @@ impl FeedState {
         }
     }
 
-    fn replace_snapshot(&mut self, mut page: CardPage) -> bool {
+    fn replace_snapshot(&mut self, page: impl Into<FeedPage>) -> bool {
+        let mut page = page.into();
         let mut seen = HashSet::new();
         page.cards.retain(|card| seen.insert(card.target.clone()));
         self.mixed_identity = false;
-        if self.cards == page.cards && self.next == page.next.map(Continuation::Cursor) {
+        if self.next == page.next.map(Continuation::Cursor)
+            && self
+                .cards
+                .iter()
+                .map(|item| &item.card)
+                .eq(page.cards.iter().map(|item| &item.card))
+        {
             return false;
         }
         let positions: HashMap<_, _> = self
@@ -255,7 +298,7 @@ impl FeedState {
         true
     }
 
-    fn has_new_cards(&self, cards: &[Card]) -> bool {
+    fn has_new_cards(&self, cards: &[FeedItem]) -> bool {
         let visible: HashSet<_> = self.cards.iter().map(|card| &card.target).collect();
         cards.iter().any(|card| !visible.contains(&card.target))
     }
@@ -273,11 +316,12 @@ impl FeedState {
 
     fn accept(
         &mut self,
-        page: CardPage,
+        page: impl Into<FeedPage>,
         operation: LoadKind,
         retained_columns: Option<usize>,
         allows: impl Fn(&Card) -> bool,
     ) -> bool {
+        let page = page.into();
         match operation {
             LoadKind::More(Continuation::Restart) => {}
             LoadKind::More(Continuation::Cursor(cursor)) => {
@@ -301,7 +345,7 @@ impl FeedState {
             seen.extend(self.cards.iter().map(|card| card.target.clone()));
             seen.extend(self.refresh_buffer.iter().map(|card| card.target.clone()));
         }
-        let mut unique = |card: &Card| seen.insert(card.target.clone());
+        let mut unique = |card: &FeedItem| seen.insert(card.target.clone());
         match operation {
             LoadKind::More(_) => {
                 self.cards.extend(page.cards.into_iter().filter(unique));
@@ -497,13 +541,13 @@ impl HomeFeed {
             self.source,
             self.region,
             CardPage {
-                cards: state.cards.clone(),
+                cards: state.cards.iter().map(|item| item.card.clone()).collect(),
                 next: state.next.and_then(Continuation::cursor),
             },
         ))
     }
 
-    pub(crate) fn resume(tab: HomeTab, source: Source, region: RankCategory, cards: CardPage) -> Self {
+    pub(crate) fn resume(tab: HomeTab, source: Source, region: RankCategory, cards: FeedPage) -> Self {
         let mut home = Self::new(source);
         home.region = region;
         if let Some(feed) = home.current(tab) {
@@ -908,6 +952,21 @@ impl MainView {
                 }
             });
         }));
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub(crate) fn sampled_home_pending(&self, tab: HomeTab) -> bool {
+        let Some(page) = self.feed_page() else {
+            return false;
+        };
+        let home = page.feed().borrow();
+        tab == HomeTab::Weekly && home.weekly.loading()
+            || home
+                .current(tab)
+                .and_then(|feed| home.lists.get(&feed))
+                .is_some_and(|state| {
+                    state.revalidation.is_some() || matches!(state.status, Status::Loading { .. })
+                })
     }
 
     pub(crate) fn home_refreshing(page: &PageState, tab: HomeTab) -> bool {
@@ -1371,7 +1430,7 @@ impl MainView {
             };
             self.home_feeds
                 .allows(&self.settings.feed, feed, card)
-                .then_some((card, id))
+                .then_some((&card.card, id))
         })
     }
 }
@@ -1454,8 +1513,84 @@ mod tests {
 
     use super::*;
 
+    fn item(id: usize) -> FeedItem {
+        FeedPage::from(CardPage { cards: vec![card(id)], next: None })
+            .cards
+            .remove(0)
+    }
+
     fn ready_feed() -> FeedState {
         FeedState::new(Instant::now())
+    }
+
+    #[test]
+    fn grid_presentations_restore_from_business_data_and_save_the_same_snapshot() {
+        let page = CardPage {
+            cards: vec![
+                Card {
+                    title: "同名".into(),
+                    owner: "甲".into(),
+                    ..card(1)
+                },
+                Card {
+                    title: "同名".into(),
+                    owner: "乙".into(),
+                    ..card(2)
+                },
+            ],
+            next: Some(91),
+        };
+        let tab = HomeTab::Recommend;
+        let source = Source::Web;
+        let home = HomeFeed::resume(tab, source, RankCategory::All, page.clone().into());
+        assert_eq!(home.save(tab), Some((source, RankCategory::All, page)));
+        #[cfg(feature = "nsh")]
+        for item in &home.lists[&Feed::Recommended(source)].cards {
+            let tile = item.tile.as_ref().unwrap();
+            assert_eq!(tile.title.text, item.card.title);
+            assert_eq!(tile.owner.text, item.card.owner);
+        }
+    }
+
+    #[cfg(feature = "nsh")]
+    #[test]
+    fn grid_presentations_follow_retained_buffered_and_revalidated_cards() {
+        let page = |ids: &[usize], prefix: &str| CardPage {
+            cards: ids
+                .iter()
+                .map(|&id| Card {
+                    title: format!("{prefix} {}", id % 2),
+                    owner: format!("作者 {id}"),
+                    ..card(id)
+                })
+                .collect(),
+            next: Some(2),
+        };
+        let mut state = ready_feed();
+        state.accept(page(&[1, 2], "旧"), LoadKind::Initial, None, |_| true);
+        state.accept(page(&[3, 3, 4, 5], "新"), LoadKind::Refresh(1), Some(2), |_| true);
+        assert_eq!(state.retained, Some(2..4));
+        assert_eq!(state.refresh_buffer.len(), 1);
+        state.accept(
+            page(&[5, 6, 7], "追加"),
+            LoadKind::More(Continuation::Cursor(2)),
+            None,
+            |_| true,
+        );
+        assert_eq!(state.cards.len(), 6);
+        let check = |state: &FeedState| {
+            for item in state.cards.iter().chain(&state.refresh_buffer) {
+                let tile = item.tile.as_ref().unwrap();
+                assert_eq!(tile.title.text, item.card.title);
+                assert_eq!(tile.owner.text, item.card.owner);
+            }
+        };
+        check(&state);
+        state.accept(page(&[8], "刷新"), LoadKind::Refresh(2), Some(2), |_| true);
+        assert_eq!(state.cards[0].card.title, "新 1");
+        check(&state);
+        assert!(state.replace_snapshot(page(&[1, 2], "重新校验")));
+        check(&state);
     }
 
     #[test]
@@ -1464,12 +1599,12 @@ mod tests {
         let error = || RequestError::Retryable("请求限流".into());
         assert!(state.fail(LoadKind::Refresh(1), error()).is_none());
         assert!(matches!(state.status, Status::Failed(LoadKind::Refresh(1), _)));
-        state.cards.push(card(1));
+        state.cards.push(item(1));
         state.next = Some(Continuation::Cursor(42));
         let message = state.fail(LoadKind::Refresh(1), error()).unwrap();
         assert!(message.contains("请求限流"));
         assert!(matches!(state.status, Status::Ready));
-        assert_eq!(state.cards, [card(1)]);
+        assert!(state.cards.iter().map(|item| &item.card).eq([&card(1)]));
         assert_eq!(state.next, Some(Continuation::Cursor(42)));
         assert!(state.fail(LoadKind::More(Continuation::Cursor(42)), error()).is_none());
         assert!(matches!(
@@ -1482,10 +1617,10 @@ mod tests {
     fn privacy_change_retains_cards_but_restarts_recommendations_and_excludes_mixed_sessions() {
         let mut home = HomeFeed::new(Source::App);
         let mut list = ready_feed();
-        list.cards.push(card(1));
+        list.cards.push(item(1));
         list.next = Some(Continuation::Cursor(42));
         list.loaded_cursors.push_back(2);
-        list.refresh_buffer.push(card(3));
+        list.refresh_buffer.push(item(3));
         list.revalidation = Some(Task::ready(()));
         home.insert_feed(Feed::Recommended(Source::App), list);
         home.change_privacy(Source::Web, None);
@@ -1494,7 +1629,7 @@ mod tests {
         let list = home.lists.get_mut(&Feed::Recommended(Source::Web)).unwrap();
         assert!(list.revalidation.is_none());
         assert!(list.refresh_buffer.is_empty());
-        assert_eq!(list.cards, [card(1)]);
+        assert!(list.cards.iter().map(|item| &item.card).eq([&card(1)]));
         assert_eq!(list.ready_cursor(), Some(Continuation::Restart));
         list.accept(
             CardPage { cards: vec![card(1), card(2)], next: Some(2) },
@@ -1502,7 +1637,7 @@ mod tests {
             None,
             |_| true,
         );
-        assert_eq!(list.cards, [card(1), card(2)]);
+        assert!(list.cards.iter().map(|item| &item.card).eq([&card(1), &card(2)]));
         assert_eq!(list.ready_cursor(), Some(Continuation::Cursor(2)));
         assert!(home.save(HomeTab::Recommend).is_none());
         home.change_privacy(Source::App, Some(NonZeroU64::MIN));
@@ -1531,7 +1666,7 @@ mod tests {
         initial.status = loading(false);
         home.insert_feed(Feed::Classics, initial);
         let mut more = ready_feed();
-        more.cards.push(card(1));
+        more.cards.push(item(1));
         more.next = Some(Continuation::Cursor(42));
         more.last_prefetch_card_count = Some(1);
         more.status = loading(true);
@@ -1652,7 +1787,7 @@ mod tests {
         home.weekly.read = Read::Ready(Weekly::new(None, vec![issue(19), issue(20), issue(19)]));
         assert!(home.unloaded_feed(HomeTab::Weekly) == Some(Feed::Weekly { number: 20, uid: None }));
         let mut list = ready_feed();
-        list.cards.push(card(1));
+        list.cards.push(item(1));
         home.lists.insert(Feed::Weekly { number: 20, uid: None }, list);
 
         let Read::Ready(weekly) = &mut home.weekly.read else {
@@ -1709,7 +1844,7 @@ mod tests {
             let feed = home.unloaded_feed(tab).unwrap();
             let mut list = ready_feed();
             let cursor = u32::try_from(index + 2).unwrap();
-            list.cards.push(card(index + 1));
+            list.cards.push(item(index + 1));
             list.next = Some(Continuation::Cursor(cursor));
             home.lists.insert(feed, list);
         }
@@ -1729,7 +1864,7 @@ mod tests {
     #[test]
     fn refresh_retains_the_front_of_the_old_batch_below_new_cards() {
         let mut state = ready_feed();
-        state.cards.extend((2..=MAX_FEED_CARDS + 4).map(card));
+        state.cards.extend((2..=MAX_FEED_CARDS + 4).map(item));
         state.accept(
             CardPage { cards: vec![card(1), card(2)], next: Some(5) },
             LoadKind::Refresh(4),
@@ -1760,7 +1895,7 @@ mod tests {
     #[test]
     fn refreshed_rows_use_visible_cards_and_reuse_overflow_before_the_next_batch() {
         let mut state = ready_feed();
-        state.cards.push(card(20));
+        state.cards.push(item(20));
         let allows = |item: &Card| item.target != card(2).target;
         state.accept(
             CardPage { cards: (1..=10).map(card).collect(), next: Some(2) },

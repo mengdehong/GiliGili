@@ -262,13 +262,17 @@ struct MainView {
 
 impl MainView {
     fn prepare(
-        mut session: Option<navigation::Session>,
+        session: Option<startup::PreparedSession>,
         accounts: Result<account_view::SavedAccounts, String>,
         cx: &gpui_kit::App,
     ) -> WindowStartup {
         let settings = &cx.global::<CurrentSettings>().0;
         let home_tab = settings.navigation.first_home_tab();
         let home_feeds = HomeFeeds::new(accounts.as_ref().ok(), cx);
+        let (session, home) = match session {
+            Some(prepared) => (Some(prepared.session), prepared.home),
+            None => (None, None),
+        };
         let page = session
             .as_ref()
             .map(navigation::Session::page)
@@ -278,7 +282,7 @@ impl MainView {
             Page::Home(tab) => {
                 let source = home_feeds.recommendation_source(&settings.feed);
                 let scroll = ScrollHandle::new();
-                let feed = match session.as_mut().and_then(|session| session.home.take()) {
+                let feed = match home {
                     Some((saved, region, cards)) if source == saved => {
                         let offset = session.as_ref().map_or(0., |session| session.offset.min(0.));
                         scroll.set_offset(gpui_kit::point(px(0.), px(offset)));

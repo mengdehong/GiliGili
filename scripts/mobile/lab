@@ -81,29 +81,44 @@ test_gpui_backend() {
     touch "$start"
     cargo test --locked --manifest-path "$source/crates/gpui/Cargo.toml" -p nsh-platform-gpui \
         --no-default-features --features shot,svg,js,net --lib --test render --no-fail-fast
-    for sample in embedding-light embedding-dark embedding-related embedding-season embedding-finished turned-text dashed-ends; do
+    for sample in embedding-light embedding-dark embedding-related embedding-season embedding-finished embedding-home turned-text dashed-ends; do
         [[ "$NSH_RENDER_OUTPUT_DIR/$sample.png" -nt "$start" ]] || fail "Missing render result for $sample"
     done
 }
 
-test_related() (
+test_cards() (
     local mode=$1
     shift
-    [[ $# == 2 && ( $1 == x11 || $1 == wayland ) ]] || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland BV...|ep...|ss..."
+    local platform=${1:-}
+    [[ $platform == x11 || $platform == wayland ]] || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland [ID]"
+    shift
+    if [[ $mode == home ]]; then
+        (( $# <= 1 )) || fail 'Usage: scripts/mobile/lab nsh-home x11|wayland [BV...]'
+    else
+        (( $# == 1 )) || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland ID"
+    fi
     [[ ${GILIGILI_TEST_ACCOUNTS:-} == /* && -f $GILIGILI_TEST_ACCOUNTS ]] ||
         fail 'Set GILIGILI_TEST_ACCOUNTS to the absolute path of accounts.sqlite3'
     local out="$LAB/build/nsh-desktop-test" compositor
     local -a playback=(env CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_DEV_DEBUG=0
-        cargo test --locked -p giligili --features 'playback-test,nsh' --test playback -- "--$mode" "$2")
+        cargo test --locked -p giligili --features 'playback-test,nsh' --test playback -- "--$mode" "$@")
     unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
-    export GILIGILI_PLAYBACK_OUTPUT="$out/$mode/$1"
+    export GILIGILI_PLAYBACK_OUTPUT="$out/$mode/$platform"
     mkdir -p "$GILIGILI_PLAYBACK_OUTPUT"
-    if [[ $1 == x11 ]]; then
+    if [[ $platform == x11 ]]; then
+        export GILIGILI_TEST_XVFB=1
         exec xvfb-run -a -s '-screen 0 1536x960x24 -noreset' "${playback[@]}"
     fi
-    XDG_RUNTIME_DIR=$(mktemp -d "$LAB/tmp/related.XXXXXX")
+    XDG_RUNTIME_DIR=$(mktemp -d "$(realpath "$LAB/tmp")/cards.XXXXXX")
     export XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-related
-    weston -B headless --renderer=gl --no-config --debug --shell=desktop -S "$WAYLAND_DISPLAY" \
+    local -a modules=()
+    if [[ $mode == home && $# == 1 ]]; then
+        local -a flags
+        read -ra flags <<<"$(pkg-config --cflags --libs weston wayland-server)"
+        cc -fPIC -shared scripts/mobile/tests/wayland_pointer.c -o "$out/wayland-pointer.so" "${flags[@]}"
+        modules=(--modules="$out/wayland-pointer.so")
+    fi
+    weston -B headless --renderer=gl --no-config --debug --shell=desktop "${modules[@]}" -S "$WAYLAND_DISPLAY" \
         --width=1440 --height=900 --fake-seat --idle-time=0 >"$GILIGILI_PLAYBACK_OUTPUT/weston.log" 2>&1 &
     compositor=$!
     trap 'kill "$compositor" 2>/dev/null || true; wait "$compositor" || true; rmdir "$XDG_RUNTIME_DIR" || true' EXIT
@@ -401,7 +416,7 @@ case "${1:-help}" in
     cargo) shift; mobile_cargo "$@";;
     desktop) shift; desktop_cargo "$@";;
     nsh-gpui) test_gpui_backend;;
-    nsh-related|nsh-finished) mode=${1#nsh-}; shift; test_related "$mode" "$@";;
+    nsh-home|nsh-related|nsh-finished) mode=${1#nsh-}; shift; test_cards "$mode" "$@";;
     run)
         shift
         exec "$@"
@@ -409,6 +424,6 @@ case "${1:-help}" in
     *)
         printf '%s\n' 'scripts/mobile/lab host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
             'scripts/mobile/lab avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
-            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
+            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-home x11|wayland [BV...] | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
         ;;
 esac

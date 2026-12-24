@@ -1,9 +1,26 @@
-use app_core::{VideoCard, pgc::RelatedSeason};
+use app_core::{VideoCard, feed, pgc::RelatedSeason};
 use gpui_kit::{Div, FontWeight, Pixels, Stateful, Window, div, prelude::*, rgb, white};
-pub use ui_nsh_widgets::FinishedStyle;
-use ui_nsh_widgets::inline::{Card, Row, finished_cards, related_rows, related_seasons};
+use ui_core::design;
+use ui_nsh_widgets::GridStyle;
+pub use ui_nsh_widgets::{FinishedStyle, inline::GridCard};
+use ui_nsh_widgets::inline::{Card, Row, finished_cards, grid_cards, related_rows, related_seasons};
 
 use super::{Palette, caption, rem, tabular_numbers};
+
+pub fn home_grid(cards: &[feed::Card]) -> Option<Vec<GridCard>> {
+    let style = GridStyle {
+        title_size: design::CARD_TITLE,
+        title_line: design::TITLE_LINE,
+        title_weight: design::CARD_WEIGHT,
+        title_gap: design::TITLE_GAP,
+        metadata_height: design::METADATA_HEIGHT,
+    };
+    let grid = grid_cards(style, cards.iter().map(|card| (card.title.clone(), card.owner.clone())));
+    if grid.is_none() {
+        eprintln!("NSH 首页网格的布局或内容不匹配，已使用原生 GPUI 卡片。");
+    }
+    grid
+}
 
 pub struct RelatedRows(Vec<Row>);
 

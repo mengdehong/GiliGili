@@ -209,7 +209,7 @@
  struct LaidOut(Mutex<Option<futures_channel::oneshot::Sender<()>>>);
  
  /// Ordinary NSH text inherits the host's foreground; the last line opts out.
-@@ -643,29 +655,69 @@
+@@ -643,29 +655,86 @@
      use nsh_core::prelude::*;
  
      let ready = nsh_core::element::engine_context::<LaidOut>().unwrap();
@@ -246,6 +246,28 @@
 +                Some(text("9.2 分 · 8.8 万追看").text_size(px(12.)).text_color(rgb(0xffcc33))),
 +            ))
 +            .child(style.row_with_details(cover(), "没有副标题", None::<String>, None::<View>))
++    } else if sample.0 == "home" {
++        let card = tile::GridStyle {
++            title_size: 15.,
++            title_line: 22.,
++            title_weight: 600,
++            title_gap: 6.,
++            metadata_height: 28.,
++        };
++        view().size_full().bg(rgb(0xf8fafc)).child(
++            card.tile(
++                view().w_full().h(px(96.)).bg(rgb(0x335577)),
++                "首页推荐视频与足够长的标题，换行并验证省略号。".repeat(2),
++                "首页作者",
++                view().w(px(12.)).h(px(12.)).bg(rgb(0x33aaff)),
++            )
++            .w(px(200.)),
+         )
+-        .child(text("Text follows the host theme."))
+-        .child(
+-            text("An explicit muted color stays muted.")
+-                .text_sm()
+-                .text_color(rgb(0x778899)),
 +    } else if sample.0 == "finished" {
 +        let card = tile::FinishedStyle {
 +            max_width: 206.,
@@ -260,12 +282,6 @@
 +            )
 +            .w(px(card.max_width)),
          )
--        .child(text("Text follows the host theme."))
--        .child(
--            text("An explicit muted color stays muted.")
--                .text_sm()
--                .text_color(rgb(0x778899)),
--        )
 -        .on_layout(move |_: &Bounds<Points>| {
 -            if let Some(ready) = ready.0.lock().unwrap().take() {
 -                // This acknowledgement follows the commit on GPUI's own queue.
@@ -301,7 +317,7 @@
  }
  
  /// Save actual NSH embeddings in both host appearances.
-@@ -676,12 +728,18 @@
+@@ -676,12 +745,19 @@
          "light": { "background": "#f8fafc", "foreground": "#172033" },
          "dark": { "background": "#141821", "foreground": "#edf2f7" }
      } }"##;
@@ -312,6 +328,7 @@
 +        ("related", Appearance::Dark),
 +        ("season", Appearance::Dark),
 +        ("finished", Appearance::Dark),
++        ("home", Appearance::Light),
 +    ] {
          let (tx, rx) = futures_channel::oneshot::channel();
 -        let options = AppOptions {
@@ -325,7 +342,7 @@
          let window = cx
              .open_window(size(px(360.0), px(180.0)), |window, cx| {
                  cx.new(|cx| AppView::new(options, window, cx))
-@@ -708,10 +766,34 @@
+@@ -708,10 +784,44 @@
          });
          draw(cx, window);
          let path = output.join(format!("embedding-{name}.png"));
@@ -344,6 +361,16 @@
 +                    x as f32 > 60. * scale && p[0] > 190 && p[1] > 130 && p[2] < 100
 +                })
 +            );
++        } else if name == "home" {
++            assert!(near(pixel(&shot, scale, (100., 55.)), [0x33, 0x55, 0x77]));
++            assert!(near(pixel(&shot, scale, (194., 160.)), [0x33, 0xaa, 0xff]));
++            for (top, bottom) in [(102., 124.), (124., 146.), (146., 174.)] {
++                assert!(shot.enumerate_pixels().any(|(x, y, p)| {
++                    (x as f32) < 180. * scale
++                        && (top * scale..bottom * scale).contains(&(y as f32))
++                        && p[0] < 100
++                }));
++            }
 +        } else if name == "finished" {
 +            assert!(near(pixel(&shot, scale, (100., 55.)), [0x33, 0x55, 0x77]));
 +            for (top, bottom) in [(114., 130.), (131., 147.), (148., 164.)] {
