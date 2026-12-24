@@ -189,6 +189,8 @@ pub struct Card {
     /// In-memory preview for a dynamic feed. Never persist reader data in snapshots.
     #[serde(skip)]
     pub document: Option<Arc<crate::article::Document>>,
+    #[serde(skip)]
+    pub post: Option<Arc<social::PostPreview>>,
     pub history_key: Option<HistoryKey>,
     pub progress: Option<Progress>,
     pub badge: Option<String>,
@@ -242,6 +244,7 @@ impl Card {
             duration: card.duration.map(Duration::from_secs),
             views: card.views,
             document: None,
+            post: None,
             owner_id: card.owner_id,
             danmaku: card.danmaku,
             history_key: None,
@@ -263,6 +266,7 @@ impl Card {
             duration: None,
             views: room.online,
             document: None,
+            post: None,
             owner_id: None,
             danmaku: None,
             history_key: None,

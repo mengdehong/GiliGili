@@ -98,6 +98,7 @@ pub(super) fn page(keyword: &str, before: Option<u64>) -> Result<(Identity, Page
             duration: card.duration,
             views: card.views,
             document: None,
+            post: None,
             owner_id: card.owner_id,
             danmaku: None,
             history_key: None,

@@ -2,10 +2,11 @@
 //! of the outer post's discussion while showing the original text and media.
 use app_core::{
     article::ArticleImage,
-    dynamics::{Media, Post, Segment},
+    dynamics::{Media, MediaKind, Post, Segment},
 };
 
 use super::*;
+use crate::social::{PostMedia, PostPreview};
 
 fn span(segment: Segment) -> ArticleSpan {
     let mut span = ArticleSpan::default();
@@ -142,12 +143,7 @@ impl Parts {
             }
         }
         for media in self.media {
-            let target = media
-                .target
-                .as_ref()
-                .filter(|url| url.as_str().len() <= 4096)
-                .and_then(|url| LinkTarget::parse(url.as_str()))
-                .and_then(Target::from_link);
+            let target = media_target(&media);
             let label = media.label.chars().take(256).collect::<String>();
             let Some(target) = target else {
                 if !label.is_empty() {
@@ -305,6 +301,119 @@ impl PostCache {
     }
 }
 
+fn media_target(media: &Media) -> Option<Target> {
+    let url = media
+        .target
+        .as_ref()
+        .filter(|url| url.as_str().len() <= 4096)?;
+    Target::from_link(LinkTarget::parse(url.as_str())?)
+}
+
+fn preview_media(media: &Media) -> PostMedia {
+    let (duration, views, danmaku) = match &media.kind {
+        MediaKind::Video {
+            duration,
+            views,
+            danmaku,
+        } => {
+            let count = |v: &String| v.chars().take(32).collect();
+            (
+                *duration,
+                views.as_ref().map(count),
+                danmaku.as_ref().map(count),
+            )
+        }
+        _ => (None, None, None),
+    };
+    PostMedia {
+        label: media.label.trim().chars().take(256).collect(),
+        target: media_target(media),
+        cover: media.cover.as_deref().and_then(image_source),
+        duration,
+        views,
+        danmaku,
+    }
+}
+
+fn preview_text(post: &Post) -> String {
+    let mut text = String::new();
+    for part in post.body.iter().take(192) {
+        let extra = match part {
+            Segment::Mention(_) => "@",
+            Segment::Topic(_) => "#",
+            _ => "",
+        };
+        text.push_str(extra);
+        text.extend(part.text().chars().take(CHARS_PER_BLOCK));
+        if matches!(part, Segment::Topic(_)) {
+            text.push('#');
+        }
+        if text.len() >= CHARS_PER_BLOCK {
+            break;
+        }
+    }
+    if let Some(caption) = post
+        .caption
+        .as_deref()
+        .filter(|s| !s.is_empty() && *s != text)
+    {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.extend(caption.chars().take(CHARS_PER_BLOCK));
+    }
+    text.trim().chars().take(CHARS_PER_BLOCK).collect()
+}
+
+fn preview(post: &Post, include_original: bool) -> PostPreview {
+    let folded = post.folded.as_deref().filter(|s| !s.is_empty());
+    let hidden = folded.is_some();
+    PostPreview {
+        source: Source::post(post.id),
+        author: post.author.as_ref().map(|p| Person {
+            id: p.id,
+            name: p.name.trim().chars().take(128).collect(),
+            avatar: p.avatar.as_deref().and_then(image_source),
+        }),
+        published: post.published.trim().chars().take(64).collect(),
+        action: post
+            .published_action
+            .as_ref()
+            .map(|s| s.trim().chars().take(64).collect()),
+        title: if hidden {
+            String::new()
+        } else {
+            post.title.trim().chars().take(256).collect()
+        },
+        text: if hidden {
+            String::new()
+        } else {
+            preview_text(post)
+        },
+        pictures: if hidden {
+            Vec::new()
+        } else {
+            crate::rich::images(&post.pictures)
+        },
+        media: post.media.as_ref().filter(|_| !hidden).map(preview_media),
+        original: post
+            .original
+            .as_deref()
+            .filter(|_| include_original && !hidden)
+            .map(|source| Box::new(preview(source, false))),
+        stats: post.stats,
+        commercial: post.commercial,
+        folded: folded.map(|s| s.chars().take(128).collect()),
+    }
+}
+
+pub(crate) fn social_card(post: Post, identity: Identity) -> crate::catalog::Card {
+    let preview = Arc::new(preview(&post, true));
+    let mut card = post_card(post, identity, true);
+    card.post = Some(preview);
+    card
+}
+
 fn post_cover(post: &Post) -> Option<String> {
     post.pictures
         .first()
@@ -373,6 +482,7 @@ pub fn post_card(post: Post, identity: Identity, show_author: bool) -> crate::ca
         cover,
         badge: Some(badge.to_owned()),
         document: prepared,
+        post: None,
         progress: None,
         duration: None,
         views: None,
@@ -399,6 +509,95 @@ mod tests {
             comments: None,
             body: Body::default(),
         })
+    }
+
+    fn post(id: u64) -> Post {
+        Post {
+            id: DynamicId(NonZeroU64::new(id).unwrap()),
+            author: Some(Person {
+                id: NonZeroU64::MIN,
+                name: "示例".into(),
+                avatar: Some("https://example.invalid/avatar.jpg".into()),
+            }),
+            published: "昨天".into(),
+            published_action: Some("投稿了视频".into()),
+            title: String::new(),
+            body: vec![Segment::Text("正文".into())],
+            caption: None,
+            commercial: false,
+            pictures: Vec::new(),
+            topic: None,
+            original: None,
+            media: Some(Media {
+                owner: None,
+                label: "演示视频".into(),
+                target: Some("https://www.bilibili.com/video/av123?t=5".parse().unwrap()),
+                cover: Some("https://i0.hdslb.com/cover.jpg".into()),
+                kind: MediaKind::Video {
+                    duration: Some(std::time::Duration::from_secs(120)),
+                    views: Some("3万".into()),
+                    danmaku: Some("123".into()),
+                },
+            }),
+            stats: Default::default(),
+            pinned: false,
+            private: false,
+            vote: None,
+            vote_title: None,
+            reservation: None,
+            comment_subject: None,
+            folded: None,
+            folded_ids: vec![],
+            full_text_in_opus: false,
+            comments_closed: false,
+            comments_selected: false,
+        }
+    }
+
+    #[test]
+    fn repost_keeps_distinct_discussions_and_direct_video_target() {
+        let mut outer = post(1);
+        outer.media = None;
+        outer.original = Some(Box::new(post(2)));
+        let card = social_card(outer, Identity::Guest);
+        let preview = card.post.as_ref().unwrap();
+        assert_eq!(card.target, Target::Reading(preview.source));
+        assert_eq!(card.document.as_ref().unwrap().source, preview.source);
+        let original = preview.original.as_ref().unwrap();
+        assert_eq!(original.source.key(), "post/2");
+        assert!(original.author.as_ref().unwrap().avatar.is_none());
+        let media = original.media.as_ref().unwrap();
+        assert!(
+            matches!(&media.target, Some(Target::Online(link)) if link.start.unwrap().as_secs() == 5)
+        );
+        assert_eq!(media.duration.unwrap().as_secs(), 120);
+        assert_eq!(media.views.as_deref(), Some("3万"));
+        assert_eq!(media.danmaku.as_deref(), Some("123"));
+        let snapshot = serde_json::to_value(card).unwrap();
+        assert!(snapshot.get("post").is_none());
+    }
+
+    #[test]
+    fn preview_limits_images_and_does_not_expand_folded_content() {
+        let mut entry = post(1);
+        entry.pictures = (0..15)
+            .map(|i| app_core::comments::Picture {
+                url: format!("https://i0.hdslb.com/{i}.jpg"),
+                width: 720,
+                height: 480,
+                motion: None,
+            })
+            .collect();
+        entry.pictures[0].url = "file:///private".into();
+        entry.original = Some(Box::new(post(2)));
+        let visible = preview(&entry, true);
+        assert_eq!(visible.pictures.len(), 9);
+        assert_eq!(visible.pictures[0].url, "https://i0.hdslb.com/1.jpg");
+        assert_eq!(visible.pictures[0].size, Some((720, 480)));
+        entry.folded = Some("已折叠".into());
+        let hidden = preview(&entry, true);
+        assert!(hidden.text.is_empty() && hidden.pictures.is_empty());
+        assert!(hidden.media.is_none() && hidden.original.is_none());
     }
 
     #[test]
@@ -434,6 +633,7 @@ mod tests {
             badge: None,
             duration: None,
             document: Some(doc),
+            post: None,
             owner_id: None,
             danmaku: None,
             history_key: None,

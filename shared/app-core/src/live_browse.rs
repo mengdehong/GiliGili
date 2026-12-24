@@ -24,6 +24,7 @@ pub struct LiveRoomPage {
 pub struct LiveRoomCard {
     pub room: NonZeroU64,
     pub title: String,
+    pub streamer_id: Option<NonZeroU64>,
     pub streamer: Option<String>,
     pub area: Option<String>,
     pub cover: Option<String>,

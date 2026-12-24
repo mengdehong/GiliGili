@@ -330,6 +330,7 @@ fn card(owner: Location, item: ContentItem) -> Option<Card> {
         views: metadata.as_ref().and_then(|v| v.views),
         duration: metadata.as_ref().and_then(|v| v.duration),
         document: None,
+        post: None,
         owner_id: None,
         danmaku: None,
         history_key: None,

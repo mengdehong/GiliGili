@@ -213,6 +213,7 @@ fn card(item: SearchItem) -> Option<Card> {
         duration,
         views,
         document: None,
+        post: None,
         owner_id: item.uid,
         danmaku: None,
         history_key: None,

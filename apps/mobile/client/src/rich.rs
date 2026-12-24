@@ -186,8 +186,11 @@ pub struct Picture {
 }
 
 pub fn pictures(comment: &Comment) -> Vec<Picture> {
-    comment
-        .pictures
+    images(&comment.pictures)
+}
+
+pub(crate) fn images(pictures: &[app_core::comments::Picture]) -> Vec<Picture> {
+    pictures
         .iter()
         .filter_map(|p| {
             Some(Picture {
