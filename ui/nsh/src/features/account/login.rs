@@ -1103,7 +1103,6 @@ fn login_mark(size: f32, animate: bool) -> View {
         .child(when(
             move || running.get(),
             move || {
-                let progress = progress.clone();
                 let outline = outline.clone();
                 canvas(move || {
                     let scale = size / 128.;
