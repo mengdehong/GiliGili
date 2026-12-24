@@ -96,6 +96,12 @@ impl PageRail {
         {
             return;
         }
+        if self.active == Primary::Search {
+            b.search.set(false);
+            dismiss_keyboard();
+            b.select_rail(item);
+            return;
+        }
         b.sheet.set(None);
         if b.route.with_untracked(|r| destination(r, b.shell.family)) != item {
             b.select_rail(item);

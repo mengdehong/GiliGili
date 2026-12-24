@@ -77,7 +77,7 @@ impl Search {
         p.content_width() >= 840.
     }
 
-    pub(super) fn large_search(self, rail: View) -> View {
+    pub(super) fn large_search(self, rail: PageRail) -> View {
         self.refresh_directory();
         let ctx = self.shell.ui_ctx;
         let bar = chrome::toolbar_at(
@@ -208,20 +208,18 @@ impl Search {
                         })),
                 ),
             );
-        view()
-            .absolute()
-            .inset_0()
-            .bg(tokens::BG)
-            .child(chrome::workspace(
-                bar,
-                rail,
+        view().absolute().inset_0().bg(tokens::BG).child(bar).child(
+            rail.body(
+                ctx,
                 view()
                     .flex_1()
                     .min_h_0()
                     .pr(move || px(ctx.get().overscan_padding().right))
                     .pb(move || px(ctx.get().overscan_padding().bottom.max(keyboard_height().0)))
                     .child(contents),
-            ))
+                || false,
+            ),
+        )
     }
 
     fn switch(self, tab: Tab, title: &'static str) -> View {

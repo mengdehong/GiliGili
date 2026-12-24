@@ -2185,7 +2185,8 @@ impl Browser {
         search::global(
             self.shell,
             query,
-            (self.shell.family == UiFamily::LargeScreen).then(|| self.rail(false)),
+            (self.shell.family == UiFamily::LargeScreen)
+                .then(|| PageRail::new(Some(self), Primary::Search, || false)),
             move |result| match result {
                 None => self.search.set(false),
                 Some(Selection::Topics(term)) => {

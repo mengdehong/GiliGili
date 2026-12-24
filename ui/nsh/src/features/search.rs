@@ -2,6 +2,7 @@ mod large_screen;
 mod navigation;
 mod words;
 
+use super::feed::PageRail;
 use super::*;
 use crate::{
     kit::{
@@ -23,6 +24,7 @@ use words::Words;
 struct Search {
     shell: Shell,
     scope: Scope,
+    sidebar: Option<PageRail>,
     input: ElementRef,
     list: ElementRef,
     term: Signal<String>,
@@ -64,7 +66,7 @@ enum Scope {
 pub(super) fn global(
     shell: Shell,
     query: Query,
-    sidebar: Option<View>,
+    sidebar: Option<PageRail>,
     finish: impl Fn(Option<Selection>) + 'static,
 ) -> View {
     let initial = query.term.clone();
@@ -90,7 +92,7 @@ pub(super) fn within(
     )
 }
 
-fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<View>) -> View {
+fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<PageRail>) -> View {
     let options = shell.preferences.with_untracked(|p| p.search);
     let panel = Search {
         tabs: stored(
@@ -108,6 +110,7 @@ fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<View>) -> V
         default_request: Task::new(),
         shell,
         scope,
+        sidebar,
         input: element_ref(),
         list: element_ref(),
         term: signal(initial),
@@ -209,6 +212,9 @@ impl Search {
     }
 
     fn back(self) {
+        if self.sidebar.is_some_and(|rail| rail.key("back", false)) {
+            return;
+        }
         if self.confirm.get_untracked() {
             self.confirm.set(false);
             self.delete.set(false);
@@ -427,6 +433,12 @@ impl Search {
             return;
         }
         let focus = self.focused.get_untracked();
+        if self
+            .sidebar
+            .is_some_and(|rail| rail.key(key, focus == Item::Back))
+        {
+            return;
+        }
         match key {
             "ok" => self.activate(focus),
             "search" => self.activate(Item::Field),
@@ -465,7 +477,9 @@ impl Search {
     }
 
     fn active(self, item: Item) -> bool {
-        self.shell.keys.get() && self.focused.get() == item
+        self.shell.keys.get()
+            && !self.sidebar.is_some_and(PageRail::focused)
+            && self.focused.get() == item
     }
 
     fn view(self) -> View {
