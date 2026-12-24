@@ -18,7 +18,6 @@ fn focused(ui: &mut Headless, id: &'static str) -> Result<(), &'static str> {
 }
 
 #[test]
-#[ignore = "guest app with a temporary settings store"]
 fn remote_and_touch_after_many_rows() -> Result<(), &'static str> {
     let (_private, mut ui) = guest()?;
     expect(&mut ui, "id:rail-settings")?;
@@ -31,7 +30,14 @@ fn remote_and_touch_after_many_rows() -> Result<(), &'static str> {
     .map_err(|_| "resize")?;
     // Switch to Subtitles category, verify recycled rows, then verify Danmaku & Playback.
     ui.press("id:settings-cat-2").map_err(|_| "danmaku cat")?;
-    for _ in 0..20 {
+    for _ in 0..40 {
+        if ui
+            .screen()
+            .accessibility_state("id:settings-caption-position")
+            .is_ok_and(|state| state.selected)
+        {
+            break;
+        }
         key(&mut ui, "down")?;
     }
     focused(&mut ui, "id:settings-caption-position")?;

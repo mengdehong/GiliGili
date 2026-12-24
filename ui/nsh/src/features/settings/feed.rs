@@ -34,10 +34,9 @@ impl Entry {
 
     fn row(self, prefs: &FeedPrefs) -> Choice {
         let f = &prefs.filters;
-        let toggle = |title, on| Choice::new(title, if on { "开启" } else { "关闭" }, on);
         match self {
             Self::Source => Choice::new("首页推荐来源", source_label(prefs), false),
-            Self::Keep => toggle("刷新时保留推荐", prefs.keep_on_refresh),
+            Self::Keep => Choice::toggle("刷新时保留推荐", prefs.keep_on_refresh),
             Self::Text(field) => {
                 let saved = field.saved(prefs);
                 let detail = match field {
@@ -56,9 +55,9 @@ impl Entry {
                 };
                 Choice::new(field.label(), detail, false)
             }
-            Self::Exempt => toggle("推荐豁免已关注 UP 主", f.exempt_followed),
+            Self::Exempt => Choice::toggle("推荐豁免已关注 UP 主", f.exempt_followed),
             Self::Hidden => Choice::new("屏蔽的 UP 主", "本机名单", false),
-            Self::Related => toggle("同时过滤相关视频", f.apply_to_related),
+            Self::Related => Choice::toggle("同时过滤相关视频", f.apply_to_related),
         }
     }
 }

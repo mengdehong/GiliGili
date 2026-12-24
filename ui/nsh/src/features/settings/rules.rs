@@ -413,7 +413,7 @@ impl Rules {
                                     } else if self.regex.get() {
                                         "Rust 正则，不带斜杠。用 (?i) 忽略大小写。"
                                     } else {
-                                        "关键词区分大小写。选择已有内容可以编辑。"
+                                        "关键词区分大小写。"
                                     }
                                 })
                                 .text_size(move || {

@@ -26,6 +26,14 @@ fn steps(ui: &mut Headless, keys: &[&'static str]) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn expect_hidden_home_tab(ui: &mut Headless) -> Result<(), &'static str> {
+    ui.wait_until("hidden home tab", Duration::from_secs(3), |s| {
+        s.accessibility_state("id:nav-tab-0")
+            .is_ok_and(|state| state.checked == Some(nsh_core::Checked::False))
+    })
+    .map_err(|_| "hidden home tab")
+}
+
 fn edit(ui: &mut Headless) -> Result<(), &'static str> {
     ui.send_host_event("lab.shortcut", json!("secondary-,"))
         .map_err(|_| "settings")?;
@@ -122,11 +130,7 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
 
     ui.press("id:search-open")?;
     ui.wait_for("id:search-recent")?;
-    ui.drag(
-        "text:暂无搜索记录。支持 BV、av、cv、图文、直播和 UP 主空间链接。",
-        left,
-        DragOptions::default(),
-    )?;
+    ui.drag("text:暂无搜索记录", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:search-hot"));
     ui.send_host_event("lab.key", json!("back"))?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
@@ -225,7 +229,7 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     assert!(selected(ui.screen(), "id:video-card-1"));
     edit(&mut ui)?;
     steps(&mut ui, &["down", "ok", "down", "ok"])?;
-    expect(&mut ui, "text:已隐藏")?;
+    expect_hidden_home_tab(&mut ui)?;
     steps(&mut ui, &["back", "back", "back"])?;
     expect(&mut ui, "id:video-card-0")?;
     assert!(ui.screen().id("id:home-tab-0").is_err());
@@ -240,7 +244,7 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     steps(&mut ui, &["down", "ok", "pageDown", "ok"])?;
     expect(&mut ui, "text:恢复默认首页栏目？")?;
     key(&mut ui, "ok")?;
-    expect(&mut ui, "text:已隐藏")?;
+    expect_hidden_home_tab(&mut ui)?;
     steps(&mut ui, &["ok", "down", "ok"])?;
     expect(&mut ui, "id:navigation-order")?;
     steps(&mut ui, &["back", "back", "back"])?;

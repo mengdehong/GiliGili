@@ -104,12 +104,10 @@ struct Entry {
 impl Entry {
     fn detail(self) -> &'static str {
         match self {
-            Self {
-                item: Item::Link(Primary::Search),
-                ..
-            } => "始终显示",
-            Self { visible: false, .. } => "已隐藏",
             Self { startup: true, .. } => "启动页",
+            Self {
+                can_toggle: false, ..
+            } => "始终显示",
             _ => "",
         }
     }

@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
     kit::{
-        controls::icon_button,
+        controls::{icon_button, switch_indicator, switch_state},
         focus::{focus_chrome, shows_focus},
         sheet::SheetPresentation,
     },
-    tokens::{self, ControlScale, TypeScale},
+    tokens::{self, TypeScale},
 };
 
 impl Editor {
@@ -19,7 +19,7 @@ impl Editor {
         };
         let hint = move || match (ctx.get().is_remote(), group) {
             (true, _) => "左右键移位，确认键切换显示",
-            (false, Group::Tabs) => "点栏目切换显示，用箭头调整顺序",
+            (false, Group::Tabs) => "至少保留一个栏目",
             (false, Group::Rail) => "首页和设置固定在两端，搜索位于顶部",
         };
 
@@ -157,13 +157,13 @@ impl Editor {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .role(AccessibilityRole::Button)
-                    .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
                     .on_press(toggle)
                     .hover(|v| v.bg(rgb(tokens::HOVER)));
                 match list_item(panel.rows, at) {
                     Some(entry) => self.order_entry(group, index, entry, button),
                     None => button
+                        .role(AccessibilityRole::Button)
+                        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
                         .justify_center()
                         .label("恢复默认")
                         .test_id("nav-reset")
@@ -186,23 +186,23 @@ impl Editor {
         let name = entry.item.label();
         let detail = entry.detail();
         let id = entry.item.id();
-        let status = if !detail.is_empty() { detail } else { "显示" };
+        let enabled = move || entry.can_toggle && !self.busy.get();
+        let focused = move || self.shell.keys.get() && self.navigation.focus.get() == index;
         let title = button
             .flex_row()
             .items_center()
             .gap(px(tokens::space::SM))
-            .label(format!("{name}，{status}"))
+            .role(AccessibilityRole::Switch)
+            .label(if detail.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}，{detail}")
+            })
             .test_id(&id)
-            .child(dynamic(move || {
-                let size = ControlScale::for_distance(ctx.get().distance).icon * 0.9;
-                icon(if visible { EYE } else { HIDDEN }, size, move || {
-                    rgb(if visible {
-                        tokens::ACCENT
-                    } else {
-                        tokens::MUTED
-                    })
-                })
-            }))
+            .disabled(move || !enabled())
+            .accessibility_state(move || {
+                switch_state(visible, shows_focus(ctx.get(), focused()), enabled())
+            })
             .child(
                 text(name)
                     .flex_1()
@@ -211,7 +211,7 @@ impl Editor {
                     .text_color(rgb(if visible { tokens::INK } else { tokens::MUTED }))
                     .number_of_lines(1),
             )
-            .child(
+            .children((!detail.is_empty()).then(|| {
                 text(detail)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
                     .text_color(rgb(if entry.startup {
@@ -219,7 +219,11 @@ impl Editor {
                     } else {
                         tokens::MUTED
                     }))
-                    .number_of_lines(1),
+                    .number_of_lines(1)
+            }))
+            .child(
+                switch_indicator(ctx, move || visible)
+                    .opacity(move || if enabled() { 1. } else { 0.45_f32 }),
             );
         let is_remote = ctx.get_untracked().is_remote();
         view()
