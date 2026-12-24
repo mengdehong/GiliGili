@@ -17,8 +17,8 @@ use crate::features::output::{self, Levels};
 use crate::kit::{
     player_chrome::{
         HudAction, QuickActionTile, ToolEntry, bottom_scrim, floating_pill_button, hud_action,
-        hud_bar_container, hud_chip, hud_icon_button, hud_switch, more_tools_key,
-        more_tools_sheet_with_quick_actions, status_overlay, top_scrim,
+        hud_bar_container, hud_chip, hud_icon_button, hud_switch, more_tools_key, status_overlay,
+        tools_menu, top_scrim,
     },
     sheet::{SheetConfig, adaptive_sheet, sheet_key, sheet_row},
 };
@@ -127,6 +127,9 @@ struct Room {
     hide: Task,
     menu: Signal<bool>,
     menu_title: Signal<SharedString>,
+    quality_button: ElementRef,
+    volume_button: ElementRef,
+    more_button: ElementRef,
     menu_rows: Stored<Vec<(String, String, bool)>>,
     menu_focus: Signal<usize>,
     menu_list: ElementRef,
@@ -214,6 +217,9 @@ pub(super) fn page(
         visible: signal(true),
         hide: Task::new(),
         menu: signal(false),
+        quality_button: element_ref(),
+        volume_button: element_ref(),
+        more_button: element_ref(),
         menu_title: signal(SharedString::from("画质与线路")),
         menu_rows: stored(Vec::new()),
         menu_focus: signal(0),
@@ -665,6 +671,9 @@ impl Room {
         self.more_open.set(false);
         self.levels.clear();
         self.hide.cancel();
+        if self.use_popover() {
+            self.visible.set(true);
+        }
         self.menu.set(true);
     }
 
@@ -832,6 +841,9 @@ impl Room {
         self.more_actions.replace(actions);
         self.more_entries.set(entries);
         self.more_focus.set(first);
+        if self.use_popover() {
+            self.visible.set(true);
+        }
         self.more_open.set(true);
     }
 
@@ -1066,6 +1078,21 @@ impl Room {
             return;
         }
         if self.menu.get_untracked() {
+            if self.use_popover() && self.volume_menu() {
+                match key {
+                    "left" | "right" => {
+                        let current = self.levels.volume.get_untracked().level;
+                        self.levels.set_level(if key == "left" {
+                            current.saturating_sub(5)
+                        } else {
+                            (current + 5).min(100)
+                        });
+                    }
+                    "ok" | "menu" | "back" => self.back(),
+                    _ => {}
+                }
+                return;
+            }
             let count = self.menu_rows.with(|r| r.len());
             if sheet_key(
                 key,
@@ -1134,10 +1161,17 @@ impl Room {
 
     fn control(self, tool: Tool) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
-        let focused = move || self.focus.get() == tool;
+        let focused = move || self.focus.get() == tool && !self.menu.get() && !self.more_open.get();
         let press = move || {
             self.shell.note_touch_input();
             self.focus.set(tool);
+            if self.use_popover()
+                && ((tool == Tool::More && self.more_open.get_untracked())
+                    || (tool == Tool::Quality && self.menu.get_untracked() && !self.volume_menu()))
+            {
+                self.back();
+                return;
+            }
             self.activate(tool);
         };
         match tool {
@@ -1191,6 +1225,7 @@ impl Room {
                 move || self.more_open.get(),
                 press,
             )
+            .element_ref(&self.more_button)
             .test_id("live-more")
             .into_element(),
             Tool::Play => {
@@ -1236,11 +1271,13 @@ impl Room {
                         "live-mute".to_owned()
                     }
                 })
+                .element_ref(&self.volume_button)
                 .on_long_press(move || self.show_sound())
                 .into_element()
             }
             Tool::Quality => hud_chip(ctx, move || self.quality.get(), focused, || false, press)
                 .max_w(move || px(if ctx.get().is_tv() { 144. } else { 92. }))
+                .element_ref(&self.quality_button)
                 .test_id("live-quality")
                 .into_element(),
         }
@@ -1250,7 +1287,26 @@ impl Room {
         let ctx = self.shell.ui_ctx;
         let title = self.menu_title.get_untracked();
         let rows = self.menu_rows;
-        let config = SheetConfig::new("live-options", title).translucent();
+        let popup = self.use_popover();
+        let volume = self.volume_menu();
+        if popup && volume {
+            return self.menu_popover(
+                title,
+                self.volume_button,
+                2,
+                crate::kit::sheet::percent_slider(
+                    ctx,
+                    "播放器音量",
+                    move || self.levels.volume.get().level,
+                    || true,
+                    move |v| {
+                        self.shell.note_touch_input();
+                        self.levels.set_level(v);
+                    },
+                )
+                .test_id("live-volume"),
+            );
+        }
         let body = list(rows.with(|r| r.len()), move |at| {
             let entry = move || rows.with(|r| r.get(at.index()).cloned());
             let detail =
@@ -1277,7 +1333,16 @@ impl Room {
         .row_gap(px(tokens::space::XS))
         .estimated_item_size(px(ctx.get_untracked().sheet_row_height()));
 
-        adaptive_sheet(ctx, config, move || self.back(), body)
+        if popup {
+            self.menu_popover(title, self.quality_button, rows.with(|r| r.len()) + 1, body)
+        } else {
+            adaptive_sheet(
+                ctx,
+                SheetConfig::new("live-options", title).translucent(),
+                move || self.back(),
+                body,
+            )
+        }
     }
 
     fn render(self) -> View {
@@ -1396,8 +1461,7 @@ impl Room {
             .child(when(
                 move || {
                     self.visible.get()
-                        && !self.menu.get()
-                        && !self.more_open.get()
+                        && (self.use_popover() || (!self.menu.get() && !self.more_open.get()))
                         && !self.chat.reading.get()
                         && !self.statistics.visible.get()
                         && !self.sleep_menu.showing()
@@ -1510,22 +1574,25 @@ impl Room {
                 move || stage_side(false).child(self.control(Tool::Rotate)),
             ))
             .child(dynamic(move || self.levels.indicator()))
-            .child(when(self.more_open, move || {
-                more_tools_sheet_with_quick_actions(
-                    ctx,
-                    "直播工具",
-                    self.more_quick_actions,
-                    self.more_entries,
-                    self.more_focus,
-                    move || {
-                        self.more_open.set(false);
-                        self.reveal();
-                    },
-                    move |i| self.choose_more_quick(i),
-                    move |i| self.choose_more(i),
-                )
+            .child(dynamic(move || {
+                self.more_open.get().then(|| {
+                    tools_menu(
+                        ctx,
+                        "直播工具",
+                        self.use_popover().then_some(self.more_button),
+                        self.more_quick_actions,
+                        self.more_entries,
+                        self.more_focus,
+                        move || {
+                            self.more_open.set(false);
+                            self.reveal();
+                        },
+                        move |i| self.choose_more_quick(i),
+                        move |i| self.choose_more(i),
+                    )
+                })
             }))
-            .child(when(self.menu, move || self.menu_sheet()))
+            .child(dynamic(move || self.menu.get().then(|| self.menu_sheet())))
             .child(when(self.chat.reading, move || self.chat.transcript(ctx)))
             .child(
                 self.sleep_menu

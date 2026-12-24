@@ -1,6 +1,33 @@
 use super::*;
 
 impl Room {
+    pub(super) fn use_popover(self) -> bool {
+        self.shell.family == UiFamily::LargeScreen && self.shell.ui_ctx.get().safe_width() >= 500.
+    }
+
+    pub(super) fn volume_menu(self) -> bool {
+        self.settings
+            .with(|settings| matches!(settings.first(), Some(Setting::Volume(_))))
+    }
+
+    pub(super) fn menu_popover(
+        self,
+        title: SharedString,
+        anchor: ElementRef,
+        rows: usize,
+        body: impl IntoElement + 'static,
+    ) -> View {
+        crate::kit::sheet::Popover {
+            id: "live-options",
+            anchor,
+            title,
+            back: false,
+            width: if self.shell.tv { 330. } else { 270. },
+            rows,
+        }
+        .view(self.shell.ui_ctx, body, |_| {}, move || self.back())
+    }
+
     pub(super) fn large_controls(self) -> View {
         let ctx = self.shell.ui_ctx;
         let tools: Vec<_> = self
