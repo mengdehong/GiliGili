@@ -1,7 +1,8 @@
 mod common;
 
 use common::*;
-use nsh_testing::Headless;
+use nsh_core::prelude::{point, px};
+use nsh_testing::{DragOptions, Headless};
 
 #[test]
 #[ignore = "uses a public upload and guest recommendations"]
@@ -16,9 +17,14 @@ fn fullscreen_browsing_on_tablet() -> Result<(), &'static str> {
     expect(&mut ui, "id:comment-0")?;
     ui.press("id:comment-0").map_err(|_| "comment")?;
     expect(&mut ui, "id:comment-replies")?;
+    let right = point(px(128.), px(5.));
+    ui.drag("id:comment-replies", right, DragOptions::default())
+        .map_err(|_| "swipe replies")?;
+    assert!(ui.screen().id("id:comment-replies").is_ok());
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:comment-replies").is_err());
-    key(&mut ui, "left")?;
+    ui.drag("id:comment-0", right, DragOptions::default())
+        .map_err(|_| "swipe drawer")?;
     expect(&mut ui, "id:player-fullscreen-drawer")?;
     assert!(stage_size(&ui)?.width.0 < 640.);
     expect(&mut ui, "id:drawer-related-0")?;
