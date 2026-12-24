@@ -560,6 +560,29 @@ impl UiContext {
         !self.is_phone() && stage_width >= 560.
     }
 
+    pub(crate) fn playback_panel_insets(&self) -> Inset {
+        if self.is_phone() {
+            return Inset::ZERO;
+        }
+        let w = self.viewport.width.0;
+        let h = self.viewport.height.0;
+        if self.prefers_bottom_sheet() {
+            let video = (w * 9. / 16.).clamp(h * (1. - self.sheet_max_height_ratio()), h * 0.52);
+            Inset::new(0., 0., h - video, 0.)
+        } else {
+            let width = (self.sheet_drawer_width() + self.overscan_padding().right).min(w * 0.48);
+            Inset::new(0., width, 0., 0.)
+        }
+    }
+
+    pub(crate) fn drawer_related_columns(&self) -> usize {
+        if self.is_tablet() && self.playback_panel_insets().bottom - self.safe_area.bottom >= 400. {
+            self.detail_related_columns(self.safe_width())
+        } else {
+            1
+        }
+    }
+
     // ---- Sheet, Search & Settings queries ----
 
     /// Bottom Sheet on portrait Phone & Medium Tablet; Right Drawer on TV, Expanded Tablet & Landscape Phone.
@@ -1018,6 +1041,36 @@ mod tests {
             DeviceKind::from_platform(None, false, false, false),
             DeviceKind::Handheld
         );
+    }
+
+    #[test]
+    fn fullscreen_browsing_reserves_video_space_on_large_screens() {
+        for device in [DeviceKind::AndroidTv, DeviceKind::AppleTv] {
+            let tv = ctx(
+                device,
+                device.default_input(),
+                960.,
+                540.,
+                Inset::ZERO,
+                None,
+            );
+            assert_eq!(tv.playback_panel_insets(), Inset::new(0., 404., 0., 0.));
+        }
+        let tablet = |width, height| {
+            ctx(
+                DeviceKind::Handheld,
+                InputMode::Touch,
+                width,
+                height,
+                Inset::ZERO,
+                Some(800.),
+            )
+            .playback_panel_insets()
+        };
+        assert_eq!(tablet(1280., 800.), Inset::new(0., 340., 0., 0.));
+        assert_eq!(tablet(800., 1280.), Inset::new(0., 0., 830., 0.));
+        assert_eq!(tablet(800., 600.).bottom, 288.);
+        assert_eq!(tablet(412., 915.), Inset::ZERO);
     }
 
     #[test]

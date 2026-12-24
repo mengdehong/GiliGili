@@ -175,7 +175,7 @@ impl Discussion {
         false
     }
 
-    fn close_replies(self) {
+    pub(super) fn close_replies(self) {
         if let Some(panel) = self.thread.replace(None) {
             panel.cancel();
         }
@@ -198,6 +198,9 @@ impl Discussion {
                         .map(|a| a.id);
                     let panel = replies::Panel::new(self.shell, topic, root, self.links, target);
                     self.thread.replace(Some(panel));
+                    cleanup(move || {
+                        self.thread.replace(None);
+                    });
                     view()
                         .absolute()
                         .inset_0()
@@ -210,7 +213,7 @@ impl Discussion {
 
     pub(super) fn view(
         self,
-        panel: ElementRef,
+        attach: impl FnOnce(List) -> List,
         focused: impl Fn(usize) -> bool + Copy + 'static,
         press: impl Fn(usize) + Copy + 'static,
     ) -> View {
@@ -227,7 +230,7 @@ impl Discussion {
                 },
             ))
             .child(
-                list(
+                attach(list(
                     move || self.rows.with(Vec::len),
                     move |at| {
                         view().w_full().child(dynamic(move || {
@@ -237,8 +240,7 @@ impl Discussion {
                             Some(untracked(|| self.card(row, index, pinned, focused, press)))
                         }))
                     },
-                )
-                .element_ref(&panel)
+                ))
                 .flex_1()
                 .content_padding(px(10.))
                 .row_gap(px(8.))

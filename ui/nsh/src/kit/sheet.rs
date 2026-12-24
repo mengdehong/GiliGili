@@ -41,6 +41,7 @@ pub struct SheetConfig {
     pub show_back: bool,
     /// Omit the default title header row when the body renders its own top bar (e.g. tabs).
     pub hide_header: bool,
+    pub alongside_video: bool,
 }
 
 impl SheetConfig {
@@ -52,6 +53,7 @@ impl SheetConfig {
             translucent: false,
             show_back: false,
             hide_header: false,
+            alongside_video: false,
         }
     }
 
@@ -91,6 +93,13 @@ pub fn adaptive_sheet(
     on_dismiss: impl Fn() + Copy + 'static,
     body: impl IntoElement + 'static,
 ) -> View {
+    let reserved = move || {
+        if config.alongside_video {
+            ctx.get().playback_panel_insets()
+        } else {
+            crate::policy::Inset::ZERO
+        }
+    };
     let translucent = config.translucent;
     let show_back = config.show_back;
     let hide_header = config.hide_header;
@@ -195,6 +204,9 @@ pub fn adaptive_sheet(
             match SheetPresentation::from_context(policy) {
                 SheetPresentation::BottomSheet => px(policy.viewport.width.0),
                 SheetPresentation::RightDrawer => {
+                    if reserved().right > 0. {
+                        return px(reserved().right);
+                    }
                     let pad = policy.overscan_padding();
                     let max_w = (policy.viewport.width.0 - pad.left).max(240.);
                     px((policy.sheet_drawer_width() + pad.right).min(max_w))
@@ -205,6 +217,9 @@ pub fn adaptive_sheet(
             let policy = ctx.get();
             match SheetPresentation::from_context(policy) {
                 SheetPresentation::BottomSheet => {
+                    if reserved().bottom > 0. {
+                        return px(reserved().bottom);
+                    }
                     px((policy.viewport.height.0 * policy.sheet_max_height_ratio()).max(200.))
                 }
                 SheetPresentation::RightDrawer => px(policy.viewport.height.0),
@@ -271,7 +286,13 @@ pub fn adaptive_sheet(
         .test_id(config.test_id)
         .absolute()
         .inset_0()
-        .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::BACKDROP_ALPHA))
+        .bg(move || {
+            if reserved() == crate::policy::Inset::ZERO {
+                rgb(tokens::player::SCRIM).opacity(tokens::player::BACKDROP_ALPHA)
+            } else {
+                tokens::transparent()
+            }
+        })
         .justify_end()
         .items_end()
         // Backdrop press dismisses the sheet without letting taps fall through.

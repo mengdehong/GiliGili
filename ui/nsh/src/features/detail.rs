@@ -67,6 +67,14 @@ enum Focus {
     Row(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelatedState {
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+}
+
 #[derive(Clone, Copy)]
 struct Details {
     shell: Shell,
@@ -82,13 +90,12 @@ struct Details {
     tab: Signal<Tab>,
     about_expanded: Signal<bool>,
     focus: Signal<Focus>,
-    drawer_focus: Signal<usize>,
+    drawer_focus: [Signal<usize>; 3],
     drawer_panel: ElementRef,
     panel: ElementRef,
     scroll: Stored<ScrollEvent>,
     related: Signal<Vec<Card>>,
-    related_error: Signal<bool>,
-    related_started: Stored<bool>,
+    related_state: Signal<RelatedState>,
     get_related: Task,
     discussion: Discussion,
     notes: notes::Panel,
@@ -268,7 +275,9 @@ impl Details {
             player::Launch {
                 playlist: nav.playlist,
                 start_audio: nav.take_audio_start(),
+                opened_from_drawer: nav.opened_from_drawer(),
                 returning: resume.as_ref().map(|s| s.player.clone()),
+                drawer: resume.as_ref().and_then(|s| s.drawer),
             },
             computed(move || locator.visible()),
             move |target| nav.replace(target),
@@ -276,10 +285,15 @@ impl Details {
         );
         let layout = computed(move || {
             let policy = shell.policy();
-            let layout = Layout::read(policy, player.fills_window(), player.inline_aspect());
+            let mut layout = Layout::read(policy, player.fills_window(), player.inline_aspect());
             if player.showing_story() {
                 layout.story(policy.is_tv())
             } else {
+                if player.drawer.get().is_some() && !shell.in_pip.get() {
+                    let panel = policy.playback_panel_insets();
+                    layout.player_w -= panel.right;
+                    layout.player_h -= panel.bottom;
+                }
                 layout
             }
         });
@@ -312,13 +326,12 @@ impl Details {
             tab: signal(initial_tab),
             about_expanded: signal(false),
             focus: signal(Focus::Player),
-            drawer_focus: signal(0),
+            drawer_focus: std::array::from_fn(|_| signal(0)),
             drawer_panel: element_ref(),
             panel: element_ref(),
             scroll: stored(ScrollEvent::default()),
             related,
-            related_error: signal(false),
-            related_started: stored(false),
+            related_state: signal(RelatedState::Idle),
             get_related: Task::new(),
             notes: notes::Panel::new(shell),
             discussion: Discussion::new(
@@ -329,6 +342,15 @@ impl Details {
             links,
             saved: saved::Button::new(shell, data),
         };
+        if this.player.has_episodes() {
+            let tab = FullscreenDrawerTab::Episodes;
+            let backing = this.drawer_backing_tab(tab);
+            effect(move || {
+                this.player.order_changed.get();
+                let row = this.active_row(backing);
+                this.drawer_row(tab).set(row.unwrap_or(0));
+            });
+        }
         links.bind(move |action| this.text_action(action));
         player.bind_exit(move || this.back());
         if nav.playlist.queued() {
@@ -344,44 +366,10 @@ impl Details {
                 this.player.on_blur_inline();
             }
         });
-        // Keep active tab valid when dynamic tabs (like Chapters) appear or disappear.
         effect(move || {
-            let list = this.tabs.get();
-            let current = this.tab.get_untracked();
-            if !list.contains(&current)
-                && let Some(&first) = list.first()
-            {
-                this.tab.set(first);
-            }
-        });
-        // Trigger lazy loading when TV fullscreen drawer opens Related or Comments.
-        effect(move || match this.player.drawer.get() {
-            Some(FullscreenDrawerTab::Related) => {
-                this.drawer_focus.set(0);
-                if this.related.with_untracked(Vec::is_empty) && !this.related_started.get() {
-                    this.load_related();
-                }
-            }
-            Some(FullscreenDrawerTab::Comments) => {
-                this.drawer_focus.set(0);
+            if this.player.drawer.get() == Some(FullscreenDrawerTab::Comments) {
                 this.discussion.show();
             }
-            Some(FullscreenDrawerTab::Episodes) => {
-                let initial = untracked(|| {
-                    if this.nav.playlist.queued() {
-                        this.active_episode(Tab::Queue)
-                    } else if this.data.get().series().is_some()
-                        || this.data.get().video.parts.len() > 1
-                    {
-                        this.active_episode(Tab::Parts)
-                    } else {
-                        this.active_episode(Tab::Collection)
-                    }
-                })
-                .unwrap_or(0);
-                this.drawer_focus.set(initial);
-            }
-            None => {}
         });
         if let Some(resume) = resume {
             this.restore(resume);
@@ -399,17 +387,30 @@ impl Details {
         } else if this.data.get().local().is_some() {
             this.tab.set(this.tabs.get_untracked()[0]);
         }
+        effect(move || {
+            let list = this.tabs.get();
+            let current = this.tab.get_untracked();
+            let active = list.iter().position(|&tab| tab == current);
+            if active.is_none()
+                && let Some(&first) = list.first()
+            {
+                this.tab.set(first);
+            }
+            if matches!(this.focus.get_untracked(), Focus::Tab(_))
+                || (active.is_none() && matches!(this.focus.get_untracked(), Focus::Row(_)))
+            {
+                this.focus.set(Focus::Tab(active.unwrap_or_default()));
+            }
+        });
         if this.data.get().is_upload() {
             effect(move || {
                 let embeds = this.shell.policy().detail_embeds_info_in_overview();
                 let tab = this.tab.get();
                 let wants_related = tab == Tab::Related
                     || (embeds && tab == Tab::About)
+                    || player.drawer.get() == Some(FullscreenDrawerTab::Related)
                     || player.needs_recommendations();
-                if wants_related
-                    && !this.related_started.get()
-                    && this.related.with_untracked(Vec::is_empty)
-                {
+                if wants_related && this.related_state.get_untracked() == RelatedState::Idle {
                     this.load_related();
                 }
             });
@@ -561,9 +562,8 @@ impl Details {
     }
 
     fn load_related(self) {
-        self.related_started.replace(true);
+        self.related_state.set(RelatedState::Loading);
         let data = self.data.get();
-        self.related_error.set(false);
         let filters = self
             .shell
             .preferences
@@ -573,8 +573,11 @@ impl Details {
             Priority::Interactive,
             move |app| catalog::related(app, &data.video, &filters),
             move |result| match result {
-                Ok(page) => self.related.set(page.items),
-                Err(_) => self.related_error.set(true),
+                Ok(page) => {
+                    self.related.set(page.items);
+                    self.related_state.set(RelatedState::Ready);
+                }
+                Err(_) => self.related_state.set(RelatedState::Failed),
             },
         );
     }
@@ -583,18 +586,9 @@ impl Details {
         if tab == Tab::Chapters {
             self.player.retry_chapters();
         }
-        let embeds = self
-            .shell
-            .policy_untracked()
-            .detail_embeds_info_in_overview();
-        if (tab == Tab::Related || (embeds && tab == Tab::About && self.data.get().is_upload()))
-            && self.tab.get_untracked() != tab
-            && self.related.with_untracked(Vec::is_empty)
-        {
-            self.load_related();
-        }
         if tab == Tab::Comments {
             if self.tab.get_untracked() == tab {
+                self.drawer_row(FullscreenDrawerTab::Comments).set(0);
                 self.discussion.toggle_sort(self.panel);
             } else {
                 self.discussion.show();
@@ -744,15 +738,7 @@ impl Details {
     fn drawer_tabs(self) -> Vec<FullscreenDrawerTab> {
         let mut list = Vec::new();
         let data = self.data.get();
-        if self.nav.playlist.queued()
-            || data.series().is_some()
-            || (!data.video.interactive && data.video.parts.len() > 1)
-            || data
-                .video
-                .collection
-                .as_ref()
-                .is_some_and(|c| c.episodes.len() > 1)
-        {
+        if self.player.has_episodes() {
             list.push(FullscreenDrawerTab::Episodes);
         }
         if data.local().is_none() && data.series().is_none() {
@@ -770,7 +756,7 @@ impl Details {
                 if self.nav.playlist.queued() {
                     Tab::Queue
                 } else if self.data.get().series().is_some()
-                    || self.data.get().video.parts.len() > 1
+                    || (!self.data.get().video.interactive && self.data.get().video.parts.len() > 1)
                 {
                     Tab::Parts
                 } else {
@@ -782,71 +768,90 @@ impl Details {
         }
     }
 
-    fn drawer_key(self, key: &str, current: FullscreenDrawerTab) -> bool {
-        if self.discussion.key(key) {
-            return true;
+    fn drawer_row(self, tab: FullscreenDrawerTab) -> Signal<usize> {
+        self.drawer_focus[tab as usize]
+    }
+
+    fn choose_drawer(self, current: FullscreenDrawerTab, index: usize) {
+        self.drawer_row(current).set(index);
+        let backing = self.drawer_backing_tab(current);
+        if backing == Tab::Comments {
+            self.discussion.open(index);
+            return;
         }
-        let tabs = self.drawer_tabs();
-        let tab_idx = tabs.iter().position(|&t| t == current).unwrap_or(0);
+        if backing == Tab::Related
+            || (backing == Tab::Collection && self.active_row(backing) != Some(index))
+        {
+            self.choose_in(backing, index);
+            return;
+        }
+        self.player.dismiss_drawer();
+        self.choose_in(backing, index);
+    }
+
+    fn active_row(self, tab: Tab) -> Option<usize> {
+        self.active_episode(tab)
+            .map(|row| row + usize::from(tab == Tab::Collection))
+    }
+
+    fn drawer_key(self, key: &str, current: FullscreenDrawerTab) {
+        if self.discussion.key(key) {
+            return;
+        }
         let backing = self.drawer_backing_tab(current);
         let count = self.count_for(backing);
-        let at = self.drawer_focus.get_untracked();
-        match key {
-            "back" => {
-                self.player.drawer.set(None);
-                true
-            }
-            "left" => {
-                if tab_idx > 0 {
-                    self.player.drawer.set(Some(tabs[tab_idx - 1]));
-                } else {
-                    self.player.drawer.set(None);
+        let focus = self.drawer_row(current);
+        let at = focus.get_untracked();
+        let columns = if backing == Tab::Related {
+            self.shell.policy_untracked().drawer_related_columns()
+        } else {
+            1
+        };
+        let next = match key {
+            "left" if columns == 2 && at % 2 == 1 => at - 1,
+            "right" if columns == 2 && at.is_multiple_of(2) && at + 1 < count => at + 1,
+            "left" | "right" => {
+                let tabs = self.drawer_tabs();
+                let index = tabs.iter().position(|&t| t == current).unwrap_or(0);
+                if key == "left" && index == 0 {
+                    self.player.dismiss_drawer();
+                } else if let Some(&next) =
+                    tabs.get(if key == "left" { index - 1 } else { index + 1 })
+                {
+                    self.player.drawer.set(Some(next));
                 }
-                true
+                return;
             }
-            "right" => {
-                if tab_idx + 1 < tabs.len() {
-                    self.player.drawer.set(Some(tabs[tab_idx + 1]));
-                }
-                true
+            "toggle" | "pause" | "play" => {
+                self.player.key(key);
+                return;
             }
-            "up" | "shiftTab" if count > 0 => {
-                let next = at.saturating_sub(1);
-                self.drawer_focus.set(next);
-                self.drawer_panel
-                    .scroll_to_index(next as u32, Percentage(0.4), px(0.), false);
-                true
+            "ok" if count == 0
+                && backing == Tab::Related
+                && self.related_state.get_untracked() == RelatedState::Failed =>
+            {
+                return self.load_related();
             }
-            "down" | "tab" if count > 0 => {
-                let next = (at + 1).min(count - 1);
-                self.drawer_focus.set(next);
-                self.drawer_panel
-                    .scroll_to_index(next as u32, Percentage(0.4), px(0.), false);
-                true
+            "ok" | "down"
+                if backing == Tab::Comments
+                    && self.discussion.failed.get_untracked()
+                    && (count == 0 || (key == "down" && at + 1 == count)) =>
+            {
+                return self.discussion.retry();
             }
-            "pageUp" if count > 0 => {
-                let next = at.saturating_sub(5);
-                self.drawer_focus.set(next);
-                self.drawer_panel
-                    .scroll_to_index(next as u32, Percentage(0.4), px(0.), false);
-                true
-            }
-            "pageDown" if count > 0 => {
-                let next = (at + 5).min(count - 1);
-                self.drawer_focus.set(next);
-                self.drawer_panel
-                    .scroll_to_index(next as u32, Percentage(0.4), px(0.), false);
-                true
-            }
-            "ok" if at < count => {
-                if backing != Tab::Comments {
-                    self.player.drawer.set(None);
-                }
-                self.choose_in(backing, at);
-                true
-            }
-            _ => true,
-        }
+            "ok" if at < count => return self.choose_drawer(current, at),
+            _ if count == 0 => return,
+            "up" => at.saturating_sub(columns),
+            "down" => (at + columns).min(count - 1),
+            "tab" => (at + 1).min(count - 1),
+            "shiftTab" => at.saturating_sub(1),
+            "pageUp" => at.saturating_sub(5 * columns),
+            "pageDown" => (at + 5 * columns).min(count - 1),
+            _ => return,
+        };
+        focus.set(next);
+        self.drawer_panel
+            .scroll_to_index(next as u32, Percentage(0.4), px(0.), false);
     }
 
     fn key(self, key: &str) {
@@ -864,10 +869,8 @@ impl Details {
         if self.saved.key(self, key) {
             return;
         }
-        if let Some(drawer_tab) = self.player.drawer.get_untracked()
-            && self.drawer_key(key, drawer_tab)
-        {
-            return;
+        if let Some(drawer_tab) = self.player.drawer.get_untracked() {
+            return self.drawer_key(key, drawer_tab);
         }
         if self.player.full.get_untracked()
             || self.player.selecting()
@@ -910,13 +913,6 @@ impl Details {
             .iter()
             .position(|t| *t == self.tab.get_untracked())
             .unwrap_or(0);
-        let related_cols = if self.tab.get_untracked() == Tab::Related {
-            let g = self.layout.get_untracked();
-            let pane_w = if g.two_pane { g.w - g.player_w } else { g.w };
-            self.shell.policy_untracked().detail_related_columns(pane_w)
-        } else {
-            1
-        };
         let has_save = self.data.get().is_upload();
         let has_dl = self.can_download();
         let has_author = self.author().is_some();
@@ -1003,10 +999,6 @@ impl Details {
                     Focus::Tab(active)
                 }
             }
-            (Focus::Row(i), "right") if related_cols == 2 && i % 2 == 0 && i + 1 < n => {
-                Focus::Row(i + 1)
-            }
-            (Focus::Row(i), "left") if related_cols == 2 && i % 2 == 1 => Focus::Row(i - 1),
             (Focus::Tab(0), "left") | (Focus::Tab(_), "up") | (Focus::Row(_), "left") => {
                 Focus::Player
             }
@@ -1047,27 +1039,24 @@ impl Details {
             }
             (Focus::Tab(_), "down")
                 if self.tab.get_untracked() == Tab::Related
-                    && self.related_error.get_untracked() =>
+                    && self.related_state.get_untracked() == RelatedState::Failed =>
             {
                 return self.load_related();
             }
             (Focus::Row(i), "ok") => return self.choose(i),
-            (Focus::Row(i), "up") if i < related_cols => Focus::Tab(active),
-            (Focus::Row(i), "up") => Focus::Row(i.saturating_sub(related_cols)),
-            (Focus::Row(i), "down") => Focus::Row((i + related_cols).min(n.saturating_sub(1))),
-            (Focus::Row(i), "pageDown") => {
-                Focus::Row((i + 5 * related_cols).min(n.saturating_sub(1)))
-            }
-            (Focus::Row(i), "pageUp") => Focus::Row(i.saturating_sub(5 * related_cols)),
+            (Focus::Row(0), "up") => Focus::Tab(active),
+            (Focus::Row(i), "up") => Focus::Row(i - 1),
+            (Focus::Row(i), "down") => Focus::Row((i + 1).min(n.saturating_sub(1))),
+            (Focus::Row(i), "pageDown") => Focus::Row((i + 5).min(n.saturating_sub(1))),
+            (Focus::Row(i), "pageUp") => Focus::Row(i.saturating_sub(5)),
             _ => return,
         };
         self.focus.set(next);
         if let Focus::Row(row) = next
             && self.tab.get_untracked() != Tab::About
         {
-            let list_row = if related_cols == 2 { row / 2 } else { row };
             self.panel
-                .scroll_to_index(list_row as u32, Percentage(0.4), px(0.), false);
+                .scroll_to_index(row as u32, Percentage(0.4), px(0.), false);
         }
     }
 
@@ -1589,12 +1578,12 @@ impl Details {
                         Tab::Collection => self.collection_list().into_element(),
                         Tab::Seasons => self.seasons().into_element(),
                         Tab::Chapters => self.chapters().into_element(),
-                        Tab::Related => self.related_list(g).into_element(),
+                        Tab::Related => self.related_list(false).into_element(),
                         Tab::Parts => self.parts_list().into_element(),
                         Tab::Comments => self
                             .discussion
                             .view(
-                                self.panel,
+                                |list| list.element_ref(&self.panel),
                                 move |index| self.focus.get() == Focus::Row(index),
                                 move |index| self.choose(index),
                             )
@@ -1603,7 +1592,10 @@ impl Details {
                         Tab::About => self.about(g).into_element(),
                     })),
             )
-            .child(self.discussion.replies())
+            .child(when(
+                move || !self.player.fills_window(),
+                move || self.discussion.replies(),
+            ))
             .child(when(
                 move || self.player.reading(),
                 move || self.player.reader_view(),
@@ -1624,11 +1616,14 @@ impl Details {
             let has_tabs = tabs.len() > 1;
             let mut config =
                 SheetConfig::new("player-fullscreen-drawer", current.label()).translucent();
+            config.alongside_video = true;
             if has_tabs {
                 config = config.without_header();
             }
             let dismiss = move || {
-                self.player.drawer.set(None);
+                if !self.discussion.key("back") {
+                    self.player.dismiss_drawer();
+                }
             };
             let tab_bar = has_tabs.then(|| {
                 view()
@@ -1692,6 +1687,9 @@ impl Details {
                         move |idx| {
                             let list = self.drawer_tabs();
                             if let Some(&t) = list.get(idx) {
+                                if t != current && self.discussion.in_replies() {
+                                    self.discussion.close_replies();
+                                }
                                 self.shell.note_touch_input();
                                 self.player.drawer.set(Some(t));
                             }
@@ -1700,16 +1698,16 @@ impl Details {
             });
 
             let content = match backing {
-                Tab::Queue => self.drawer_episodes_list(Tab::Queue).into_element(),
-                Tab::Parts => self.drawer_episodes_list(Tab::Parts).into_element(),
-                Tab::Collection => self.drawer_episodes_list(Tab::Collection).into_element(),
-                Tab::Related => self.drawer_related_list().into_element(),
+                Tab::Queue | Tab::Parts | Tab::Collection => {
+                    self.drawer_episodes_list(backing).into_element()
+                }
+                Tab::Related => self.related_list(true).into_element(),
                 Tab::Comments => view()
                     .flex_1()
                     .child(self.discussion.view(
-                        self.drawer_panel,
-                        move |i| self.drawer_focus.get() == i,
-                        move |i| self.choose_in(Tab::Comments, i),
+                        |list| self.drawer_list(current, list),
+                        move |i| self.drawer_row(current).get() == i,
+                        move |i| self.choose_drawer(current, i),
                     ))
                     .child(self.discussion.replies())
                     .into_element(),
@@ -1725,9 +1723,10 @@ impl Details {
     fn drawer_episodes_list(self, backing: Tab) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
         let count = self.count_for(backing);
-        let active_idx = untracked(|| self.active_episode(backing));
+        let active_idx = untracked(|| self.active_row(backing));
+        let focus = self.drawer_row(FullscreenDrawerTab::Episodes);
         let data = self.data;
-        list(count, move |at| {
+        let list = list(count, move |at| {
             let label_fn = move || {
                 let i = at.index();
                 match backing {
@@ -1784,53 +1783,37 @@ impl Details {
                 None,
                 label_fn,
                 None,
-                move || self.drawer_focus.get() == at.index(),
+                move || focus.get() == at.index(),
                 selected,
                 false,
                 true,
                 move || {
                     self.shell.note_touch_input();
-                    self.player.drawer.set(None);
-                    self.choose_in(backing, at.index());
+                    self.choose_drawer(FullscreenDrawerTab::Episodes, at.index());
                 },
             )
         })
         .flex_1()
-        .element_ref(&self.drawer_panel)
-        .initial_scroll_index(active_idx.unwrap_or(0))
         .content_padding(px(tokens::space::SM))
         .row_gap(px(tokens::space::XS))
-        .estimated_item_size(px(ctx.get_untracked().sheet_row_height()))
+        .estimated_item_size(px(ctx.get_untracked().sheet_row_height()));
+        self.drawer_list(FullscreenDrawerTab::Episodes, list)
     }
 
-    fn drawer_related_list(self) -> impl IntoElement {
-        let ctx = self.shell.ui_ctx;
-        list(
-            move || self.related.with(Vec::len),
-            move |at| {
-                let item = move || list_item(self.related, at);
-                kit::sheet::sheet_row(
-                    ctx,
-                    None,
-                    move || item().map_or_else(String::new, |c| c.title),
-                    None,
-                    move || self.drawer_focus.get() == at.index(),
-                    || false,
-                    false,
-                    true,
-                    move || {
-                        self.shell.note_touch_input();
-                        self.player.drawer.set(None);
-                        self.choose_in(Tab::Related, at.index());
-                    },
-                )
-            },
-        )
-        .flex_1()
-        .element_ref(&self.drawer_panel)
-        .content_padding(px(tokens::space::SM))
-        .row_gap(px(tokens::space::XS))
-        .estimated_item_size(px(ctx.get_untracked().sheet_row_height()))
+    fn drawer_list(self, tab: FullscreenDrawerTab, list: List) -> List {
+        let focus = self.drawer_row(tab);
+        let initial = focus.get_untracked();
+        list.element_ref(&self.drawer_panel)
+            .initial_scroll_index(initial)
+            .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+            .on_viewable_items_change(move |v: &ViewableItems| {
+                if self.shell.policy_untracked().is_touch()
+                    && let Some((first, last)) = v.viewable
+                    && !(first..=last).contains(&focus.get_untracked())
+                {
+                    focus.set(first);
+                }
+            })
     }
 
     /// Focusable list row helper — strictly guards focus ring via `ctx.shows_focus_ring()`
@@ -1857,23 +1840,37 @@ impl Details {
         )
     }
 
-    fn related_row(self, index: usize) -> View {
+    fn related_row(self, index: impl Fn() -> usize + Copy + 'static, drawer: bool) -> View {
         let ctx = self.shell.ui_ctx;
+        let focused = move || {
+            if drawer {
+                self.drawer_row(FullscreenDrawerTab::Related).get() == index()
+            } else {
+                self.tab.get() == Tab::Related && self.focus.get() == Focus::Row(index())
+            }
+        };
         let base = view()
             .w_full()
-            .rounded(px(tokens::radius::MD))
+            .role(AccessibilityRole::Button)
+            .label(move || {
+                self.related.with(|items| {
+                    items
+                        .get(index())
+                        .map_or_else(String::new, |item| item.title.clone())
+                })
+            })
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .p(px(tokens::space::SM - 2.))
             .hover(|s| s.bg(rgb(tokens::HOVER)))
             .on_press(move || {
                 self.shell.note_touch_input();
-                self.choose_in(Tab::Related, index);
+                if drawer {
+                    self.choose_drawer(FullscreenDrawerTab::Related, index());
+                } else {
+                    self.choose_in(Tab::Related, index());
+                }
             });
-        focus_ring_only(
-            base,
-            ctx,
-            move || self.tab.get() == Tab::Related && self.focus.get() == Focus::Row(index),
-            tokens::radius::MD,
-        )
+        focus_ring_only(base, ctx, focused, tokens::radius::MD)
     }
 
     fn chapters(self) -> View {
@@ -1910,12 +1907,17 @@ impl Details {
             }))
     }
 
-    fn related_card(self, index: usize, grid_tile: bool) -> View {
+    fn related_card(
+        self,
+        index: impl Fn() -> usize + Copy + 'static,
+        grid_tile: bool,
+        drawer: bool,
+    ) -> View {
         let ctx = self.shell.ui_ctx;
-        let item = move || self.related.with(|rows| rows.get(index).cloned());
+        let item = move || self.related.with(|rows| rows.get(index()).cloned());
         if grid_tile {
             // Portrait Tablet 2-column related card: vertical thumbnail-on-top tile.
-            self.related_row(index)
+            self.related_row(index, drawer)
                 .flex_1()
                 .min_w_0()
                 .flex_col()
@@ -1976,7 +1978,7 @@ impl Details {
         } else {
             // Single-column horizontal related row (Phone & Two-Pane Right Column):
             // 132dp crisp 16:9 thumbnail + 2-line title + `UP主 · 播放量` metadata.
-            self.related_row(index)
+            self.related_row(index, drawer)
                 .flex_row()
                 .gap(px(tokens::space::MD))
                 .child(
@@ -2050,68 +2052,61 @@ impl Details {
         }
     }
 
-    fn related_list(self, g: Memo<Layout>) -> View {
-        let ctx = self.shell.ui_ctx;
+    fn related_status(self) -> View {
+        match self.related_state.get() {
+            RelatedState::Idle | RelatedState::Loading => waiting("正在加载推荐…"),
+            RelatedState::Failed => notice(
+                "推荐加载失败".to_owned(),
+                Some(("重试", move || self.load_related())),
+            ),
+            RelatedState::Ready => waiting("暂无相关视频"),
+        }
+    }
+
+    fn related_list(self, drawer: bool) -> impl IntoElement {
         let columns = computed(move || {
-            let layout = g.get();
-            let pane_w = if layout.two_pane {
-                layout.w - layout.player_w
+            if drawer {
+                self.shell.policy().drawer_related_columns()
             } else {
-                layout.w
-            };
-            ctx.get().detail_related_columns(pane_w)
+                1
+            }
         });
-        view()
+        dynamic(move || {
+            let count = self.related.with(Vec::len);
+            if count == 0 {
+                return self.related_status().into_element();
+            }
+            let columns = columns.get();
+            let list = list(count, move |at| {
+                self.related_card(move || at.index(), columns == 2, drawer)
+                    .bind_test_id(move || {
+                        format!(
+                            "{}-related-{}",
+                            if drawer { "drawer" } else { "detail" },
+                            at.index()
+                        )
+                    })
+            })
             .flex_1()
-            .child(dynamic(move || {
-                let cols = columns.get();
-                if cols == 2 {
-                    list(
-                        move || self.related.with(Vec::len).div_ceil(2),
-                        move |at| {
-                            let left = at.index() * 2;
-                            let right = left + 1;
-                            let has_right = move || self.related.with(|r| right < r.len());
-                            view()
-                                .w_full()
-                                .flex_row()
-                                .gap(px(tokens::space::MD))
-                                .child(self.related_card(left, true))
-                                .child(
-                                    when(has_right, move || self.related_card(right, true))
-                                        .otherwise(|| view().flex_1()),
-                                )
-                        },
-                    )
-                    .key("related-grid-2")
-                    .element_ref(&self.panel)
-                    .flex_1()
-                    .estimated_item_size(px(230.))
-                    .content_padding(px(tokens::space::MD))
-                    .row_gap(px(tokens::space::MD))
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-                    .into_element()
-                } else {
-                    list(
-                        move || self.related.with(Vec::len),
-                        move |at| self.related_card(at.index(), false),
-                    )
-                    .key("related-list-1")
-                    .element_ref(&self.panel)
-                    .flex_1()
-                    .estimated_item_size(px(88.))
-                    .content_padding(px(tokens::space::SM))
-                    .row_gap(px(tokens::space::XS + 2.))
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
-                    .into_element()
-                }
+            .columns(columns as u32)
+            .column_gap(px(tokens::space::SM))
+            .estimated_item_size(px(if columns == 2 {
+                270.
+            } else if self.shell.tv {
+                98.
+            } else {
+                90.
             }))
-            .child(when(self.related_error, move || {
-                notice(
-                    "推荐加载失败".to_owned(),
-                    Some(("重试", move || self.load_related())),
-                )
-            }))
+            .content_padding(px(tokens::space::SM))
+            .row_gap(px(tokens::space::XS + 2.));
+            if drawer {
+                self.drawer_list(FullscreenDrawerTab::Related, list)
+            } else {
+                list.element_ref(&self.panel)
+                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+            }
+            .into_element()
+        })
     }
 
     fn parts_list(self) -> impl IntoElement {
@@ -2494,16 +2489,12 @@ impl Details {
                                     ),
                             )
                             .child(dynamic(move || {
-                                if self.related_error.get() {
-                                    return notice(
-                                        "推荐加载失败".to_owned(),
-                                        Some(("重试", move || self.load_related())),
-                                    )
-                                    .into_element();
-                                }
                                 let count = self.related.with(Vec::len);
                                 if count == 0 {
-                                    return view().into_element();
+                                    return view()
+                                        .h(px(128.))
+                                        .child(self.related_status())
+                                        .into_element();
                                 }
                                 let cols = related_cols.get();
                                 let pad = if ctx.get().is_tablet() {
@@ -2525,9 +2516,10 @@ impl Details {
                                                 .w_full()
                                                 .flex_row()
                                                 .gap(px(tokens::space::MD))
-                                                .child(self.related_card(left, true))
+                                                .child(self.related_card(move || left, true, false))
                                                 .child(if right < count {
-                                                    self.related_card(right, true).into_element()
+                                                    self.related_card(move || right, true, false)
+                                                        .into_element()
                                                 } else {
                                                     view().flex_1().into_element()
                                                 })
@@ -2539,9 +2531,9 @@ impl Details {
                                         .flex_col()
                                         .px(px(pad))
                                         .gap(px(tokens::space::XS + 2.))
-                                        .children(
-                                            (0..count).map(move |i| self.related_card(i, false)),
-                                        )
+                                        .children((0..count).map(move |i| {
+                                            self.related_card(move || i, false, false)
+                                        }))
                                         .into_element()
                                 }
                             }))

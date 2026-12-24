@@ -312,10 +312,7 @@ impl Player {
             self.tool.set(Some(t));
             self.activate(t);
         };
-        let has_episodes = self.has_episodes();
         let detail = self.detail.get();
-        let has_related = detail.local().is_none() && detail.series().is_none();
-        let has_comments = detail.local().is_none();
         let is_online = detail.local().is_none();
 
         view()
@@ -458,56 +455,7 @@ impl Player {
                                         tokens::player::INK,
                                     )),
                             )
-                            // Explicit in-fullscreen drawer triggers (Siri Remote reachable!).
-                            .child(when(
-                                move || self.full.get() && has_episodes,
-                                move || {
-                                    hud_chip(
-                                        ctx,
-                                        if self.playlist.queued() {
-                                            "队列"
-                                        } else {
-                                            "选集"
-                                        },
-                                        move || focused(Tool::Episodes),
-                                        move || {
-                                            self.drawer.get() == Some(FullscreenDrawerTab::Episodes)
-                                        },
-                                        move || press(Tool::Episodes),
-                                    )
-                                    .test_id("player-drawer-episodes")
-                                },
-                            ))
-                            .child(when(
-                                move || self.full.get() && !has_episodes && has_related,
-                                move || {
-                                    hud_chip(
-                                        ctx,
-                                        "推荐",
-                                        move || focused(Tool::Related),
-                                        move || {
-                                            self.drawer.get() == Some(FullscreenDrawerTab::Related)
-                                        },
-                                        move || press(Tool::Related),
-                                    )
-                                    .test_id("player-drawer-related")
-                                },
-                            ))
-                            .child(when(
-                                move || self.full.get() && has_comments,
-                                move || {
-                                    hud_chip(
-                                        ctx,
-                                        "评论",
-                                        move || focused(Tool::Comments),
-                                        move || {
-                                            self.drawer.get() == Some(FullscreenDrawerTab::Comments)
-                                        },
-                                        move || press(Tool::Comments),
-                                    )
-                                    .test_id("player-drawer-comments")
-                                },
-                            ))
+                            .child(self.drawer_buttons(press))
                             .child(when(
                                 move || !self.audio_only(),
                                 move || {

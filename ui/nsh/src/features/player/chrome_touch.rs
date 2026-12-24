@@ -342,6 +342,7 @@ impl Player {
                         },
                     ))
                     .child(self.shell.sleep.badge(ctx))
+                    .child(self.drawer_buttons(touch))
                     .child(when(
                         move || self.shell.background_audio && self.audio_only(),
                         move || self.background_button(),
@@ -629,7 +630,7 @@ impl Player {
                             ))
                             // Fullscreen Episodes drawer trigger (multi-episode Phone Landscape / Tablet).
                             .child(when(
-                                move || self.full.get() && has_episodes,
+                                move || self.full.get() && ctx.get().is_phone() && has_episodes,
                                 move || {
                                     hud_chip(
                                         ctx,

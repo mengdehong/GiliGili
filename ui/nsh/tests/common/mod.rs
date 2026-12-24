@@ -111,3 +111,24 @@ pub fn guest_platform(
     ui.first_render().map_err(|_| "initial render")?;
     Ok((private, ui))
 }
+
+#[allow(dead_code)]
+pub fn open_upload(ui: &mut Headless, url: &str) -> Result<i64, &'static str> {
+    ui.answer_dialogs_myself();
+    ui.send_url_scheme(url);
+    ui.wait_until("offer", Duration::from_secs(5), |s| !s.dialogs().is_empty())
+        .map_err(|_| "link")?;
+    ui.answer_dialog(nsh_testing::DialogAnswer::Press("打开".into()))
+        .map_err(|_| "accept")?;
+    wait_media(ui, 0)
+}
+
+#[allow(dead_code)]
+pub fn stage_size(ui: &Headless) -> Result<Size<Points>, &'static str> {
+    ui.screen()
+        .layout("id:native-player")
+        .ok()
+        .flatten()
+        .map(|l| l.bounds.size)
+        .ok_or("stage")
+}

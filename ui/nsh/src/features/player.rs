@@ -234,15 +234,20 @@ struct Toolbar {
 
 impl Toolbar {
     fn visible(self, tool: Tool) -> bool {
+        match tool {
+            Tool::Episodes => return self.full && self.has_episodes,
+            Tool::Related => {
+                return self.full && !self.phone && !self.has_episodes && self.has_related;
+            }
+            Tool::Comments => return self.full && !self.phone && self.has_comments,
+            _ => {}
+        }
         if self.tv {
             // TV slim bar: 6-7 focused items, zero touch-only lock shield or +/-15s buttons.
             return match tool {
                 Tool::Play | Tool::Rate | Tool::More => true,
                 Tool::Video => !self.offline,
                 Tool::Danmaku => !self.audio_only,
-                Tool::Episodes => self.full && self.has_episodes,
-                Tool::Related => self.full && !self.has_episodes && self.has_related,
-                Tool::Comments => self.full && self.has_comments,
                 Tool::Sound => self.audio_only,
                 Tool::Expand => !self.full,
                 _ => false,
@@ -265,7 +270,6 @@ impl Toolbar {
         match tool {
             Tool::Play | Tool::Sound | Tool::Rate | Tool::Expand | Tool::More => true,
             Tool::Rewind | Tool::Forward => !self.phone && !self.small,
-            Tool::Episodes => self.full && self.has_episodes,
             Tool::Video => !self.offline,
             Tool::Danmaku => !self.audio_only,
             Tool::Subtitles => !self.audio_only && !self.small,
@@ -323,10 +327,10 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
-    pub(super) fn manual(state: Checkpoint, clock: sleep_timer::Clock) -> Self {
+    pub(super) fn manual(state: Checkpoint, clock: sleep_timer::Clock, full: bool) -> Self {
         Self {
             state,
-            full: false,
+            full,
             locked: false,
             intent: Intent::Play,
             pause_by: clock.deadline(),
@@ -354,10 +358,19 @@ pub(super) struct Checkpoint {
     delay: i32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DrawerBookmark {
+    pub tab: FullscreenDrawerTab,
+    pub row: usize,
+    trigger: Option<Tool>,
+}
+
 pub(super) struct Launch {
     pub playlist: Playlist,
     pub start_audio: bool,
+    pub opened_from_drawer: bool,
     pub returning: Option<Checkpoint>,
+    pub drawer: Option<DrawerBookmark>,
 }
 
 type ExitCallback = Stored<Option<Rc<dyn Fn()>>>;
@@ -437,6 +450,56 @@ pub(super) struct Player {
 }
 
 impl Player {
+    pub(super) fn drawer_bookmark(
+        self,
+        row: impl FnOnce(FullscreenDrawerTab) -> Option<usize>,
+    ) -> Option<DrawerBookmark> {
+        let tab = self.drawer.get_untracked()?;
+        Some(DrawerBookmark {
+            tab,
+            row: row(tab)?,
+            trigger: self.tool.get_untracked(),
+        })
+    }
+
+    fn drawer_buttons(self, activate: impl Fn(Tool) + Copy + 'static) -> impl IntoElement {
+        let ctx = self.shell.ui_ctx;
+        let queued = self.playlist.queued();
+        when(
+            move || self.full.get() && !ctx.get().is_phone() && (self.offline.is_none() || queued),
+            move || {
+                let bar = self.toolbar();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::space::XS))
+                    .children(
+                        [
+                            (
+                                Tool::Episodes,
+                                if queued { "队列" } else { "选集" },
+                                "player-drawer-episodes",
+                            ),
+                            (Tool::Related, "推荐", "player-drawer-related"),
+                            (Tool::Comments, "评论", "player-drawer-comments"),
+                        ]
+                        .into_iter()
+                        .filter(move |(tool, _, _)| bar.visible(*tool))
+                        .map(move |(tool, title, id)| {
+                            kit::hud_chip(
+                                ctx,
+                                title,
+                                move || self.tool.get() == Some(tool),
+                                || false,
+                                move || activate(tool),
+                            )
+                            .test_id(id)
+                        }),
+                    )
+            },
+        )
+    }
+
     pub fn stage(self) -> View {
         let width = self.width;
         let height = signal(1.0_f32);
@@ -496,8 +559,10 @@ impl Player {
                         Value::Bool(self.captions.active.get().is_some())
                     })
                     .prop("captionLayout", move || {
-                        let shown =
-                            self.tools.get() && !self.shell.in_pip.get() && !self.showing_story();
+                        let shown = self.tools.get()
+                            && self.drawer.get().is_none()
+                            && !self.shell.in_pip.get()
+                            && !self.showing_story();
                         let top = if !shown {
                             self.hold.reserved()
                         } else if self.full.get() {
@@ -633,6 +698,26 @@ mod tests {
             ..Toolbar::default()
         };
         assert!(!inline_multi.visible(Tool::Episodes));
+    }
+
+    #[test]
+    fn tablet_fullscreen_offers_browsing_without_crowding_the_phone_toolbar() {
+        let mut bar = Toolbar {
+            full: true,
+            has_related: true,
+            has_comments: true,
+            ..Toolbar::default()
+        };
+        assert_eq!(bar.step(Some(Tool::Sound), true), Some(Tool::Related));
+        assert_eq!(bar.step(Some(Tool::Related), true), Some(Tool::Comments));
+        bar.has_episodes = true;
+        assert_eq!(bar.step(Some(Tool::Sound), true), Some(Tool::Episodes));
+        assert_eq!(bar.step(Some(Tool::Episodes), true), Some(Tool::Comments));
+        bar.phone = true;
+        assert_eq!(bar.step(Some(Tool::Episodes), true), Some(Tool::Danmaku));
+        bar.phone = false;
+        bar.full = false;
+        assert_eq!(bar.step(Some(Tool::Sound), true), Some(Tool::Danmaku));
     }
 
     #[test]

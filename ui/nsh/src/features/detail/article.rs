@@ -641,7 +641,7 @@ impl Reader {
                             )),
                     )
                     .child(self.discussion.view(
-                        self.panel,
+                        |list| list.element_ref(&self.panel),
                         move |i| self.focus.get() == Focus::Discussion(i),
                         move |i| {
                             self.focus.set(Focus::Discussion(i));

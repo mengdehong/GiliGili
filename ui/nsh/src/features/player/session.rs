@@ -20,7 +20,9 @@ impl Player {
         let Launch {
             playlist,
             start_audio,
+            opened_from_drawer,
             returning,
+            drawer,
         } = launch;
         let prefs = shell.preferences.get_untracked();
         let transfer = playlist.transfer.replace(None);
@@ -28,9 +30,12 @@ impl Player {
         let options = returning
             .as_ref()
             .or_else(|| transfer.as_ref().map(|t| &t.state));
-        let starts_full = shell.policy_untracked().player_starts_fullscreen();
+        let starts_full = opened_from_drawer || shell.policy_untracked().player_starts_fullscreen();
         let full = transfer.as_ref().map_or_else(
-            || returning.is_none() && (starts_full || detail.get().local().is_some()),
+            || {
+                drawer.is_some()
+                    || (returning.is_none() && (starts_full || detail.get().local().is_some()))
+            },
             |t| t.full,
         );
         let play = transfer.as_ref().map_or_else(
@@ -93,7 +98,11 @@ impl Player {
             picture: signal(options.map_or_else(Picture::default, |s| s.picture)),
             source_aspect: signal(media_core::playback::ASPECT_RATIO),
             video: element_ref(),
-            part: signal(NonZeroU32::MIN),
+            part: signal(
+                returning
+                    .as_ref()
+                    .map_or(NonZeroU32::MIN, |state| state.clip.number()),
+            ),
             full: signal(full),
             width: signal(640.),
             downloading: signal(false),
@@ -178,6 +187,11 @@ impl Player {
             }
             if let Some(previous) = returning {
                 p.open_clip(previous.clip, previous.position, false);
+                if let Some(saved) = drawer {
+                    p.drawer.set(Some(saved.tab));
+                    p.tool
+                        .set(saved.trigger.filter(|tool| p.toolbar().visible(*tool)));
+                }
                 return;
             }
             match p.detail.get().start() {
@@ -844,6 +858,19 @@ impl Player {
         self.full.get() || self.shell.in_pip.get()
     }
 
+    pub(in crate::features) fn dismiss_drawer(self) {
+        self.drawer.set(None);
+        if self.shell.policy_untracked().is_touch()
+            || self
+                .tool
+                .get_untracked()
+                .is_some_and(|tool| !self.toolbar().visible(tool))
+        {
+            self.tool.set(None);
+        }
+        self.reveal();
+    }
+
     pub fn back(self) -> bool {
         self.cancel_hold();
         if self.shell.in_pip.get_untracked() || self.cancel_story_request() {
@@ -857,8 +884,7 @@ impl Player {
         } else if self.more_open.get_untracked() {
             self.close_more_tools();
         } else if self.drawer.get_untracked().is_some() {
-            self.drawer.set(None);
-            self.reveal();
+            self.dismiss_drawer();
         } else if let Some(menu) = self.menu.get_untracked() {
             self.menu_back(menu);
         } else if self.reader.open.get_untracked() {
@@ -934,7 +960,7 @@ impl Player {
         self.source.set(Value::Null);
     }
 
-    pub(super) fn has_episodes(self) -> bool {
+    pub(in crate::features) fn has_episodes(self) -> bool {
         if self.playlist.queued() {
             return true;
         }

@@ -6,6 +6,7 @@ use mobile_client::playlist::Queue;
 use super::*;
 
 const MAX_PARENTS: usize = 5;
+const MAX_RELATED: usize = 128;
 
 pub(super) struct Bookmark {
     pub target: Target,
@@ -14,6 +15,7 @@ pub(super) struct Bookmark {
     pub queue: Option<Queue>,
     pub tab: Tab,
     pub focus: Focus,
+    pub drawer: Option<player::DrawerBookmark>,
     pub related: Vec<Card>,
     pub sort: Sort,
     pub notes: Option<notes::Saved>,
@@ -138,6 +140,12 @@ impl Navigation {
         );
     }
 
+    pub(super) fn opened_from_drawer(self) -> bool {
+        self.path.with(|path| {
+            matches!(path.parents.back(), Some(Previous::Video(parent)) if parent.drawer.is_some())
+        })
+    }
+
     pub(super) fn skip_progress(self) -> bool {
         self.path.with(|path| path.skip_progress)
     }
@@ -251,16 +259,29 @@ impl Details {
         if !data.is_upload() {
             return None;
         }
+        let drawer = self.player.drawer_bookmark(|tab| {
+            let row = self.drawer_row(tab).get_untracked();
+            match tab {
+                FullscreenDrawerTab::Related if row >= MAX_RELATED => None,
+                FullscreenDrawerTab::Comments => None,
+                _ => Some(row),
+            }
+        });
         let state = Bookmark {
             target,
             data,
             player: self.player.checkpoint(),
             queue: self.nav.playlist.queue.replace(None),
             tab: self.tab.get_untracked(),
-            focus,
+            focus: if drawer.is_some() {
+                self.focus.get_untracked()
+            } else {
+                focus
+            },
+            drawer,
             related: self
                 .related
-                .with_untracked(|rows| rows.iter().take(128).cloned().collect()),
+                .with_untracked(|rows| rows.iter().take(MAX_RELATED).cloned().collect()),
             sort: self.discussion.sort.get_untracked(),
             notes: self.notes.save(),
             offset: self.scroll.get().offset.y.0,
@@ -279,6 +300,7 @@ impl Details {
                 .replace(Some(player::Transfer::manual(
                     previous.player.clone(),
                     self.shell.sleep,
+                    previous.drawer.is_some(),
                 )));
             self.nav
                 .path
@@ -336,20 +358,15 @@ impl Details {
     }
 
     pub(super) fn restore(self, resume: Bookmark) {
-        self.related.set(resume.related);
+        if !resume.related.is_empty() {
+            self.related_state.set(RelatedState::Ready);
+            self.related.set(resume.related);
+        }
         self.tab.set(resume.tab);
         self.discussion.sort.set(resume.sort);
         self.focus.set(resume.focus);
-        if (resume.tab == Tab::Related
-            || (self
-                .shell
-                .policy_untracked()
-                .detail_embeds_info_in_overview()
-                && resume.tab == Tab::About
-                && self.data.get().is_upload()))
-            && self.related.with_untracked(Vec::is_empty)
-        {
-            self.load_related();
+        if let Some(drawer) = resume.drawer {
+            self.drawer_row(drawer.tab).set(drawer.row);
         }
         self.notes.restore(resume.notes);
         if resume.tab == Tab::Notes {
@@ -372,6 +389,10 @@ impl Details {
         };
         spawn(async move {
             next_frame().await;
+            if self.tab.get_untracked() != resume.tab || self.focus.get_untracked() != resume.focus
+            {
+                return;
+            }
             if let Some(index) = index {
                 self.focus.set(Focus::Row(index));
                 self.panel
