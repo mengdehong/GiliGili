@@ -23,30 +23,8 @@ use ui_core::{
 
 use super::player;
 use ui_core::design;
-
-const fn shade(color: u32, toward: u32, percent: u32) -> u32 {
-    const fn channel(color: u32, toward: u32, shift: u32, percent: u32) -> u32 {
-        let a = (color >> shift) & 0xff;
-        let b = (toward >> shift) & 0xff;
-        ((a * (100 - percent) + b * percent + 50) / 100) << shift
-    }
-    channel(color, toward, 16, percent)
-        | channel(color, toward, 8, percent)
-        | channel(color, toward, 0, percent)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct StatusColor {
-    pub ink: u32,
-    pub tint: u32,
-    pub on_fill: u32,
-}
-
-impl StatusColor {
-    const fn new(ink: u32, tint: u32, on_fill: u32) -> Self {
-        Self { ink, tint, on_fill }
-    }
-}
+use ui_core::design::theme::{Accent, Base, StatusColors, shade};
+pub use ui_core::design::theme::StatusColor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WallpaperPanel {
@@ -97,231 +75,22 @@ pub struct Palette {
     pub(super) primary_active: u32,
 }
 
-struct Base {
-    background: u32,
-    chrome: u32,
-    surface: u32,
-    popover: u32,
-    ink: u32,
-    muted: u32,
-    meta: u32,
-    input: u32,
-    scrollbar_hover: u32,
-    border: u32,
-    hover: u32,
-    pressed: u32,
-}
-
-impl Base {
-    const GLACIER: Self = Self {
-        background: 0xf4f9fd,
-        chrome: 0xe6f1fa,
-        surface: 0xfafcff,
-        popover: 0xffffff,
-        ink: 0x192e40,
-        muted: 0x486176,
-        meta: 0x546b80,
-        input: 0x76899a,
-        scrollbar_hover: 0x486176,
-        border: shade(0xf4f9fd, 0, 9),
-        hover: 0xe0ebf4,
-        pressed: 0xd4e2ef,
-    };
-    const WHITE: Self = Self {
-        background: 0xffffff,
-        chrome: 0xf4f4f5,
-        surface: 0xf8f8f9,
-        popover: 0xffffff,
-        ink: 0x242426,
-        muted: 0x5c5c60,
-        meta: 0x68686c,
-        input: 0x86868b,
-        scrollbar_hover: 0x5c5c60,
-        border: shade(0xffffff, 0, 9),
-        hover: 0xededee,
-        pressed: 0xe3e3e5,
-    };
-    const WARM: Self = Self {
-        background: 0xfaf9f6,
-        chrome: 0xefeeea,
-        surface: 0xfaf9f6,
-        popover: 0xffffff,
-        ink: 0x24292d,
-        muted: 0x585f65,
-        meta: 0x626c75,
-        input: 0x888880,
-        scrollbar_hover: 0x585f65,
-        border: shade(0xfaf9f6, 0, 9),
-        hover: 0xe8e7e1,
-        pressed: 0xdfded7,
-    };
-    const MINT: Self = Self {
-        background: 0xf7faf9,
-        chrome: 0xeaf2ef,
-        surface: 0xfbfcfc,
-        popover: 0xffffff,
-        ink: 0x20312e,
-        muted: 0x50635f,
-        meta: 0x5b6c69,
-        input: 0x7a8a86,
-        scrollbar_hover: 0x50635f,
-        border: shade(0xf7faf9, 0, 9),
-        hover: 0xe3ede9,
-        pressed: 0xd8e5e0,
-    };
-    const DARK: Self = Self {
-        background: design::BG,
-        chrome: design::CHROME,
-        popover: design::POPOVER,
-        surface: design::SURFACE,
-        input: design::INPUT,
-        ink: design::INK,
-        muted: design::MUTED,
-        meta: design::META,
-        border: design::BORDER,
-        hover: design::HOVER,
-        pressed: design::PRESSED,
-        scrollbar_hover: design::SCROLLBAR_HOVER,
-    };
-    const BLACK: Self = Self {
-        background: 0x000000,
-        chrome: 0x000000,
-        popover: 0x151719,
-        surface: 0x0d0f11,
-        hover: 0x1b1e22,
-        pressed: 0x282d33,
-        ..Self::DARK
-    };
-    const PINE: Self = Self {
-        background: 0x1e2625,
-        chrome: 0x171e1d,
-        popover: 0x293331,
-        surface: 0x222c2a,
-        input: 0x707f7c,
-        ink: 0xecf2f0,
-        muted: 0xa0afab,
-        meta: 0x909f9b,
-        border: 0x34403e,
-        hover: 0x2c3735,
-        pressed: 0x374341,
-        scrollbar_hover: 0xacbbb7,
-    };
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Accent {
-    Blue,
-    Jade,
-    Custom(u32),
-}
-
-struct AccentColors {
-    fill: u32,
-    hover: u32,
-    active: u32,
-    selection: u32,
-}
-
-impl Accent {
-    const fn colors(self, mode: ThemeMode) -> AccentColors {
-        match (self, mode) {
-            (Self::Custom(fill), _) => AccentColors {
-                fill,
-                hover: shade(fill, 0xffffff, 10),
-                active: shade(fill, 0, 10),
-                selection: shade(Base::DARK.background, fill, 15),
-            },
-            (Self::Blue, ThemeMode::Light) => AccentColors {
-                fill: 0x165d95,
-                hover: 0x226da5,
-                active: 0x124f80,
-                selection: 0xdeeefc,
-            },
-            (Self::Blue, ThemeMode::Dark) => AccentColors {
-                fill: design::ACCENT,
-                hover: design::ACCENT_HOVER,
-                active: design::ACCENT_ACTIVE,
-                selection: design::SELECTION,
-            },
-            (Self::Jade, ThemeMode::Light) => AccentColors {
-                fill: 0x11695c,
-                hover: 0x19796a,
-                active: 0x0c594e,
-                selection: 0xd9efe9,
-            },
-            (Self::Jade, ThemeMode::Dark) => AccentColors {
-                fill: 0x75cebb,
-                hover: 0x8bd9c8,
-                active: 0x61b5a4,
-                selection: 0x263f39,
-            },
-        }
-    }
-}
-
-struct StatusColors {
-    danger: StatusColor,
-    warning: StatusColor,
-    success: StatusColor,
-    info: StatusColor,
-}
-
-impl StatusColors {
-    const LIGHT: Self = Self {
-        danger: StatusColor::new(0x973740, 0xf5e6e5, 0xfff8f7),
-        warning: StatusColor::new(0x7c5117, 0xf5eddc, 0xfffaf1),
-        success: StatusColor::new(0x2d634a, 0xe7efe8, 0xf7fbf7),
-        info: StatusColor::new(0x2a5e83, 0xe6eff5, 0xf7fbff),
-    };
-    const DARK: Self = Self {
-        danger: StatusColor::new(
-            design::status::DANGER,
-            design::status::DANGER_TINT,
-            design::status::DANGER_ON_FILL,
-        ),
-        warning: StatusColor::new(
-            design::status::WARNING,
-            design::status::WARNING_TINT,
-            design::status::WARNING_ON_FILL,
-        ),
-        success: StatusColor::new(
-            design::status::SUCCESS,
-            design::status::SUCCESS_TINT,
-            design::status::SUCCESS_ON_FILL,
-        ),
-        info: StatusColor::new(
-            design::status::INFO,
-            design::status::INFO_TINT,
-            design::status::INFO_ON_FILL,
-        ),
-    };
-}
-
 impl Palette {
     pub const LIGHT: Self = Self::for_light(LightTheme::DEFAULT);
     pub const DARK: Self = Self::for_dark(DarkTheme::DEFAULT);
 
     pub const fn for_light(theme: LightTheme) -> Self {
-        let (base, accent) = match theme {
-            LightTheme::Glacier | LightTheme::Generated => (Base::GLACIER, Accent::Blue),
-            LightTheme::White => (Base::WHITE, Accent::Blue),
-            LightTheme::Warm => (Base::WARM, Accent::Blue),
-            LightTheme::Mint => (Base::MINT, Accent::Jade),
-        };
+        let (base, accent) = theme.palette();
         Self::new(ThemeMode::Light, base, accent)
     }
 
     pub const fn for_dark(theme: DarkTheme) -> Self {
-        let (base, accent) = match theme {
-            DarkTheme::Default | DarkTheme::Generated => (Base::DARK, Accent::Blue),
-            DarkTheme::Black => (Base::BLACK, Accent::Blue),
-            DarkTheme::Pine => (Base::PINE, Accent::Jade),
-        };
+        let (base, accent) = theme.palette();
         Self::new(ThemeMode::Dark, base, accent)
     }
 
     const fn new(mode: ThemeMode, base: Base, family: Accent) -> Self {
-        let accent = family.colors(mode);
+        let accent = family.colors(matches!(mode, ThemeMode::Dark));
         let status = match mode {
             ThemeMode::Light => StatusColors::LIGHT,
             ThemeMode::Dark => StatusColors::DARK,

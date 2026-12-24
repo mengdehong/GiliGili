@@ -1,3 +1,5 @@
+pub mod theme;
+
 pub const BG: u32 = 0x202429;
 pub const CHROME: u32 = 0x191d21;
 pub const POPOVER: u32 = 0x292e34;
