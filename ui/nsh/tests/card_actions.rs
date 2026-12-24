@@ -73,7 +73,7 @@ fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
     ui.press("text:屏蔽这位 UP 主").map_err(|_| "hide again")?;
     key(&mut ui, "down")?;
     key(&mut ui, "ok")?;
-    expect(&mut ui, "text:已屏蔽，可在首页推荐与过滤中恢复")?;
+    expect(&mut ui, "text:已屏蔽，可在设置的用户黑名单中恢复")?;
     assert!(selected(&ui).is_some_and(|v| v != previous));
     assert!(media_id(ui.screen()).is_none());
 

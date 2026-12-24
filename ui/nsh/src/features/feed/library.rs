@@ -65,7 +65,7 @@ impl Browser {
                     return;
                 }
                 let Ok(blocked) = result else { return };
-                if blocked.is_empty() {
+                if shell.platform_blocks.with(|uids| *uids == blocked) {
                     return;
                 }
                 self.invalidate_creators(Browse::filters_creators);

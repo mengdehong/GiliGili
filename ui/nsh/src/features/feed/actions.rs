@@ -308,7 +308,12 @@ impl Menu {
             (Action::Hide, Some(uid), _) => {
                 b.shell
                     .set_hidden(self.owner, uid, Some(card.owner), move |result| {
-                        self.finish(result.map(|()| "已屏蔽，可在首页推荐与过滤中恢复"));
+                        let message = if b.shell.family == crate::UiFamily::LargeScreen {
+                            "已屏蔽，可在设置的用户黑名单中恢复"
+                        } else {
+                            "已屏蔽，可在首页推荐与过滤中恢复"
+                        };
+                        self.finish(result.map(|()| message));
                     });
             }
             (Action::Save, _, Some(state)) => {
