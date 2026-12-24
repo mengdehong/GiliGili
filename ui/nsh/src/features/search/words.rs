@@ -11,15 +11,24 @@ use crate::{
     tokens::{self, ControlScale, TypeScale},
 };
 
+#[derive(Clone, PartialEq, Eq, Default)]
+pub(super) enum DirectoryState {
+    #[default]
+    Idle,
+    Loading,
+    Message(String),
+}
 #[derive(Clone, Copy)]
 pub(super) struct Words {
     pub(super) tab: Signal<Tab>,
     suggestions: Signal<Vec<String>>,
     hot: Signal<Vec<String>>,
     discovery: Signal<Vec<String>>,
-    prompt: Signal<String>,
-    loading: Signal<bool>,
+    pub(super) prompt: Signal<String>,
+    pub(super) loading: Signal<bool>,
     pub(super) request: Task,
+    pub(super) directory: [Task; 2],
+    pub(super) states: [Signal<DirectoryState>; 2],
 }
 
 impl Words {
@@ -32,6 +41,8 @@ impl Words {
             prompt: signal(String::new()),
             loading: signal(false),
             request: Task::new(),
+            directory: [Task::new(), Task::new()],
+            states: [signal(DirectoryState::Idle), signal(DirectoryState::Idle)],
         }
     }
 }
@@ -80,7 +91,7 @@ impl Search {
         if !(already && self.words.loading.get_untracked()) {
             self.request_words(tab);
         }
-        if self.rows(tab).with_untracked(|r| !r.is_empty()) {
+        if !self.is_large() && self.rows(tab).with_untracked(|r| !r.is_empty()) {
             self.list.scroll_to_index(0, Percentage(0.), px(0.), false);
         }
     }
@@ -90,6 +101,12 @@ impl Search {
         words.request.cancel();
         words.loading.set(false);
         words.prompt.set(String::new());
+        if self.is_large() && matches!(tab, Tab::Hot | Tab::Discovery) {
+            if self.rows(tab).with_untracked(Vec::is_empty) && !self.loading_directory(tab) {
+                self.load_directory(tab);
+            }
+            return;
+        }
         let Some(source) = tab.source() else { return };
         let rows = self.rows(tab);
         let mut term = String::new();
@@ -143,6 +160,14 @@ impl Search {
 
     pub(super) fn stop_words(self) {
         self.words.request.cancel();
+        for task in self.words.directory {
+            task.cancel();
+        }
+        for state in self.words.states {
+            if state.get_untracked() == DirectoryState::Loading {
+                state.set(DirectoryState::Message("点击重新加载".into()));
+            }
+        }
         if self.words.loading.get_untracked() {
             self.words.loading.set(false);
             self.words.prompt.set("选择上方栏目重新加载。".into());

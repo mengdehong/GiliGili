@@ -145,7 +145,8 @@ impl Browser {
                     .items_center()
                     .h(px(48.))
                     .child(self.phone_tabs(social))
-                    .child(self.search_pill(
+                    .child(crate::kit::search::search_trigger(
+                        ctx,
                         move || self.focused(Focus::Tool(SEARCH_TOOL)),
                         move || {
                             self.shell.note_touch_input();

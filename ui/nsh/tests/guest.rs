@@ -44,14 +44,11 @@ fn remote_discovery_and_return() -> Result<(), &'static str> {
     ui.submit("id:search-input").map_err(|_| "search submit")?;
     expect(&mut ui, "id:search-categories")?;
     expect(&mut ui, "id:video-card-0")?;
-    ui.press("id:search-filters").map_err(|_| "filter press")?;
-    expect(&mut ui, "id:choices")?;
-    key(&mut ui, "ok")?;
+    ui.press("id:search-filter-3").map_err(|_| "filter press")?;
+    expect(&mut ui, "id:search-options")?;
     expect(&mut ui, "text:最多播放")?;
     key(&mut ui, "back")?;
-    assert!(ui.screen().id("id:choices").is_ok());
-    key(&mut ui, "back")?;
-    assert!(ui.screen().id("id:choices").is_err());
+    assert!(ui.screen().id("id:search-options").is_err());
     key(&mut ui, "back")?;
     assert!(selected(&ui, "id:video-card-0"));
     for step in ["up", "right", "right", "ok"] {

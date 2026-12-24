@@ -10,8 +10,6 @@ use nsh_core::prelude::*;
 
 pub fn search_trigger(
     ctx: Memo<UiContext>,
-    full_pill: impl Fn() -> bool + Copy + 'static,
-    caption: impl Fn() -> String + Copy + 'static,
     focused: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
@@ -30,90 +28,8 @@ pub fn search_trigger(
         return super::focus::focus_chrome(button, ctx, focused, || false, tokens::radius::SM);
     }
 
-    view()
+    super::navigation::toolbar_button(ctx, SEARCH, "搜索", focused, || false, press)
         .test_id("search-open")
-        .h(move || {
-            px(if full_pill() {
-                36.
-            } else {
-                ControlScale::for_distance(ctx.get().distance).button
-            })
-        })
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(tokens::space::XS + 2.))
-        .w(move || {
-            let p = ctx.get();
-            px(if full_pill() {
-                (p.content_width() * 0.20).clamp(112., 236.)
-            } else {
-                ControlScale::for_distance(p.distance).button
-            })
-        })
-        .px(move || {
-            px(if full_pill() {
-                tokens::space::MD
-            } else {
-                tokens::space::SM + 2.
-            })
-        })
-        .rounded(px(tokens::radius::SM))
-        .border(move || {
-            px(if shows_focus(ctx.get(), focused()) {
-                crate::kit::focus::focus_border_width(ctx.get())
-            } else {
-                1.
-            })
-        })
-        .border_color(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else if full_pill() {
-                rgb(tokens::INPUT).opacity(0.55)
-            } else {
-                tokens::transparent()
-            }
-        })
-        .bg(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else if full_pill() {
-                rgb(tokens::SURFACE)
-            } else {
-                tokens::transparent()
-            }
-        })
-        .hover(|s| s.bg(rgb(tokens::RAISED)))
-        .active(|s| s.opacity(0.76))
-        .role(AccessibilityRole::Button)
-        .label("搜索")
-        .tooltip(super::controls::icon_hint("搜索"))
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-        .on_press(press)
-        .child(dynamic(move || {
-            let size = if full_pill() {
-                16.
-            } else {
-                ControlScale::for_distance(ctx.get().distance).icon
-            };
-            icon(SEARCH, size, move || {
-                rgb(if shows_focus(ctx.get(), focused()) {
-                    tokens::ACCENT
-                } else {
-                    tokens::MUTED
-                })
-            })
-        }))
-        .child(when(full_pill, move || {
-            text(caption)
-                .flex_shrink(1.)
-                .min_w_0()
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::META))
-                .number_of_lines(1)
-        }))
 }
 
 pub fn search_field(
@@ -283,4 +199,48 @@ pub fn query_button(
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         )
+}
+
+pub fn result_field(
+    ctx: Memo<UiContext>,
+    term: String,
+    focused: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    view().w_full().items_center().child(
+        view()
+            .w_full()
+            .max_w(px(560.))
+            .h(move || px(ctx.get().top_bar_height() - 12.))
+            .test_id("search-open")
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .rounded(px(4.))
+            .bg(rgb(tokens::BORDER))
+            .border_1()
+            .border_color(move || {
+                rgb(if shows_focus(ctx.get(), focused()) {
+                    tokens::FOCUS_RING
+                } else {
+                    tokens::INPUT
+                })
+            })
+            .hover(|v| v.bg(rgb(tokens::HOVER)))
+            .role(AccessibilityRole::Button)
+            .label(format!("编辑搜索关键词 {term}"))
+            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
+            .on_press(press)
+            .child(icon(SEARCH, 16., || rgb(tokens::INK)))
+            .child(
+                text(term)
+                    .test_id("search-heading")
+                    .min_w_0()
+                    .flex_1()
+                    .number_of_lines(1)
+                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                    .text_color(rgb(tokens::INK)),
+            ),
+    )
 }

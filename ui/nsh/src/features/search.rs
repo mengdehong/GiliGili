@@ -1,3 +1,4 @@
+mod large_screen;
 mod navigation;
 mod words;
 
@@ -60,6 +61,7 @@ enum Scope {
 pub(super) fn global(
     shell: Shell,
     query: Query,
+    sidebar: Option<View>,
     finish: impl Fn(Option<Selection>) + 'static,
 ) -> View {
     let initial = query.term.clone();
@@ -67,6 +69,7 @@ pub(super) fn global(
         shell,
         Scope::Global(stored(query), stored(Box::new(finish))),
         initial,
+        sidebar,
     )
 }
 
@@ -80,10 +83,11 @@ pub(super) fn within(
         shell,
         Scope::Within(area, stored(Box::new(finish))),
         initial,
+        None,
     )
 }
 
-fn page(shell: Shell, scope: Scope, initial: String) -> View {
+fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<View>) -> View {
     let panel = Search {
         shell,
         scope,
@@ -117,7 +121,24 @@ fn page(shell: Shell, scope: Scope, initial: String) -> View {
             panel.key(key)
         }
     });
-    panel.view()
+    let surface = match sidebar {
+        Some(rail) => panel.large_search(rail),
+        None => panel.view(),
+    };
+    surface
+        .test_id("search-box")
+        .child(when(panel.confirm, move || {
+            confirmation_dialog(
+                shell,
+                "清空本机全部搜索记录？",
+                None,
+                "清空",
+                true,
+                panel.delete,
+                move || !panel.pending.get(),
+                move |clear| panel.confirm_deletion(clear),
+            )
+        }))
 }
 
 impl Search {
@@ -171,7 +192,9 @@ impl Search {
             self.input.blur();
             dismiss_keyboard();
         }
-        if let Item::Row(i) | Item::Delete(i) = target {
+        if !self.is_large()
+            && let Item::Row(i) | Item::Delete(i) = target
+        {
             self.list
                 .scroll_to_index(i as u32, Percentage(0.5), px(0.), false);
         }
@@ -285,6 +308,11 @@ impl Search {
                 self.focused.set(Item::Field);
                 self.input.focus();
             }
+            Item::Submit
+                if self.is_large() && self.term.with_untracked(|v| v.trim().is_empty()) =>
+            {
+                self.refresh_directory()
+            }
             Item::Submit => self.submit(&self.term.get_untracked()),
             Item::Topics => {
                 if let Scope::Global(_, finish) = self.scope {
@@ -339,7 +367,9 @@ impl Search {
             _ => {
                 let tab = self.words.tab.get_untracked();
                 let n = self.rows(tab).with_untracked(Vec::len);
-                let next = if self.is_global() && self.shell.family == UiFamily::Phone {
+                let next = if self.is_large() {
+                    self.large_step(focus, key, tab, n)
+                } else if self.is_global() && self.shell.family == UiFamily::Phone {
                     match (focus, key) {
                         (Item::Submit, "right" | "tab") => Item::Topics,
                         (Item::Topics, "left" | "shiftTab") => Item::Submit,
@@ -354,7 +384,7 @@ impl Search {
                 if next != focus {
                     // On TV, moving left/right across Search tabs switches tabs
                     // immediately (matching Detail tabs) rather than requiring OK.
-                    if self.shell.policy_untracked().is_tv()
+                    if (self.is_large() || self.shell.policy_untracked().is_tv())
                         && matches!(key, "left" | "right")
                         && let (Item::Switch(_), Item::Switch(next_tab)) = (focus, next)
                     {
@@ -479,19 +509,6 @@ impl Search {
             },
             panel,
         )
-        .test_id("search-box")
-        .child(when(self.confirm, move || {
-            confirmation_dialog(
-                self.shell,
-                "清空本机全部搜索记录？",
-                None,
-                "清空",
-                true,
-                self.delete,
-                move || !self.pending.get(),
-                move |clear| self.confirm_deletion(clear),
-            )
-        }))
     }
 
     fn words_content(self, count: impl Fn() -> usize + 'static) -> View {

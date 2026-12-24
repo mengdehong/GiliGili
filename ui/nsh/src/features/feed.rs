@@ -36,6 +36,7 @@ use nsh_core::element::ImageSrc;
 
 use super::*;
 use crate::{
+    kit::media::TileMetrics,
     kit::tabs::{ScrollableTabs, Swipe, swipe_from},
     layouts::feed::Geometry,
     policy::UiContext,
@@ -63,7 +64,7 @@ enum Sheet {
     Playlist(Option<usize>),
     Card(usize),
     Shortcuts,
-    Filters,
+    Filters(Option<usize>),
     Areas,
     Downloads,
     Account,
@@ -81,6 +82,7 @@ enum Focus {
     Popular(usize),
     Author(usize),
     Topics,
+    Related(bool),
     Card(usize),
 }
 
@@ -91,11 +93,23 @@ struct Rows {
     paused: bool,
     documents: mobile_client::article::PostCache,
     items: Vec<Rc<Card>>,
+    related: Option<Rc<Card>>,
+    related_focus: Option<bool>,
     keys: HashSet<String>,
     next: Option<Cursor>,
 }
 
 impl Rows {
+    fn collect_related(&mut self) {
+        if self.items.len() > 1
+            && let Some(i) = self
+                .items
+                .iter()
+                .position(|item| matches!(item.target, Target::Creator(_)))
+        {
+            self.related = Some(self.items.remove(i));
+        }
+    }
     fn append(&mut self, page: catalog::Page) {
         let before = self.items.len();
         let empty = page.items.is_empty();
@@ -313,6 +327,7 @@ struct Browser {
     tabs: Stored<Tabs>,
     home_tabs: ScrollableTabs,
     search_tabs: ScrollableTabs,
+    filter_anchors: [ElementRef; 4],
     previous: Stored<VecDeque<Origin>>,
     forward: Stored<VecDeque<Origin>>,
     creator: creator::Header,
@@ -370,6 +385,7 @@ pub(crate) fn page(shell: Shell) -> View {
         }),
         home_tabs: ScrollableTabs::new(),
         search_tabs: ScrollableTabs::new(),
+        filter_anchors: std::array::from_fn(|_| element_ref()),
         chrome,
         previous: stored(VecDeque::new()),
         forward: stored(VecDeque::new()),
@@ -402,6 +418,19 @@ pub(crate) fn page(shell: Shell) -> View {
                 if in_chart.get() { 0 } else { primary_count },
                 density,
             );
+            if shell.family == UiFamily::LargeScreen
+                && route.with(|r| matches!(r, Browse::Search(_)))
+            {
+                let space = (ctx.content_width() - ctx.rail_width()).max(1.);
+                let inset = TileMetrics::INSET;
+                let margin = ctx.grid_margin().max((space - 1120.) * 0.5) - inset;
+                let available = space - margin * 2.;
+                let gap = geometry.spacing;
+                geometry.margin = margin;
+                geometry.width = (available + gap) / geometry.columns as f32 - gap;
+                geometry.metrics = TileMetrics::new(ctx, geometry.width, geometry.portrait);
+                geometry.estimated = geometry.metrics.estimated;
+            }
             if route.with(social::posts) {
                 geometry.columns = 1;
                 geometry.spacing = 0.;
@@ -654,7 +683,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         Sheet::Channels(directory) => channels::page(b, directory).into_element(),
                         Sheet::Card(index) => actions::page(b, index).into_element(),
                         Sheet::Playlist(index) => playlist::page(b, index).into_element(),
-                        Sheet::Filters => filters::page(b).into_element(),
+                        Sheet::Filters(group) => filters::page(b, group).into_element(),
                         Sheet::Downloads => downloads::page(
                             shell,
                             move || b.detail.current.get().is_some(),
@@ -967,6 +996,9 @@ impl Browser {
                 }
             }
             rows.append(loaded.page);
+            if !append && self.shell.family==UiFamily::LargeScreen && self.route.with_untracked(|r|matches!(r,Browse::Search(q) if q.category==app_core::search::Category::All)) {
+                rows.collect_related();
+            }
             rows.items.len()
         });
         if !append {
@@ -983,7 +1015,11 @@ impl Browser {
     }
 
     fn capture(self, route: Browse) -> SavedTab {
-        let rows = self.rows.replace(Rows::default());
+        let mut rows = self.rows.replace(Rows::default());
+        rows.related_focus = match self.focus.get_untracked() {
+            Focus::Related(more) => Some(more),
+            _ => None,
+        };
         let (first, last) = self.visible.get().unwrap_or((0, rows.items.len()));
         let anchor = match self.focus.get_untracked() {
             Focus::Card(index) => index,
@@ -1016,8 +1052,12 @@ impl Browser {
         let count = saved.rows.items.len();
         let anchor = saved.anchor.min(count.saturating_sub(1));
         self.history.identity.replace(saved.identity);
+        let focus = saved
+            .rows
+            .related_focus
+            .map_or(Focus::Card(anchor), Focus::Related);
         self.rows.replace(saved.rows);
-        self.focus.set(Focus::Card(anchor));
+        self.focus.set(focus);
         self.anchor.replace(anchor);
         self.count.set(count);
         self.revision.update(|n| *n += 1);
@@ -1441,11 +1481,12 @@ impl Browser {
         let popular = (self.shell.family == UiFamily::Phone
             && route == Browse::Home(Home::Popular))
         .then_some(0);
-        let is_search_results = matches!(route, Browse::Search(_));
+        let is_search_results =
+            self.shell.family == UiFamily::Phone && matches!(route, Browse::Search(_));
         let filter = match &route {
             Browse::Search(query) => Some((
                 filters::index(query.category),
-                filters::last(query.category),
+                filters::last(ctx, query.category),
             )),
             Browse::Creator(q) => Some(self.creator.controls(q.at.shelf)),
             Browse::Social(q)
@@ -1456,6 +1497,7 @@ impl Browser {
             Browse::Social(_) => social::phone_index(&route).map(|i| (i, 2)),
             _ => library::focus_range(self, &route).or_else(|| channels::focus_range(self, &route)),
         };
+        let has_related = self.rows.with(|r| r.related.is_some());
         let active_rail = navigation::destination(&route, self.shell.family);
         let nav = self.chrome.get_untracked();
         let rail_focus = match nav.focus(ctx, active_rail) {
@@ -1583,6 +1625,9 @@ impl Browser {
                     chrome.push(Focus::Topics);
                 }
                 chrome.extend(nav.primary.iter().copied().map(Focus::Rail));
+                if has_related {
+                    chrome.extend([Focus::Related(true), Focus::Related(false)]);
+                }
                 tab_move(current, key == "tab", n, &chrome)
             }
             (_, "search")
@@ -1744,6 +1789,15 @@ impl Browser {
                 return;
             }
             (Focus::Filter(_), "up") => popular.map_or(Focus::Tool(top), Focus::Popular),
+            (Focus::Related(more), "ok") => return filters::open_related(self, more),
+            (Focus::Related(_), "left") => rail_focus,
+            (Focus::Related(_), "right") => Focus::Related(true),
+            (Focus::Related(true), "up") => Focus::Filter(0),
+            (Focus::Related(false), "up") => Focus::Related(true),
+            (Focus::Related(true), "down") => Focus::Related(false),
+            (Focus::Related(false), "down") => Focus::Card(0),
+            (Focus::Filter(_), "down") if has_related => Focus::Related(true),
+            (Focus::Card(i), "up") if i < columns && has_related => Focus::Related(false),
             (Focus::Filter(_), "down") => restore(),
             (Focus::Card(i), "up") if i < columns => filter.map_or_else(
                 || popular.map_or(Focus::Tool(top), Focus::Popular),
@@ -1761,7 +1815,7 @@ impl Browser {
             (Focus::Card(i), _) if n > 0 => Focus::Card(grid_move(i, n, columns, key)),
             _ => return,
         };
-        if matches!(next, Focus::Popular(_)) {
+        if matches!(next, Focus::Popular(_) | Focus::Related(_)) {
             self.list.scroll_to_offset(px(0.), false);
         }
         if let Focus::Card(i) = current {
@@ -1799,24 +1853,29 @@ impl Browser {
             Browse::Search(query) => query.clone(),
             _ => Default::default(),
         });
-        search::global(self.shell, query, move |result| match result {
-            None => self.search.set(false),
-            Some(Selection::Topics(term)) => {
-                self.search.set(false);
-                self.open_grid(
-                    Browse::Social(mobile_client::social::Query::topics(&term)),
-                    None,
-                );
-            }
-            Some(Selection::Content(Destination::Open(target))) => {
-                self.search.set(false);
-                self.open(target);
-            }
-            Some(Selection::Content(Destination::Results(query))) => {
-                self.search.set(false);
-                self.go(Browse::Search(query));
-            }
-        })
+        search::global(
+            self.shell,
+            query,
+            (self.shell.family == UiFamily::LargeScreen).then(|| self.rail(false)),
+            move |result| match result {
+                None => self.search.set(false),
+                Some(Selection::Topics(term)) => {
+                    self.search.set(false);
+                    self.open_grid(
+                        Browse::Social(mobile_client::social::Query::topics(&term)),
+                        None,
+                    );
+                }
+                Some(Selection::Content(Destination::Open(target))) => {
+                    self.search.set(false);
+                    self.open(target);
+                }
+                Some(Selection::Content(Destination::Results(query))) => {
+                    self.search.set(false);
+                    self.go(Browse::Search(query));
+                }
+            },
+        )
     }
 
     fn find(self) -> View {
@@ -1850,7 +1909,7 @@ impl Browser {
     fn inline_sections(self) -> bool {
         self.shell.family == UiFamily::LargeScreen
             && self.route.with(|r| match r {
-                Browse::Search(_) | Browse::Social(_) => true,
+                Browse::Social(_) => true,
                 _ if r.tab().and_then(Primary::channel).is_some() => true,
                 _ => {
                     library::controls(r, self.shell.secure_storage).is_some()
@@ -1984,7 +2043,11 @@ impl Browser {
     }
 
     fn grid(self, directory: bool, posts: bool) -> View {
-        use crate::kit::{media::TileMetrics, status::Notice};
+        self.grid_with_header(directory, posts, false)
+    }
+
+    fn grid_with_header(self, directory: bool, posts: bool, related: bool) -> View {
+        use crate::kit::status::Notice;
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(Focus::Card(0));
         let geo = self.geometry;
@@ -2054,16 +2117,23 @@ impl Browser {
             {
                 self.fetch(Load::More);
             }
-        })
-        .header(when(
-            move || {
-                self.shell.family == UiFamily::Phone
-                    && self.route.get() == Browse::Home(Home::Popular)
-                    && self.count.get() > 0
-            },
-            move || self.popular_entries(),
-        ))
-        .footer(dynamic(move || {
+        });
+        let items = if self.shell.family == UiFamily::Phone {
+            items.header(when(
+                move || self.route.get() == Browse::Home(Home::Popular) && self.count.get() > 0,
+                move || self.popular_entries(),
+            ))
+        } else if related {
+            items.header(dynamic(move || {
+                self.revision.get();
+                self.rows
+                    .with(|rows| rows.related.clone())
+                    .map(|card| filters::related(self, card))
+            }))
+        } else {
+            items
+        };
+        let items = items.footer(dynamic(move || {
             if self.count.get() == 0 {
                 return None;
             }
@@ -2308,6 +2378,33 @@ mod tests {
             items: vec![card],
             next: Some(Cursor::Page(NonZeroU32::new(2).unwrap())),
         }
+    }
+
+    #[test]
+    fn related_creator_only_leaves_the_grid_when_other_results_remain() {
+        let creator = || {
+            let mut page = sample_page(1);
+            page.items[0].target = Target::Creator(std::num::NonZeroU64::MIN.into());
+            page
+        };
+        let mut rows = Rows::default();
+        rows.append(creator());
+        rows.collect_related();
+        assert!(rows.related.is_none());
+        assert_eq!(rows.items.len(), 1);
+        let original = rows.items[0].clone();
+        rows.append(sample_page(2));
+        rows.collect_related();
+        assert!(
+            rows.related
+                .as_ref()
+                .is_some_and(|row| Rc::ptr_eq(row, &original))
+        );
+        assert!(matches!(rows.items[0].target, Target::Online(_)));
+        assert!(rows.keys.contains(&original.target.key()));
+        rows.append(creator());
+        assert_eq!(rows.items.len(), 1);
+        assert_eq!(rows.keys.len(), 2);
     }
 
     #[test]

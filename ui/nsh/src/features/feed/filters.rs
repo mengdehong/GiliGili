@@ -1,4 +1,5 @@
 use super::*;
+use crate::tokens::TypeScale;
 use crate::{
     kit::tabs::{ScrollableTabs, TabItem},
     picker::{Choice, Picker},
@@ -22,15 +23,25 @@ fn configurable(category: Category) -> bool {
     matches!(category, Category::All | Category::User | Category::Article)
 }
 
-pub(super) fn last(category: Category) -> usize {
-    CATEGORIES.len() - 1 + usize::from(configurable(category))
+fn quick(ctx: UiContext) -> bool {
+    ctx.family() == UiFamily::LargeScreen
+        && ctx.content_width() - ctx.rail_width() >= if ctx.is_tv() { 820. } else { 760. }
+}
+pub(super) fn last(ctx: UiContext, category: Category) -> usize {
+    CATEGORIES.len() - 1
+        + if quick(ctx) {
+            Group::all(category).len()
+        } else {
+            usize::from(configurable(category))
+        }
 }
 
 pub(super) fn select(b: Browser, query: Query, index: usize) {
     if let Some(category) = CATEGORIES.get(index) {
         b.go(Browse::Search(query.category(*category)));
     } else if configurable(query.category) {
-        b.sheet.set(Some(Sheet::Filters));
+        let direct = quick(b.shell.policy_untracked()).then(|| index - CATEGORIES.len());
+        b.sheet.set(Some(Sheet::Filters(direct)));
     }
 }
 
@@ -69,12 +80,14 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
             },
         )
     };
-    let tab_items = || {
+    let desktop = b.shell.family == UiFamily::LargeScreen;
+    let tab_items = move || {
         CATEGORIES
             .into_iter()
             .enumerate()
             .map(|(i, tab)| {
                 let title = match tab {
+                    Category::Live if desktop => "直播间",
                     Category::Live => "直播",
                     Category::User => "用户",
                     _ => tab.label(),
@@ -89,7 +102,8 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         _ => None,
     };
 
-    view()
+    let tabs = tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter);
+    let row = view()
         .test_id("search-categories")
         .flex_row()
         .flex_1()
@@ -119,9 +133,76 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
             },
         ))
         .child((b.shell.family == UiFamily::Phone).then(query_pill))
-        .child(tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter))
+        .child(tabs.when(desktop, |v| {
+            v.max_w(move || px(if ctx.get().is_tv() { 392. } else { 334. }))
+        }))
         .child(when(
-            move || configurable(category()),
+            move || quick(ctx.get()) && configurable(category()),
+            move || {
+                dynamic(move || {
+                    let Browse::Search(query) = b.route.get() else {
+                        return view();
+                    };
+                    let groups = Group::direct(query.category);
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_row()
+                        .items_center()
+                        .child(
+                            view()
+                                .w(px(1.))
+                                .h(px(16.))
+                                .mx(px(6.))
+                                .bg(rgb(tokens::BORDER)),
+                        )
+                        .children(groups.iter().enumerate().map(move |(i, &group)| {
+                            let current = group.current_label(&query);
+                            let compact = ctx.get().content_width() < 1050.;
+                            let label = match (group, current) {
+                                (Group::Duration, "不限") if compact => "时长",
+                                (Group::Published, "不限") if compact => "日期",
+                                (Group::Region | Group::ArticleRegion, "全部") if compact => {
+                                    "分区"
+                                }
+                                (Group::Duration, "10 分钟以内") => "10 分内",
+                                (Group::Duration, "10 至 30 分钟") => "10–30 分",
+                                (Group::Duration, "30 至 60 分钟") => "30–60 分",
+                                (Group::Duration, "60 分钟以上") => "60 分以上",
+                                (Group::Duration, "不限") => "全部时长",
+                                (Group::Published, "不限") => "全部日期",
+                                (Group::Region | Group::ArticleRegion, "全部") => "全部分区",
+                                (Group::UserKind, "全部") => "全部类型",
+                                (_, "综合排序") => "默认排序",
+                                _ => current,
+                            };
+                            let index = CATEGORIES.len() + i;
+                            let sort = i + 1 == groups.len();
+                            let chosen = group.selected(&query) != group.values()[0].1;
+                            let button = crate::kit::controls::pill_button(
+                                ctx,
+                                None,
+                                label,
+                                move || b.focused(Focus::Filter(index)),
+                                move || chosen,
+                                move || press_filter(index),
+                            )
+                            .element_ref(&b.filter_anchors[i])
+                            .test_id(&format!("search-filter-{i}"))
+                            .px(px(if compact { 3. } else { 6. }))
+                            .gap(px(4.))
+                            .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)));
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .when(sort, |v| v.flex_1().justify_end())
+                                .child(button)
+                        }))
+                })
+            },
+        ))
+        .child(when(
+            move || !quick(ctx.get()) && configurable(category()),
             move || {
                 crate::kit::navigation::toolbar_button(
                     b.shell.ui_ctx,
@@ -136,7 +217,26 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                 )
                 .test_id("search-filters")
             },
-        ))
+        ));
+    if !desktop {
+        return row;
+    }
+    view()
+        .w_full()
+        .items_center()
+        .flex_none()
+        .px(px(tokens::space::MD))
+        .child(
+            view()
+                .w_full()
+                .max_w(px(1120.))
+                .flex_row()
+                .items_center()
+                .h(move || px(if ctx.get().is_tv() { 56. } else { 46. }))
+                .border_b_1()
+                .border_color(rgb(tokens::BORDER))
+                .child(row),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,6 +267,15 @@ impl Group {
             Category::All => &[Self::Order, Self::Duration, Self::Region, Self::Published],
             Category::User => &[Self::UserOrder, Self::UserKind],
             Category::Article => &[Self::ArticleOrder, Self::ArticleRegion],
+            _ => &[],
+        }
+    }
+
+    fn direct(category: Category) -> &'static [Self] {
+        match category {
+            Category::All => &[Self::Duration, Self::Region, Self::Published, Self::Order],
+            Category::User => &[Self::UserKind, Self::UserOrder],
+            Category::Article => &[Self::ArticleRegion, Self::ArticleOrder],
             _ => &[],
         }
     }
@@ -377,10 +486,15 @@ impl Panel {
     }
 }
 
-pub(super) fn page(browser: Browser) -> View {
+pub(super) fn page(browser: Browser, direct: Option<usize>) -> View {
     let Browse::Search(query) = browser.route.get_untracked() else {
         return view();
     };
+    if let Some(index) = direct
+        && let Some(&group) = Group::direct(query.category).get(index)
+    {
+        return quick_options(browser, query, index, group);
+    }
     let panel = Panel {
         browser,
         picker: Picker::for_shell(browser.shell),
@@ -400,4 +514,161 @@ pub(super) fn page(browser: Browser) -> View {
         }
     });
     panel.picker.view(back, choose)
+}
+
+fn quick_options(browser: Browser, query: Query, index: usize, group: Group) -> View {
+    use crate::kit::sheet::{Popover, option_row, sheet_key};
+    let ctx = browser.shell.ui_ctx;
+    let values = group.values();
+    let selected = values
+        .iter()
+        .position(|(_, v)| *v == group.selected(&query))
+        .unwrap_or_default();
+    let focus = signal(selected);
+    let close = move || browser.sheet.set(None);
+    effect(move || {
+        if !quick(ctx.get()) {
+            close();
+            browser.focus.set(Focus::Filter(CATEGORIES.len()));
+        }
+    });
+    let draft = stored(query);
+    let choose = move |at: usize| {
+        close();
+        if at != selected
+            && let Some((_, v)) = values.get(at)
+        {
+            let mut query = draft.get();
+            v.apply(&mut query);
+            browser.go(Browse::Search(query));
+            browser.focus.set(Focus::Filter(CATEGORIES.len() + index));
+        }
+    };
+    on_back_press(move || {
+        close();
+        true
+    });
+    on_host_event("lab.key", move |event| {
+        if let Some(key) = event.as_str() {
+            browser.shell.note_key_event(key);
+            sheet_key(key, focus, values.len(), close, choose);
+        }
+    });
+    let rows =
+        scroll()
+            .flex_1()
+            .child(view().w_full().children(values.iter().enumerate().map(
+                move |(i, (title, _))| {
+                    let focused = move || browser.shell.keys.get() && focus.get() == i;
+                    option_row(
+                        ctx,
+                        None,
+                        *title,
+                        "",
+                        focused,
+                        move || i == selected,
+                        false,
+                        || true,
+                        move || {
+                            browser.shell.note_touch_input();
+                            choose(i)
+                        },
+                    )
+                    .element_ref(&crate::kit::focus::reveal_focused(ctx, focused))
+                    .test_id(&format!("search-option-{i}"))
+                },
+            )));
+    Popover {
+        id: "search-options",
+        anchor: browser.filter_anchors[index],
+        title: group.label().into(),
+        back: false,
+        width: 228.,
+        rows: values.len() + 1,
+    }
+    .view(ctx, rows, |_| {}, close)
+}
+
+pub(super) fn open_related(b: Browser, more: bool) {
+    b.focus.set(Focus::Related(more));
+    if more {
+        if let Browse::Search(q) = b.route.get_untracked() {
+            b.go(Browse::Search(q.category(Category::User)));
+        }
+    } else if let Some(target) = b
+        .rows
+        .with(|r| r.related.as_ref().map(|user| user.target.clone()))
+    {
+        b.open(target);
+    }
+}
+
+pub(super) fn related(b: Browser, user: Rc<Card>) -> View {
+    let ctx = b.shell.ui_ctx;
+    let scale = TypeScale::for_distance(ctx.get_untracked().distance);
+    let row = view()
+        .flex_row()
+        .w_full()
+        .gap(px(12.))
+        .p(px(10.))
+        .items_center()
+        .role(AccessibilityRole::Button)
+        .label(user.title.clone())
+        .test_id("search-related-user")
+        .accessibility_state(move || selection(b.focused(Focus::Related(false))))
+        .on_press(move || {
+            b.shell.note_touch_input();
+            open_related(b, false);
+        })
+        .child(rich::avatar(user.cover.as_deref(), 52.))
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .child(
+                    label(user.title.clone(), scale.body, tokens::INK)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(label(user.owner.clone(), scale.meta, tokens::MUTED)),
+        );
+    view()
+        .w_full()
+        .gap(px(8.))
+        .pb(px(8.))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(label("相关用户", scale.label, tokens::MUTED))
+                .child(view().flex_1())
+                .child(
+                    crate::kit::controls::pill_button(
+                        ctx,
+                        None,
+                        "查看更多",
+                        move || b.focused(Focus::Related(true)),
+                        || false,
+                        move || {
+                            b.shell.note_touch_input();
+                            open_related(b, true);
+                        },
+                    )
+                    .test_id("search-more-users"),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .rounded(px(6.))
+                .bg(rgb(tokens::SURFACE))
+                .child(crate::kit::focus::focus_chrome(
+                    row,
+                    ctx,
+                    move || b.focused(Focus::Related(false)),
+                    || false,
+                    6.,
+                )),
+        )
+        .child(label("相关视频", scale.label, tokens::MUTED))
 }

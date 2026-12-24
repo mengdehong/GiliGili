@@ -65,13 +65,7 @@ fn NavigationFixture() -> impl IntoElement {
             .test_id("prev"),
         ),
         center,
-        actions().child(search_trigger(
-            ctx,
-            move || ctx.get().content_width() > 700.,
-            || "搜索".to_string(),
-            || false,
-            move || open.set(true),
-        )),
+        actions().child(search_trigger(ctx, || false, move || open.set(true))),
     )
     .test_id("bar");
     view()
@@ -171,7 +165,7 @@ fn PhoneFixture() -> impl IntoElement {
                     .test_id(&format!("tab-{i}"))
                 }),
         )
-        .child(search_trigger(ctx, || false, String::new, || false, || {}));
+        .child(search_trigger(ctx, || false, || {}));
     let items = ["home", "social", "me"]
         .into_iter()
         .enumerate()

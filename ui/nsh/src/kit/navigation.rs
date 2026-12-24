@@ -253,6 +253,16 @@ pub fn toolbar(
     center: impl IntoElement,
     trailing: impl IntoElement,
 ) -> View {
+    toolbar_at(ctx, || true, leading, center, trailing)
+}
+
+pub fn toolbar_at(
+    ctx: Memo<UiContext>,
+    align_content: impl Fn() -> bool + Copy + 'static,
+    leading: impl IntoElement,
+    center: impl IntoElement,
+    trailing: impl IntoElement,
+) -> View {
     let left = signal(0.);
     let right = signal(0.);
     let inset = move || {
@@ -287,8 +297,18 @@ pub fn toolbar(
                         .flex_1()
                         .pl(move || {
                             let p = ctx.get();
-                            let pad = p.rail_width() + right.get() - left.get();
+                            let pad = if align_content() { p.rail_width() } else { 0. }
+                                + right.get()
+                                - left.get();
                             px(pad.clamp(
+                                0.,
+                                (p.content_width() - left.get() - right.get() - 460.).max(0.),
+                            ))
+                        })
+                        .pr(move || {
+                            let p = ctx.get();
+                            let offset = if align_content() { p.rail_width() } else { 0. };
+                            px((left.get() - right.get() - offset).clamp(
                                 0.,
                                 (p.content_width() - left.get() - right.get() - 460.).max(0.),
                             ))

@@ -418,10 +418,6 @@ impl UiContext {
         false
     }
 
-    pub const fn uses_top_search_pill(&self) -> bool {
-        !self.is_tv() && !matches!(self.window, WindowClass::ShortWide)
-    }
-
     /// Height of the browse top tab bar (in dp).
     pub const fn top_bar_height(&self) -> f32 {
         self.metrics().bar_height
@@ -638,7 +634,6 @@ mod tests {
         assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 8));
         assert_eq!(c.rail_width(), 68.);
         assert!(!c.shows_rail_labels());
-        assert!(!c.uses_top_search_pill());
         assert!(!c.card_shows_overflow_button());
         assert!(c.detail_two_pane());
         assert_eq!(c.detail_left_pane_ratio(), 0.58);
@@ -679,7 +674,6 @@ mod tests {
         assert!(!c.card_shows_views_badge(400.));
         assert_eq!(c.rail_width(), 68.);
         assert!(!c.shows_rail_labels());
-        assert!(!c.uses_top_search_pill());
         assert!(c.detail_two_pane());
         assert_eq!(c.detail_left_pane_ratio(), 0.58);
         assert!(c.shows_top_bar_refresh());
@@ -706,7 +700,6 @@ mod tests {
         assert!(!c.uses_bottom_nav(NavigationLayout::Bottom, 7));
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
-        assert!(c.uses_top_search_pill());
         assert!(c.detail_two_pane());
         assert_eq!(c.detail_left_pane_ratio(), 0.62);
         assert!(!c.prefers_bottom_sheet());
@@ -738,7 +731,6 @@ mod tests {
         assert!(!c.detail_two_pane());
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
-        assert!(c.uses_top_search_pill());
         assert!(!c.prefers_bottom_sheet());
         assert!(c.settings_two_pane());
         // Sidebar preference honored on portrait tablet when width >= 680dp.
@@ -762,7 +754,6 @@ mod tests {
         assert_eq!(split_a.window, WindowClass::Medium);
         assert!(!split_a.detail_two_pane());
         assert!(!split_a.shows_rail_labels());
-        assert!(split_a.uses_top_search_pill());
         assert!(!split_a.prefers_bottom_sheet());
 
         let split_b = ctx(
@@ -776,7 +767,6 @@ mod tests {
         assert_eq!(split_b.experience, Experience::Tablet);
         assert_eq!(split_b.window, WindowClass::Medium);
         assert!(!split_b.detail_two_pane());
-        assert!(split_b.uses_top_search_pill());
         assert!(split_b.uses_side_rail(NavigationLayout::Sidebar, 7));
         assert!(split_b.shows_top_bar_refresh());
         assert!(!split_b.card_shows_views_badge(194.));
@@ -856,7 +846,6 @@ mod tests {
         assert!(!c.detail_two_pane());
         assert!(c.prefers_bottom_sheet());
         assert!(!c.shows_top_bar_refresh());
-        assert!(c.uses_top_search_pill());
         assert!(c.auto_landscape_fullscreen(true, 16. / 9.));
         assert!(!c.auto_landscape_fullscreen(true, 9. / 16.));
         assert!(!c.auto_landscape_fullscreen(false, 16. / 9.));
@@ -881,7 +870,6 @@ mod tests {
         assert!(c.uses_side_rail(NavigationLayout::Bottom, 8));
         assert_eq!(c.rail_width(), 52.);
         assert!(!c.shows_rail_labels());
-        assert!(!c.uses_top_search_pill());
         assert_eq!(c.top_bar_height(), 44.);
         // Landscape phone uses right drawer rather than tall bottom sheet.
         assert!(!c.prefers_bottom_sheet());

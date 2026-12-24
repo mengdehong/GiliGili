@@ -1,7 +1,6 @@
 use super::*;
 use crate::kit::{
     navigation::{RailItem, RailPlacement, destinations},
-    search::search_trigger,
     tabs::{ScrollableTabs, TabItem},
 };
 use mobile_client::preferences::navigation::Navigation;
@@ -305,14 +304,21 @@ impl Browser {
             items,
             move |item| {
                 self.route.with(|route| {
-                    primary(
-                        self.shell.ui_ctx.get(),
-                        destination(route, self.shell.family),
-                    ) == item
+                    !self.search.get()
+                        && primary(
+                            self.shell.ui_ctx.get(),
+                            destination(route, self.shell.family),
+                        ) == item
                 })
             },
             move |item| self.focused(Focus::Rail(item)),
-            move |item| self.select_rail(item),
+            move |item| {
+                if self.search.get_untracked() {
+                    self.search.set(false);
+                    dismiss_keyboard();
+                }
+                self.select_rail(item)
+            },
         )
     }
 
@@ -355,35 +361,6 @@ impl Browser {
             }
         };
         tabs_ctl.view(ctx, items, selected, focused, on_select)
-    }
-
-    pub(super) fn search_pill(
-        self,
-        focused: impl Fn() -> bool + Copy + 'static,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let full_pill = move || {
-            let w = ctx.get().content_width();
-            self.route.with(|r| match r {
-                Browse::Search(_) => w >= 480.,
-                Browse::Home(_) | Browse::Channel(_) => w >= 840.,
-                _ => false,
-            })
-        };
-        search_trigger(
-            ctx,
-            full_pill,
-            move || {
-                self.route.with(|r| match r {
-                    Browse::Search(q) => q.term.clone(),
-                    _ if ctx.get().content_width() < 980. => "搜索".to_owned(),
-                    _ => "搜索视频、番剧、UP主".to_owned(),
-                })
-            },
-            focused,
-            press,
-        )
     }
 }
 

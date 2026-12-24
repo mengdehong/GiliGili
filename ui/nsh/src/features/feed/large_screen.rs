@@ -48,59 +48,81 @@ impl Browser {
         let ctx = self.shell.ui_ctx;
         let route = self.route;
         let inline = computed(move || self.inline_sections());
-        let content = view()
-            .flex_1()
-            .min_w_0()
-            .child(when(
-                move || !inline.get() && route.with(|r| library::keyword(r).is_some()),
-                move || library::bar(self, false),
-            ))
-            .child(when(
-                move || {
-                    route.with(|r| {
-                        r.tab().and_then(Primary::channel).is_none()
-                            && channels::controls(r).is_some()
-                    })
-                },
-                move || channels::bar(self),
-            ))
-            .child(when(
-                move || matches!(route.get(), Browse::Creator(_)),
-                move || self.creator.view(self),
-            ))
-            .child(when(
-                move || matches!(route.get(), Browse::Social(_)),
-                move || self.large_social_header(),
-            ))
-            .child(self.refresh_failure())
-            .child(
-                view()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .pr(move || px(ctx.get().overscan_padding().right))
-                    .pb(move || px(ctx.get().overscan_padding().bottom))
-                    .child(
-                        when(move || route.get() == Browse::Mine, move || self.mine()).otherwise(
-                            move || {
-                                swipe_from(self.shell, move |swipe, x| self.swipe(swipe, x))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .child(
-                                        when(
-                                            move || matches!(route.get(), Browse::Social(_)),
-                                            move || self.large_social_body(),
+        let related = computed(move || {
+            self.revision.get();
+            self.count.get() > 0 && self.rows.with(|rows| rows.related.is_some())
+        });
+        let content =
+            view()
+                .flex_1()
+                .min_w_0()
+                .child(when(
+                    move || matches!(route.get(), Browse::Search(_)),
+                    move || filters::search_toolbar(self, self.search_tabs),
+                ))
+                .child(when(
+                    move || !inline.get() && route.with(|r| library::keyword(r).is_some()),
+                    move || library::bar(self, false),
+                ))
+                .child(when(
+                    move || {
+                        route.with(|r| {
+                            r.tab().and_then(Primary::channel).is_none()
+                                && channels::controls(r).is_some()
+                        })
+                    },
+                    move || channels::bar(self),
+                ))
+                .child(when(
+                    move || matches!(route.get(), Browse::Creator(_)),
+                    move || self.creator.view(self),
+                ))
+                .child(when(
+                    move || matches!(route.get(), Browse::Social(_)),
+                    move || self.large_social_header(),
+                ))
+                .child(self.refresh_failure())
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .pr(move || px(ctx.get().overscan_padding().right))
+                        .pb(move || px(ctx.get().overscan_padding().bottom))
+                        .child(
+                            when(move || route.get() == Browse::Mine, move || self.mine())
+                                .otherwise(move || {
+                                    swipe_from(self.shell, move |swipe, x| self.swipe(swipe, x))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .child(
+                                            when(
+                                                move || matches!(route.get(), Browse::Social(_)),
+                                                move || self.large_social_body(),
+                                            )
+                                            .otherwise(move || {
+                                                dynamic(move || {
+                                                    self.grid_with_header(
+                                                        false,
+                                                        false,
+                                                        related.get(),
+                                                    )
+                                                })
+                                            }),
                                         )
-                                        .otherwise(move || self.grid(false, false)),
-                                    )
-                            },
+                                }),
                         ),
-                    ),
-            );
+                );
         chrome::workspace(
             self.workspace_toolbar(inline),
-            dynamic(move || self.rail(false)),
+            when(
+                move || !self.search.get(),
+                move || dynamic(move || self.rail(false)),
+            )
+            .otherwise(move || {
+                view().w(move || px(ctx.get().rail_width() + ctx.get().overscan_padding().left))
+            }),
             content,
         )
         .test_id("large-workspace")
@@ -141,7 +163,16 @@ impl Browser {
                 }
                 Browse::Mine => self.large_mine_toolbar().into_element(),
                 Browse::Social(_) => self.large_social_toolbar().into_element(),
-                Browse::Search(_) => filters::search_toolbar(self, self.search_tabs).into_element(),
+                Browse::Search(query) => crate::kit::search::result_field(
+                    ctx,
+                    query.term,
+                    move || self.focused(Focus::Tool(SEARCH_TOOL)),
+                    move || {
+                        self.shell.note_touch_input();
+                        self.search.set(true)
+                    },
+                )
+                .into_element(),
                 _ if merged => view()
                     .test_id("history-heading")
                     .child(library::bar(self, true))
@@ -159,26 +190,25 @@ impl Browser {
                     _ => self.tool_icon(SEARCH_TOOL, FILTER, "在当前栏目搜索", "section-find"),
                 })
             }))
-            .child(
-                chrome::toolbar_button(
-                    ctx,
-                    SEARCH,
-                    "搜索",
-                    move || {
-                        self.focused(Focus::Tool(if contextual() {
-                            GLOBAL_TOOL
-                        } else {
-                            SEARCH_TOOL
-                        }))
-                    },
-                    || false,
-                    move || {
-                        self.shell.note_touch_input();
-                        self.search.set(true)
-                    },
-                )
-                .test_id("search-open"),
-            )
+            .child(when(
+                move || !matches!(route.get(), Browse::Search(_)),
+                move || {
+                    crate::kit::search::search_trigger(
+                        ctx,
+                        move || {
+                            self.focused(Focus::Tool(if contextual() {
+                                GLOBAL_TOOL
+                            } else {
+                                SEARCH_TOOL
+                            }))
+                        },
+                        move || {
+                            self.shell.note_touch_input();
+                            self.search.set(true)
+                        },
+                    )
+                },
+            ))
             .child(when(
                 move || !self.history.editing.get(),
                 move || self.tool_icon(REFRESH_TOOL, REFRESH, "刷新", "refresh"),
@@ -206,7 +236,14 @@ impl Browser {
         let travel = chrome::actions()
             .child(self.history_arrow(false))
             .child(self.history_arrow(true));
-        chrome::toolbar(ctx, travel, tabs, actions).test_id("workspace-toolbar")
+        chrome::toolbar_at(
+            ctx,
+            move || !matches!(route.get(), Browse::Search(_)),
+            travel,
+            tabs,
+            actions,
+        )
+        .test_id("workspace-toolbar")
     }
 
     pub(super) fn shows_recording(self, ctx: UiContext, r: &Browse) -> bool {
