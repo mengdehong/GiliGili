@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/rife-sources
-          key: rife-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-rife') }}
+          key: rife-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/desktop/build-rife') }}
           restore-keys: rife-sources-${{ env.RUST_TARGET }}-
 
       - &cache-rife
@@ -76,7 +76,7 @@ jobs:
         if: runner.os != 'macOS' && runner.arch == 'X64'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          key: rife-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-rife', 'tools/interpolation/**') }}
+          key: rife-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/desktop/build-rife', 'tools/interpolation/**') }}
           path: ${{ env.RIFE_ROOT }}
 
       - &sign-rife
@@ -86,7 +86,7 @@ jobs:
         shell: bash
         env:
           GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/rife-sources
-        run: bash scripts/build-rife
+        run: bash scripts/desktop/build-rife
 
       - &upload-rife
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -255,26 +255,26 @@ jobs:
             ffmpeg imagemagick pulseaudio pulseaudio-utils xauth xvfb fonts-noto-cjk
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --install-deps-from=flathub --install-deps-only --assumeyes \
-            target/flatpak/build scripts/linux/top.wenmou.giligili.yml
+            target/flatpak/build scripts/desktop/linux/top.wenmou.giligili.yml
 
       - name: Cache Flatpak Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: . -> target/flatpak/cargo
-          key: flatpak-x64-${{ hashFiles('scripts/linux/*.yml') }}
+          key: flatpak-x64-${{ hashFiles('scripts/desktop/linux/*.yml') }}
           cache-bin: 'false'
 
       - name: Cache Flatpak playback libraries
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: target/flatpak/state
-          key: flatpak-state-x64-${{ hashFiles('scripts/linux/*.yml', 'scripts/build-libmpv', 'scripts/fetch-source') }}
+          key: flatpak-state-x64-${{ hashFiles('scripts/desktop/linux/*.yml', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source') }}
           restore-keys: flatpak-state-x64-
 
       - name: Build Flatpak
         run: |
           test -n "$GILIGILI_RIFE_PUBLIC_KEY"
-          bash scripts/linux/build-flatpak "dist/$ARTIFACT_NAME"
+          bash scripts/desktop/linux/build-flatpak "dist/$ARTIFACT_NAME"
 
       - name: Install Flatpak and test video and audio
         timeout-minutes: 5
@@ -288,7 +288,7 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000
           pactl set-default-sink "$PULSE_SINK"
-          dbus-run-session -- xvfb-run -a bash scripts/check-playback --flatpak top.wenmou.giligili
+          dbus-run-session -- xvfb-run -a bash scripts/desktop/check-playback --flatpak top.wenmou.giligili
 
       - *upload-installer
 
@@ -566,7 +566,7 @@ jobs:
           install -d -o packager "$BUILDDIR" "$CARGO_HOME" target dist
           runuser -u packager -- cargo build --locked -p xtask --target-dir "$BUILDDIR/xtask"
           runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur deps "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
-          arch_build_env=$({ pacman -Q; sha256sum /etc/makepkg.conf /etc/makepkg.conf.d/*.conf scripts/aur/PKGBUILD; } | sha256sum)
+          arch_build_env=$({ pacman -Q; sha256sum /etc/makepkg.conf /etc/makepkg.conf.d/*.conf scripts/desktop/aur/PKGBUILD; } | sha256sum)
           printf 'ARCH_BUILD_ENV=%s\nCARGO_TARGET_DIR=%s/target\n' "${arch_build_env%% *}" "$PWD" >> "$GITHUB_ENV"
 
       - name: Cache Arch Rust dependencies
@@ -665,7 +665,7 @@ jobs:
       - name: Check playback controls, video and audio
         if: matrix.suite == 'desktop'
         timeout-minutes: 4
-        run: xvfb-run -a bash scripts/linux/test-playback
+        run: xvfb-run -a bash scripts/desktop/linux/test-playback
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: "!cancelled() && matrix.suite == 'desktop'"

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./logo.svg" alt="GiliGili logo" width="128">
+  <img src="./assets/brand/logo.svg" alt="GiliGili logo" width="128">
 </p>
 
 <h1 align="center">GiliGili</h1>

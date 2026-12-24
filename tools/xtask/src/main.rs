@@ -10,6 +10,8 @@ use std::{env, fs, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 
+const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/desktop");
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
