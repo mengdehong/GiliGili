@@ -688,9 +688,26 @@ mod tests {
     }
 
     #[test]
+    fn tablet_defaults_to_sidebar_and_preserves_every_entry_on_explicit_bottom_bar() {
+        let mut prefs: Navigation = serde_json::from_str("{}").expect("legacy settings");
+        let full = ctx(DeviceKind::Handheld, 1280., 800., Some(800.));
+        let split = ctx(DeviceKind::Handheld, 390., 800., Some(800.));
+        let desktop = |prefs: &Navigation| Chrome::new(prefs, true, |item| item != Primary::Search);
+        let default = desktop(&prefs);
+        assert!(default.uses_rail(full) && default.uses_rail(split));
+        prefs.layout = NavigationLayout::Bottom;
+        let custom = desktop(&prefs);
+        assert!(custom.uses_bottom(full) && custom.uses_rail(split));
+        assert_eq!(custom.primary, default.primary);
+        assert_eq!(custom.primary.len(), 7);
+    }
+
+    #[test]
     fn handheld_navigation_keeps_three_entries_and_respects_configured_home() {
-        let mut prefs = Navigation::default();
-        prefs.home_start = Home::Popular;
+        let mut prefs = Navigation {
+            home_start: Home::Popular,
+            ..Default::default()
+        };
         prefs.toggle_destination(Primary::Social);
         prefs.move_home(Home::Film, Home::Recommended);
         prefs.toggle_home(Home::Weekly);
