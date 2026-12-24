@@ -218,39 +218,53 @@ pub(super) fn page(
         .absolute()
         .inset_0()
         .bg(rgb(tokens::BG))
-        .child(toolbar(
-            ctx,
-            toolbar_button(
-                ctx,
-                BACK,
-                "返回",
-                move || {
-                    !form.open.get()
-                        && shell.keys.get()
-                        && !page.rail.focused()
-                        && page.focus.get() == 0
-                },
-                || false,
-                move || {
-                    shell.note_touch_input();
-                    page.leave();
-                },
-            )
-            .test_id("account-back"),
-            text(move || {
-                if form.open.get() {
-                    "登录哔哩哔哩"
-                } else {
-                    "账号管理"
-                }
-            })
-            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-            .text_color(rgb(tokens::INK))
-            .font_weight(FontWeight::SEMIBOLD)
-            .number_of_lines(1),
-            view().child(when(
-                move || !form.open.get(),
-                move || {
+        .child(when(
+            move || form.open.get(),
+            move || {
+                view()
+                    .w_full()
+                    .flex_none()
+                    .flex_row()
+                    .pt(move || px(ctx.get().overscan_padding().top))
+                    .pl(move || px(ctx.get().overscan_padding().left + 8.))
+                    .child(
+                        toolbar_button(
+                            ctx,
+                            BACK,
+                            "返回",
+                            || false,
+                            || false,
+                            move || {
+                                shell.note_touch_input();
+                                page.leave();
+                            },
+                        )
+                        .test_id("account-back"),
+                    )
+            },
+        ))
+        .child(when(
+            move || !form.open.get(),
+            move || {
+                toolbar(
+                    ctx,
+                    toolbar_button(
+                        ctx,
+                        BACK,
+                        "返回",
+                        move || shell.keys.get() && !page.rail.focused() && page.focus.get() == 0,
+                        || false,
+                        move || {
+                            shell.note_touch_input();
+                            page.leave();
+                        },
+                    )
+                    .test_id("account-back"),
+                    text("账号管理")
+                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
+                        .text_color(rgb(tokens::INK))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .number_of_lines(1),
                     toolbar_button(
                         ctx,
                         REFRESH,
@@ -262,9 +276,9 @@ pub(super) fn page(
                             page.activate(1);
                         },
                     )
-                    .test_id("account-refresh")
-                },
-            )),
+                    .test_id("account-refresh"),
+                )
+            },
         ))
         .child(
             page.rail.body(
@@ -273,7 +287,10 @@ pub(super) fn page(
                     .flex_1()
                     .min_h_0()
                     .child(when(
-                        move || page.reading.get() || !page.message.get().is_empty(),
+                        move || {
+                            !form.open.get()
+                                && (page.reading.get() || !page.message.get().is_empty())
+                        },
                         move || {
                             view()
                                 .pl(px(tokens::space::LG))

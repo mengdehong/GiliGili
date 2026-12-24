@@ -55,6 +55,19 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     expect(&mut ui, "id:account-back")?;
     expect(&mut ui, "id:login-send")?;
     assert!(ui.screen().id("id:login-captcha").is_err());
+    for id in [
+        "id:login-account",
+        "id:login-send",
+        "id:login-agree",
+        "id:login-submit",
+    ] {
+        let field = ui.screen().layout(id)?.ok_or(id)?;
+        assert!(!field.clipped && !field.hidden, "{id}");
+        assert!(
+            field.bounds.origin.x.0 >= 0.
+                && field.bounds.origin.x.0 + field.bounds.size.width.0 <= 320.
+        );
+    }
     ui.press("id:login-send")?;
     expect(&mut ui, "text:请先阅读并同意用户协议和隐私政策。")?;
     ui.press("id:login-agree")?;
