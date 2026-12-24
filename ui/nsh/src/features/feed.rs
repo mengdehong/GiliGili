@@ -678,6 +678,10 @@ pub(crate) fn page(shell: Shell) -> View {
                                             )
                                     },
                                 ))
+                                .child(when(
+                                    move || shell.phone_navigation && route.with(social::timeline),
+                                    move || b.following.strip(b),
+                                ))
                                 .child(
                                     swipe_tabs(shell, move |swipe| b.swipe(swipe))
                                         .flex_1()
@@ -2459,10 +2463,6 @@ impl Browser {
                 self.fetch(Load::More);
             }
         })
-        .header(when(
-            move || posts && self.count.get() > 0,
-            move || self.following.strip(self),
-        ))
         .footer(dynamic(move || {
             if self.count.get() == 0 {
                 return None;
@@ -2503,7 +2503,6 @@ impl Browser {
                     .absolute()
                     .inset_0()
                     .bg(rgb(tokens::BG))
-                    .child(when(move || posts, move || self.following.strip(self)))
                     .child(dynamic(move || {
                         if self.loading.get() {
                             return waiting("正在加载…").into_element();
