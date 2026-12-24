@@ -12,7 +12,9 @@ use crate::{
 
 mod button;
 pub use button::{ButtonVariant, action_pill, button, icon_button, pill_button, sized_icon_button};
-pub(crate) use button::{icon_button_base, icon_hint, render_icon_button};
+pub(crate) use button::{
+    check_button, checks_fit, icon_button_base, icon_hint, render_icon_button,
+};
 
 /// Subtle bottom linear gradient scrim overlaid on video/live covers so duration
 /// badges remain legible over bright thumbnails.
@@ -180,7 +182,7 @@ pub fn switch_row(
     .on_press(on_press)
 }
 
-fn control_row(
+pub(crate) fn control_row(
     ctx: Memo<UiContext>,
     leading_icon: Option<&'static str>,
     title: impl IntoReactive<SharedString>,

@@ -35,6 +35,62 @@ fn action(
         })
 }
 
+const CHECK_ICON: f32 = 14.;
+const CHECK_PADDING: f32 = tokens::space::SM;
+
+pub(crate) fn checks_fit<'a>(
+    ctx: UiContext,
+    names: impl Iterator<Item = &'a str>,
+    available: f32,
+) -> bool {
+    let size = TypeScale::for_distance(ctx.distance).label * font_scale();
+    let font = format!("500 {size}px sans-serif");
+    let extra = 2. * (CHECK_PADDING + focus_border_width(ctx)) + CHECK_ICON + tokens::space::XS;
+    let width = names.fold(0., |total, name| {
+        total + (measure_text(&font, name).0.ceil() + extra).max(48.) + tokens::space::XS
+    });
+    width <= available
+}
+
+pub(crate) fn check_button(
+    ctx: Memo<UiContext>,
+    caption: &'static str,
+    focused: impl Fn() -> bool + Copy + 'static,
+    checked: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let ink = move || {
+        if checked() {
+            tokens::ACCENT.rgba()
+        } else {
+            tokens::MUTED.rgba()
+        }
+    };
+    let base = action(view(), ctx, focused, checked, enabled, press)
+        .role(AccessibilityRole::Switch)
+        .accessibility_state(move || {
+            switch_state(checked(), shows_focus(ctx.get(), focused()), enabled())
+        })
+        .min_w(px(48.))
+        .min_h(px(36.))
+        .px(px(CHECK_PADDING))
+        .gap(px(tokens::space::XS))
+        .child(
+            view()
+                .opacity(move || if checked() { 1. } else { 0_f32 })
+                .child(icon(crate::style::DONE, CHECK_ICON, ink)),
+        )
+        .child(
+            text(caption)
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .text_color(ink),
+        );
+    focus_chrome(base, ctx, focused, checked, tokens::radius::SM)
+}
+
 pub fn icon_button(
     ctx: Memo<UiContext>,
     glyph: &'static str,

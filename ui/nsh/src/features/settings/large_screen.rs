@@ -229,7 +229,28 @@ impl Editor {
             )
     }
 
-    pub(super) fn large_key(self, key: &str, focus: FocusArea) -> bool {
+    pub(super) fn large_key(self, key: &str, mut focus: FocusArea) -> bool {
+        if let FocusArea::Item(item) = focus
+            && matches!(key, "left" | "right" | "up" | "down")
+            && let Some((items, at)) = self.switch_row(item)
+        {
+            let last = items.len() - 1;
+            match key {
+                "up" => focus = FocusArea::Item(items[0]),
+                "down" => focus = FocusArea::Item(items[last]),
+                "left" if at == 0 => {}
+                _ => {
+                    self.focus_item(
+                        items[if key == "left" {
+                            at - 1
+                        } else {
+                            (at + 1).min(last)
+                        }],
+                    );
+                    return true;
+                }
+            }
+        }
         match (focus, key) {
             (FocusArea::Parent, "ok" | "left") => {
                 if let Category::Detail(page) = self.category.get_untracked() {

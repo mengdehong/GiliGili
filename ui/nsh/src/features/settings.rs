@@ -18,6 +18,7 @@ mod preview;
 mod rules;
 mod search;
 mod sponsor;
+mod switches;
 
 use backup::Confirm;
 use details::{Detail, TextEdit};
@@ -668,8 +669,10 @@ impl Editor {
         let input = ctx.get().input;
         let phone = self.shell.family == UiFamily::Phone;
         let mut content = view().w_full().items_center();
-        let group = |title, items: &[Setting]| {
-            let rows = items
+        let group = |title: &'static str, items: &[Setting]| {
+            let switches = self.switches(title, items);
+            let separate = items.len() - switches.map_or(0, |(_, fields)| fields.len());
+            let rows = items[..separate]
                 .iter()
                 .copied()
                 .enumerate()
@@ -677,16 +680,19 @@ impl Editor {
             view()
                 .w_full()
                 .items_center()
-                .child(
+                .pt(px(tokens::space::MD))
+                .children((separate > 0).then(|| {
                     section_header(title, ctx)
                         .w_full()
                         .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
                         .px(px(tokens::space::XS))
-                        .pt(px(tokens::space::MD)),
-                )
+                        .pt(px(0.))
+                }))
                 .child(grouped_surface(
                     ctx,
-                    view().w_full().flex_col().children(rows),
+                    view().w_full().flex_col().children(rows).children(
+                        switches.map(|(name, fields)| self.switch_buttons(name, fields, input)),
+                    ),
                 ))
         };
         if phone {
@@ -725,17 +731,7 @@ impl Editor {
         let anchor = element_ref();
         self.anchors.with(|refs| refs.insert(setting.id(), anchor));
         let title = setting.title();
-        let unavailable = matches!(setting, Setting::Search(_))
-            && self
-                .shell
-                .preferences
-                .with_untracked(|p| p.search.is_none());
-        let help = if unavailable {
-            "未能读取搜索偏好，请重新启动后重试。"
-        } else {
-            setting.description(input)
-        };
-        let subtitle = (!help.is_empty()).then(|| SharedString::from(help));
+        let (unavailable, subtitle) = self.setting_help(setting, input);
         let press = move || {
             self.shell.note_touch_input();
             self.focus_item(setting);
@@ -749,15 +745,7 @@ impl Editor {
                 title,
                 subtitle,
                 focused,
-                move || {
-                    if let Setting::Message(messages::Item::Toggle(key)) = setting {
-                        self.messages.checked(key)
-                    } else {
-                        self.shell
-                            .preferences
-                            .with(|prefs| setting.field(prefs).selected() == 1)
-                    }
-                },
+                move || self.checked(setting),
                 move || !unavailable && !self.busy.get(),
                 press,
             )
@@ -879,16 +867,7 @@ impl Editor {
             .label(move || format!("{}，{}", title, value()))
             .disabled(move || self.busy.get())
         };
-        let target = reveal_focused(ctx, focused);
-        effect(move || {
-            if self.highlight.get() == Some(setting) {
-                target.reveal(
-                    RevealOptions::default()
-                        .vertical(ScrollAlignment::Center)
-                        .animated(false),
-                );
-            }
-        });
+        let target = self.setting_target(setting);
         view()
             .w_full()
             .flex_col()
@@ -914,6 +893,49 @@ impl Editor {
                     inset_divider(tokens::space::LG)
                 }
             }))
+    }
+
+    fn setting_help(self, setting: Setting, input: InputMode) -> (bool, Option<SharedString>) {
+        let unavailable = matches!(setting, Setting::Search(_))
+            && self
+                .shell
+                .preferences
+                .with_untracked(|p| p.search.is_none());
+        let help = if unavailable {
+            "未能读取搜索偏好，请重新启动后重试。"
+        } else {
+            setting.description(input)
+        };
+        (
+            unavailable,
+            (!help.is_empty()).then(|| SharedString::from(help)),
+        )
+    }
+
+    fn checked(self, setting: Setting) -> bool {
+        if let Setting::Message(messages::Item::Toggle(key)) = setting {
+            self.messages.checked(key)
+        } else {
+            self.shell
+                .preferences
+                .with(|prefs| setting.field(prefs).selected() == 1)
+        }
+    }
+
+    fn setting_target(self, setting: Setting) -> ElementRef {
+        let target = reveal_focused(self.shell.ui_ctx, move || {
+            self.focused(FocusArea::Item(setting))
+        });
+        effect(move || {
+            if self.highlight.get() == Some(setting) {
+                target.reveal(
+                    RevealOptions::default()
+                        .vertical(ScrollAlignment::Center)
+                        .animated(false),
+                );
+            }
+        });
+        target
     }
 
     fn focused(self, area: FocusArea) -> bool {

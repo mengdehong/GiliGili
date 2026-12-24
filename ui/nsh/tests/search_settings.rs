@@ -1,7 +1,13 @@
 mod common;
+#[path = "common/navigation.rs"]
+mod navigation;
 use common::*;
 use mobile_client::preferences::Preferences;
-use nsh_core::Checked;
+use navigation::{position, selected};
+use nsh_core::{
+    Checked,
+    prelude::{Size, px},
+};
 use std::time::Duration;
 
 #[test]
@@ -12,7 +18,50 @@ fn disabling_search_modules_skips_their_controls_and_keeps_playback_history() ->
     ui.press("id:rail-settings")?;
     ui.press("id:settings-content")?;
     assert!(ui.screen().id("id:settings-check-visibility").is_err());
-    for name in ["record", "hot", "discovery", "suggestions", "default"] {
+    let suggestions = "id:settings-search-suggestions";
+    let hot = "id:settings-search-hot";
+    let last = "id:settings-search-default";
+    let first = position(ui.screen(), suggestions).ok_or("search suggestions")?;
+    let end = position(ui.screen(), last).ok_or("default word")?;
+    assert!(first.0 < end.0 && first.1 == end.1);
+    let record = "id:settings-search-record";
+    ui.press(record)?;
+    ui.wait_until("recording off", Duration::from_secs(3), |s| {
+        s.accessibility_state(record)
+            .is_ok_and(|v| v.checked == Some(Checked::False))
+    })?;
+    key(&mut ui, "down")?;
+    assert!(selected(ui.screen(), suggestions));
+    key(&mut ui, "right")?;
+    assert!(selected(ui.screen(), hot));
+    assert_eq!(
+        ui.screen().accessibility_state(hot)?.checked,
+        Some(Checked::True)
+    );
+    ui.set_viewport(Size {
+        width: px(390.),
+        height: px(800.),
+    })?;
+    assert!(selected(ui.screen(), hot));
+    let first = position(ui.screen(), suggestions).ok_or("narrow search suggestions")?;
+    let end = position(ui.screen(), last).ok_or("narrow default word")?;
+    assert!(first.1 < end.1);
+    ui.set_viewport(Size {
+        width: px(960.),
+        height: px(540.),
+    })?;
+    assert!(selected(ui.screen(), hot));
+    key(&mut ui, "down")?;
+    assert!(selected(ui.screen(), "id:settings-discussion"));
+    key(&mut ui, "up")?;
+    assert!(selected(ui.screen(), last));
+    for _ in 0..3 {
+        key(&mut ui, "left")?;
+    }
+    assert!(selected(ui.screen(), suggestions));
+    key(&mut ui, "up")?;
+    assert!(selected(ui.screen(), record));
+    for name in ["hot", "discovery", "suggestions", "default"] {
         let id = format!("id:settings-search-{name}");
         ui.press(&id)?;
         ui.wait_until("disable search option", Duration::from_secs(3), |s| {
