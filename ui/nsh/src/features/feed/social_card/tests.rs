@@ -157,3 +157,72 @@ fn narrow_feed_routes_each_tap_and_reserves_picture_space() -> Result<(), String
     assert!(right.origin.x.0 >= left.origin.x.0 + left.size.width.0);
     Ok(())
 }
+
+#[component]
+fn DesktopPost() -> impl IntoElement {
+    let selected = signal("");
+    let activate = move |action| {
+        selected.set(match action {
+            Action::Open(Target::Online(_)) => "打开视频",
+            Action::Open(Target::Creator(_)) => "打开作者",
+            _ => "阅读正文",
+        })
+    };
+    let mut video = sample();
+    video.title = "溪流实录".into();
+    video.media = Some(media(
+        "溪流实录",
+        Target::Online(VideoLink {
+            id: VideoId::Av(NonZeroU64::MIN),
+            part: None,
+            start: None,
+        }),
+    ));
+    view()
+        .size_full()
+        .child(text(move || selected.get()))
+        .child(
+            view()
+                .w_full()
+                .on_press(move || activate(Action::Read))
+                .child(large_screen::post(
+                    "0",
+                    &video,
+                    TypeScale::TEN_FOOT,
+                    610.,
+                    false,
+                    activate,
+                )),
+        )
+}
+
+#[test]
+fn desktop_attachment_and_author_are_distinct_targets() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<DesktopPost>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(610.),
+        height: px(640.),
+    };
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    for (id, title) in [
+        ("id:social-media-0", "打开视频"),
+        ("id:social-author-0", "打开作者"),
+        ("id:social-body-0", "阅读正文"),
+    ] {
+        ui.press(id)?;
+        assert!(ui.shows(title));
+    }
+    assert!(
+        ui.screen()
+            .layout("id:social-cover-0")?
+            .unwrap()
+            .bounds
+            .size
+            .width
+            .0
+            < 300.
+    );
+    Ok(())
+}

@@ -1,6 +1,8 @@
 //! Topics work without a saved account. Personal feeds and the followed
 //! author list are offered only on a host with protected account storage.
+mod large_screen;
 use std::num::NonZeroU64;
+use ui_model::navigation::FeedTab;
 
 use mobile_client::social::{self, Filter, Heading, Link, Order, Query, Stream};
 use nsh_core::ResizeMode;
@@ -12,6 +14,22 @@ use crate::{
     policy::UiContext,
     tokens::{self, ControlScale, TypeScale},
 };
+
+pub(super) fn large_geometry(geo: &mut Geometry, ctx: UiContext, timeline: bool) {
+    use ui_model::grid::DynamicsGrid;
+    let width = geo.width;
+    let scale = if ctx.is_tv() { 1.15 } else { 1. };
+    let max = if timeline {
+        DynamicsGrid::default_width(width, scale)
+    } else {
+        720. * scale
+    };
+    let grid = DynamicsGrid::fit(width, max.min(width), scale);
+    geo.columns = usize::from(grid.columns);
+    geo.margin = (width - grid.inner) * 0.5;
+    geo.spacing = grid.gap;
+    geo.width = (grid.inner - (geo.columns - 1) as f32 * geo.spacing) / geo.columns as f32;
+}
 
 const PHONE_FILTERS: [Filter; 3] = [Filter::All, Filter::Video, Filter::Pictures];
 
@@ -385,13 +403,14 @@ fn range(query: &Query, order: &Order, personal: bool) -> (usize, usize) {
         return (0, 1);
     }
     let index = match query.stream {
-        Stream::Topics(_) => 0,
-        Stream::Timeline(Filter::All) => 1,
-        Stream::Timeline(Filter::Video) => 2,
-        Stream::Timeline(Filter::Pictures) => 3,
-        _ => 4,
+        Stream::Timeline(filter) => FeedTab::TABS
+            .iter()
+            .position(|(tab, _)| Filter::from(*tab) == filter)
+            .unwrap_or_default(),
+        Stream::Following(_) | Stream::Authors => 0,
+        _ => FeedTab::TABS.len(),
     };
-    (index, 4)
+    (index, FeedTab::TABS.len())
 }
 
 fn tabs(query: &Query, order: &Order, personal: bool) -> (Vec<Button>, usize) {
@@ -409,18 +428,13 @@ fn tabs(query: &Query, order: &Order, personal: bool) -> (Vec<Button>, usize) {
             buttons.push(Button::new("更多排序", Action::More));
         }
         buttons.push(Button::new("话题广场", Action::Topics));
+    } else if personal {
+        buttons
+            .extend(FeedTab::TABS.map(|(tab, title)| Button::new(title, Action::Feed(tab.into()))));
+        buttons.push(Button::new("话题广场", Action::Topics));
     } else {
-        buttons.push(Button::new("话题", Action::Topics));
-        if personal {
-            buttons.extend([
-                Button::new("关注", Action::Feed(Filter::All)),
-                Button::new("视频", Action::Feed(Filter::Video)),
-                Button::new("图文", Action::Feed(Filter::Pictures)),
-                Button::new("更多", Action::More),
-            ]);
-        } else {
-            buttons.push(Button::new("搜索话题", Action::Search));
-        }
+        buttons.push(Button::new("话题广场", Action::Topics));
+        buttons.push(Button::new("搜索话题", Action::Search));
     }
     (buttons, index)
 }
@@ -436,7 +450,7 @@ pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
 }
 
 pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
-    if b.shell.phone_navigation {
+    if b.shell.family == crate::policy::UiFamily::Phone {
         if let Some(current) = b.route.with_untracked(phone_index)
             && let Some(index) = swipe.adjacent(current, PHONE_FILTERS.len())
         {
@@ -457,7 +471,8 @@ pub(super) fn activate(b: Browser, index: usize) {
     let Browse::Social(q) = b.route.get_untracked() else {
         return;
     };
-    if b.shell.phone_navigation && !matches!(q.stream, Stream::Topic { .. }) {
+    if b.shell.family == crate::policy::UiFamily::Phone && !matches!(q.stream, Stream::Topic { .. })
+    {
         if let Some(&filter) = PHONE_FILTERS.get(index)
             && b.shell.secure_storage
             && q.stream != Stream::Timeline(filter)
@@ -483,7 +498,18 @@ pub(super) fn activate(b: Browser, index: usize) {
                 b.back();
                 return;
             }
-            b.view_social(Query::topics(""), Focus::Filter(0));
+            b.view_social(
+                Query::topics(""),
+                Focus::Filter(
+                    if b.shell.secure_storage
+                        && b.shell.family == crate::policy::UiFamily::LargeScreen
+                    {
+                        FeedTab::TABS.len()
+                    } else {
+                        0
+                    },
+                ),
+            );
         }
         Action::Search => b.sheet.set(Some(Sheet::Find)),
         Action::Feed(filter) => {
@@ -513,6 +539,11 @@ impl Browser {
             self.list.scroll_to_offset(px(0.), true);
             return;
         }
+        if self.shell.family == crate::policy::UiFamily::LargeScreen {
+            self.go(route);
+            self.focus.set(focus);
+            return;
+        }
         self.reset_grid();
         self.route.set(route);
         self.focus.set(focus);
@@ -536,6 +567,12 @@ impl Browser {
         *requested = Some(sort);
         order.selected = Some(sort);
         order.folded = false;
+        if self.shell.family == crate::policy::UiFamily::LargeScreen {
+            self.go(Browse::Social(query));
+            self.rows.with(|r| r.order = Some(order));
+            self.focus.set(Focus::Filter(index));
+            return;
+        }
         self.reset_grid();
         self.rows.with(|r| r.order = Some(order));
         self.route.set(Browse::Social(query));
@@ -544,7 +581,7 @@ impl Browser {
     }
 
     pub(super) fn social_page(self) {
-        if self.shell.phone_navigation {
+        if self.shell.family == crate::policy::UiFamily::Phone {
             if self
                 .route
                 .with_untracked(|r| timeline(r) || (!self.shell.secure_storage && topics(r)))
@@ -554,7 +591,7 @@ impl Browser {
             let last = self.tabs.with(|tabs| tabs.social.unwrap_or(Filter::All));
             self.go(start(self.shell.secure_storage, last));
         } else {
-            self.go(start(false, Filter::All));
+            self.go(start(self.shell.secure_storage, Filter::All));
         }
     }
 

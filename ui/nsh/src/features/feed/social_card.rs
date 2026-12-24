@@ -8,6 +8,8 @@ use mobile_client::{
     social::{PostMedia, PostPreview},
 };
 
+mod large_screen;
+
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +26,7 @@ impl Browser {
         let card = view().w_full().flex_col().child(dynamic(move || {
             self.revision.get();
             let index = at.index();
+            let geometry = self.geometry.get();
             let card = self.rows.with(|rows| rows.items.get(index).cloned())?;
             let activate = move |action| {
                 self.shell.note_touch_input();
@@ -47,7 +50,29 @@ impl Browser {
                     .label(card.title.clone())
                     .on_press(move || activate(Action::Read));
                 if let Some(post) = &card.post {
-                    base.child(post_view(&index.to_string(), post, false, activate))
+                    match self.shell.family {
+                        crate::policy::UiFamily::Phone => {
+                            base.child(post_view(&index.to_string(), post, false, activate))
+                        }
+                        crate::policy::UiFamily::LargeScreen => {
+                            let grid = geometry.columns > 1;
+                            let scale = TypeScale::for_distance(ctx.get_untracked().distance);
+                            base.when(grid, |v| {
+                                v.border_1()
+                                    .border_color(rgb(tokens::BORDER))
+                                    .bg(rgb(tokens::SURFACE))
+                                    .rounded(px(tokens::radius::SM))
+                            })
+                            .child(large_screen::post(
+                                &index.to_string(),
+                                post,
+                                scale,
+                                geometry.width,
+                                grid,
+                                activate,
+                            ))
+                        }
+                    }
                 } else {
                     base.when(matches!(card.target, Target::Online(_)), |v| {
                         v.on_long_press(move || {
@@ -64,7 +89,7 @@ impl Browser {
             .w_full()
             .flex_col()
             .child(focus_ring_only(card, ctx, focused, tokens::radius::SM))
-            .child(divider())
+            .child(when(move || self.geometry.get().columns == 1, divider))
     }
 }
 
@@ -284,6 +309,26 @@ fn pictures(id: &str, sources: &[Picture], activate: impl Fn(Action) + Copy + 's
     grid
 }
 
+fn media_meta(media: &PostMedia) -> String {
+    [
+        (media.views.as_deref(), "播放"),
+        (media.danmaku.as_deref(), "弹幕"),
+    ]
+    .into_iter()
+    .filter_map(|(value, unit)| {
+        let value = value?.trim();
+        (!value.is_empty()).then(|| {
+            if value.contains(unit) {
+                value.to_owned()
+            } else {
+                format!("{value} {unit}")
+            }
+        })
+    })
+    .collect::<Vec<_>>()
+    .join("  ·  ")
+}
+
 fn attachment(
     id: &str,
     media: &PostMedia,
@@ -323,23 +368,7 @@ fn attachment(
         } else {
             media.duration.map(|d| clock(d.as_secs()))
         };
-        let meta = [
-            (media.views.as_deref(), "播放"),
-            (media.danmaku.as_deref(), "弹幕"),
-        ]
-        .into_iter()
-        .filter_map(|(value, unit)| {
-            let value = value?.trim();
-            (!value.is_empty()).then(|| {
-                if value.contains(unit) {
-                    value.to_owned()
-                } else {
-                    format!("{value} {unit}")
-                }
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("  ·  ");
+        let meta = media_meta(media);
         base.flex_col()
             .children(cover.map(|url| {
                 view()
