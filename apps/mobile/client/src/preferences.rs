@@ -179,6 +179,8 @@ impl GridWidths {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    #[serde(skip)]
+    pub search: Option<crate::search::hints::Options>,
     pub feed: FeedPrefs,
     pub navigation: navigation::Navigation,
     pub card_density: CardDensity,
@@ -204,6 +206,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            search: None,
             feed: FeedPrefs::default(),
             navigation: navigation::Navigation::default(),
             card_density: CardDensity::default(),
@@ -315,6 +318,7 @@ impl Preferences {
         let map = document(value)?;
         let default = Self::default();
         Ok(Self {
+            search: None,
             feed: field(&map, "feed", default.feed),
             navigation: field(&map, "navigation", default.navigation),
             card_density: field(&map, "card_density", default.card_density),
@@ -359,7 +363,17 @@ impl Preferences {
     }
 
     pub fn load() -> Result<Self, RequestError> {
-        Self::decode(storage::settings::load::<Value>().map_err(|_| file_error())?)
+        use app_core::Repositories;
+        let mut prefs =
+            Self::decode(storage::settings::load::<Value>().map_err(|_| file_error())?)?;
+        prefs.search = storage::Repositories
+            .history()
+            .ok()
+            .and_then(|store| crate::search::hints::Options::read(store.as_ref()).ok());
+        if prefs.search.is_none() {
+            log::warn!("search preferences unavailable");
+        }
+        Ok(prefs)
     }
 
     pub(crate) fn save(&self) -> Result<(), RequestError> {

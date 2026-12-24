@@ -16,6 +16,9 @@ impl Search {
     }
 
     pub(super) fn load_directory(self, tab: Tab) {
+        if !self.visible(tab) {
+            return;
+        }
         let Some(source) = tab.source() else { return };
         let i = usize::from(tab == Tab::Discovery);
         let status = self.words.states[i];
@@ -66,7 +69,7 @@ impl Search {
                 _ => {}
             }
         }
-        step(focus, key, Some(tab), n)
+        self.tabs.with(|tabs| step(focus, key, Some(tab), n, tabs))
     }
 
     fn two_columns(self) -> bool {
@@ -114,6 +117,7 @@ impl Search {
                         search_field(ctx, "搜索关键词、BV 号或链接", 2048, move || {
                             self.active(Item::Field)
                         })
+                        .placeholder(move || self.placeholder("搜索关键词、BV 号或链接"))
                         .border(px(0.))
                         .bg(rgb(tokens::BORDER))
                         .h(move || px(ctx.get().top_bar_height() - 14.))
@@ -128,8 +132,11 @@ impl Search {
                     ),
             ),
             chrome::actions().child(dynamic(move || {
-                let (glyph, name) = if self.term.with(|t| t.trim().is_empty()) {
-                    (REFRESH, "刷新热搜和搜索发现")
+                let (glyph, name) = if self.term.with(|t| t.trim().is_empty())
+                    && self.default_word.get().is_none()
+                    && (self.visible(Tab::Hot) || self.visible(Tab::Discovery))
+                {
+                    (REFRESH, "刷新搜索推荐")
                 } else {
                     (SEARCH, "开始搜索")
                 };
@@ -176,6 +183,12 @@ impl Search {
                         ))
                         .child(self.group(Tab::History))
                         .child(dynamic(move || {
+                            match (self.visible(Tab::Hot), self.visible(Tab::Discovery)) {
+                                (false, false) => return view(),
+                                (true, false) => return self.group(Tab::Hot),
+                                (false, true) => return self.group(Tab::Discovery),
+                                _ => {}
+                            }
                             let wide = ctx.get().content_width() >= 680.;
                             let first = self.group(Tab::Hot);
                             let side = view().gap(px(12.)).child(self.group(Tab::Discovery));
@@ -273,7 +286,10 @@ impl Search {
                         view()
                             .flex_row()
                             .items_center()
-                            .child(self.switch(Tab::Suggestions, "联想"))
+                            .children(
+                                self.visible(Tab::Suggestions)
+                                    .then(|| self.switch(Tab::Suggestions, "联想")),
+                            )
                             .child(when(
                                 move || !rows.with(Vec::is_empty),
                                 move || {

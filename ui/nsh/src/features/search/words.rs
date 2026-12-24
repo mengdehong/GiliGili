@@ -74,7 +74,11 @@ impl Search {
     /// the tab strip even when switching onto Suggestions with an empty term so
     /// horizontal traversal never gets yanked back to the text field.
     pub(super) fn change_tab(self, tab: Tab, explicit: bool) {
-        if !self.is_global() || self.pending.get_untracked() || self.confirm.get_untracked() {
+        if !self.is_global()
+            || !self.visible(tab)
+            || self.pending.get_untracked()
+            || self.confirm.get_untracked()
+        {
             return;
         }
         let already = self.words.tab.get_untracked() == tab;
@@ -159,6 +163,7 @@ impl Search {
     }
 
     pub(super) fn stop_words(self) {
+        self.default_request.cancel();
         self.words.request.cancel();
         for task in self.words.directory {
             task.cancel();
@@ -215,7 +220,7 @@ impl Search {
             .flex_none()
             .gap(px(tokens::space::XS))
             .h(move || px(ControlScale::for_distance(ctx.get().distance).tab_height))
-            .children(Tab::ALL.into_iter().map(move |tab| {
+            .children(self.tabs.get().into_iter().map(move |tab| {
                 let focus = move || self.active(Item::Switch(tab));
                 let selected = move || current.get() == tab;
                 crate::kit::tabs::fixed_tab(self.shell, tab.title(), selected, focus, move || {

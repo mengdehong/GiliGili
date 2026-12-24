@@ -52,8 +52,9 @@ pub(super) enum Item {
     Delete(usize),
 }
 
-pub(super) fn step(at: Item, key: &str, tab: Option<Tab>, n: usize) -> Item {
+pub(super) fn step(at: Item, key: &str, tab: Option<Tab>, n: usize, tabs: &[Tab]) -> Item {
     use Item::*;
+    let end = tabs.last().copied().unwrap_or(Tab::History);
     let can_clear = tab == Some(Tab::History) && n > 0;
     let enter = tab.map(Switch).unwrap_or(Field);
     let last = if can_clear {
@@ -61,7 +62,7 @@ pub(super) fn step(at: Item, key: &str, tab: Option<Tab>, n: usize) -> Item {
     } else if n > 0 {
         Row(n - 1)
     } else {
-        tab.map_or(Submit, |_| Switch(Tab::Suggestions))
+        tab.map_or(Submit, |_| Switch(end))
     };
     match (at, key) {
         (Back, "right" | "tab") | (Submit, "left" | "shiftTab") => Field,
@@ -69,30 +70,38 @@ pub(super) fn step(at: Item, key: &str, tab: Option<Tab>, n: usize) -> Item {
         (Field, "right" | "tab") => Submit,
         (Back | Field | Submit, "down") if tab.is_some() => enter,
         (Submit, "tab") if tab.is_some() => Switch(Tab::History),
-        (Switch(tab), "left" | "shiftTab") => match tab {
-            Tab::History if key == "shiftTab" => Submit,
-            Tab::History => at,
-            Tab::Hot => Switch(Tab::History),
-            Tab::Discovery => Switch(Tab::Hot),
-            Tab::Suggestions => Switch(Tab::Discovery),
-        },
-        (Switch(tab), "right" | "tab") => match tab {
-            Tab::History => Switch(Tab::Hot),
-            Tab::Hot => Switch(Tab::Discovery),
-            Tab::Discovery => Switch(Tab::Suggestions),
-            Tab::Suggestions if can_clear => Clear,
-            Tab::Suggestions if key == "tab" && n > 0 => Row(0),
-            Tab::Suggestions if key == "tab" => Back,
-            Tab::Suggestions => at,
-        },
+        (Switch(first), "left" | "shiftTab") => tabs
+            .iter()
+            .take_while(|t| **t != first)
+            .last()
+            .copied()
+            .map(Switch)
+            .unwrap_or(if key == "shiftTab" { Submit } else { at }),
+        (Switch(first), "right" | "tab") => tabs
+            .iter()
+            .skip_while(|t| **t != first)
+            .nth(1)
+            .copied()
+            .map(Switch)
+            .unwrap_or_else(|| {
+                if can_clear {
+                    Clear
+                } else if key == "tab" && n > 0 {
+                    Row(0)
+                } else if key == "tab" {
+                    Back
+                } else {
+                    at
+                }
+            }),
         (Switch(_), "up") => Field,
         (Switch(_) | Clear, "down") if n > 0 => Row(0),
         (Clear, "up") => Submit,
-        (Clear, "left" | "shiftTab") => Switch(Tab::Suggestions),
+        (Clear, "left" | "shiftTab") => Switch(end),
         (Clear, "tab") if can_clear => Row(0),
         (Row(0), "up") => enter,
         (Delete(0), "up") | (Row(0), "shiftTab") if can_clear => Clear,
-        (Row(0), "shiftTab") => Switch(Tab::Suggestions),
+        (Row(0), "shiftTab") => Switch(end),
         (Row(i), "up") => Row(i.saturating_sub(1)),
         (Row(i), "shiftTab") if can_clear => Delete(i.saturating_sub(1)),
         (Row(i), "shiftTab") => Row(i.saturating_sub(1)),
@@ -115,8 +124,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn navigation_skips_hidden_modules_in_both_directions() {
+        let tabs = [Tab::History, Tab::Discovery];
+        let step = |from, key| step(from, key, Some(Tab::History), 1, &tabs);
+        assert_eq!(
+            step(Item::Switch(Tab::History), "right"),
+            Item::Switch(Tab::Discovery)
+        );
+        assert_eq!(step(Item::Switch(Tab::Discovery), "right"), Item::Clear);
+        assert_eq!(step(Item::Clear, "left"), Item::Switch(Tab::Discovery));
+        assert_eq!(
+            step(Item::Switch(Tab::Discovery), "left"),
+            Item::Switch(Tab::History)
+        );
+    }
+
+    #[test]
     fn controller_reaches_last_history_term_and_delete() {
-        let move_key = |at, key| step(at, key, Some(Tab::History), 3);
+        let move_key = |at, key| step(at, key, Some(Tab::History), 3, &Tab::ALL);
         let mut current = Item::Field;
         for key in ["down", "down", "down", "right", "down"] {
             current = move_key(current, key);
@@ -125,7 +150,7 @@ mod tests {
         assert_eq!(move_key(current, "down"), current);
         assert_eq!(move_key(current, "left"), Item::Row(2));
         assert_eq!(move_key(Item::Row(0), "up"), Item::Switch(Tab::History));
-        assert_eq!(step(Item::Field, "down", None, 0), Item::Field);
+        assert_eq!(step(Item::Field, "down", None, 0, &Tab::ALL), Item::Field);
     }
 
     #[test]
@@ -135,8 +160,8 @@ mod tests {
                 let mut at = Item::Back;
                 let mut visited = vec![at];
                 for _ in 0..64 {
-                    let next = step(at, "tab", Some(tab), n);
-                    assert_eq!(step(next, "shiftTab", Some(tab), n), at);
+                    let next = step(at, "tab", Some(tab), n, &Tab::ALL);
+                    assert_eq!(step(next, "shiftTab", Some(tab), n, &Tab::ALL), at);
                     if next == Item::Back {
                         break;
                     }
@@ -157,7 +182,7 @@ mod tests {
                     for key in ["left", "right", "up", "down", "tab", "shiftTab"] {
                         for item in &visited {
                             assert!(!matches!(
-                                step(*item, key, Some(tab), n),
+                                step(*item, key, Some(tab), n, &Tab::ALL),
                                 Item::Delete(_) | Item::Clear
                             ));
                         }

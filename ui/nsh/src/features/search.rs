@@ -28,6 +28,9 @@ struct Search {
     term: Signal<String>,
     history: Signal<Vec<String>>,
     words: Words,
+    tabs: Stored<Vec<Tab>>,
+    default_word: Signal<Option<app_core::search::SearchDefault>>,
+    default_request: Task,
     focused: Signal<Item>,
     pending: Signal<bool>,
     confirm: Signal<bool>,
@@ -88,7 +91,21 @@ pub(super) fn within(
 }
 
 fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<View>) -> View {
+    let options = shell.preferences.with_untracked(|p| p.search);
     let panel = Search {
+        tabs: stored(
+            Tab::ALL
+                .into_iter()
+                .filter(|tab| match tab {
+                    Tab::History => true,
+                    Tab::Hot => options.is_some_and(|o| o.hot),
+                    Tab::Discovery => options.is_some_and(|o| o.discovery),
+                    Tab::Suggestions => options.is_some_and(|o| o.suggestions),
+                })
+                .collect(),
+        ),
+        default_word: signal(None),
+        default_request: Task::new(),
         shell,
         scope,
         input: element_ref(),
@@ -104,6 +121,22 @@ fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<View>) -> V
         request: Task::new(),
         read: Task::new(),
     };
+    if panel.is_global() && options.is_some_and(|o| o.default_word) {
+        let owner = shell.identity_epoch.get_untracked();
+        shell.load(
+            panel.default_request,
+            Priority::Background,
+            mobile_client::search::hints::default_word,
+            move |result| {
+                if shell.identity_epoch.get_untracked() == owner
+                    && lifecycle() != Lifecycle::Background
+                    && let Ok(Some(item)) = result
+                {
+                    panel.default_word.set(Some(item));
+                }
+            },
+        );
+    }
     if panel.is_global() && shell.preferences.with_untracked(|p| p.remember()) {
         panel.read_history();
     }
@@ -142,6 +175,17 @@ fn page(shell: Shell, scope: Scope, initial: String, sidebar: Option<View>) -> V
 }
 
 impl Search {
+    fn visible(self, tab: Tab) -> bool {
+        self.tabs.with(|tabs| tabs.contains(&tab))
+    }
+
+    fn placeholder(self, fallback: &str) -> String {
+        self.default_word.with(|item| {
+            item.as_ref()
+                .map_or_else(|| fallback.to_owned(), |w| w.label.clone())
+        })
+    }
+
     fn is_global(self) -> bool {
         matches!(self.scope, Scope::Global(..))
     }
@@ -246,6 +290,25 @@ impl Search {
         if self.confirm.get_untracked() || self.pending.get_untracked() {
             return;
         }
+        let word = term
+            .is_empty()
+            .then(|| self.default_word.get_untracked())
+            .flatten();
+        if let Some(app_core::search::SearchDefaultAction::Open(link)) =
+            word.as_ref().map(|w| &w.action)
+            && let Scope::Global(_, finish) = self.scope
+            && let Some(target) = catalog::Target::from_link(link.clone())
+        {
+            self.stop_words();
+            self.input.blur();
+            dismiss_keyboard();
+            finish.with(|f| f(Some(Selection::Content(Destination::Open(target)))));
+            return;
+        }
+        let term = match word.as_ref().map(|w| &w.action) {
+            Some(app_core::search::SearchDefaultAction::Search(keyword)) => keyword.as_str(),
+            _ => term,
+        };
         let (mut request, finish) = match self.scope {
             Scope::Within(_, finish) => {
                 self.input.blur();
@@ -262,9 +325,10 @@ impl Search {
         self.pending.set(true);
         self.input.blur();
         dismiss_keyboard();
-        let recording = mobile_client::history::recording(
-            self.shell.preferences.with_untracked(|p| p.remember()),
-        );
+        let recording =
+            mobile_client::history::recording(self.shell.preferences.with_untracked(|p| {
+                p.remember() && p.search.is_some_and(|options| options.recording)
+            }));
         self.shell.load(
             self.request,
             Priority::Interactive,
@@ -309,7 +373,9 @@ impl Search {
                 self.input.focus();
             }
             Item::Submit
-                if self.is_large() && self.term.with_untracked(|v| v.trim().is_empty()) =>
+                if self.is_large()
+                    && self.default_word.get_untracked().is_none()
+                    && self.term.with_untracked(|v| v.trim().is_empty()) =>
             {
                 self.refresh_directory()
             }
@@ -376,10 +442,11 @@ impl Search {
                         (Item::Topics, "down") => Item::Switch(tab),
                         (Item::Topics, "tab") => Item::Switch(Tab::History),
                         (Item::Switch(Tab::History), "shiftTab") => Item::Topics,
-                        _ => step(focus, key, Some(tab), n),
+                        _ => self.tabs.with(|tabs| step(focus, key, Some(tab), n, tabs)),
                     }
                 } else {
-                    step(focus, key, self.is_global().then_some(tab), n)
+                    self.tabs
+                        .with(|tabs| step(focus, key, self.is_global().then_some(tab), n, tabs))
                 };
                 if next != focus {
                     // On TV, moving left/right across Search tabs switches tabs
@@ -436,6 +503,7 @@ impl Search {
                     ))
                     .child(
                         search_field(ctx, placeholder, limit, move || self.active(Item::Field))
+                            .placeholder(move || self.placeholder(placeholder))
                             .element_ref(&self.input)
                             .test_id("search-input")
                             .auto_focus(auto_focus)
@@ -514,8 +582,9 @@ impl Search {
     fn words_content(self, count: impl Fn() -> usize + 'static) -> View {
         let content = if self.is_global() {
             swipe_tabs(self.shell, move |swipe| {
-                if let Some(index) = swipe.index(&Tab::ALL, self.words.tab.get_untracked()) {
-                    self.change_tab(Tab::ALL[index], true);
+                let tabs = self.tabs.get();
+                if let Some(index) = swipe.index(&tabs, self.words.tab.get_untracked()) {
+                    self.change_tab(tabs[index], true);
                 }
             })
         } else {

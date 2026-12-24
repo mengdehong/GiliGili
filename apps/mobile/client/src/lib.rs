@@ -189,12 +189,19 @@ impl Client {
         self.write(move |app| {
             // A stale window must not re-enable recording through an
             // unrelated edit. All settings and history writes are serialized.
-            if *preferences.lock().unwrap_or_else(|e| e.into_inner()) != expected {
+            if value.search != expected.search
+                || *preferences.lock().unwrap_or_else(|e| e.into_inner()) != expected
+            {
                 return Err(RequestError::Unavailable(
                     "本机设置已变化，请重新选择。".into(),
                 ));
             }
             value.save()?;
+            if expected.feed.source != value.feed.source
+                || expected.feed.filters != value.feed.filters
+            {
+                snapshots::invalidate();
+            }
             if expected.remember() != value.remember() {
                 value.apply_history(app);
             }

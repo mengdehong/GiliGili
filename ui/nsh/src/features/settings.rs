@@ -5,6 +5,7 @@ mod phone;
 mod rules;
 mod search;
 
+use app_core::history::SearchHint;
 use app_core::segments::{PgcKind, Policy};
 use app_core::streams::{VideoQuality, VideoQualityPreference};
 use mobile_client::comments::Control;
@@ -124,7 +125,20 @@ impl Category {
             Self::Subtitles => &[("字幕设置", &[SubtitlePolicy, CaptionPosition, CaptionScale])],
             Self::Privacy if phone => &[("记录与隐私", &[Remember])],
             Self::Privacy => &[("记录与隐私", &[Remember]), ("操作", &[Shortcuts])],
-            Self::Content => &[("推荐与搜索", &[Feed])],
+            Self::Content => &[
+                ("首页推荐", &[Source, Keep]),
+                (
+                    "搜索",
+                    &[
+                        Search(None),
+                        Search(Some(SearchHint::Suggestions)),
+                        Search(Some(SearchHint::Hot)),
+                        Search(Some(SearchHint::Discovery)),
+                        Search(Some(SearchHint::Default)),
+                    ],
+                ),
+                ("屏蔽与过滤", &[Feed]),
+            ],
             Self::Accounts => &[("账号与用途", &[ManageAccounts])],
         }
     }
@@ -157,11 +171,21 @@ enum Setting {
     Density,
     ManageAccounts,
     Shortcuts,
+    Source,
+    Keep,
+    Search(Option<SearchHint>),
 }
 
 impl Setting {
     fn id(self) -> &'static str {
         match self {
+            Self::Source => "settings-source",
+            Self::Keep => "settings-keep",
+            Self::Search(None) => "settings-search-record",
+            Self::Search(Some(SearchHint::Suggestions)) => "settings-search-suggestions",
+            Self::Search(Some(SearchHint::Hot)) => "settings-search-hot",
+            Self::Search(Some(SearchHint::Discovery)) => "settings-search-discovery",
+            Self::Search(Some(SearchHint::Default)) => "settings-search-default",
             Self::ManageAccounts => "settings-manage-accounts",
             Self::Shortcuts => "settings-shortcuts",
             Self::Muted => "settings-muted",
@@ -187,6 +211,13 @@ impl Setting {
 
     fn title(self) -> &'static str {
         match self {
+            Self::Source => "首页推荐来源",
+            Self::Keep => "刷新时保留已加载的推荐",
+            Self::Search(None) => "记录搜索历史",
+            Self::Search(Some(SearchHint::Suggestions)) => "搜索联想",
+            Self::Search(Some(SearchHint::Hot)) => "热搜",
+            Self::Search(Some(SearchHint::Discovery)) => "搜索发现",
+            Self::Search(Some(SearchHint::Default)) => "默认搜索词",
             Self::ManageAccounts => "账号管理",
             Self::Shortcuts => "键盘快捷键",
             Self::Muted => "默认静音",
@@ -213,6 +244,11 @@ impl Setting {
     /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
     fn description(self, input: InputMode) -> &'static str {
         match self {
+            Self::Source => "自动模式下，推荐账号有 App 凭据时使用 App 端，否则使用 Web 端。",
+            Self::Search(None) => "选择「本次不记」或「始终不记」时暂停保存，已有记录保留。",
+            Self::Search(Some(SearchHint::Suggestions)) => {
+                "仅在搜索页打开联想后，才会向哔哩哔哩发送输入中的关键词。"
+            }
             Self::Comment(control) => comment_setting(control).1,
             Self::Hold => match input {
                 InputMode::Touch => "长按画面加速，松开恢复。",
@@ -236,6 +272,10 @@ impl Setting {
 
     fn choices(self) -> Vec<String> {
         match self {
+            Self::Source => app_core::feed::preferences::FeedPrefs::SOURCES
+                .iter()
+                .map(|(_, text)| (*text).to_owned())
+                .collect(),
             Self::Comment(control) => control.labels(),
             Self::Credits(_) => Policy::ALL.map(|p| p.label().to_owned()).to_vec(),
             Self::Density => CardDensity::ALL.map(|d| d.label().to_owned()).to_vec(),
@@ -285,6 +325,12 @@ impl Setting {
 
     fn selected(self, prefs: &Preferences) -> usize {
         match self {
+            Self::Source => app_core::feed::preferences::FeedPrefs::SOURCES
+                .iter()
+                .position(|(source, _)| *source == prefs.feed.source)
+                .unwrap_or_default(),
+            Self::Keep => usize::from(prefs.feed.keep_on_refresh),
+            Self::Search(hint) => usize::from(prefs.search.is_some_and(|o| o.get(hint))),
             Self::Muted => usize::from(prefs.muted),
             Self::Autoplay => usize::from(prefs.autoplay),
             Self::Comment(control) => control.selected(&prefs.danmaku),
@@ -358,6 +404,15 @@ impl Setting {
     fn apply(self, prefs: &Preferences, choice: usize) -> Preferences {
         let mut prefs = prefs.clone();
         match self {
+            Self::Source => {
+                if let Some((source, _)) =
+                    app_core::feed::preferences::FeedPrefs::SOURCES.get(choice)
+                {
+                    prefs.feed.source = *source;
+                }
+            }
+            Self::Keep => prefs.feed.keep_on_refresh = choice != 0,
+            Self::Search(_) => {}
             Self::Muted => prefs.muted = choice != 0,
             Self::Autoplay => prefs.autoplay = choice != 0,
             Self::Comment(control) => control.apply(&mut prefs.danmaku, choice),
@@ -430,7 +485,7 @@ impl Setting {
 
     fn toggle(self) -> bool {
         match self {
-            Self::Muted | Self::Autoplay => true,
+            Self::Keep | Self::Search(_) | Self::Muted | Self::Autoplay => true,
             Self::Comment(control) => control.toggle(),
             _ => false,
         }
@@ -759,7 +814,16 @@ impl Editor {
         } else {
             setting.title()
         };
-        let help = setting.description(input);
+        let unavailable = matches!(setting, Setting::Search(_))
+            && self
+                .shell
+                .preferences
+                .with_untracked(|p| p.search.is_none());
+        let help = if unavailable {
+            "未能读取搜索偏好，请重新启动后重试。"
+        } else {
+            setting.description(input)
+        };
         let subtitle = (!help.is_empty()).then(|| SharedString::from(help));
         let press = move || {
             self.shell.note_touch_input();
@@ -778,7 +842,7 @@ impl Editor {
                         .preferences
                         .with(|prefs| setting.selected(prefs) == 1)
                 },
-                move || !self.busy.get(),
+                move || !unavailable && !self.busy.get(),
                 press,
             )
         } else {
@@ -907,6 +971,27 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
+        if let Setting::Search(hint) = setting {
+            let Some(options) = self.shell.preferences.with_untracked(|p| p.search) else {
+                return;
+            };
+            self.busy.set(true);
+            let client = self.shell.client.get();
+            self.save.start(async move {
+                let result = client.change_search(hint, !options.get(hint)).await;
+                self.busy.set(false);
+                self.shell.preferences.set(client.preferences());
+                self.message.set(
+                    if result.is_ok() {
+                        "已保存"
+                    } else {
+                        "保存搜索偏好失败，请重试"
+                    }
+                    .into(),
+                );
+            });
+            return;
+        }
         if setting == Setting::ManageAccounts {
             self.account_open.set(true);
             return;
@@ -938,6 +1023,9 @@ impl Editor {
     }
 
     fn adjust(self, setting: Setting, forward: bool) {
+        if matches!(setting, Setting::Search(_)) {
+            return self.activate(setting);
+        }
         if matches!(
             setting,
             Setting::Rules
