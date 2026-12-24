@@ -1310,3 +1310,45 @@ fn dolby_vision_uses_native_hdr_and_sdr_output() {
         backend.wait_for_stopped_players();
     }
 }
+
+#[test]
+fn paused_multipart_playback_seeks_across_cached_files_without_resuming() {
+    let backend = MpvBackend::default();
+    let dark = solid_video(60);
+    let light = solid_video(200);
+    let source = Source::Local(LocalMedia {
+        tracks: LocalTracks::Video {
+            parts: vec![(dark.path().to_owned(), 8_000), (light.path().to_owned(), 8_000)],
+            audio: None,
+        },
+        volume: None,
+    });
+    let mut options = video_options(true);
+    options.start.position = Some(Duration::from_secs(10));
+    let (player, mut updates) = backend.start(source, String::new(), options, "GiliGili test").unwrap();
+    let (luma, status) = first_picture(player.as_ref(), &mut updates);
+    assert!(luma > 150 && status.phase == Phase::Paused);
+    assert_eq!(status.confirmed_position, Some(Duration::from_secs(10)));
+    player.send(Command::SeekTo { position: 2., revision: 1 });
+    let mut picture = false;
+    let mut positioned = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !positioned || !picture {
+        let update = complete(updates.next(), deadline).unwrap();
+        if let Some(status) = update.status {
+            assert!(!matches!(status.phase, Phase::Playing | Phase::Failed(_)));
+            positioned |= status.phase == Phase::Paused
+                && status.seek_revision == 1
+                && status.confirmed_position == Some(Duration::from_secs(2));
+        }
+        if let Some(frame) = update.frame {
+            let image = match frame {
+                Frame::Pixels(image) => image,
+                Frame::Shared(frame) => complete(player.capture(frame), deadline).unwrap(),
+            };
+            picture |= image.into_bgra().get_pixel(8, 8)[0] < 100;
+        }
+    }
+    drop(player);
+    backend.wait_for_stopped_players();
+}
