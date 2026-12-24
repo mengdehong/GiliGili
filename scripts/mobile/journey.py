@@ -149,7 +149,7 @@ class Journey:
     def history(self, expected_ms, width, height):
         started = self.wake_and_launch()
         time.sleep(.9)
-        if self.target == "LabTV":
+        if self.target in {"LabTV", "LabTablet"}:
             self.activate("rail-history", "rail-home")
         else:
             self.activate("nav-mine", "rail-home")
