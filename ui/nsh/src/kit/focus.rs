@@ -26,6 +26,23 @@ pub const fn shows_focus(ctx: UiContext, focused: bool) -> bool {
     focused && ctx.shows_focus_ring()
 }
 
+pub(crate) fn reveal_focused(
+    ctx: Memo<UiContext>,
+    focused: impl Fn() -> bool + 'static,
+) -> ElementRef {
+    let target = element_ref();
+    effect(move || {
+        if shows_focus(ctx.get(), focused()) {
+            target.reveal(
+                RevealOptions::default()
+                    .vertical(ScrollAlignment::Nearest)
+                    .animated(false),
+            );
+        }
+    });
+    target
+}
+
 /// Apply distinct Focus Ring vs borderless Active Toggle chrome to an interactive button,
 /// chip, or row.
 pub fn focus_chrome(

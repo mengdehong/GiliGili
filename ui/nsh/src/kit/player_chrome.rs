@@ -11,8 +11,8 @@ use nsh_core::prelude::*;
 
 use crate::{
     kit::{
-        controls::inset_divider,
-        focus::{focus_border_width, shows_focus},
+        controls::{inset_divider, switch_row},
+        focus::{focus_border_width, reveal_focused, shows_focus},
         sheet::{SheetConfig, SheetPresentation, adaptive_sheet, sheet_row},
     },
     policy::UiContext,
@@ -596,88 +596,87 @@ pub fn more_tools_sheet_with_quick_actions(
     on_select: impl Fn(usize) + Copy + 'static,
 ) -> View {
     let config = SheetConfig::new("player-more-tools", title).translucent();
-    let quick_row = when(
-        move || {
-            SheetPresentation::from_context(ctx.get()) == SheetPresentation::BottomSheet
-                && !quick_actions.with(Vec::is_empty)
-        },
-        move || {
-            dynamic(move || {
-                let tiles: Vec<_> = quick_actions.get().into_iter().take(4).collect();
-                view()
-                    .w_full()
-                    .flex_row()
-                    .gap(px(tokens::space::SM))
-                    .pb(px(tokens::space::MD))
-                    .children(tiles.into_iter().enumerate().map(move |(index, tile)| {
-                        let active = tile.active;
-                        let enabled = tile.enabled;
-                        let label_text = tile.label.clone();
-                        let value_text = tile.value.clone();
-                        view()
-                            .test_id(tile.id)
-                            .flex_1()
-                            .min_w_0()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(4.))
-                            .py(px(tokens::space::MD))
-                            .px(px(tokens::space::XS))
-                            .rounded(px(tokens::radius::LG))
-                            .bg(if active {
-                                tokens::active_fill_rgba()
-                            } else {
-                                rgb(tokens::RAISED)
+    let show_quick = move || {
+        ctx.get().is_touch()
+            && SheetPresentation::from_context(ctx.get()) == SheetPresentation::BottomSheet
+            && !quick_actions.with(Vec::is_empty)
+    };
+    let quick_row = when(show_quick, move || {
+        dynamic(move || {
+            let tiles: Vec<_> = quick_actions.get().into_iter().take(4).collect();
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(tokens::space::SM))
+                .pb(px(tokens::space::MD))
+                .children(tiles.into_iter().enumerate().map(move |(index, tile)| {
+                    let active = tile.active;
+                    let enabled = tile.enabled;
+                    let label_text = tile.label.clone();
+                    let value_text = tile.value.clone();
+                    view()
+                        .test_id(tile.id)
+                        .flex_1()
+                        .min_w_0()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(4.))
+                        .py(px(tokens::space::MD))
+                        .px(px(tokens::space::XS))
+                        .rounded(px(tokens::radius::LG))
+                        .bg(if active {
+                            tokens::active_fill_rgba()
+                        } else {
+                            rgb(tokens::RAISED)
+                        })
+                        .opacity(if enabled { 1. } else { 0.45 })
+                        .hover(|s| s.bg(rgb(tokens::HOVER)))
+                        .active(|s| s.opacity(0.75))
+                        .role(AccessibilityRole::Button)
+                        .label(label_text.clone())
+                        .accessibility_state(move || selection(active))
+                        .when(enabled, move |v| v.on_press(move || on_quick_action(index)))
+                        .child(dynamic(move || {
+                            let icon_size =
+                                ControlScale::for_distance(ctx.get().distance).icon * 0.9;
+                            icon(tile.icon, icon_size, move || {
+                                rgb(if active { tokens::ACCENT } else { tokens::INK })
                             })
-                            .opacity(if enabled { 1. } else { 0.45 })
-                            .hover(|s| s.bg(rgb(tokens::HOVER)))
-                            .active(|s| s.opacity(0.75))
-                            .role(AccessibilityRole::Button)
-                            .label(label_text.clone())
-                            .accessibility_state(move || selection(active))
-                            .when(enabled, move |v| v.on_press(move || on_quick_action(index)))
-                            .child(dynamic(move || {
-                                let icon_size =
-                                    ControlScale::for_distance(ctx.get().distance).icon * 0.9;
-                                icon(tile.icon, icon_size, move || {
-                                    rgb(if active { tokens::ACCENT } else { tokens::INK })
+                        }))
+                        .children(value_text.map(|value| {
+                            text(value)
+                                .text_size(move || {
+                                    px(TypeScale::for_distance(ctx.get().distance).badge)
                                 })
-                            }))
-                            .children(value_text.map(|value| {
-                                text(value)
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).badge)
-                                    })
-                                    .text_color(rgb(if active {
-                                        tokens::ACCENT
-                                    } else {
-                                        tokens::INK
-                                    }))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .number_of_lines(1)
-                            }))
-                            .child(
-                                text(label_text)
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).badge)
-                                    })
-                                    .text_color(rgb(if active {
-                                        tokens::ACCENT
-                                    } else {
-                                        tokens::MUTED
-                                    }))
-                                    .number_of_lines(1),
-                            )
-                    }))
-            })
-        },
-    );
+                                .text_color(rgb(if active { tokens::ACCENT } else { tokens::INK }))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .number_of_lines(1)
+                        }))
+                        .child(
+                            text(label_text)
+                                .text_size(move || {
+                                    px(TypeScale::for_distance(ctx.get().distance).badge)
+                                })
+                                .text_color(rgb(if active {
+                                    tokens::ACCENT
+                                } else {
+                                    tokens::MUTED
+                                }))
+                                .number_of_lines(1),
+                        )
+                }))
+        })
+    });
 
     let grouped_entries =
         dynamic(move || {
             let presentation = SheetPresentation::from_context(ctx.get());
-            let quick = quick_actions.get();
+            let quick = if show_quick() {
+                quick_actions.get()
+            } else {
+                Vec::new()
+            };
             let list = entries.get();
             let visible = visible_entries_for_presentation(presentation, &quick, &list);
             // Split entries by ToolEntryKind::Divider into calm grouped surface cards.
@@ -725,15 +724,14 @@ pub fn more_tools_sheet_with_quick_actions(
                                         move || on_select(index),
                                     )
                                     .test_id(entry.id),
-                                    ToolEntryKind::Toggle { active } => sheet_row(
+                                    ToolEntryKind::Toggle { active } => switch_row(
                                         ctx,
                                         entry.icon,
                                         entry.label,
                                         None,
                                         move || focused.get() == index,
                                         move || active,
-                                        false,
-                                        entry.enabled,
+                                        move || entry.enabled,
                                         move || on_select(index),
                                     )
                                     .test_id(entry.id),
@@ -751,10 +749,11 @@ pub fn more_tools_sheet_with_quick_actions(
                                     .test_id(entry.id),
                                     ToolEntryKind::Divider => view(),
                                 };
+                                let target = reveal_focused(ctx, move || focused.get() == index);
                                 view()
                                     .w_full()
                                     .flex_col()
-                                    .child(row)
+                                    .child(row.element_ref(&target))
                                     .children(has_next.then(|| inset_divider(48.)))
                             },
                         ))

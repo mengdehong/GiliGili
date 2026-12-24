@@ -238,6 +238,14 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
     assert!(ui.shows("仅音频"));
     assert!(ui.shows("定时暂停"));
     assert!(ui.shows("单集循环"));
+    assert_eq!(
+        ui.screen().accessibility_state("id:tool-repeat")?.checked,
+        Some(nsh_core::Checked::True)
+    );
+    assert_eq!(
+        ui.screen().accessibility_state("id:tool-picture")?.checked,
+        None
+    );
     assert!(ui.shows("画面调整"));
 
     // Pressing a quick action tile invokes on_quick_action.
@@ -258,10 +266,14 @@ fn scrollable_tabs_and_more_tools_sheet_work_across_resize_and_keys() -> Result<
     // Quick action row hides on RightDrawer while grouped entries remain accessible.
     ui.set_viewport(Size {
         width: px(915.),
-        height: px(412.),
+        height: px(226.),
     })?;
     assert!(ui.shows("更多工具"));
     assert!(!ui.shows("1.25×"));
+    ui.send_host_event("lab.key", json!("up"))?;
+    ui.send_host_event("lab.key", json!("down"))?;
+    let lock = ui.screen().layout("id:tool-lock")?.ok_or("lock")?;
+    assert!(!lock.clipped && lock.bounds.origin.y.0 + lock.bounds.size.height.0 <= 226.);
 
     // Back key dismisses the adaptive sheet cleanly.
     ui.send_host_event("lab.key", json!("back"))?;
