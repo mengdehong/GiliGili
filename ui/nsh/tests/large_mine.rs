@@ -1,0 +1,34 @@
+mod common;
+use common::*;
+use nsh_core::prelude::{Size, px};
+
+#[test]
+fn tablet_keeps_the_media_library_when_narrow_and_restores_it_from_history() -> Result<(), String> {
+    let (_root, mut ui) = guest_with_device(false, false, true, true, Some(800))?;
+    expect(&mut ui, "id:rail-account")?;
+    ui.press("id:rail-account")?;
+    expect(&mut ui, "id:media-library")?;
+    for (w, h) in [(1280., 800.), (390., 780.), (900., 550.)] {
+        ui.set_viewport(Size {
+            width: px(w),
+            height: px(h),
+        })?;
+        expect(&mut ui, "id:mine-account")?;
+        let rect = |key: &str| ui.screen().layout(key).ok().flatten().unwrap().bounds;
+        let user = rect("id:mine-account");
+        let history = rect("id:mine-history");
+        assert!(history.origin.y.0 >= user.origin.y.0 + user.size.height.0 - 1.);
+        assert!(history.origin.x.0 + history.size.width.0 <= w + 0.1);
+        assert!(ui.screen().id("id:bottom-nav").is_err());
+        assert!(ui.screen().id("id:mine-settings").is_err());
+    }
+    ui.press("id:mine-history")?;
+    expect(&mut ui, "id:library-section-0")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:media-library")?;
+    ui.press("id:mine-account")?;
+    expect(&mut ui, "id:account-back")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:media-library")?;
+    Ok(())
+}

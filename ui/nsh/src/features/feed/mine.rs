@@ -1,4 +1,6 @@
+mod large_screen;
 mod state;
+use crate::policy::UiFamily;
 mod strips;
 
 use super::*;
@@ -41,6 +43,8 @@ impl Rail {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
+    Media,
+    AllReactions,
     Account,
     Settings,
     Favorites,
@@ -55,6 +59,8 @@ use Entry::*;
 impl Entry {
     fn id(self) -> String {
         let key = match self {
+            Media => "media",
+            AllReactions => "all-reactions",
             Account => "account",
             Settings => "settings",
             Favorites => "favorites",
@@ -174,7 +180,9 @@ fn header(
 
 impl Browser {
     pub(super) fn mine_start(self) -> Focus {
-        Focus::Mine(if self.shell.secure_storage {
+        Focus::Mine(if self.shell.family == UiFamily::LargeScreen {
+            Media
+        } else if self.shell.secure_storage {
             Account
         } else {
             Settings
@@ -185,6 +193,24 @@ impl Browser {
         self.focus.set(Focus::Mine(entry));
         let state = self.mine_state;
         match entry {
+            Media => state.scroll.scroll_to_offset(px(0.), true),
+            AllReactions => {
+                use mobile_client::creator::{Location, Shelf};
+                if let Some(uid) = state.user.with_untracked(|u| u.id) {
+                    let shelf = if state.reaction.get_untracked() == Rail::Coins {
+                        Shelf::RecentCoins
+                    } else {
+                        Shelf::RecentLikes
+                    };
+                    self.open(Target::Creator(Location { uid, shelf }));
+                }
+            }
+            Space | Favorites
+                if self.shell.family == UiFamily::LargeScreen
+                    && state.user.with_untracked(|u| u.id.is_none()) =>
+            {
+                self.select_rail(Primary::Account)
+            }
             Account => self.select_rail(Primary::Account),
             Settings => self.select_rail(Primary::Settings),
             Section(Rail::Downloads) => self.select_rail(Primary::Downloads),
@@ -237,9 +263,16 @@ impl Browser {
         )
     }
 
+    pub(super) fn refresh_mine(self) {
+        self.mine_state.refresh.update(|v| *v = v.wrapping_add(1));
+    }
+
     pub(super) fn mine(self) -> View {
         let state = self.mine_state;
         state.observe(self);
+        if self.shell.family == UiFamily::LargeScreen {
+            return self.media_library();
+        }
         let shell = self.shell;
         view().test_id("mine-page").w_full().flex_1().child(
             scroll()
@@ -272,6 +305,9 @@ impl Browser {
     fn mine_lines(self) -> Vec<Vec<Entry>> {
         let shell = self.shell;
         let state = self.mine_state;
+        if shell.family == UiFamily::LargeScreen {
+            return self.media_lines();
+        }
         let mut first = vec![];
         if shell.secure_storage {
             first.push(Account);
@@ -325,7 +361,11 @@ impl Browser {
         let rail = Focus::Rail(Primary::Mine);
         let bottom = nav.uses_bottom(ctx);
         let lines = self.mine_lines();
-        let last = Focus::Mine(Section(Rail::Saved));
+        let last = lines
+            .last()
+            .and_then(|row| row.last())
+            .copied()
+            .map_or(rail, Focus::Mine);
         let next = match (current, key) {
             (Focus::Rail(item), "ok") => {
                 self.select_rail(item);
@@ -356,6 +396,9 @@ impl Browser {
                     "right" => to(y, x + 1),
                     "left" if !bottom && x == 0 => rail,
                     "left" => to(y, x.saturating_sub(1)),
+                    "up" if y == 0 && self.shell.family == UiFamily::LargeScreen => {
+                        Focus::Tool(SEARCH_TOOL)
+                    }
                     "up" => to(y.saturating_sub(1), x),
                     "down" => to(y + 1, x),
                     "tab" if x + 1 < lines[y].len() => to(y, x + 1),

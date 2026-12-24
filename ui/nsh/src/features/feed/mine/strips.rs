@@ -179,7 +179,7 @@ impl Browser {
         })
     }
 
-    fn mine_tile(
+    pub(super) fn mine_tile(
         self,
         rail: Rail,
         index: usize,
@@ -198,6 +198,8 @@ impl Browser {
             .collect::<Vec<_>>()
             .join(" · ");
         let title = card.display_title().into_owned();
+        let large = self.shell.family == UiFamily::LargeScreen;
+        let scale = TypeScale::for_distance(self.shell.policy_untracked().distance);
         let base = view()
             .w(move || px(width()))
             .flex_none()
@@ -207,7 +209,11 @@ impl Browser {
                     .w_full()
                     .aspect_ratio(16. / 9.)
                     .overflow_hidden()
-                    .rounded(px(tokens::radius::MD))
+                    .rounded(px(if large {
+                        tokens::radius::SM
+                    } else {
+                        tokens::radius::MD
+                    }))
                     .bg(rgb(tokens::RAISED))
                     .items_center()
                     .justify_center()
@@ -228,7 +234,11 @@ impl Browser {
                             .py(px(2.))
                             .bg(rgb(0).opacity(0.72))
                             .rounded(px(3.))
-                            .child(label(clock(d.as_secs()), 11., 0xffffff))
+                            .child(label(
+                                clock(d.as_secs()),
+                                if large { scale.badge } else { 11. },
+                                0xffffff,
+                            ))
                     }))
                     .child((fraction > 0.).then(|| {
                         view()
@@ -240,8 +250,16 @@ impl Browser {
                             .bg(rgb(tokens::ACCENT))
                     })),
             )
-            .child(label(title.clone(), 13., tokens::INK))
-            .child(label(secondary.clone(), 11., MUTED));
+            .child(label(
+                title.clone(),
+                if large { scale.card_title } else { 13. },
+                tokens::INK,
+            ))
+            .child(label(
+                secondary.clone(),
+                if large { scale.meta } else { 11. },
+                MUTED,
+            ));
         self.mine_button(
             Video(rail, index),
             base,

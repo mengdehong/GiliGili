@@ -15,8 +15,22 @@ pub struct Summary {
     pub name: String,
     pub avatar: Option<String>,
     pub level: Option<u32>,
+    pub following: Option<u64>,
+    pub followers: Option<u64>,
     pub coins: Vec<Card>,
     pub likes: Vec<Card>,
+}
+
+pub fn badges(app: &Application, mid: NonZeroU64) -> Result<(bool, Option<String>), RequestError> {
+    use app_core::space::account::Membership;
+    app.verify_reader(Purpose::Main, Identity::Saved(mid))?;
+    let data = app.account_summary(mid)?;
+    app.verify_reader(Purpose::Main, Identity::Saved(mid))?;
+    let vip = matches!(
+        data.membership.at(chrono::Utc::now()),
+        Membership::Active { .. }
+    );
+    Ok((vip, data.coin_balance.map(|v| v.to_string())))
 }
 
 pub fn profile(app: &Application, mid: NonZeroU64) -> Result<Summary, RequestError> {
@@ -44,6 +58,8 @@ pub fn profile(app: &Application, mid: NonZeroU64) -> Result<Summary, RequestErr
         name: profile.name,
         avatar: profile.avatar.as_deref().and_then(image_source),
         level: profile.level.map(u32::from),
+        following: profile.following,
+        followers: profile.followers,
         coins,
         likes,
     })

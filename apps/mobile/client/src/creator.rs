@@ -26,6 +26,8 @@ pub enum Shelf {
     Subscriptions,
     Series,
     List(CollectionId),
+    RecentCoins,
+    RecentLikes,
 }
 
 impl Shelf {
@@ -40,6 +42,8 @@ impl Shelf {
     pub fn label(self) -> &'static str {
         match self {
             Self::Videos => "视频",
+            Self::RecentCoins => "最近投币",
+            Self::RecentLikes => "最近点赞",
             Self::Collections => "合集",
             Self::Articles => "图文",
             Self::Posts => "动态",
@@ -125,7 +129,10 @@ impl Query {
         if !self.keyword.is_empty() {
             return format!("{}内搜索  ·  {}", self.at.shelf.label(), self.keyword);
         }
-        if matches!(self.at.shelf, Shelf::List(_)) {
+        if matches!(
+            self.at.shelf,
+            Shelf::List(_) | Shelf::RecentCoins | Shelf::RecentLikes
+        ) {
             if !self.caption.is_empty() {
                 self.caption.clone()
             } else {
@@ -352,6 +359,11 @@ pub fn page(
     let Location { uid, shelf } = query.at;
     let get = |kind| space.content(uid, kind, &query.keyword, cursor);
     let result = match shelf {
+        Shelf::RecentCoins | Shelf::RecentLikes if reader != Some(uid) => {
+            return Err(RequestError::Unavailable("主账号已变更".into()));
+        }
+        Shelf::RecentCoins => get(ContentKind::RecentCoins),
+        Shelf::RecentLikes => get(ContentKind::RecentLikes),
         Shelf::Videos => get(ContentKind::Videos),
         Shelf::Collections => get(ContentKind::Collections),
         Shelf::Articles => get(ContentKind::Articles),

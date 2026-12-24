@@ -22,11 +22,17 @@ pub(super) struct User {
     pub name: String,
     pub avatar: Option<String>,
     pub level: Option<u32>,
+    pub followers: Option<u64>,
+    pub following: Option<u64>,
+    pub vip: bool,
+    pub coins: Option<String>,
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::features::feed) struct State {
     pub(super) user: Signal<User>,
+    pub(super) scroll: ElementRef,
+    pub(super) refresh: Signal<u32>,
     pub(super) reaction: Signal<Rail>,
     pub(super) offsets: Stored<[f32; 7]>,
     pub(super) rows: [Signal<Rc<Vec<Card>>>; 6],
@@ -39,6 +45,8 @@ impl State {
     pub(in crate::features::feed) fn new() -> Self {
         Self {
             user: signal(User::default()),
+            scroll: element_ref(),
+            refresh: signal(0),
             reaction: signal(Rail::Coins),
             offsets: stored([0.; 7]),
             rows: std::array::from_fn(|_| signal_with(Rc::default(), SignalEquals::Never)),
@@ -113,9 +121,10 @@ impl State {
 
     pub(super) fn observe(self, b: Browser) {
         let shell = b.shell;
-        let tasks: [Task; 6] = std::array::from_fn(|_| Task::new());
+        let tasks: [Task; 7] = std::array::from_fn(|_| Task::new());
         self.reset(shell.identity_epoch.get_untracked());
         effect(move || {
+            self.refresh.get();
             let epoch = shell.identity_epoch.get();
             for task in tasks {
                 task.cancel();
@@ -127,7 +136,7 @@ impl State {
             }
             let current = move || shell.identity_epoch.get_untracked() == epoch;
             let client = shell.client.get();
-            let [history, saved, offline, account, profile, later] = tasks;
+            let [history, saved, offline, account, profile, later, summary] = tasks;
             let local = client.clone();
             history.start(async move {
                 let result = local
@@ -211,6 +220,23 @@ impl State {
                             ..Default::default()
                         });
                     }
+                    if shell.family == UiFamily::LargeScreen {
+                        shell.load(
+                            summary,
+                            Priority::Background,
+                            move |app| mobile_client::mine::badges(app, mid),
+                            move |result| {
+                                if current()
+                                    && let Ok((vip, coins)) = result
+                                {
+                                    self.user.update(|u| {
+                                        u.vip = vip;
+                                        u.coins = coins;
+                                    });
+                                }
+                            },
+                        );
+                    }
                     shell.load(
                         later,
                         Priority::Interactive,
@@ -242,6 +268,8 @@ impl State {
                                 }
                                 user.avatar = data.avatar;
                                 user.level = data.level;
+                                user.followers = data.followers;
+                                user.following = data.following;
                             });
                             if data.coins.is_empty() && !data.likes.is_empty() {
                                 self.reaction.set(Rail::Likes);
@@ -300,6 +328,7 @@ mod tests {
             name: "特别长的名字".repeat(30),
             avatar: None,
             level: Some(5),
+            ..Default::default()
         });
         view()
             .size_full()
