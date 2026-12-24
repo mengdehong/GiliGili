@@ -81,6 +81,8 @@ impl Manager {
         self.error.set(None);
         self.rows.set(Vec::new());
         self.hidden_complete.replace(Vec::new());
+        self.other_rows.replace(Vec::new());
+        self.counts.set((0, 0));
         self.loading.set(true);
         self.refresh();
     }

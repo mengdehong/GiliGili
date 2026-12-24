@@ -60,6 +60,7 @@ struct Manager {
     service: Stored<Option<Downloads>>,
     rows: Signal<Vec<Row>>,
     section: Signal<Option<Section>>,
+    other_rows: Stored<Vec<Row>>,
     counts: Signal<(usize, usize)>,
     hidden_complete: Stored<Vec<Row>>,
     filter: filter::Search,
@@ -93,6 +94,7 @@ pub(super) fn page(
         picker: Picker::for_shell(shell),
         service: stored(shell.client.get().downloads()),
         rows: signal_with(Vec::new(), SignalEquals::Never),
+        other_rows: stored(Vec::new()),
         section: signal((shell.family == UiFamily::LargeScreen).then_some(Section::Cached)),
         counts: signal((0, 0)),
         hidden_complete: stored(Vec::new()),
@@ -229,7 +231,8 @@ pub(super) fn page(
                 ))
                 .child(when(move || !empty.get(), move || manager.summary()))
                 .child(
-                    view()
+                    manager
+                        .content()
                         .flex_1()
                         .min_h_0()
                         .pl(move || px(ctx.get().overscan_padding().left))
@@ -406,7 +409,13 @@ impl Manager {
         };
         let running = poll_needed(&snapshot.rows);
         if let Some(section) = self.section.get_untracked() {
-            self.counts.set(section.select(&mut snapshot.rows));
+            let (visible, other) = section.split(snapshot.rows);
+            self.counts.set(match section {
+                Section::Cached => (visible.len(), other.len()),
+                Section::Queue => (other.len(), visible.len()),
+            });
+            snapshot.rows = visible;
+            self.other_rows.replace(other);
         }
         self.hidden_complete.replace(snapshot.hidden_complete);
         if previous == Focus::Empty
@@ -776,16 +785,19 @@ mod tests {
 
     #[test]
     fn large_screen_splits_complete_media_and_active_tasks_without_losing_counts() {
-        let mut items = vec![
+        let items = vec![
             row(State::Complete),
             row(State::Failed("error".into())),
             row(State::Downloading),
         ];
-        let mut queue = items.clone();
-        assert_eq!(Section::Cached.select(&mut items), (1, 2));
+        let (items, queue) = Section::Cached.split(items);
+        assert_eq!((items.len(), queue.len()), (1, 2));
         assert_eq!(items.len(), 1);
         assert!(items[0].state == State::Complete);
-        assert_eq!(Section::Queue.select(&mut queue), (1, 2));
+        let (active, completed) =
+            Section::Queue.split(items.iter().chain(&queue).cloned().collect());
+        assert!(active == queue);
+        assert!(completed == items);
         assert!(matches!(queue[0].state, State::Failed(_)));
         assert!(poll_needed(&queue));
     }

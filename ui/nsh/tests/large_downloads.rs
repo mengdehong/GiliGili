@@ -1,6 +1,7 @@
 mod common;
 use common::*;
-use nsh_core::prelude::{Size, px};
+use nsh_core::prelude::{Size, point, px};
+use nsh_testing::DragOptions;
 
 #[test]
 fn download_sections_survive_resize_and_remote_navigation() -> Result<(), String> {
@@ -9,6 +10,18 @@ fn download_sections_survive_resize_and_remote_navigation() -> Result<(), String
     ui.press("id:rail-account")?;
     ui.press("id:mine-downloads")?;
     ui.wait_for("id:cached-tab")?;
+    for (dx, id) in [
+        (-135., "id:downloading-tab"),
+        (-135., "id:downloading-tab"),
+        (135., "id:cached-tab"),
+    ] {
+        ui.drag(
+            "id:download-content",
+            point(px(dx), px(4.)),
+            DragOptions::default(),
+        )?;
+        assert!(ui.screen().accessibility_state(id)?.selected);
+    }
     ui.press("id:downloading-tab")?;
     ui.set_viewport(Size {
         width: px(370.),

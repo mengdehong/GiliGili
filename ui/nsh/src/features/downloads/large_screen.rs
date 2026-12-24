@@ -7,18 +7,30 @@ pub(super) enum Section {
 }
 
 impl Section {
-    pub(super) fn select(self, items: &mut Vec<Row>) -> (usize, usize) {
-        let cached = items
-            .iter()
-            .filter(|item| item.state == State::Complete)
-            .count();
-        let counts = (cached, items.len() - cached);
-        items.retain(|item| (item.state == State::Complete) == (self == Self::Cached));
-        counts
+    pub(super) fn split(self, items: Vec<Row>) -> (Vec<Row>, Vec<Row>) {
+        items
+            .into_iter()
+            .partition(|item| (item.state == State::Complete) == (self == Self::Cached))
     }
 }
 
 impl Manager {
+    pub(super) fn content(self) -> View {
+        if self.shell.family == UiFamily::Phone {
+            return view();
+        }
+        crate::kit::tabs::swipe_tabs(self.shell, move |swipe| {
+            if self.modal() || !self.active.get_untracked() {
+                return;
+            }
+            self.switch(match swipe {
+                crate::kit::tabs::Swipe::Next => Section::Queue,
+                crate::kit::tabs::Swipe::Previous => Section::Cached,
+            });
+        })
+        .test_id("download-content")
+    }
+
     fn switch(self, section: Section) {
         if self.busy.get_untracked() || self.section.get_untracked() == Some(section) {
             return;
@@ -26,10 +38,11 @@ impl Manager {
         self.filter.reveal.cancel();
         self.focus.set(Focus::Section);
         self.section.set(Some(section));
-        self.rows.set(Vec::new());
+        self.rows.update(|rows| {
+            self.other_rows.with(|other| std::mem::swap(rows, other));
+        });
         self.operation_note.set(None);
-        self.loading.set(true);
-        self.refresh();
+        self.list.scroll_to_offset(px(0.), false);
     }
 
     pub(super) fn section_key(self, focus: &Focus, key: &str) -> bool {

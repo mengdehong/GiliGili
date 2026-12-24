@@ -309,6 +309,20 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     }
 
     fn leave(self) {
+        if self.shell.family == UiFamily::LargeScreen {
+            if self.remove.get_untracked().is_some() {
+                self.remove.set(None);
+                self.rebuild();
+                return;
+            }
+            if self.signing_in() {
+                self.stop_qr();
+                self.message.set("登录已取消".into());
+                self.focus.set(2);
+                self.list.scroll_to_offset(px(0.), false);
+                return;
+            }
+        }
         self.stop_qr();
         (self.close)();
     }
