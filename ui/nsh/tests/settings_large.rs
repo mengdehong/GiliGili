@@ -59,6 +59,34 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
         key(&mut ui, "back")?;
         ui.press("id:settings-cat-0")?;
     }
+    ui.press("id:settings-search")?;
+    ui.type_text("id:settings-query", "找不到这个选项")?;
+    ui.wait_for("text:没有匹配的设置")?;
+    ui.clear("id:settings-query")?;
+    ui.type_text("id:settings-query", "弹幕 彩色")?;
+    ui.wait_for("id:find-settings-dm-colored")?;
+    key(&mut ui, "down")?;
+    key(&mut ui, "ok")?;
+    ui.wait_until(
+        "reveal deep result",
+        std::time::Duration::from_secs(2),
+        |s| {
+            s.accessibility_state("id:settings-dm-colored")
+                .is_ok_and(|a| a.selected)
+                && s.layout("id:settings-dm-colored")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|l| !l.clipped && !l.hidden)
+        },
+    )?;
+    ui.press("id:settings-search")?;
+    key(&mut ui, "down")?;
+    key(&mut ui, "back")?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:settings-search")?
+            .selected
+    );
     ui.press("id:settings-content")?;
     ui.wait_for("id:settings-feed")?;
     ui.press("id:settings-cat-1")?;
@@ -67,10 +95,12 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-density")?;
     ui.press("id:settings-account")?;
+    ui.wait_for("id:settings-manage-accounts")?;
+    ui.press("id:settings-manage-accounts")?;
     ui.wait_for("id:account-back")?;
     assert!(ui.screen().accessibility_state("id:rail-account")?.selected);
     key(&mut ui, "back")?;
-    ui.wait_for("id:settings-density")?;
+    ui.wait_for("id:settings-manage-accounts")?;
     ui.press("id:rail-home")?;
     assert!(ui.screen().id("id:settings").is_err());
     assert!(ui.screen().accessibility_state("id:rail-home")?.selected);

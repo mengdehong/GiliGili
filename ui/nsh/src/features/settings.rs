@@ -3,6 +3,7 @@ mod large_screen;
 mod navigation;
 mod phone;
 mod rules;
+mod search;
 
 use app_core::segments::{PgcKind, Policy};
 use app_core::streams::{VideoQuality, VideoQualityPreference};
@@ -39,10 +40,13 @@ enum Category {
     Subtitles,
     Privacy,
     Content,
+    Accounts,
 }
 
+type Group = (&'static str, &'static [Setting]);
+
 impl Category {
-    const ALL: [Self; 5] = [
+    const PHONE: [Self; 5] = [
         Self::Playback,
         Self::Appearance,
         Self::Danmaku,
@@ -58,92 +62,77 @@ impl Category {
             Self::Subtitles => "字幕设置",
             Self::Privacy => "记录与隐私",
             Self::Content => "内容",
+            Self::Accounts => "账号",
         }
     }
 
-    fn items(self) -> &'static [Setting] {
+    fn groups(self, phone: bool) -> &'static [Group] {
+        use Setting::*;
         match self {
             Self::Playback => &[
-                Setting::Autoplay,
-                Setting::Muted,
-                Setting::Quality,
-                Setting::Rate,
-                Setting::Hold,
-                Setting::Skip,
-                Setting::EndBehavior,
-                Setting::Credits(PgcKind::Opening),
-                Setting::Credits(PgcKind::Ending),
+                ("播放与画质", &[Autoplay, Muted, Quality]),
+                ("播放与交互", &[Rate, Hold, Skip]),
+                (
+                    "连播与跳过",
+                    &[
+                        EndBehavior,
+                        Credits(PgcKind::Opening),
+                        Credits(PgcKind::Ending),
+                    ],
+                ),
             ],
-            Self::Appearance => &[Setting::Navigation, Setting::Feed, Setting::Density],
+            Self::Appearance if phone => &[("外观与导航", &[Navigation, Feed, Density])],
+            Self::Appearance => &[("排版与布局", &[Navigation, Density])],
             Self::Danmaku => &[
-                Setting::Comment(Control::Enabled),
-                Setting::Rules,
-                Setting::Comment(Control::Style),
-                Setting::Comment(Control::Opacity),
-                Setting::Comment(Control::Area),
-                Setting::Comment(Control::Subjects),
-                Setting::Comment(Control::Duration),
-                Setting::Comment(Control::FixedDuration),
-                Setting::Comment(Control::FixedSpeed),
-                Setting::Comment(Control::Merge),
-                Setting::Comment(Control::Convert),
-                Setting::Comment(Control::Massive),
-                Setting::Comment(Control::Weight),
-                Setting::Comment(Control::Scroll),
-                Setting::Comment(Control::Top),
-                Setting::Comment(Control::Bottom),
-                Setting::Comment(Control::Colored),
+                ("弹幕与屏蔽", &[Comment(Control::Enabled), Rules]),
+                (
+                    "显示效果",
+                    &[
+                        Comment(Control::Style),
+                        Comment(Control::Opacity),
+                        Comment(Control::Area),
+                        Comment(Control::Subjects),
+                    ],
+                ),
+                (
+                    "速度与时长",
+                    &[
+                        Comment(Control::Duration),
+                        Comment(Control::FixedDuration),
+                        Comment(Control::FixedSpeed),
+                    ],
+                ),
+                (
+                    "过滤与处理",
+                    &[
+                        Comment(Control::Merge),
+                        Comment(Control::Convert),
+                        Comment(Control::Massive),
+                        Comment(Control::Weight),
+                    ],
+                ),
+                (
+                    "弹幕类型",
+                    &[
+                        Comment(Control::Scroll),
+                        Comment(Control::Top),
+                        Comment(Control::Bottom),
+                        Comment(Control::Colored),
+                    ],
+                ),
             ],
-            Self::Subtitles => &[
-                Setting::SubtitlePolicy,
-                Setting::CaptionPosition,
-                Setting::CaptionScale,
-            ],
-            Self::Privacy => &[Setting::Remember],
-            Self::Content => &[Setting::Feed],
+            Self::Subtitles => &[("字幕设置", &[SubtitlePolicy, CaptionPosition, CaptionScale])],
+            Self::Privacy if phone => &[("记录与隐私", &[Remember])],
+            Self::Privacy => &[("记录与隐私", &[Remember]), ("操作", &[Shortcuts])],
+            Self::Content => &[("推荐与搜索", &[Feed])],
+            Self::Accounts => &[("账号与用途", &[ManageAccounts])],
         }
     }
 
-    fn visible_items(self, family: UiFamily) -> impl DoubleEndedIterator<Item = (usize, Setting)> {
-        self.items()
+    fn items(self, phone: bool) -> impl Iterator<Item = Setting> {
+        self.groups(phone)
             .iter()
-            .copied()
-            .enumerate()
-            .filter(move |(_, setting)| {
-                family == UiFamily::Phone
-                    || self != Category::Appearance
-                    || *setting != Setting::Feed
-            })
-    }
-
-    fn flat_offset(self) -> usize {
-        if self == Self::Content {
-            return Setting::ALL
-                .iter()
-                .position(|s| *s == Setting::Feed)
-                .unwrap_or_default();
-        }
-        let mut offset = 0;
-        for cat in Self::ALL {
-            if cat == self {
-                return offset;
-            }
-            offset += cat.items().len();
-        }
-        offset
-    }
-
-    fn locate(flat_index: usize) -> (usize, usize) {
-        let mut rem = flat_index;
-        for (cat_idx, cat) in Self::ALL.into_iter().enumerate() {
-            let len = cat.items().len();
-            if rem < len {
-                return (cat_idx, rem);
-            }
-            rem -= len;
-        }
-        let last_cat = Self::ALL.len() - 1;
-        (last_cat, Self::ALL[last_cat].items().len() - 1)
+            .flat_map(|(_, items)| items.iter().copied())
     }
 }
 
@@ -166,52 +155,15 @@ enum Setting {
     Feed,
     Navigation,
     Density,
+    ManageAccounts,
+    Shortcuts,
 }
 
 impl Setting {
-    const ALL: [Self; 33] = [
-        // Playback (0..9)
-        Self::Autoplay,
-        Self::Muted,
-        Self::Quality,
-        Self::Rate,
-        Self::Hold,
-        Self::Skip,
-        Self::EndBehavior,
-        Self::Credits(PgcKind::Opening),
-        Self::Credits(PgcKind::Ending),
-        // Appearance (9..12)
-        Self::Navigation,
-        Self::Feed,
-        Self::Density,
-        // Danmaku (12..29)
-        Self::Comment(Control::Enabled),
-        Self::Rules,
-        Self::Comment(Control::Style),
-        Self::Comment(Control::Opacity),
-        Self::Comment(Control::Area),
-        Self::Comment(Control::Subjects),
-        Self::Comment(Control::Duration),
-        Self::Comment(Control::FixedDuration),
-        Self::Comment(Control::FixedSpeed),
-        Self::Comment(Control::Merge),
-        Self::Comment(Control::Convert),
-        Self::Comment(Control::Massive),
-        Self::Comment(Control::Weight),
-        Self::Comment(Control::Scroll),
-        Self::Comment(Control::Top),
-        Self::Comment(Control::Bottom),
-        Self::Comment(Control::Colored),
-        // Subtitles (29..32)
-        Self::SubtitlePolicy,
-        Self::CaptionPosition,
-        Self::CaptionScale,
-        // Privacy (32..33)
-        Self::Remember,
-    ];
-
     fn id(self) -> &'static str {
         match self {
+            Self::ManageAccounts => "settings-manage-accounts",
+            Self::Shortcuts => "settings-shortcuts",
             Self::Muted => "settings-muted",
             Self::Autoplay => "settings-autoplay",
             Self::Comment(control) => comment_setting(control).0,
@@ -235,6 +187,8 @@ impl Setting {
 
     fn title(self) -> &'static str {
         match self {
+            Self::ManageAccounts => "账号管理",
+            Self::Shortcuts => "键盘快捷键",
             Self::Muted => "默认静音",
             Self::Autoplay => "自动播放",
             Self::Comment(control) => control.label(),
@@ -292,7 +246,11 @@ impl Setting {
                 .iter()
                 .map(|(_, label)| (*label).into())
                 .collect(),
-            Self::Rules | Self::Feed | Self::Navigation => vec![],
+            Self::ManageAccounts
+            | Self::Shortcuts
+            | Self::Rules
+            | Self::Feed
+            | Self::Navigation => vec![],
             Self::Hold => HOLD_RATES
                 .iter()
                 .map(|r| match r {
@@ -337,7 +295,11 @@ impl Setting {
                     .position(|&p| p == policy)
                     .unwrap_or_default()
             }
-            Self::Rules | Self::Feed | Self::Navigation => 0,
+            Self::ManageAccounts
+            | Self::Shortcuts
+            | Self::Rules
+            | Self::Feed
+            | Self::Navigation => 0,
             Self::Remember => prefs.history_mode as usize,
             Self::Density => prefs.card_density as usize,
             Self::EndBehavior => END_BEHAVIORS
@@ -377,6 +339,8 @@ impl Setting {
 
     fn value(self, prefs: &Preferences) -> String {
         match self {
+            Self::ManageAccounts => "登录与分场景设置".into(),
+            Self::Shortcuts => "查看".into(),
             Self::Quality => prefs.quality.label().to_owned(),
             Self::Hold if prefs.hold_rate == HoldRate::Double => "当前 2×，最高 4×".into(),
             Self::Feed => feed::source_label(&prefs.feed).into(),
@@ -410,7 +374,11 @@ impl Setting {
                     prefs.card_density = density;
                 }
             }
-            Self::Rules | Self::Feed | Self::Navigation => {}
+            Self::ManageAccounts
+            | Self::Shortcuts
+            | Self::Rules
+            | Self::Feed
+            | Self::Navigation => {}
             Self::Remember => {
                 if let Some(&mode) = HistoryMode::ALL.get(choice) {
                     prefs.history_mode = mode;
@@ -504,10 +472,10 @@ const QUALITIES: [VideoQualityPreference; 5] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusArea {
     Back,
-    Shortcuts,
+    Search,
     Category(large_screen::Section),
     Tab(Category),
-    Item(usize),
+    Item(Setting),
 }
 
 #[derive(Clone, Copy)]
@@ -520,7 +488,9 @@ struct Editor {
     feed_open: Signal<bool>,
     category: Signal<Category>,
     viewing: Stored<Category>,
-    anchors: Stored<[ElementRef; Setting::ALL.len()]>,
+    anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
+    search: search::Search,
+    highlight: Signal<Option<Setting>>,
     account_open: Signal<bool>,
     shortcuts_open: Signal<bool>,
     focus: Signal<FocusArea>,
@@ -544,10 +514,12 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         feed_open: signal(false),
         category: signal(Category::Playback),
         viewing: stored(Category::Playback),
-        anchors: stored(std::array::from_fn(|_| element_ref())),
+        anchors: stored(Default::default()),
+        search: search::Search::new(),
+        highlight: signal(None),
         account_open: signal(false),
         shortcuts_open: signal(false),
-        focus: signal(FocusArea::Item(0)),
+        focus: signal(FocusArea::Item(Setting::Autoplay)),
         picker: signal(None),
         choice: signal(0),
         busy,
@@ -655,6 +627,7 @@ pub(super) fn page(
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
                         || editor.shortcuts_open.get()
+                        || editor.search.open.get()
                         || editor.picker.get().is_some()
                         || editor.rules.open.get()
                         || editor.feed_open.get()
@@ -685,19 +658,26 @@ pub(super) fn page(
                             .number_of_lines(1)
                             .into_element(),
                     },
-                    text(move || {
-                        if editor.busy.get() {
-                            "正在保存".to_owned()
-                        } else {
-                            editor.message.get()
-                        }
-                    })
-                    .max_w(move || {
-                        px(ctx.get().safe_width() * if ctx.get().is_phone() { 0.6 } else { 0.35 })
-                    })
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(tokens::MUTED))
-                    .number_of_lines(1),
+                    crate::kit::navigation::actions()
+                        .child(
+                            text(move || {
+                                if editor.busy.get() {
+                                    "正在保存".to_owned()
+                                } else {
+                                    editor.message.get()
+                                }
+                            })
+                            .max_w(move || {
+                                px(ctx.get().safe_width()
+                                    * if ctx.get().is_phone() { 0.6 } else { 0.35 })
+                            })
+                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                            .text_color(rgb(tokens::MUTED))
+                            .number_of_lines(1),
+                        )
+                        .children(
+                            (shell.family == UiFamily::LargeScreen).then(|| editor.search_button()),
+                        ),
                 ))
                 .child(match shell.family {
                     UiFamily::Phone => editor.phone(),
@@ -726,6 +706,7 @@ pub(super) fn page(
                 editor.account_open.set(false)
             })
         }))
+        .child(when(editor.search.open, move || editor.search_view()))
         .child(when(editor.rules.open, move || editor.rules.view()))
         .child(when(editor.feed_open, move || {
             editor.feed.view(move || editor.feed_open.set(false))
@@ -736,38 +717,19 @@ impl Editor {
     fn settings_group(self, cat: Category) -> View {
         let ctx = self.shell.ui_ctx;
         let input = ctx.get().input;
-        let start = cat.flat_offset();
-        let heading = |setting| {
-            if self.shell.family == UiFamily::Phone {
-                return cat.title();
-            }
-            match setting {
-                Setting::Rate | Setting::Hold | Setting::Skip => "播放与交互",
-                Setting::EndBehavior | Setting::Credits(_) => "连播与跳过",
-                Setting::Comment(
-                    Control::Style | Control::Opacity | Control::Area | Control::Subjects,
-                ) => "显示效果",
-                Setting::Comment(
-                    Control::Duration | Control::FixedDuration | Control::FixedSpeed,
-                ) => "速度与时长",
-                Setting::Comment(
-                    Control::Merge | Control::Convert | Control::Massive | Control::Weight,
-                ) => "过滤与处理",
-                Setting::Comment(
-                    Control::Scroll | Control::Top | Control::Bottom | Control::Colored,
-                ) => "弹幕类型",
-                _ => cat.title(),
-            }
-        };
-        let items: Vec<_> = cat.visible_items(self.shell.family).collect();
+        let phone = self.shell.family == UiFamily::Phone;
         let mut content = view().w_full().items_center();
-        for group in items.chunk_by(|a, b| heading(a.1) == heading(b.1)) {
-            let rows = group.iter().enumerate().map(|(i, &(local, setting))| {
-                self.setting_row(start + local, setting, input, i + 1 < group.len())
-            });
-            content = content
+        let group = |title, items: &[Setting]| {
+            let rows = items
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, setting)| self.setting_row(setting, input, i + 1 < items.len()));
+            view()
+                .w_full()
+                .items_center()
                 .child(
-                    section_header(heading(group[0].1), ctx)
+                    section_header(title, ctx)
                         .w_full()
                         .max_w(px(tokens::space::SETTINGS_MAX_WIDTH))
                         .px(px(tokens::space::XS))
@@ -776,48 +738,22 @@ impl Editor {
                 .child(grouped_surface(
                     ctx,
                     view().w_full().flex_col().children(rows),
-                ));
+                ))
+        };
+        if phone {
+            return group(cat.title(), &cat.items(true).collect::<Vec<_>>());
         }
-        if cat == Category::Privacy && self.shell.family == UiFamily::LargeScreen {
-            let focused = move || self.focused(FocusArea::Shortcuts);
-            content = content.child(
-                view()
-                    .w_full()
-                    .pt(px(tokens::space::LG))
-                    .element_ref(&reveal_focused(ctx, focused))
-                    .child(grouped_surface(
-                        ctx,
-                        grouped_row(
-                            ctx,
-                            None,
-                            "键盘快捷键",
-                            None,
-                            value_indicator(ctx, "查看", false),
-                            false,
-                            0.,
-                            focused,
-                            move || {
-                                self.shell.note_touch_input();
-                                self.focus.set(FocusArea::Shortcuts);
-                                self.shortcuts_open.set(true);
-                            },
-                        )
-                        .test_id("settings-shortcuts"),
-                    )),
-            );
+        for &(title, items) in cat.groups(false) {
+            content = content.child(group(title, items));
         }
         content
     }
 
-    fn setting_row(
-        self,
-        flat_index: usize,
-        setting: Setting,
-        input: InputMode,
-        show_divider: bool,
-    ) -> View {
+    fn setting_row(self, setting: Setting, input: InputMode, show_divider: bool) -> View {
         let ctx = self.shell.ui_ctx;
-        let focused = move || self.focused(FocusArea::Item(flat_index));
+        let focused = move || self.focused(FocusArea::Item(setting));
+        let anchor = element_ref();
+        self.anchors.with(|refs| refs.insert(setting.id(), anchor));
         let title = if self.shell.family == UiFamily::Phone && setting == Setting::Navigation {
             "启动时打开"
         } else {
@@ -827,7 +763,7 @@ impl Editor {
         let subtitle = (!help.is_empty()).then(|| SharedString::from(help));
         let press = move || {
             self.shell.note_touch_input();
-            self.focus_item(flat_index);
+            self.focus_item(setting);
             self.activate(setting);
         };
         let row = if setting.toggle() {
@@ -849,11 +785,15 @@ impl Editor {
             let value = move || self.shell.preferences.with(|prefs| setting.value(prefs));
             let selector = !matches!(
                 setting,
-                Setting::Rules | Setting::Navigation | Setting::Feed
+                Setting::ManageAccounts
+                    | Setting::Shortcuts
+                    | Setting::Rules
+                    | Setting::Navigation
+                    | Setting::Feed
             );
             let mut trailing = value_indicator(ctx, value, selector);
             if selector && self.shell.family == UiFamily::LargeScreen {
-                trailing = trailing.element_ref(&self.anchors.with(|anchors| anchors[flat_index]));
+                trailing = trailing.element_ref(&anchor);
             }
             grouped_row(
                 ctx, None, title, subtitle, trailing, false, 0., focused, press,
@@ -861,10 +801,27 @@ impl Editor {
             .label(move || format!("{}，{}", title, value()))
             .disabled(move || self.busy.get())
         };
+        let target = reveal_focused(ctx, focused);
+        effect(move || {
+            if self.highlight.get() == Some(setting) {
+                target.reveal(
+                    RevealOptions::default()
+                        .vertical(ScrollAlignment::Center)
+                        .animated(false),
+                );
+            }
+        });
         view()
             .w_full()
             .flex_col()
-            .element_ref(&reveal_focused(ctx, focused))
+            .bg(move || {
+                if self.highlight.get() == Some(setting) {
+                    tokens::active_fill_rgba()
+                } else {
+                    tokens::transparent()
+                }
+            })
+            .element_ref(&target)
             .child(row.test_id(setting.id()))
             .children(show_divider.then(|| {
                 if self.shell.family == UiFamily::LargeScreen {
@@ -881,20 +838,19 @@ impl Editor {
             && self.focus.get() == area
             && self.picker.get().is_none()
             && !self.shortcuts_open.get()
+            && !self.search.open.get()
     }
 
-    fn focus_item(self, flat: usize) {
-        self.category.set(
-            if self.shell.family == UiFamily::LargeScreen && Setting::ALL[flat] == Setting::Feed {
-                Category::Content
-            } else {
-                Category::ALL[Category::locate(flat).0]
-            },
-        );
-        self.focus.set(FocusArea::Item(flat));
+    fn focus_item(self, setting: Setting) {
+        self.highlight.set(None);
+        self.focus.set(FocusArea::Item(setting));
     }
 
     fn back(self, close: impl Fn()) {
+        if self.search.open.get_untracked() {
+            self.close_search();
+            return;
+        }
         if self.rail.key("back", false) {
             return;
         }
@@ -951,6 +907,14 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
+        if setting == Setting::ManageAccounts {
+            self.account_open.set(true);
+            return;
+        }
+        if setting == Setting::Shortcuts {
+            self.shortcuts_open.set(true);
+            return;
+        }
         if setting == Setting::Navigation {
             self.open_navigation();
             return;
@@ -976,7 +940,12 @@ impl Editor {
     fn adjust(self, setting: Setting, forward: bool) {
         if matches!(
             setting,
-            Setting::Rules | Setting::Feed | Setting::Navigation | Setting::Remember
+            Setting::Rules
+                | Setting::Feed
+                | Setting::Navigation
+                | Setting::Remember
+                | Setting::ManageAccounts
+                | Setting::Shortcuts
         ) {
             if forward {
                 self.activate(setting);
@@ -996,6 +965,10 @@ impl Editor {
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
+        if self.search.open.get_untracked() {
+            self.search_key(key);
+            return;
+        }
         if self.navigation.open() {
             self.navigation_key(key);
             return;
@@ -1036,7 +1009,6 @@ impl Editor {
         }
 
         let large = self.shell.family == UiFamily::LargeScreen;
-        let total = Setting::ALL.len();
         let focus = self.focus.get_untracked();
         if self.rail.key(key, focus == FocusArea::Back) {
             return;
@@ -1046,41 +1018,35 @@ impl Editor {
         }
         match (focus, key) {
             (FocusArea::Back, "ok") => self.back(close),
-            (FocusArea::Back, "down") => {
-                let target = if large {
-                    self.category.get_untracked().flat_offset()
-                } else {
-                    0
-                };
-                self.focus_item(target);
+            (FocusArea::Back, "down") => self.focus_item(Setting::Autoplay),
+            (FocusArea::Item(item), "up" | "down" | "pageUp" | "pageDown") => {
+                let items = Category::PHONE
+                    .into_iter()
+                    .flat_map(|cat| cat.items(true))
+                    .collect::<Vec<_>>();
+                self.move_item(item, key, &items, FocusArea::Back);
             }
-            (FocusArea::Item(0), "up") => {
-                self.focus.set(FocusArea::Back);
-            }
-            (FocusArea::Item(idx), "up") => {
-                let prev = idx.saturating_sub(1);
-                self.focus_item(prev);
-            }
-            (FocusArea::Item(idx), "down") => {
-                let next = (idx + 1).min(total - 1);
-                self.focus_item(next);
-            }
-            (FocusArea::Item(idx), "pageUp") => {
-                let prev = idx.saturating_sub(4);
-                self.focus_item(prev);
-            }
-            (FocusArea::Item(idx), "pageDown") => {
-                let next = (idx + 4).min(total - 1);
-                self.focus_item(next);
-            }
-            (FocusArea::Item(idx), "left" | "right") => {
-                self.adjust(Setting::ALL[idx], key == "right");
-            }
-            (FocusArea::Item(idx), "ok" | "toggle") => {
-                self.activate(Setting::ALL[idx]);
-            }
+            (FocusArea::Item(item), "left" | "right") => self.adjust(item, key == "right"),
+            (FocusArea::Item(item), "ok" | "toggle") => self.activate(item),
             _ => {}
         }
+    }
+
+    fn move_item(self, item: Setting, key: &str, items: &[Setting], above: FocusArea) {
+        let Some(index) = items.iter().position(|&v| v == item) else {
+            return;
+        };
+        let target = match key {
+            "up" if index == 0 => {
+                self.focus.set(above);
+                return;
+            }
+            "up" => index - 1,
+            "pageUp" => index.saturating_sub(4),
+            "pageDown" => (index + 4).min(items.len() - 1),
+            _ => (index + 1).min(items.len() - 1),
+        };
+        self.focus_item(items[target])
     }
 
     fn dialog(self, setting: Setting) -> View {
@@ -1128,11 +1094,11 @@ impl Editor {
 
         if self.shell.family == UiFamily::LargeScreen
             && ctx.get_untracked().safe_width() >= 600.
-            && let FocusArea::Item(index) = self.focus.get_untracked()
+            && let Some(anchor) = self.anchors.with(|refs| refs.get(setting.id()).copied())
         {
             return Popover {
                 id: "settings-picker",
-                anchor: self.anchors.with(|anchors| anchors[index]),
+                anchor,
                 title: setting.title().into(),
                 back: false,
                 width: if self.shell.tv { 320. } else { 276. },
@@ -1157,19 +1123,6 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn categories_cover_every_setting_in_flat_order_without_duplicates() {
-        let mut flat = Vec::new();
-        for cat in Category::ALL {
-            flat.extend_from_slice(cat.items());
-        }
-        assert_eq!(flat.as_slice(), &Setting::ALL);
-        for (i, _) in Setting::ALL.iter().enumerate() {
-            let (cat, local) = Category::locate(i);
-            assert_eq!(Category::ALL[cat].flat_offset() + local, i);
-        }
-    }
 
     #[test]
     fn descriptions_adapt_to_input_mode_without_cross_platform_leakage() {
@@ -1230,7 +1183,7 @@ mod tests {
         assert_eq!(private.quality, original.quality);
         assert_eq!(private.rate_percent, original.rate_percent);
         assert_eq!(Setting::Skip.apply(&original, 99), original);
-        for setting in Setting::ALL {
+        for setting in Category::PHONE.into_iter().flat_map(|cat| cat.items(true)) {
             for choice in 0..setting.choices().len() {
                 let edited = setting.apply(&original, choice);
                 assert_eq!(setting.selected(&edited), choice);

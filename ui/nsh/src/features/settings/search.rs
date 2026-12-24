@@ -1,0 +1,251 @@
+use super::*;
+use crate::kit::search::{search_field, search_surface};
+use large_screen::Section;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Hit {
+    page: Category,
+    group: &'static str,
+    setting: Setting,
+}
+
+impl Hit {
+    fn location(self) -> String {
+        let section = Section::for_category(self.page).label().0;
+        if section == self.group {
+            section.to_owned()
+        } else {
+            format!("{section} · {}", self.group)
+        }
+    }
+
+    fn matches(self, query: &str) -> bool {
+        let aliases = match self.setting {
+            Setting::Navigation => "启动页 首页 导航栏 侧栏宽度",
+            Setting::Rules => "正则 关键词",
+            Setting::Remember => "无痕 隐私",
+            Setting::ManageAccounts => "登录 用途 游客",
+            Setting::Feed => "关键词 正则 推荐来源 屏蔽 UP 主",
+            Setting::Quality => "分辨率",
+            Setting::Hold => "加速",
+            _ => "",
+        };
+        let keys = format!(
+            "{} {} {} {aliases}",
+            self.location(),
+            self.page.title(),
+            self.setting.title()
+        )
+        .to_lowercase();
+        query.split_whitespace().all(|word| keys.contains(word))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Search {
+    pub(super) open: Signal<bool>,
+    query: Signal<String>,
+    results: Signal<Vec<Hit>>,
+    selected: Signal<Option<usize>>,
+    field: ElementRef,
+    list: ElementRef,
+    reveal: Task,
+}
+
+impl Search {
+    pub(super) fn new() -> Self {
+        Self {
+            open: signal(false),
+            query: signal(String::new()),
+            results: signal(vec![]),
+            selected: signal(None),
+            field: element_ref(),
+            list: element_ref(),
+            reveal: Task::new(),
+        }
+    }
+}
+
+impl Editor {
+    fn find(self, term: &str) {
+        let q = term.trim().to_lowercase();
+        let mut hits = Vec::new();
+        for page in [
+            Category::Accounts,
+            Category::Appearance,
+            Category::Playback,
+            Category::Danmaku,
+            Category::Subtitles,
+            Category::Content,
+            Category::Privacy,
+        ] {
+            if page == Category::Accounts && !self.shell.secure_storage {
+                continue;
+            }
+            for &(group, settings) in page.groups(false) {
+                for &setting in settings {
+                    let hit = Hit {
+                        page,
+                        group,
+                        setting,
+                    };
+                    if q.is_empty() || hit.matches(&q) {
+                        hits.push(hit);
+                    }
+                }
+            }
+        }
+        if !q.is_empty() {
+            hits.sort_by_key(|h| !h.setting.title().to_lowercase().contains(&q));
+        }
+        self.search.query.set(term.to_owned());
+        self.search.results.set(hits);
+        self.search.selected.set(None);
+        self.search.list.scroll_to_offset(px(0.), false);
+    }
+
+    pub(super) fn open_search(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.focus.set(FocusArea::Search);
+        self.search.open.set(true);
+        self.find("");
+    }
+
+    pub(super) fn close_search(self) {
+        self.search.field.blur();
+        dismiss_keyboard();
+        self.search.open.set(false);
+        self.focus.set(FocusArea::Search);
+    }
+
+    fn locate(self, index: usize) {
+        let Some(hit) = self
+            .search
+            .results
+            .with_untracked(|items| items.get(index).copied())
+        else {
+            return;
+        };
+        self.close_search();
+        self.select(hit.page);
+        self.focus_item(hit.setting);
+        self.search.reveal.start(async move {
+            next_frame().await;
+            if self.focus.get_untracked() == FocusArea::Item(hit.setting) {
+                self.highlight.set(Some(hit.setting));
+            }
+        });
+    }
+
+    pub(super) fn search_button(self) -> View {
+        toolbar_button(
+            self.shell.ui_ctx,
+            SEARCH,
+            "搜索设置",
+            move || self.focused(FocusArea::Search),
+            || false,
+            move || {
+                self.shell.note_touch_input();
+                self.open_search();
+            },
+        )
+        .test_id("settings-search")
+    }
+
+    pub(super) fn search_key(self, key: &str) {
+        let search = self.search;
+        let current = search.selected.get_untracked();
+        let count = search.results.with_untracked(Vec::len);
+        let next = match key {
+            "back" => return self.close_search(),
+            "ok" if current.is_none() && self.shell.fullscreen_input => {
+                return search.field.focus();
+            }
+            "ok" => return self.locate(current.unwrap_or(0)),
+            "up" => current.and_then(|i| i.checked_sub(1)),
+            "pageUp" => current.map(|i| i.saturating_sub(5)),
+            "down" | "pageDown" if count > 0 => Some(current.map_or(0, |i| {
+                (i + if key == "down" { 1 } else { 5 }).min(count - 1)
+            })),
+            _ => return,
+        };
+        search.selected.set(next);
+        if let Some(i) = next {
+            search.field.blur();
+            dismiss_keyboard();
+            search
+                .list
+                .scroll_to_index(i as u32, Percentage(0.5), px(0.), false);
+        } else {
+            search.field.focus();
+        }
+    }
+
+    pub(super) fn search_view(self) -> View {
+        let search = self.search;
+        let ctx = self.shell.ui_ctx;
+        let count = move || search.results.with(Vec::len);
+        let back = move || self.close_search();
+        let field = search_field(ctx, "搜索设置", 64, move || {
+            search.selected.get().is_none()
+        })
+        .test_id("settings-query")
+        .element_ref(&search.field)
+        .auto_focus(!self.shell.fullscreen_input)
+        .value(move || search.query.get())
+        .on_focus(move || search.selected.set(None))
+        .on_change(move |s: &str| self.find(s))
+        .on_submit(move |s: &str| {
+            self.find(s);
+            self.locate(0)
+        });
+        let rows = list(count, move |at| {
+            let item = move || search.results.with(|v| v.get(at.index()).copied());
+            option_row(
+                ctx,
+                None,
+                move || item().map_or("", |v| v.setting.title()),
+                move || item().map_or_else(String::new, Hit::location),
+                move || search.selected.get() == Some(at.index()),
+                || false,
+                true,
+                || true,
+                move || {
+                    self.shell.note_touch_input();
+                    self.locate(at.index())
+                },
+            )
+            .bind_test_id(move || format!("find-{}", item().map_or("", |v| v.setting.id())))
+        })
+        .flex_1()
+        .min_h_0()
+        .element_ref(&search.list)
+        .estimated_item_size(move || px(ctx.get().sheet_row_height()));
+        search_surface(
+            ctx,
+            move || Some(count()),
+            back,
+            view()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .child(toolbar_button(ctx, BACK, "返回", || false, || false, back))
+                        .child(field),
+                )
+                .child(when(
+                    move || count() == 0,
+                    move || {
+                        view().p(px(tokens::space::LG)).items_center().child(label(
+                            "没有匹配的设置",
+                            15.,
+                            tokens::MUTED,
+                        ))
+                    },
+                ))
+                .child(rows),
+        )
+    }
+}

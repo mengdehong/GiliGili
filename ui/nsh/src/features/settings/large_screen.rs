@@ -23,7 +23,7 @@ impl Section {
         Self::Content,
         Self::System,
     ];
-    fn label(self) -> (&'static str, &'static str) {
+    pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Accounts => ("账号", "settings-account"),
             Self::Appearance => ("外观", "settings-cat-1"),
@@ -32,41 +32,41 @@ impl Section {
             Self::System => ("系统", "settings-cat-4"),
         }
     }
-    fn for_category(cat: Category) -> Self {
+    pub(super) fn for_category(cat: Category) -> Self {
         match cat {
+            Category::Accounts => Self::Accounts,
             Category::Appearance => Self::Appearance,
             Category::Content => Self::Content,
             Category::Privacy => Self::System,
             _ => Self::Viewing,
         }
     }
-    fn target(self, viewing: Category) -> Option<Category> {
+    fn target(self, viewing: Category) -> Category {
         match self {
-            Self::Accounts => None,
-            Self::Appearance => Some(Category::Appearance),
-            Self::Viewing => Some(viewing),
-            Self::Content => Some(Category::Content),
-            Self::System => Some(Category::Privacy),
+            Self::Accounts => Category::Accounts,
+            Self::Appearance => Category::Appearance,
+            Self::Viewing => viewing,
+            Self::Content => Category::Content,
+            Self::System => Category::Privacy,
         }
     }
 }
 
 impl Editor {
-    fn select(self, cat: Category) {
+    pub(super) fn select(self, cat: Category) {
         if Section::for_category(cat) == Section::Viewing {
             self.viewing.replace(cat);
         }
-        self.focus_item(cat.flat_offset());
+        self.category.set(cat);
+        self.message.set(String::new());
+        if let Some(first) = cat.items(false).next() {
+            self.focus_item(first);
+        }
         self.list.scroll_to_offset(px(0.), false);
     }
 
     fn open_section(self, section: Section) {
-        if let Some(cat) = section.target(self.viewing.get()) {
-            self.select(cat);
-        } else {
-            self.focus.set(FocusArea::Category(Section::Accounts));
-            self.account_open.set(true);
-        }
+        self.select(section.target(self.viewing.get()));
     }
 
     fn sections(self) -> impl Iterator<Item = Section> {
@@ -172,16 +172,8 @@ impl Editor {
 
     pub(super) fn large_key(self, key: &str, focus: FocusArea) -> bool {
         match (focus, key) {
-            (FocusArea::Shortcuts, "ok" | "right") => self.shortcuts_open.set(true),
-            (FocusArea::Shortcuts, "up" | "pageUp") => {
-                self.focus_item(Category::Privacy.flat_offset())
-            }
-            (FocusArea::Shortcuts, "left") => self.focus.set(FocusArea::Category(Section::System)),
-            (FocusArea::Item(_), "down" | "pageDown")
-                if self.category.get_untracked() == Category::Privacy =>
-            {
-                self.focus.set(FocusArea::Shortcuts)
-            }
+            (FocusArea::Search, "ok" | "down") => self.open_search(),
+            (FocusArea::Search, "left") => self.focus.set(FocusArea::Category(Section::System)),
             (FocusArea::Category(section), "left" | "right") => {
                 let mut rows = self.sections();
                 let next = if key == "left" {
@@ -192,12 +184,12 @@ impl Editor {
                 };
                 if let Some(next) = next {
                     self.focus.set(FocusArea::Category(next));
-                    if let Some(target) = next.target(self.viewing.get()) {
-                        self.category.set(target);
-                        self.list.scroll_to_offset(px(0.), false);
-                    }
+                    self.category.set(next.target(self.viewing.get()));
+                    self.list.scroll_to_offset(px(0.), false);
                 } else if key == "left" {
                     self.focus.set(FocusArea::Back);
+                } else {
+                    self.focus.set(FocusArea::Search);
                 }
             }
             (FocusArea::Back, "right" | "down") => self.focus.set(FocusArea::Category(
@@ -228,31 +220,17 @@ impl Editor {
             (FocusArea::Item(index), "up" | "down" | "pageUp" | "pageDown") => {
                 let category = self.category.get_untracked();
                 let section = Section::for_category(category);
-                let offset = category.flat_offset();
-                let indices = category
-                    .visible_items(UiFamily::LargeScreen)
-                    .map(|(local, _)| offset + local);
-                if key == "up" && index == offset {
-                    self.focus.set(if section == Section::Viewing {
-                        FocusArea::Tab(category)
-                    } else {
-                        FocusArea::Category(section)
-                    });
+                let above = if section == Section::Viewing {
+                    FocusArea::Tab(category)
                 } else {
-                    let page = if matches!(key, "pageUp" | "pageDown") {
-                        4
-                    } else {
-                        1
-                    };
-                    let target = if matches!(key, "up" | "pageUp") {
-                        indices.rev().filter(|&row| row < index).take(page).last()
-                    } else {
-                        indices.filter(|&row| row > index).take(page).last()
-                    };
-                    if let Some(row) = target {
-                        self.focus.set(FocusArea::Item(row));
-                    }
-                }
+                    FocusArea::Category(section)
+                };
+                self.move_item(
+                    index,
+                    key,
+                    &category.items(false).collect::<Vec<_>>(),
+                    above,
+                );
             }
             _ => return false,
         }

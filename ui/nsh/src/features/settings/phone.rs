@@ -20,7 +20,7 @@ impl Editor {
                             .py(px(tokens::space::SM))
                             .px(px(tokens::space::MD))
                             .children(
-                                Category::ALL
+                                Category::PHONE
                                     .into_iter()
                                     .map(move |cat| dynamic(move || self.settings_group(cat))),
                             ),
