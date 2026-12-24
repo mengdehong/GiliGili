@@ -28,11 +28,12 @@ fn remote_discovery_and_return() -> Result<(), &'static str> {
     for step in ["left", "left", "down", "down", "down", "down", "down"] {
         key(&mut ui, step)?;
     }
+    assert!(selected(&ui, "id:rail-notifications"));
+    key(&mut ui, "down")?;
     assert!(selected(&ui, "id:rail-settings"));
     key(&mut ui, "ok")?;
     expect(&mut ui, "id:settings")?;
-    ui.press("id:settings-rate")
-        .map_err(|_| "open rate choices")?;
+    open_setting(&mut ui, "id:settings-rate")?;
     expect(&mut ui, "id:settings-picker")?;
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:settings").is_ok() && ui.screen().id("id:settings-picker").is_err());
