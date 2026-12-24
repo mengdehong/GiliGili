@@ -282,7 +282,7 @@ fn validate_cursor(cursor: Option<&Cursor>) -> Result<(), RequestError> {
     Ok(())
 }
 
-fn card(owner: Location, item: ContentItem) -> Option<Card> {
+pub(crate) fn card(owner: Location, item: ContentItem) -> Option<Card> {
     let target = match item.target {
         ItemTarget::Link(link) => Target::from_link(link),
         ItemTarget::Collection(id) => Some(Target::Creator(Location {

@@ -10,6 +10,7 @@ pub mod incoming;
 pub mod library;
 pub mod live;
 pub mod live_chat;
+pub mod mine;
 pub mod overlay;
 pub mod playback;
 pub mod playlist;
