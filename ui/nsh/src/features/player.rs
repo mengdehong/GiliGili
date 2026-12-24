@@ -3,11 +3,15 @@ mod captions;
 mod chrome_touch;
 mod chrome_tv;
 mod comments;
+mod controls;
 mod credits;
 mod hold;
 mod keyboard;
+mod large_screen;
 mod layers;
 mod levels;
+mod options;
+mod phone;
 mod picture;
 mod recovery;
 mod sequence;
@@ -42,6 +46,7 @@ use nsh_core::{TouchEvent, TouchPhase};
 use serde_json::json;
 
 use super::*;
+use crate::policy::UiFamily;
 
 #[derive(Default, Clone, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -447,7 +452,7 @@ impl Player {
         let ctx = self.shell.ui_ctx;
         let queued = self.playlist.queued();
         when(
-            move || self.full.get() && !ctx.get().is_phone() && (self.offline.is_none() || queued),
+            move || self.full.get() && (self.offline.is_none() || queued),
             move || {
                 let bar = self.toolbar();
                 view()
@@ -569,14 +574,9 @@ impl Player {
                     when(self.lock.active, move || {
                         self.lock.layer(self.shell, move || self.set_locked(false))
                     })
-                    .otherwise(move || {
-                        dynamic(move || {
-                            if ctx.get().is_tv() {
-                                self.chrome_tv(height).into_element()
-                            } else {
-                                self.chrome_touch(height).into_element()
-                            }
-                        })
+                    .otherwise(move || match self.shell.family {
+                        UiFamily::Phone => self.phone(height),
+                        UiFamily::LargeScreen => self.large_screen(height),
                     })
                 },
             ))

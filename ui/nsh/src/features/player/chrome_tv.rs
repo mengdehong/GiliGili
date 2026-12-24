@@ -68,7 +68,7 @@ impl Player {
             ))
             .child(when(
                 move || is_full.get() && tv_overlay_visible(visible(), overlay_open()),
-                move || self.bottom_controls(),
+                move || self.large_controls(),
             ))
             .child(self.skip_button())
             .child(dynamic(move || {

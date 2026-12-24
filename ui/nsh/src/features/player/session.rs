@@ -980,7 +980,7 @@ impl Player {
         let detail = self.detail.get();
         Toolbar {
             tv: policy.is_tv(),
-            phone: policy.is_phone(),
+            phone: self.shell.family == UiFamily::Phone,
             small: !policy.player_shows_skip_buttons(stage_w),
             compact: stage_w < COMPACT_WIDTH,
             offline: self.offline.is_some(),
@@ -1558,10 +1558,6 @@ impl Player {
             Menu::Comments(Some(c)) => c.selected(&self.danmaku.get_untracked()),
             Menu::Video | Menu::Audio => self.stream_index(menu),
         }
-    }
-
-    pub(in crate::features) fn open_time_menu(self) {
-        self.show_menu(Menu::Time);
     }
 
     pub(super) fn show_menu(self, menu: Menu) {
