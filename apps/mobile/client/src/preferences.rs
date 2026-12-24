@@ -183,6 +183,7 @@ pub struct Preferences {
     pub shortcuts: keyboard::Bindings,
     pub network: app_core::NetworkPrefs,
     pub appearance: appearance::Appearance,
+    pub visuals: appearance::Local,
     pub card_density: CardDensity,
     pub sidebars: SidebarWidths,
     pub grid_widths: GridWidths,
@@ -226,6 +227,7 @@ impl Default for Preferences {
                 ..Default::default()
             },
             appearance: Default::default(),
+            visuals: Default::default(),
             card_density: CardDensity::default(),
             sidebars: SidebarWidths::default(),
             grid_widths: GridWidths::default(),
@@ -381,7 +383,7 @@ impl Preferences {
             .network
             .cache_max_bytes
             .min(app_core::NetworkPrefs::MAX_CACHE_BYTES);
-        self.appearance.normalize();
+        self.appearance.normalize(self.visuals);
         self.navigation.normalize();
         self.shortcuts.normalize();
         self.comments.normalize();
@@ -459,6 +461,7 @@ impl Preferences {
                 },
             },
             appearance: field(&map, "appearance", default.appearance),
+            visuals: field(&map, "visuals", default.visuals),
             card_density: field(&map, "card_density", default.card_density),
             sidebars: field(&map, "sidebars", default.sidebars),
             grid_widths: field(&map, "grid_widths", default.grid_widths),

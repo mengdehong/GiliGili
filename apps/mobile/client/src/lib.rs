@@ -188,6 +188,15 @@ impl Client {
         expected: Preferences,
         value: Preferences,
     ) -> Result<(), RequestError> {
+        self.save_preferences(expected, value, None).await
+    }
+
+    async fn save_preferences(
+        &self,
+        expected: Preferences,
+        value: Preferences,
+        import: Option<preferences::appearance::Import>,
+    ) -> Result<(), RequestError> {
         let value = value.normalized();
         let watch = self.watch.clone();
         let sponsor = self.sponsor.clone();
@@ -202,7 +211,9 @@ impl Client {
                     "本机设置已变化，请重新选择。".into(),
                 ));
             }
-            value.save()?;
+            value
+                .visuals
+                .save(expected.visuals, import, || value.save())?;
             if expected.feed.source != value.feed.source
                 || expected.feed.filters != value.feed.filters
             {

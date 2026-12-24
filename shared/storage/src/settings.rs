@@ -1,3 +1,5 @@
+pub mod assets;
+
 use std::{
     fs,
     io::{self, Write},
