@@ -274,9 +274,9 @@ final class LabVideoOverlay: UIView {
             let height = cue.glyph.height
             let y: CGFloat
             switch placement {
-            case "top": y = bounds.height * 0.05
-            case "raised": y = bounds.height * 0.78 - height
-            default: y = bounds.height - max(20, bounds.height * 0.05) - height
+            case "top": y = bounds.height * 0.05 + layout.captionMargin
+            case "raised": y = bounds.height * 0.78 - height - layout.captionMargin
+            default: y = bounds.height - max(20, bounds.height * 0.05) - height - layout.captionMargin
             }
             subtitleFrame = CGRect(x: (bounds.width - cue.glyph.width) / 2,
                                    y: max(0, min(bounds.height - lower - height, max(y, upper))),
@@ -425,6 +425,8 @@ private struct LabOverlayGlyph {
     let width: CGFloat
     let height: CGFloat
     let lineHeight: CGFloat
+    let backgroundOpacity: CGFloat
+    let hasOutline: Bool
 }
 
 private struct LabOverlayComment {
@@ -453,6 +455,7 @@ private struct LabOverlayLayout: @unchecked Sendable {
     let opacity: Float
     let comments: [LabOverlayComment]
     let subtitles: [LabOverlayCue]
+    let captionMargin: CGFloat
 }
 
 private actor LabOverlayPreparation {
@@ -461,13 +464,18 @@ private actor LabOverlayPreparation {
         let fixedSpeed, massive: Bool
     }
 
+    private struct CaptionStyle: Decodable {
+        let weight, outline, opacity, sideMargin, bottomMargin: Int
+    }
+
     private struct Timeline: Decodable {
         let id: Int64
         let danmaku: [Comment]
         let subtitles: [Cue]
         let captionScale: Int
+        let captionStyle: CaptionStyle?
         let style: Style?
-        enum CodingKeys: CodingKey { case id, danmaku, subtitles, captionScale, style }
+        enum CodingKeys: CodingKey { case id, danmaku, subtitles, captionScale, captionStyle, style }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             id = try values.decode(Int64.self, forKey: .id)
@@ -475,6 +483,7 @@ private actor LabOverlayPreparation {
             subtitles = Array(try values.decodeIfPresent([Cue].self, forKey: .subtitles)?.prefix(400) ?? [])
             style = try values.decodeIfPresent(Style.self, forKey: .style)
             captionScale = try values.decodeIfPresent(Int.self, forKey: .captionScale) ?? 100
+            captionStyle = try values.decodeIfPresent(CaptionStyle.self, forKey: .captionStyle)
         }
     }
     private struct Comment: Decodable {
@@ -568,19 +577,28 @@ private actor LabOverlayPreparation {
         let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute as String: traits] as CFDictionary)
         let font = CTFontCreateCopyWithAttributes(defaultFont, fontSize, nil, descriptor)
         let scale = CGFloat(max(80, min(140, timeline.captionScale))) / 100
-        let subtitleFont = CTFontCreateUIFontForLanguage(.system, base * 1.1 * scale, nil) ?? defaultFont
+        let caption = timeline.captionStyle
+        let weights: [UIFont.Weight] = [.ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black]
+        let captionWeight = weights[max(1, min(9, (caption?.weight ?? 400) / 100)) - 1]
+        let captionTraits = [kCTFontWeightTrait as String: captionWeight.rawValue]
+        let captionDescriptor = CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute as String: captionTraits] as CFDictionary)
+        let subtitleFont = CTFontCreateCopyWithAttributes(defaultFont, base * 1.1 * scale, nil, captionDescriptor)
+        let side = CGFloat(max(2, min(20, caption?.sideMargin ?? 5))) / 100
+        let margin = size.height * CGFloat(max(0, min(15, caption?.bottomMargin ?? 0))) / 100
+        let background = CGFloat(max(0, min(100, caption?.opacity ?? 70))) / 100
+        let outline = 7.0 * Double(max(0, min(4, caption?.outline ?? 1)))
         var subtitles: [LabOverlayCue] = []
         for cue in timeline.subtitles.sorted(by: { $0.startMs < $1.startMs }) {
             try Task.checkCancellation()
             guard cue.endMs > max(0, cue.startMs), !cue.text.isEmpty else { continue }
             let glyph = makeGlyph(String(cue.text.prefix(1000)), font: subtitleFont, color: 0xffffff,
-                                  width: size.width * 0.9, multiline: true)
+                                  width: size.width * (1 - 2 * side), multiline: true, stroke: outline, background: background)
             subtitles.append(LabOverlayCue(start: Double(max(0, cue.startMs)), end: Double(cue.endMs), glyph: glyph))
         }
         let comments = try prepareComments(timeline, font: font, size: size,
-            captionHeight: subtitles.map(\.glyph.height).max() ?? 0)
+            captionHeight: subtitles.map(\.glyph.height).max().map { $0 + margin } ?? 0)
         let opacity = Float(max(0, min(100, style?.opacity ?? 100))) / 100
-        return LabOverlayLayout(id: timeline.id, opacity: opacity, comments: comments, subtitles: subtitles)
+        return LabOverlayLayout(id: timeline.id, opacity: opacity, comments: comments, subtitles: subtitles, captionMargin: margin)
     }
 
     private func prepareComments(_ timeline: Timeline, font: CTFont, size: CGSize,
@@ -635,7 +653,7 @@ private actor LabOverlayPreparation {
     }
 
     private func makeGlyph(_ text: String, font: CTFont, color: UInt32, width: CGFloat,
-                           multiline: Bool, stroke: Double = 7) -> LabOverlayGlyph {
+                           multiline: Bool, stroke: Double = 7, background: CGFloat = 0) -> LabOverlayGlyph {
         let ink = CGColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
                           blue: CGFloat(color & 255) / 255, alpha: 1)
         let attributes: [NSAttributedString.Key: Any] = [
@@ -668,7 +686,8 @@ private actor LabOverlayPreparation {
         } while multiline && offset < attributed.length && result.count < 3
         let lineHeight = ceil(CTFontGetSize(font) * 1.35)
         return LabOverlayGlyph(lines: result, width: ceil((result.map(\.width).max() ?? 1) + 16),
-                               height: lineHeight * CGFloat(max(1, result.count)) + 8, lineHeight: lineHeight)
+                               height: lineHeight * CGFloat(max(1, result.count)) + 8, lineHeight: lineHeight,
+                               backgroundOpacity: background, hasOutline: stroke > 0)
     }
 }
 
@@ -697,7 +716,7 @@ private final class LabOverlayGlyphLayer: CALayer {
         guard let glyph else { return }
         context.setShouldAntialias(true)
         if subtitle {
-            context.setFillColor(CGColor(gray: 0, alpha: 0.7))
+            context.setFillColor(CGColor(gray: 0, alpha: glyph.backgroundOpacity))
             context.addPath(CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil))
             context.fillPath()
         }
@@ -711,7 +730,7 @@ private final class LabOverlayGlyphLayer: CALayer {
                                 y: bounds.height - 4 - line.ascent - CGFloat(index) * glyph.lineHeight)
             context.setLineJoin(.round)
             context.textPosition = point
-            CTLineDraw(line.outline, context)
+            if glyph.hasOutline { CTLineDraw(line.outline, context) }
             context.textPosition = point
             CTLineDraw(line.line, context)
         }

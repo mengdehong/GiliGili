@@ -106,9 +106,23 @@ public final class VideoOverlay extends ViewGroup {
     private record Comment(long start, long end, String text, int color,
                            float width, float baseline, float left, float velocity) {}
     private record Cue(long start, long end, String[] lines, float[] widths) {}
+    private record CaptionStyle(Typeface typeface, float outline, int background,
+                                float lineWidth, float margin) {
+        static CaptionStyle from(JSONObject root, int width, int height) {
+            JSONObject style = root.optJSONObject("captionStyle");
+            if (style == null) style = new JSONObject();
+            int weight = bounded(style, "weight", 400, 100, 900);
+            int alpha = Math.round(255 * bounded(style, "opacity", 78, 0, 100) / 100f);
+            float inset = bounded(style, "sideMargin", 5, 2, 20) / 100f;
+            float margin = height * bounded(style, "bottomMargin", 0, 0, 15) / 100f;
+            return new CaptionStyle(Typeface.create(Typeface.DEFAULT, weight, false),
+                    bounded(style, "outline", 1, 0, 4), alpha << 24, width * (1 - 2 * inset), margin);
+        }
+    }
     private record Plan(long id, int width, int height, float density, float textSize,
                         float laneHeight, Typeface typeface, float outline, float opacity, float ascent, float descent,
-                        float subtitleSize, float subtitleLane, float subtitleAscent, float subtitleDescent, long maxDuration,
+                        float subtitleSize, float subtitleLane, float subtitleAscent, float subtitleDescent,
+                        CaptionStyle caption, long maxDuration,
                         Comment[] comments, Cue[] cues, int rejected) {}
     private static final class Active {
         final Comment comment;
@@ -340,6 +354,8 @@ public final class VideoOverlay extends ViewGroup {
         ArrayList<Cue> cues = new ArrayList<>();
         float scale = Math.max(80, Math.min(140, root.optInt("captionScale", 100))) / 100f;
         float subtitleSize = base * 1.1f * scale, subtitleLane = base * 1.45f * scale;
+        CaptionStyle caption = CaptionStyle.from(root, width, height);
+        paint.setTypeface(caption.typeface);
         paint.setTextSize(subtitleSize);
         Paint.FontMetrics sm = paint.getFontMetrics();
         if (ss != null) for (int i = 0; i < Math.min(ss.length(), 400); i++) {
@@ -352,7 +368,7 @@ public final class VideoOverlay extends ViewGroup {
             ArrayList<Float> widths = new ArrayList<>();
             for (String paragraph : text.split("\n", -1)) {
                 for (int offset = 0; offset < paragraph.length() && lines.size() < 3;) {
-                    int count = fitting(paint, paragraph, offset, width * .9f);
+                    int count = fitting(paint, paragraph, offset, caption.lineWidth);
                     if (count == 0) break;
                     String line = paragraph.substring(offset, offset + count);
                     lines.add(line);
@@ -369,7 +385,7 @@ public final class VideoOverlay extends ViewGroup {
         int lines = 0;
         if (reserveSubtitles) for (Cue cue : cues) lines = Math.max(lines, cue.lines.length);
         float captionTop = lines == 0 ? height : height - subtitleLane * lines - subtitleSize * .23f
-                + sm.ascent - padding(true, subtitleSize, density);
+                + sm.ascent - padding(true, subtitleSize, density) - caption.margin;
         paint.setTypeface(face);
         paint.setTextSize(size);
         Paint.FontMetrics metrics = paint.getFontMetrics();
@@ -429,7 +445,7 @@ public final class VideoOverlay extends ViewGroup {
             maximum = Math.max(maximum, duration);
         }
         return new Plan(id, width, height, density, size, lane, face, outline, opacity, metrics.ascent, metrics.descent,
-                subtitleSize, subtitleLane, sm.ascent, sm.descent, maximum, comments.toArray(new Comment[0]),
+                subtitleSize, subtitleLane, sm.ascent, sm.descent, caption, maximum, comments.toArray(new Comment[0]),
                 cues.toArray(new Cue[0]), measured.size() - comments.size());
     }
 
@@ -588,9 +604,9 @@ public final class VideoOverlay extends ViewGroup {
             float scale = Math.max(.6f, Math.min(1f, (h - top - bottom) / subtitle.boxHeight));
             float height = subtitle.boxHeight * scale;
             float target = switch (placement) {
-                case "top" -> h * .05f;
-                case "raised" -> h * .78f - height;
-                default -> h - plan.subtitleLane * currentCue.lines.length - plan.subtitleSize * .23f - subtitle.baseline;
+                case "top" -> h * .05f + plan.caption.margin;
+                case "raised" -> h * .78f - height - plan.caption.margin;
+                default -> h - plan.subtitleLane * currentCue.lines.length - plan.subtitleSize * .23f - subtitle.baseline - plan.caption.margin;
             };
             float limit = Math.max(0, h - bottom - height);
             subtitle.setPivotX(subtitle.boxWidth / 2f);
@@ -676,9 +692,9 @@ public final class VideoOverlay extends ViewGroup {
         }
 
         private void configure(float size, float ascent, float descent, int color) {
-            paint.setTypeface(caption ? Typeface.DEFAULT : plan.typeface);
+            paint.setTypeface(caption ? plan.caption.typeface : plan.typeface);
             paint.setTextSize(size);
-            stroke = Math.max(2 * plan.density, size * .1f) * (caption ? 1 : plan.outline);
+            stroke = Math.max(2 * plan.density, size * .1f) * (caption ? plan.caption.outline : plan.outline);
             padding = Math.max(padding(caption, size, plan.density), stroke / 2 + plan.density);
             baseline = padding - ascent;
             advance = caption ? plan.subtitleLane : plan.laneHeight;
@@ -708,7 +724,7 @@ public final class VideoOverlay extends ViewGroup {
                 float y = baseline + i * advance;
                 if (caption) {
                     paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(0xc8000000);
+                    paint.setColor(plan.caption.background);
                     canvas.drawRoundRect(x - padding, y + plan.subtitleAscent - padding / 2,
                             x + widths[i] + padding, y + plan.subtitleDescent + padding / 2,
                             4 * plan.density, 4 * plan.density, paint);

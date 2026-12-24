@@ -41,7 +41,7 @@ use mobile_client::{
     comments::{Comments, Control},
     playback::{Choices, Playback, Source},
     playlist::{Move, Trail},
-    preferences::CaptionPosition,
+    preferences::{CaptionPosition, subtitles::Scales as CaptionScales},
 };
 use nsh_core::{TouchEvent, TouchPhase};
 use serde_json::json;
@@ -354,7 +354,7 @@ pub(super) struct Checkpoint {
     choices: Option<Choices>,
     subtitle: CaptionChoice,
     caption_position: CaptionPosition,
-    caption_scale: u16,
+    caption_scales: CaptionScales,
     delay: i32,
 }
 

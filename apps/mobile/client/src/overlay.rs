@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::{
     captions::{Captions, Subtitle},
     comments::Comments,
+    preferences::subtitles::CaptionStyle,
 };
 
 // Bound both the unfiltered search space and the much smaller display list.
@@ -92,6 +93,7 @@ struct Timeline<'a> {
     danmaku: &'a [Comment],
     style: Style,
     caption_scale: u16,
+    caption_style: CaptionStyle,
     subtitles: Vec<Subtitle>,
 }
 
@@ -101,6 +103,7 @@ pub struct Display {
     pub fullscreen: bool,
     pub offset_ms: i32,
     pub caption_scale: u16,
+    pub caption_style: CaptionStyle,
 }
 
 pub struct Frame {
@@ -136,6 +139,7 @@ impl Window {
             settings,
             fullscreen,
             caption_scale,
+            caption_style,
         } = display;
         let start_ms = position.saturating_sub(10_000);
         let end_ms = position.saturating_add(60_000);
@@ -171,6 +175,7 @@ impl Window {
             danmaku: &danmaku,
             style: Style::new(&settings, fullscreen),
             caption_scale,
+            caption_style,
             subtitles,
         };
         let encode = |timeline: &Timeline<'_>| {
@@ -474,6 +479,7 @@ mod tests {
                     fullscreen: false,
                     offset_ms: 0,
                     caption_scale: 100,
+                    caption_style: Default::default(),
                 },
             )
             .unwrap();

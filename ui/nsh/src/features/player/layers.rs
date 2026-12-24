@@ -223,7 +223,8 @@ impl Player {
             settings: self.danmaku.get_untracked(),
             fullscreen: self.full.get_untracked(),
             offset_ms: self.captions.delay.get_untracked(),
-            caption_scale: self.captions.scale.get(),
+            caption_scale: self.captions.scale(),
+            caption_style: self.shell.preferences.with_untracked(|p| p.caption_style),
         };
         let start = position.saturating_sub(6000);
         layers

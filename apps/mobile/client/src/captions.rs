@@ -234,6 +234,13 @@ mod tests {
                     fullscreen: false,
                     offset_ms: 0,
                     caption_scale: 120,
+                    caption_style: crate::preferences::subtitles::CaptionStyle {
+                        weight: 500,
+                        opacity: 0,
+                        outline: 2,
+                        side_margin: 12,
+                        bottom_margin: 4,
+                    },
                 },
             )
             .unwrap();
@@ -242,6 +249,12 @@ mod tests {
         assert!(frame.json.len() <= 1 << 20);
         let payload: serde_json::Value = serde_json::from_str(&frame.json).unwrap();
         assert_eq!(payload["captionScale"], 120);
+        assert_eq!(
+            payload["captionStyle"],
+            serde_json::json!({
+                "weight": 500, "opacity": 0, "outline": 2, "sideMargin": 12, "bottomMargin": 4,
+            })
+        );
         assert_eq!(payload["subtitles"][0]["startMs"], at);
         assert!(
             payload["subtitles"][0]["text"]

@@ -48,6 +48,7 @@ impl Player {
                 .get()
                 .local()
                 .is_some_and(|l| l.key.kind == Kind::Audio);
+        let full = signal(full);
         let p = Self {
             shell,
             playlist,
@@ -81,7 +82,8 @@ impl Player {
                 options.map(|s| s.subtitle.clone()).unwrap_or_default(),
                 returning.as_ref().map_or(0, |s| s.delay),
                 options.map_or(prefs.caption_position, |s| s.caption_position),
-                options.map_or(prefs.caption_scale, |s| s.caption_scale),
+                options.map_or(prefs.caption_scales(), |s| s.caption_scales),
+                full,
             ),
             layers: layers::Layers::new(),
             reader: transcript::Reader::new(),
@@ -104,7 +106,7 @@ impl Player {
                     .as_ref()
                     .map_or(NonZeroU32::MIN, |state| state.clip.number()),
             ),
-            full: signal(full),
+            full,
             width: signal(640.),
             downloading: signal(false),
             tools: signal(!locked),
@@ -862,7 +864,10 @@ impl Player {
         }
         self.end_sample();
         self.full.set(yes);
-        if !self.audio_only() && self.danmaku.get_untracked().enabled() {
+        if !self.audio_only()
+            && (self.danmaku.get_untracked().enabled()
+                || self.captions.content.with_untracked(Option::is_some))
+        {
             self.draw_layers(self.position());
         }
         host_post("lab.fullscreen", Value::Bool(yes));
@@ -955,7 +960,7 @@ impl Player {
             choices: self.choices(),
             subtitle: self.captions.choice.get(),
             caption_position: self.captions.position.get_untracked(),
-            caption_scale: self.captions.scale.get(),
+            caption_scales: self.captions.scales.get(),
             delay: self.captions.delay.get_untracked(),
         }
     }

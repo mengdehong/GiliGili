@@ -1,6 +1,7 @@
 pub mod appearance;
 pub mod feed;
 pub mod navigation;
+pub mod subtitles;
 pub use ui_model::grid::{CardDensity, GridKind};
 
 use app_core::{
@@ -188,6 +189,8 @@ pub struct Preferences {
     pub subtitle_policy: SubtitlePolicy,
     pub caption_position: CaptionPosition,
     pub caption_scale: u16,
+    pub fullscreen_caption_scale: Option<u16>,
+    pub caption_style: subtitles::CaptionStyle,
     pub rates: Vec<u16>,
     pub rate_percent: u16,
     pub hold_rate: HoldRate,
@@ -222,6 +225,8 @@ impl Default for Preferences {
             subtitle_policy: SubtitlePolicy::default(),
             caption_position: CaptionPosition::default(),
             caption_scale: 100,
+            fullscreen_caption_scale: None,
+            caption_style: Default::default(),
             rates: DEFAULT_RATES.to_vec(),
             rate_percent: 100,
             hold_rate: HoldRate::Fixed(200),
@@ -340,6 +345,13 @@ impl Preferences {
         Ok(())
     }
 
+    pub fn caption_scales(&self) -> subtitles::Scales {
+        subtitles::Scales {
+            window: self.caption_scale,
+            fullscreen: self.fullscreen_caption_scale,
+        }
+    }
+
     pub fn held_rate(&self, selected: u16) -> u16 {
         self.hold_rate.resolve(selected).clamp(25, 400)
     }
@@ -382,6 +394,10 @@ impl Preferences {
         if !SKIP_SECONDS.contains(&self.skip_seconds) {
             self.skip_seconds = Self::default().skip_seconds;
         }
+        self.caption_style.normalize();
+        self.fullscreen_caption_scale = self
+            .fullscreen_caption_scale
+            .filter(|v| CAPTION_SCALES.contains(v));
         if !CAPTION_SCALES.contains(&self.caption_scale) {
             self.caption_scale = Self::default().caption_scale;
         }
@@ -408,6 +424,8 @@ impl Preferences {
             subtitle_policy: field(&map, "subtitle_policy", default.subtitle_policy),
             caption_position: field(&map, "caption_position", default.caption_position),
             caption_scale: field(&map, "caption_scale", default.caption_scale),
+            fullscreen_caption_scale: field(&map, "fullscreen_caption_scale", None),
+            caption_style: field(&map, "caption_style", default.caption_style),
             rates: field(&map, "rates", default.rates),
             rate_percent: field(&map, "rate_percent", default.rate_percent),
             hold_rate: field(&map, "hold_rate", default.hold_rate),
@@ -665,6 +683,14 @@ mod tests {
             end_behavior: Some(EndBehavior::RepeatList),
             caption_position: CaptionPosition::Raised,
             caption_scale: 120,
+            fullscreen_caption_scale: Some(140),
+            caption_style: subtitles::CaptionStyle {
+                weight: 700,
+                outline: 0,
+                opacity: 35,
+                side_margin: 8,
+                bottom_margin: 2,
+            },
             skip_seconds: 30,
             opening: Policy::SkipOnce,
             ending: Policy::ShowOnly,

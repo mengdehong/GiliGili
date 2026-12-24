@@ -6,6 +6,7 @@ use mobile_client::preferences::appearance::{
     AccentChoice, AppearanceMode, DarkTheme, FONT_SCALES, LightTheme,
 };
 use mobile_client::preferences::feed::TextField;
+use mobile_client::preferences::subtitles::CaptionStyle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Setting {
@@ -26,6 +27,12 @@ pub(super) enum Setting {
     SubtitlePolicy,
     CaptionPosition,
     CaptionScale,
+    FullscreenScale,
+    CaptionWeight,
+    CaptionOutline,
+    CaptionOpacity,
+    CaptionSide,
+    CaptionInset,
     Rules,
     Feed,
     Navigation,
@@ -158,7 +165,13 @@ impl Setting {
             ),
             Self::SubtitlePolicy => ("settings-subtitles", "默认字幕"),
             Self::CaptionPosition => ("settings-caption-position", "字幕位置"),
-            Self::CaptionScale => ("settings-caption-scale", "字幕大小"),
+            Self::CaptionScale => ("settings-caption-scale", "窗口字幕大小"),
+            Self::FullscreenScale => ("settings-caption-fullscreen-scale", "全屏字幕大小"),
+            Self::CaptionWeight => ("settings-caption-weight", "字幕字重"),
+            Self::CaptionOutline => ("settings-caption-outline", "字幕描边"),
+            Self::CaptionOpacity => ("settings-caption-opacity", "字幕背景不透明度"),
+            Self::CaptionSide => ("settings-caption-side", "字幕左右留白"),
+            Self::CaptionInset => ("settings-caption-inset", "字幕上下留白"),
             Self::Rules => ("settings-comment-rules", "弹幕屏蔽词"),
             Self::Feed => ("settings-feed", "首页推荐与过滤"),
             Self::Navigation => ("settings-home-start", "启动时打开"),
@@ -430,6 +443,46 @@ impl Setting {
                 p.caption_scale,
                 CAPTION_SCALES.map(|v| (v, format!("{v}%"))),
                 |p, v| p.caption_scale = v,
+            ),
+            Self::FullscreenScale => choices(
+                p.fullscreen_caption_scale,
+                std::iter::once((None, "跟随窗口".to_owned()))
+                    .chain(CAPTION_SCALES.map(|s| (Some(s), format!("{s}%")))),
+                |p, v| p.fullscreen_caption_scale = v,
+            ),
+            Self::CaptionWeight => choices(
+                p.caption_style.weight,
+                CaptionStyle::WEIGHTS.map(|v| (v, v.to_string())),
+                |p, v| p.caption_style.weight = v,
+            ),
+            Self::CaptionOutline => choices(
+                p.caption_style.outline,
+                (0..=media_core::playback::SubtitleOptions::MAX_OUTLINE).map(|v| {
+                    (
+                        v,
+                        if v == 0 {
+                            "无".into()
+                        } else {
+                            format!("{v}×")
+                        },
+                    )
+                }),
+                |p, v| p.caption_style.outline = v,
+            ),
+            Self::CaptionOpacity => choices(
+                p.caption_style.opacity,
+                CaptionStyle::OPACITIES.map(|v| (v, format!("{v}%"))),
+                |p, v| p.caption_style.opacity = v,
+            ),
+            Self::CaptionSide => choices(
+                p.caption_style.side_margin,
+                CaptionStyle::SIDE_MARGINS.map(|v| (v, format!("{v}%"))),
+                |p, v| p.caption_style.side_margin = v,
+            ),
+            Self::CaptionInset => choices(
+                p.caption_style.bottom_margin,
+                CaptionStyle::BOTTOM_MARGINS.map(|v| (v, format!("{v}%"))),
+                |p, v| p.caption_style.bottom_margin = v,
             ),
             Self::Skip => choices(
                 p.skip_seconds,

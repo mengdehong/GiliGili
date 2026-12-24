@@ -146,7 +146,27 @@ impl Category {
                     ],
                 ),
             ],
-            Self::Subtitles => &[("字幕设置", &[SubtitlePolicy, CaptionPosition, CaptionScale])],
+            Self::Subtitles => &[
+                (
+                    "字幕设置",
+                    &[
+                        SubtitlePolicy,
+                        CaptionPosition,
+                        CaptionScale,
+                        FullscreenScale,
+                    ],
+                ),
+                (
+                    "字幕样式",
+                    &[
+                        CaptionWeight,
+                        CaptionOutline,
+                        CaptionOpacity,
+                        CaptionSide,
+                        CaptionInset,
+                    ],
+                ),
+            ],
             Self::Privacy if phone => &[("记录与隐私", &[Remember])],
             Self::Privacy => &[("记录与隐私", &[Remember]), ("操作", &[Shortcuts])],
             Self::Content => &[

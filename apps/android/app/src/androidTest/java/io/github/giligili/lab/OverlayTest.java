@@ -2,6 +2,8 @@ package io.github.giligili.lab;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
@@ -168,6 +170,27 @@ public final class OverlayTest {
                         "removing controls restores both layers");
                 require(overlay.metrics().clockUpdates() == ticks && overlay.metrics().planReady(),
                         "placement changes need neither a clock tick nor a new timeline");
+                overlay.setCaptionLayout("top", 0, 0);
+                JSONObject style = new JSONObject().put("opacity", 0).put("outline", 0).put("weight", 700)
+                        .put("sideMargin", 8).put("bottomMargin", 10);
+                JSONObject cue = new JSONObject().put("startMs", 0).put("endMs", 4000).put("text", "字幕");
+                overlay.setTimeline(new JSONObject().put("id", 8).put("captionStyle", style)
+                        .put("captionScale", 120).put("subtitles", new JSONArray().put(cue)).toString());
+                return null;
+            });
+            waitFor(runner, () -> overlay.metrics().planReady() && countVisible(overlay) == 1
+                    && !overlay.isLayoutRequested(), "styled captions without comments");
+            main(runner, () -> {
+                for (int i = 0; i < overlay.getChildCount(); i++) {
+                    View caption = overlay.getChildAt(i);
+                    if (caption.getVisibility() != View.VISIBLE) continue;
+                    require(Math.abs(caption.getTranslationY() - 0.15f * overlay.getHeight()) < 1,
+                            "caption margin must be relative to the picture");
+                    Bitmap pixels = Bitmap.createBitmap(caption.getWidth(), caption.getHeight(), Bitmap.Config.ARGB_8888);
+                    caption.draw(new Canvas(pixels));
+                    require(pixels.getPixel(2, caption.getHeight() / 2) == 0, "transparent caption background");
+                    pixels.recycle();
+                }
                 overlay.attach(null);
                 require(!overlay.metrics().frameScheduled() && overlay.metrics().activeComments() == 0, "player detach freezes work");
                 overlay.release();

@@ -38,7 +38,8 @@ pub(super) struct State {
     pub(super) content: Signal<Option<Captions>>,
     pub(super) delay: Signal<i32>,
     pub(super) position: Signal<CaptionPosition>,
-    pub(super) scale: Stored<u16>,
+    pub(super) scales: Stored<CaptionScales>,
+    fullscreen: Signal<bool>,
     actions: Stored<Vec<Action>>,
     catalog: Signal<Option<Result<Arc<Catalog>, ()>>>,
     lookup: Task,
@@ -50,7 +51,8 @@ impl State {
         choice: Selection,
         delay: i32,
         position: CaptionPosition,
-        scale: u16,
+        scales: CaptionScales,
+        fullscreen: Signal<bool>,
     ) -> Self {
         Self {
             choice: stored(choice),
@@ -59,12 +61,17 @@ impl State {
             content: signal_with(None, SignalEquals::Never),
             delay: signal(delay),
             position: signal(position),
-            scale: stored(scale),
+            scales: stored(scales),
+            fullscreen,
             actions: stored(Vec::new()),
             catalog: signal_with(None, SignalEquals::Never),
             lookup: Task::new(),
             load: Task::new(),
         }
+    }
+
+    pub(super) fn scale(self) -> u16 {
+        self.scales.get().current(self.fullscreen.get_untracked())
     }
 
     pub(super) fn reset(self) {
@@ -114,7 +121,7 @@ impl State {
                     Action::Open(Panel::Position),
                 ));
                 choices.push((
-                    format!("字幕大小  ·  {}%", self.scale.get()),
+                    format!("字幕大小  ·  {}%", self.scale()),
                     Action::Open(Panel::Size),
                 ));
             }
@@ -157,7 +164,7 @@ impl State {
             Panel::Delay => Action::Delay(self.delay.get_untracked()),
             Panel::Second => Action::Second(self.active.get_untracked().and_then(|c| c.secondary)),
             Panel::Position => Action::Position(self.position.get_untracked()),
-            Panel::Size => Action::Size(self.scale.get()),
+            Panel::Size => Action::Size(self.scale()),
             Panel::Tracks => match self.choice.get().primary {
                 Choice::Default => Action::Default,
                 Choice::Off => Action::Off,
@@ -310,7 +317,9 @@ impl Player {
                 return;
             }
             Action::Size(scale) => {
-                state.scale.replace(scale);
+                state
+                    .scales
+                    .with(|scales| scales.set(self.full.get_untracked(), scale));
                 self.draw_layers(self.position());
                 return;
             }
