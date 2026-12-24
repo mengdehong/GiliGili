@@ -11,7 +11,6 @@ use app_core::accounts::auth::{
         Ticket,
     },
 };
-use nsh_core::canvas::{LineCap, LineJoin, svg_path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Method {
@@ -894,7 +893,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             )
     }
 
-    fn login_header(self, first: Stored<bool>) -> View {
+    fn login_header(self) -> View {
         let ctx = self.shell.ui_ctx;
         let tall = move || ctx.get().content_height() >= 630. && !ctx.get().is_tv();
         view()
@@ -902,11 +901,11 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .justify_center()
             .gap(px(10.))
             .style_when(move || !tall(), |s| s.flex_row())
-            .child(when(tall, move || login_mark(84., first.replace(false))))
-            .child(when(
-                move || !tall(),
-                move || login_mark(40., first.replace(false)),
-            ))
+            .child(dynamic(move || {
+                icon(BRAND_MARK, if tall() { 84. } else { 40. }, || {
+                    rgb(tokens::INK)
+                })
+            }))
             .child(
                 text("登录哔哩哔哩")
                     .text_size(move || {
@@ -991,7 +990,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     pub(super) fn login_view(self) -> impl IntoElement {
         let f = self.form;
         let ctx = self.shell.ui_ctx;
-        let first = stored(true);
         let expanded = move || self.wide_login() && f.method.get() == Method::Qr;
         let top = move || {
             let c = ctx.get();
@@ -1038,7 +1036,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                 .pb(px(20.))
                                 .child(when(
                                     move || keyboard_height().0 == 0.,
-                                    move || self.login_header(first),
+                                    move || self.login_header(),
                                 ))
                                 .child(self.tabs())
                                 .child(
@@ -1068,85 +1066,6 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             ))
             .child(when(move || f.captcha.get(), move || self.captcha_view()))
     }
-}
-
-fn login_mark(size: f32, animate: bool) -> View {
-    let mark = view()
-        .size(px(size))
-        .pointer_events(PointerEvents::None)
-        .child(icon(BRAND_MARK, size, || rgb(tokens::INK)));
-    if !animate || reduce_motion() {
-        return mark;
-    }
-
-    let progress = animated_value(0.);
-    let running = signal(true);
-    let finished = progress.timing(1., 1080., Easing::Linear);
-    spawn(async move {
-        finished.await;
-        running.set(false);
-    });
-    mark.child(when(
-        move || running.get(),
-        move || {
-            canvas(move || paint_login_mark(size, progress))
-                .absolute()
-                .inset_0()
-        },
-    ))
-}
-
-fn paint_login_mark(size: f32, progress: AnimatedValue) -> Painter {
-    let spine = svg_path(
-        "M65 63.5H101Q106 63.5 103 68L81 94Q79 96 76 96H42Q40 96 38 94\
-         L23 74Q21 71 23 68L46 35Q48 32 52 32H123",
-    );
-    let inner = svg_path(
-        "M63 63L58.5 69Q57 72 60 72H80Q83 72 81 75L72 86Q71 87 70 87H45Q44 87 43 86\
-         L32 71Q31 70 32 69L52 42Q53 41 54 41H95Q96 41 97 40L103 32",
-    );
-    let outer = svg_path(
-        "M63 63L68 56Q69 55 70 55H115Q117 55 117 57V69Q117 70 116.5 70.5L88 104\
-         Q87 105 86 105H36Q35 105 34 104L11 73Q10 72 11 71L42 24Q43 23 44 23H107Q112 23 109 26L103 32",
-    );
-    let scale = size / 128.;
-    let mut painter = Painter::new()
-        .scale(scale, scale)
-        .line_cap(LineCap::Round)
-        .line_join(LineJoin::Round)
-        .stroke_color(rgb(tokens::BG).opacity(0.94))
-        .line_width(35.)
-        .line_dash(&[px(300.), px(300.)])
-        .line_dash_offset(&progress.interpolate(
-            &[0., 0.1, 0.26, 0.39, 0.5, 0.6, 0.74, 0.94, 1.],
-            &[0., -4., -49., -90., -128., -159., -206., -260., -268.],
-        ))
-        .stroke_path(&spine)
-        .global_alpha(&progress.interpolate(&[0., 0.06, 0.78, 0.96, 1.], &[0., 1., 1., 0., 0.]));
-
-    let corners = [0., 0.06, 0.2, 0.33, 0.44, 0.54, 0.68, 0.88, 1.];
-    for (edge, distances, tail) in [
-        (inner, [0., 5., 34., 51., 79., 100., 136., 190., 200.], 44.),
-        (
-            outer,
-            [0., 5., 64., 112., 162., 203., 262., 333., 348.],
-            70.,
-        ),
-    ] {
-        for (length, width, color) in [
-            (tail, 1.6, rgb(tokens::ACCENT)),
-            (tail * 0.52, 5., rgb(tokens::ACCENT).opacity(0.18)),
-            (tail * 0.24, 1.7, rgb(tokens::INK)),
-        ] {
-            painter = painter
-                .stroke_color(color)
-                .line_width(width)
-                .line_dash(&[px(length), px(380.)])
-                .line_dash_offset(&progress.interpolate(&corners, &distances.map(|d| length - d)))
-                .stroke_path(&edge);
-        }
-    }
-    painter
 }
 
 #[derive(Deserialize)]
