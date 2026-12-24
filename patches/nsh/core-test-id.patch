@@ -1,17 +1,35 @@
+diff --git a/crates/nsh-core/src/element/builder.rs b/crates/nsh-core/src/element/builder.rs
+index 0c5ff85c4..fb602aa29 100644
 --- a/crates/nsh-core/src/element/builder.rs
 +++ b/crates/nsh-core/src/element/builder.rs
-@@ -2698,6 +2698,14 @@
-     /// The id UI tests find it by.
-     fn test_id(mut self, id: &str) -> Self {
-         super::host::set(self.node(), Prop::TestId(Some(id.into())));
-+        self
-+    }
-+
-+    /// Like `test_id`, with a binding for elements reused in place. For
-+    /// example, a virtualized row can use
-+    /// `.bind_test_id(move || format!("row-{}", at.index()))`.
-+    fn bind_test_id(mut self, id: impl IntoReactive<String>) -> Self {
-+        super::host::bind_prop(self.node(), id, |id| Prop::TestId(Some(id.into())));
+@@ -2798,6 +2798,16 @@ pub trait Interactive: Element {
          self
      }
  
++    /// Updates this element's test id whenever the bound value changes.
++    /// In a recycled list cell, `.bind_test_id(move || format!("row-{}", at.index()))`
++    /// follows the row index.
++    fn bind_test_id(mut self, id: impl IntoReactive<SharedString>) -> Self {
++        super::host::bind_prop(self.node(), id, |id: SharedString| {
++            Prop::TestId(Some(id.to_arc()))
++        });
++        self
++    }
++
+     /// The HTML element the web draws the view as (a paragraph, a
+     /// landmark, a list), for search engines and readers of the page's
+     /// markup, where `role` cannot say it: headings are
+@@ -4008,6 +4018,13 @@ pub trait ComponentBuilder: Element {
+         self
+     }
+ 
++    /// Binds the test id of this component's root, overriding the root's own
++    /// id as [`Self::test_id`] does.
++    fn bind_test_id(mut self, id: impl IntoReactive<SharedString>) -> Self {
++        give_host(self.node(), |n| n.bind_test_id(id));
++        self
++    }
++
+     /// A hint about its root, shown as [`Interactive::tooltip`] shows a
+     /// view's (TS: `tooltip` given the component): the element is this
+     /// view's, its root's node shows it, over a tooltip the components
