@@ -28,7 +28,7 @@ impl Browser {
                 Shortcut::Search => self.key("search"),
                 Shortcut::OpenLink => self.search.set(true),
                 Shortcut::Help => self.sheet.set(Some(Sheet::Shortcuts)),
-                Shortcut::RefreshPage => self.fetch(Load::Refresh),
+                Shortcut::RefreshPage => self.select_tool(REFRESH_TOOL),
                 Shortcut::PlayerSettings => self.sheet.set(Some(Sheet::Settings)),
                 _ => {
                     if let Some(index) = action.primary_index()
