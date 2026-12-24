@@ -223,7 +223,11 @@ impl FavoritesView {
                             view.load_folder_head(id, identity, LoadMode::Refresh, true, cx);
                         }
                     }
-                    Err(RequestError::Network(_) | RequestError::Retryable(_)) if background => {
+                    Err(
+                        RequestError::Network(_)
+                        | RequestError::Retryable(_)
+                        | RequestError::Cooldown { .. },
+                    ) if background => {
                         cx.emit(FavoritesEvent::RefreshFailed("刷新失败，已保留上次的收藏"));
                     }
                     Err(error) => view.data = Read::Failed(error),

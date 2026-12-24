@@ -69,7 +69,7 @@ fn main() {
             media_mpv::MpvBackend::default(),
             |prefs| {
                 let cache = Cache::open_or_memory(prefs.cache_max_bytes);
-                let remote = adapter::connect(prefs, cache)?;
+                let remote = adapter::connect(prefs, cache, adapter::MediaBudget::Standard)?;
                 let profile =
                     PlaybackProfile::load(&remote).inspect_err(|_| println!("account-error"))?;
                 println!("account-verified");

@@ -37,7 +37,9 @@ use ui_core::{
 use crate::ui::{self, Palette};
 
 use self::geometry::{Aspect, ResizeGrip, keep_inside, snap};
-use super::input::{PressedKeys, ScrollAction, editing_input, focus_revealed_controls, playback_character};
+use super::input::{
+    PressedKeys, ScrollAction, editing_input, focus_revealed_controls, playback_character, scroll_action,
+};
 
 const DRAG_THRESHOLD: Pixels = px(4.);
 #[cfg(target_os = "macos")]
@@ -1498,7 +1500,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             .id("pip-canvas")
             .on_scroll(cx.listener(move |view, event, _, cx| {
                 if !view.locked
-                    && let Some(ScrollAction::Volume(delta)) = ScrollAction::from_event(event, available)
+                    && let Some(ScrollAction::Volume(delta)) = scroll_action(event, available)
                 {
                     view.action(PipAction::VolumeStep(delta), cx);
                     cx.stop_propagation();

@@ -1,6 +1,6 @@
 pub mod changes;
-pub mod danmaku;
-pub mod feed;
+pub use danmaku_core::preferences as danmaku;
+pub use app_core::feed::preferences::{self as feed, append_keywords, contains_keyword, parse_keywords};
 pub mod media;
 pub mod message_badge;
 
@@ -18,60 +18,8 @@ use crate::{
     shortcuts::ShortcutBindings,
 };
 use platform::desktop::{SidebarPrefs, WindowPrefs};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NavigationLayout {
-    #[default]
-    Sidebar,
-    Bottom,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Placement<T> {
-    pub item: T,
-    pub visible: bool,
-}
-
-impl<T: Copy + PartialEq> Placement<T> {
-    fn normalize(items: &mut Vec<Self>, defaults: &[T]) {
-        let mut seen = Vec::new();
-        items.retain(|entry| {
-            if seen.contains(&entry.item) {
-                return false;
-            }
-            seen.push(entry.item);
-            true
-        });
-        for &item in defaults {
-            if !seen.contains(&item) {
-                items.push(Self { item, visible: true });
-            }
-        }
-    }
-
-    fn move_to(items: &mut [Self], source: T, target: T, editable: impl Fn(T) -> bool) {
-        if !editable(source) || !editable(target) {
-            return;
-        }
-        let position = |item| items.iter().position(|entry| entry.item == item);
-        let (Some(from), Some(to)) = (position(source), position(target)) else {
-            return;
-        };
-        let mut current = from;
-        for offset in 1..=from.abs_diff(to) {
-            let next = if from < to { from + offset } else { from - offset };
-            if editable(items[next].item) {
-                items.swap(current, next);
-                current = next;
-            }
-        }
-    }
-
-    fn defaults(items: &[T]) -> Vec<Self> {
-        items.iter().map(|&item| Self { item, visible: true }).collect()
-    }
-}
+pub use ui_model::grid::CardDensity;
+pub use ui_model::navigation::{NavigationLayout, Placement};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(from = "StoredNavigationPrefs")]
@@ -225,15 +173,7 @@ impl NavigationPrefs {
             entry.visible = film_visible;
             self.destinations.insert(anime + 1, entry);
         }
-        Placement::normalize(&mut self.home_views, &HomeTab::ALL);
-        if !self.home_views.iter().any(|entry| entry.visible)
-            && let Some(entry) = self
-                .home_views
-                .iter_mut()
-                .find(|entry| entry.item == HomeTab::default())
-        {
-            entry.visible = true;
-        }
+        Placement::normalize_tabs(&mut self.home_views, &HomeTab::ALL);
         self.home_start = self.home_start.map(|tab| self.available_home_tab(tab));
         for entry in &mut self.destinations {
             if entry.item.is_fixed() {
@@ -272,72 +212,19 @@ impl NavigationPrefs {
     }
 
     pub fn can_toggle_home_tab(&self, item: HomeTab) -> bool {
-        self.home_views.iter().any(|entry| entry.visible && entry.item != item)
+        Placement::can_toggle(&self.home_views, item)
     }
 
     pub fn toggle_home_tab(&mut self, item: HomeTab) {
-        if self.can_toggle_home_tab(item)
-            && let Some(entry) = self.home_views.iter_mut().find(|entry| entry.item == item)
-        {
-            entry.visible = !entry.visible;
-        }
-    }
-
-    fn home_visible(&self, tab: HomeTab) -> bool {
-        self.home_views.iter().any(|entry| entry.visible && entry.item == tab)
+        Placement::toggle(&mut self.home_views, item);
     }
 
     pub fn available_home_tab(&self, preferred: HomeTab) -> HomeTab {
-        if self.home_visible(preferred) {
-            preferred
-        } else {
-            self.first_home_tab()
-        }
+        Placement::available(&self.home_views, preferred, self.home_start)
     }
 
     pub fn first_home_tab(&self) -> HomeTab {
-        if let Some(tab) = self.home_start.filter(|tab| self.home_visible(*tab)) {
-            return tab;
-        }
-        if self.home_visible(HomeTab::Recommend) {
-            return HomeTab::Recommend;
-        }
-        self.home_views
-            .iter()
-            .find(|entry| entry.visible)
-            .map(|entry| entry.item)
-            .unwrap_or_default()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CardDensity {
-    Compact,
-    #[default]
-    Standard,
-    Spacious,
-}
-
-impl CardDensity {
-    pub const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Spacious];
-    pub const WIDTH_RANGE: std::ops::RangeInclusive<u16> = 160..=520;
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Compact => "紧凑",
-            Self::Standard => "标准",
-            Self::Spacious => "宽松",
-        }
-    }
-
-    pub fn widths(self) -> (u16, u16) {
-        let percent = match self {
-            Self::Compact => 80,
-            Self::Standard => 100,
-            Self::Spacious => 120,
-        };
-        let scaled = |base: u16| (base * percent + 50) / 100;
-        (scaled(232), scaled(260))
+        Placement::first(&self.home_views, self.home_start)
     }
 }
 
@@ -694,31 +581,6 @@ pub struct DynamicsPrefs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_feed_width: Option<BrowseWidth>,
     pub detail_width: Option<BrowseWidth>,
-}
-
-pub fn parse_keywords(input: &str) -> Vec<String> {
-    input
-        .split([',', '，', '\n'])
-        .map(str::trim)
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-pub fn append_keywords(words: &mut Vec<String>, input: &str) {
-    for word in parse_keywords(input) {
-        if !words.contains(&word) {
-            words.push(word);
-        }
-    }
-}
-
-pub fn contains_keyword(keywords: &[String], text: &str) -> bool {
-    if keywords.is_empty() {
-        return false;
-    }
-    let text = text.to_lowercase();
-    keywords.iter().any(|keyword| text.contains(keyword))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

@@ -120,7 +120,6 @@ fn lan_client() -> Result<&'static Client, ()> {
     CLIENT
         .get_or_init(|| {
             Client::builder()
-                .tls_backend_native()
                 .http1_only()
                 .no_proxy()
                 .redirect(Policy::none())

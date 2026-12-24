@@ -11,24 +11,15 @@ use gpui_kit::{
     rgb,
 };
 use media_core::playback::{
-    AudioStreamInfo, DynamicRange, EnhancementState, HardwareDecoder, Mode, PlaybackInfo, PlaybackStats,
-    Status, VideoColor,
+    DynamicRange, EnhancementState, HardwareDecoder, Mode, PlaybackInfo, PlaybackStats, Status,
 };
 
 use crate::ui::{Palette, quality::enhancement_status, rem, tabular_numbers};
 
 pub const WIDTH: f32 = 306.;
-pub const AUDIO_TITLE: &str = "音频统计信息";
 const KEY_WIDTH: f32 = 84.;
-const UNKNOWN: &str = "未报告";
-
-pub fn title(audio_only: bool) -> &'static str {
-    if audio_only {
-        AUDIO_TITLE
-    } else {
-        "视频统计信息"
-    }
-}
+pub use ui_core::statistics::{AUDIO_TITLE, source_fps, title};
+use ui_core::statistics::{UNKNOWN, audio_summary, buffer_summary, color_summary, frame_rate, video_summary};
 
 #[derive(Clone, Copy, Default)]
 pub struct ViewRates {
@@ -248,16 +239,7 @@ fn report(
     let stream = info.video.as_ref().filter(|_| !audio_only);
     let video = stream.map_or_else(Vec::new, |video| {
         let mut rows = vec![
-            Row::new(
-                "视频流",
-                join([
-                    video.resolution.map(|[width, height]| format!("{width}×{height}")),
-                    video.codec.as_deref().map(codec_name).map(str::to_owned),
-                    stats
-                        .video_bitrate
-                        .map(|bps| format!("{:.1} Mbps", bps as f64 / 1_000_000.)),
-                ]),
-            ),
+            Row::new("视频流", video_summary(video, stats)),
             Row {
                 key: "交付 / 片源",
                 value: frame_rate(stats.render_fps, video.source_fps),
@@ -355,17 +337,7 @@ fn report(
         rows
     });
     let audio = info.audio.as_ref().map_or_else(Vec::new, |audio| {
-        let mut rows = vec![Row::new(
-            "音频流",
-            join([
-                audio.codec.as_deref().map(codec_name).map(str::to_owned),
-                audio.sample_rate.map(sample_rate),
-                channels(audio),
-                stats
-                    .audio_bitrate
-                    .map(|bps| format!("{:.0} kbps", bps as f64 / 1_000.)),
-            ]),
-        )];
+        let mut rows = vec![Row::new("音频流", audio_summary(audio, stats))];
         if stream.is_some() {
             rows.push(Row::new(
                 "音画偏移",
@@ -445,61 +417,6 @@ fn drop_count(stats: &PlaybackStats) -> Option<Drops> {
     Some(Drops { count, label: format!("{key} {count}") })
 }
 
-fn frame_rate(render: Option<f64>, source: Option<f64>) -> String {
-    if render.is_none() && source.is_none() {
-        return UNKNOWN.to_owned();
-    }
-    let render = render.map_or_else(|| "—".to_owned(), |fps| format!("{fps:.1}"));
-    let source = source.map_or_else(|| "—".to_owned(), source_fps);
-    format!("{render} / {source} fps")
-}
-
-pub fn source_fps(fps: f64) -> String {
-    format!("{fps:.3}")
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
-}
-
-fn color_summary(color: &VideoColor) -> String {
-    join([
-        color
-            .primaries
-            .as_deref()
-            .map(|value| match value {
-                "bt.709" => "BT.709",
-                "bt.2020" => "BT.2020",
-                "dci-p3" => "DCI-P3",
-                "display-p3" => "Display P3",
-                other => other,
-            })
-            .map(str::to_owned),
-        color.bit_depth.map(|bits| format!("{bits}-bit")),
-        color.dynamic_range.as_ref().map(|range| match range {
-            DynamicRange::Sdr => "SDR".to_owned(),
-            DynamicRange::Pq => "HDR (PQ)".to_owned(),
-            DynamicRange::Hlg => "HLG".to_owned(),
-            DynamicRange::Hdr10 => "HDR10".to_owned(),
-            DynamicRange::DolbyVision { profile, .. } => format!("Dolby Vision P{profile}"),
-        }),
-    ])
-}
-
-fn codec_name(codec: &str) -> &str {
-    match codec {
-        "h264" => "H.264 (AVC)",
-        "hevc" => "H.265 (HEVC)",
-        "av1" => "AV1",
-        "vp9" => "VP9",
-        "aac" => "AAC",
-        "ac3" => "AC-3",
-        "eac3" => "E-AC-3",
-        "flac" => "FLAC",
-        "opus" => "Opus",
-        other => other,
-    }
-}
-
 fn decoder_name(decoder: &str) -> String {
     match decoder.strip_suffix("-copy").unwrap_or(decoder) {
         "videotoolbox" => "VideoToolbox",
@@ -514,51 +431,6 @@ fn decoder_name(decoder: &str) -> String {
         + if decoder.ends_with("-copy") { "-copy" } else { "" }
 }
 
-fn sample_rate(hz: u32) -> String {
-    let khz = f64::from(hz) / 1_000.;
-    format!("{khz} kHz")
-}
-
-fn channels(audio: &AudioStreamInfo) -> Option<String> {
-    if let Some(layout) = audio.channels.as_deref() {
-        let layout = layout.split_once('(').map_or(layout, |(base, _)| base);
-        match layout {
-            "mono" => return Some("1.0ch".to_owned()),
-            "stereo" => return Some("2.0ch".to_owned()),
-            layout
-                if layout.split_once('.').is_some_and(|(main, lfe)| {
-                    main.parse::<u8>().is_ok() && lfe.parse::<u8>().is_ok()
-                }) =>
-            {
-                return Some(format!("{layout}ch"));
-            }
-            _ => {}
-        }
-    }
-    audio.channel_count.map(|count| format!("{count}ch"))
-}
-
-fn buffer_summary(stats: &PlaybackStats) -> String {
-    let buffer = match (stats.buffer_seconds, stats.buffer_bytes) {
-        (Some(seconds), Some(bytes)) => {
-            Some(format!("{seconds:.1} 秒 ({:.1} MiB)", bytes as f64 / 1_048_576.))
-        }
-        (Some(seconds), None) => Some(format!("{seconds:.1} 秒")),
-        (None, Some(bytes)) => Some(format!("{:.1} MiB", bytes as f64 / 1_048_576.)),
-        (None, None) => None,
-    };
-    join([
-        buffer,
-        stats.input_bytes_per_second.map(|bytes| {
-            if (1..100_000).contains(&bytes) {
-                format!("{:.1} kB/s", bytes as f64 / 1_000.)
-            } else {
-                format!("{:.1} MB/s", bytes as f64 / 1_000_000.)
-            }
-        }),
-    ])
-}
-
 fn cdn_rows(info: &PlaybackInfo, audio_only: bool) -> Vec<Row> {
     match (info.video_cdn.as_ref().filter(|_| !audio_only), info.audio_cdn.as_ref()) {
         (Some(video), Some(audio)) if video.host != audio.host => vec![
@@ -570,21 +442,13 @@ fn cdn_rows(info: &PlaybackInfo, audio_only: bool) -> Vec<Row> {
     }
 }
 
-fn join(parts: impl IntoIterator<Item = Option<String>>) -> String {
-    let parts = parts.into_iter().flatten().collect::<Vec<_>>();
-    if parts.is_empty() {
-        UNKNOWN.to_owned()
-    } else {
-        parts.join(" · ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use media_core::playback::{
-        CdnEndpoint, Enhancement, EnhancementPipeline, FrameTimings, SuperResolution, VideoStreamInfo,
+        AudioStreamInfo, CdnEndpoint, Enhancement, EnhancementPipeline, FrameTimings, SuperResolution,
+        VideoStreamInfo,
     };
 
     use super::*;

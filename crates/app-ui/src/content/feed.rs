@@ -17,7 +17,10 @@ use std::{
 use app_core::{
     Application, Episode, RequestError,
     accounts::{Account, Purpose},
-    feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
+    feed::{
+        Card, CardTarget, Listing as Feed, MAX_FEED_CARDS, Page as CardPage, PageRequest, RankCategory,
+        Source, WeeklyIssue,
+    },
     links::{VideoId, VideoLink},
     snapshots::{self, Snapshot},
 };
@@ -31,7 +34,7 @@ use ui_core::{
 use crate::{
     MainView, PageContent, PageState, VideoOpen,
     navigation::{HomeTab, Page, Route},
-    preferences::feed::{FeedPrefs, Scope},
+    preferences::feed::FeedPrefs,
     ui::{feedback::Feedback, reveal::CoverReveal},
 };
 
@@ -39,20 +42,24 @@ use ui_kit::ui::grid::BrowseColumns;
 use actions::CardActions;
 
 const RECOMMENDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
-const MAX_FEED_CARDS: usize = 384;
 const MAX_CACHED_FEEDS: usize = 8;
 const MAX_RECENT_CURSORS: usize = 256;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Feed {
-    Recommended(Source),
-    Popular,
-    Ranking(RankCategory),
-    Weekly { number: u32, uid: Option<NonZeroU64> },
-    Classics,
+trait DesktopFeed {
+    fn snapshot(self) -> Option<Snapshot<CardPage>>;
+    fn rolling_head(self) -> Option<Snapshot<CardPage>>;
+    fn head(self) -> Option<Snapshot<CardPage>>;
+    fn start(self, operation: LoadKind, priority: Priority, cx: &gpui_kit::App) -> FeedRequest;
+    fn response(
+        self,
+        api: &Application,
+        operation: LoadKind,
+        reader: &Reader,
+        revision: u64,
+    ) -> Result<FeedResponse, RequestError>;
 }
 
-impl Feed {
+impl DesktopFeed for Feed {
     fn snapshot(self) -> Option<Snapshot<CardPage>> {
         match self {
             Self::Ranking(category) => Some(snapshots::ranking(category)),
@@ -72,13 +79,6 @@ impl Feed {
 
     fn head(self) -> Option<Snapshot<CardPage>> {
         self.snapshot().or_else(|| self.rolling_head())
-    }
-
-    fn scope(self) -> Scope {
-        match self {
-            Self::Recommended(source) => Scope::Recommendation(source),
-            _ => Scope::Browse,
-        }
     }
 
     fn start(self, operation: LoadKind, priority: Priority, cx: &gpui_kit::App) -> FeedRequest {
@@ -113,48 +113,11 @@ impl Feed {
             .head()
             .filter(|_| !matches!(operation, LoadKind::More(_)))
             .map(|snapshot| snapshot.for_reader(reader.uid()));
-        let page = self.fetch(api, operation, reader)?;
+        let page = self.fetch(api, operation.page_request(), reader)?;
         if let Some(snapshot) = snapshot {
             snapshot.write_at(api.snapshots(), revision, &page);
         }
         Ok(FeedResponse { page, revalidate: false })
-    }
-
-    fn fetch(
-        self,
-        api: &Application,
-        operation: LoadKind,
-        reader: &Reader,
-    ) -> Result<CardPage, RequestError> {
-        let cookie = reader.cookie();
-        let cookie = cookie.as_ref();
-        let unpaged = |cards| CardPage { cards, next: None };
-        let page = match operation {
-            LoadKind::More(Continuation::Cursor(page)) => page,
-            _ => 1,
-        };
-        match self {
-            Self::Recommended(source) => api.feeds().recommendations(
-                source,
-                match operation {
-                    LoadKind::Initial | LoadKind::More(Continuation::Restart) => PageRequest::Initial,
-                    LoadKind::Refresh(index) => PageRequest::Refresh(index),
-                    LoadKind::More(Continuation::Cursor(index)) => PageRequest::More(index),
-                },
-                cookie,
-                reader.session.as_ref().and_then(|session| session.access_key()),
-                reader.buvid.as_ref(),
-            ),
-            Self::Popular => api.feeds().popular_page(page, cookie),
-            Self::Ranking(category) => api.feeds().ranking_cards(category, cookie).map(unpaged),
-            Self::Weekly { number, uid } => {
-                if reader.uid() != uid {
-                    return Err(RequestError::Retryable("推荐账号已切换，请重新加载。".into()));
-                }
-                api.feeds().weekly(number, cookie).map(unpaged)
-            }
-            Self::Classics => api.feeds().classics(page, cookie),
-        }
     }
 }
 
@@ -163,6 +126,16 @@ enum LoadKind {
     Initial,
     Refresh(u32),
     More(Continuation),
+}
+
+impl LoadKind {
+    fn page_request(self) -> PageRequest {
+        match self {
+            Self::Initial | Self::More(Continuation::Restart) => PageRequest::Initial,
+            Self::Refresh(index) => PageRequest::Refresh(index),
+            Self::More(Continuation::Cursor(index)) => PageRequest::More(index),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -684,18 +657,14 @@ impl HomeFeeds {
     }
 
     pub(crate) fn source_for(prefs: &FeedPrefs, account: Option<&Account>) -> Source {
-        prefs
-            .source
-            .unwrap_or_else(|| Source::for_account(account.map(|account| account.method)))
+        prefs.source_for(account)
     }
 
     fn allows(&self, prefs: &FeedPrefs, feed: Feed, card: &Card) -> bool {
-        let blocked = card.owner_id.is_some_and(|uid| {
-            self.platform_blocks.contains(uid) || self.local_blocks.contains_key(&uid)
-        });
-        !blocked
+        prefs
+            .filters
+            .visible(card, feed.scope(), &self.local_blocks, &self.platform_blocks.0)
             && !self.actions.hidden(feed, &card.target, self.feedback_uid(feed))
-            && prefs.filters.allows(card, feed.scope())
     }
 
     fn feedback_uid(&self, feed: Feed) -> Option<NonZeroU64> {

@@ -13,7 +13,7 @@ use std::{
 
 use app_core::{
     Application, RequestError, VideoCard, VideoDetail,
-    links::{Bvid, SpaceLink, VideoId, VideoLink},
+    links::{Bvid, SpaceLink, VideoLink},
     video::{Tag, VideoTarget},
 };
 use chrono::{DateTime, Local};
@@ -30,11 +30,7 @@ use gpui_kit::{
 };
 
 use ui_core::{
-    accounts::VideoIdentity,
-    actions::OpenSpace,
-    feed::platform_blocks,
-    preferences::feed::{Filters, Scope},
-    snapshot::Load,
+    accounts::VideoIdentity, actions::OpenSpace, preferences::feed::Filters, snapshot::Load,
     shortcuts::Shortcut,
 };
 use ui_kit::ui::{
@@ -54,19 +50,11 @@ pub(super) fn related_videos(
     filters: &Filters,
     local: &BTreeMap<NonZeroU64, String>,
 ) -> Result<Vec<VideoCard>, RequestError> {
-    let blocked = platform_blocks(api)?;
-    Ok(api
-        .feeds()
-        .related_cards(bvid, identity.cookie(api)?.as_ref())?
+    Ok(identity
+        .reader(api)?
+        .related(api, bvid, filters, local)?
         .into_iter()
-        .filter_map(|card| {
-            let blocked = card
-                .owner_id
-                .is_some_and(|uid| blocked.contains(&uid) || local.contains_key(&uid));
-            (!blocked && filters.allows(&card, Scope::Related))
-                .then(|| card.preview())
-                .flatten()
-        })
+        .filter_map(|card| card.preview())
         .collect())
 }
 
@@ -959,11 +947,7 @@ impl DetailView {
         part: Option<NonZeroU32>,
         start: Option<Duration>,
     ) -> Option<VideoLink> {
-        Some(VideoLink {
-            id: VideoId::Bv(self.video()?.bvid.clone()),
-            part,
-            start,
-        })
+        Some(self.video()?.share_link(part, start))
     }
 
     pub(super) fn time_link(&self) -> Option<VideoLink> {

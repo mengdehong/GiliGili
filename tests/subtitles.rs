@@ -15,7 +15,11 @@ fn signed_in_subtitles_match_the_guest_transcript() -> Result<(), Box<dyn std::e
     let session = playback.session.ok_or("missing playback account")?;
     let cookie = session.cookie_header(playback.buvid.as_ref());
     let prefs = NetworkPrefs::default();
-    let api = adapter::connect(&prefs, Cache::open_or_memory(prefs.cache_max_bytes))?;
+    let api = adapter::connect(
+        &prefs,
+        Cache::open_or_memory(prefs.cache_max_bytes),
+        adapter::MediaBudget::Standard,
+    )?;
     let bvid = Bvid::parse("BV1tUFkzSEn7").ok_or("invalid video ID")?;
     let cid = "35868248506".parse()?;
     api.read_watch_point(session.account().mid, &bvid, cid, &cookie)?;

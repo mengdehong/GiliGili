@@ -79,6 +79,12 @@ pub struct Collection {
 }
 
 impl VideoDetail {
+    /// Build a public page link from canonical metadata, without inheriting
+    /// redirect, tracking or stream parameters from the incoming URL.
+    pub fn share_link(&self, part: Option<NonZeroU32>, start: Option<Duration>) -> VideoLink {
+        VideoLink { id: VideoId::Bv(self.bvid.clone()), part, start }
+    }
+
     pub fn aid(&self) -> Option<NonZeroU64> {
         self.aid
     }
@@ -115,6 +121,11 @@ impl VideoDetail {
 pub enum RequestError {
     Network(crate::network::NetworkFailure),
     PermissionDenied,
+    /// Service throttling. Only local descriptions are safe to present.
+    Cooldown {
+        reason: &'static str,
+        retry_after: Option<Duration>,
+    },
     RiskControl,
     Retryable(String),
     InvalidResponse(String),
@@ -128,6 +139,7 @@ impl RequestError {
         match self {
             Self::Network(reason) => reason.explanation(),
             Self::PermissionDenied => "权限不足",
+            Self::Cooldown { .. } => "请求受限",
             Self::RiskControl => "请求被风控拦截",
             Self::Retryable(_) => "请求失败",
             Self::InvalidResponse(_) => "响应格式有误",
@@ -137,6 +149,10 @@ impl RequestError {
     }
 
     pub fn can_retry(&self) -> bool {
+        self.can_auto_retry() || matches!(self, Self::Cooldown { .. })
+    }
+
+    pub fn can_auto_retry(&self) -> bool {
         matches!(self, Self::Network(_) | Self::Retryable(_) | Self::InvalidResponse(_))
     }
 
@@ -151,6 +167,13 @@ impl fmt::Display for RequestError {
             Self::Network(failure) => f.write_str(failure.explanation()),
             Self::RiskControl => f.write_str("B 站拦截了本次请求，可能需要安全验证。"),
             Self::PermissionDenied => f.write_str("没有权限访问此内容。"),
+            Self::Cooldown { reason, retry_after } => match retry_after {
+                Some(delay) => {
+                    let seconds = delay.as_secs().saturating_add(u64::from(delay.subsec_nanos() > 0));
+                    write!(f, "{reason}，请在 {seconds} 秒后重试。")
+                }
+                None => write!(f, "{reason}，请稍后重试"),
+            },
             Self::Retryable(message)
             | Self::InvalidResponse(message)
             | Self::Unavailable(message)

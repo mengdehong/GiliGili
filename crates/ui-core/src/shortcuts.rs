@@ -19,178 +19,13 @@ use crate::{
 #[cfg(target_os = "macos")]
 use crate::actions::{Command as AppMenuCommand, MenuAction};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Shortcut {
-    PlayPause,
-    Fullscreen,
-    #[serde(rename = "fullscreen_sidebar")]
-    PlayerSidebar,
-    Theater,
-    VolumeUp,
-    VolumeDown,
-    SeekBackward,
-    SeekForward,
-    RateDown,
-    RateUp,
-    RateNormal,
-    Danmaku,
-    Mute,
-    Pip,
-    Screenshot,
-    Quality,
-    Rotate,
-    Repeat,
-    AudioOnly,
-    Stats,
-    CopyTimeLink,
-    Lock,
-    #[serde(alias = "skip_or_compose")]
-    ComposeDanmaku,
-    SkipSegment,
-    Captions,
-    Coin,
-    Favorite,
-    ToggleOwnerFollow,
-    OwnerProfile,
-    VideoDetails,
-    WatchLater,
-    PreviousEpisode,
-    NextEpisode,
-    #[serde(alias = "triple_or_refresh")]
-    Like,
-    Back,
-    Forward,
-    Search,
-    #[serde(rename = "home")]
-    FirstPrimary,
-    #[serde(rename = "dynamics")]
-    SecondPrimary,
-    #[serde(rename = "live")]
-    ThirdPrimary,
-    #[serde(rename = "anime")]
-    FourthPrimary,
-    #[serde(rename = "film")]
-    FifthPrimary,
-    NewWindow,
-    DuplicatePage,
-    OpenLink,
-    OpenLocalFile,
-    CloseWindow,
-    MinimizeWindow,
-    PinWindow,
-    ToggleWindowFullscreen,
-    HideApp,
-    HideOtherApps,
-    ToggleSidebar,
-    ToggleSidebarVisibility,
-    Quit,
-    #[serde(alias = "refresh_recommendations")]
-    RefreshPage,
-    CommandPalette,
-    Help,
-    PlayerSettings,
-    ScaleUp,
-    ScaleDown,
-    ResetScale,
-    #[serde(
-        rename = "in_app_fullscreen",
-        alias = "player_sidebar",
-        alias = "toggle_right_sidebar",
-        alias = "rate_double",
-        alias = "follow",
-        alias = "reload_video",
-        skip_serializing
-    )]
-    Retired,
-}
-
-impl Shortcut {
-    pub fn primary_position(self) -> Option<PrimaryNavigationPosition> {
-        use PrimaryNavigationPosition as Position;
-
-        match self {
-            Self::FirstPrimary => Some(Position::First),
-            Self::SecondPrimary => Some(Position::Second),
-            Self::ThirdPrimary => Some(Position::Third),
-            Self::FourthPrimary => Some(Position::Fourth),
-            Self::FifthPrimary => Some(Position::Fifth),
-            _ => None,
-        }
-    }
-}
-
-pub type ShortcutSpec = (Shortcut, &'static str, &'static [&'static str]);
-
-pub const PERCENT_KEYS: &[&str] = &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-pub const PLAYBACK_SPACE: &str = "space";
-
-pub const PLAYER_GROUPS: &[(&str, &[ShortcutSpec])] = &[
-    ("播放与进度", PLAYBACK),
-    ("画面与窗口", PICTURE),
-    ("弹幕与互动", INTERACTION),
-    ("列表与高级", ADVANCED),
-];
-
-const PLAYBACK: &[ShortcutSpec] = &[
-    (Shortcut::PlayPause, "播放／暂停", &[PLAYBACK_SPACE]),
-    (Shortcut::VolumeUp, "提高音量（可长按）", &["up"]),
-    (Shortcut::VolumeDown, "降低音量（可长按）", &["down"]),
-    (Shortcut::Mute, "切换静音", &["m"]),
-    (Shortcut::SeekBackward, "回退（可长按）", &["left"]),
-    (Shortcut::SeekForward, "快进（长按临时加速）", &["right"]),
-    (Shortcut::SkipSegment, "跳过提示中的片段", &["shift-right"]),
-    (Shortcut::RateDown, "降低倍速", &[","]),
-    (Shortcut::RateUp, "提高倍速", &["."]),
-    (Shortcut::RateNormal, "恢复 1 倍速", &["z"]),
-    (Shortcut::AudioOnly, "仅播放音频／恢复画面", &["a"]),
-    (Shortcut::Repeat, "切换单集循环", &["shift-l"]),
-];
-
-const PICTURE: &[ShortcutSpec] = &[
-    (Shortcut::Fullscreen, "切换全屏", &["f"]),
-    (Shortcut::PlayerSidebar, "切换播放器侧栏", &["b"]),
-    (Shortcut::Theater, "切换影院模式", &["t"]),
-    (Shortcut::Pip, "切换画中画", &["p"]),
-    (Shortcut::Screenshot, "截图", &["s"]),
-    (Shortcut::Quality, "切换清晰度", &["shift-q"]),
-    (Shortcut::Rotate, "逆时针旋转画面", &["shift-r"]),
-    (Shortcut::Lock, "锁定或解锁全屏／画中画控件", &["l"]),
-];
-
-const INTERACTION: &[ShortcutSpec] = &[
-    (Shortcut::Danmaku, "切换弹幕", &["d"]),
-    (Shortcut::Captions, "切换字幕", &["c"]),
-    (Shortcut::ComposeDanmaku, "编辑弹幕", &["enter", "/"]),
-    (Shortcut::Like, "点赞（长按三连）", &["q"]),
-    (Shortcut::Coin, "投币", &["w"]),
-    (Shortcut::Favorite, "收藏", &["e"]),
-    (Shortcut::ToggleOwnerFollow, "关注／取消关注 UP 主", &["g"]),
-    (Shortcut::OwnerProfile, "打开 UP 主主页", &["u"]),
-    (Shortcut::VideoDetails, "展开／收起视频详情", &["o"]),
-    (Shortcut::WatchLater, "加入或移除稍后再看", &["v"]),
-    (Shortcut::CopyTimeLink, "复制当前时间点链接", &["shift-c"]),
-];
-
-const PREVIOUS_EPISODE: &str = if cfg!(target_os = "macos") {
-    "cmd-["
-} else {
-    "ctrl-["
+pub use ui_model::shortcuts::{
+    PERCENT_KEYS, PLAYBACK_SPACE, PLAYER_GROUPS, Shortcut, ShortcutSpec, player_shortcuts, seek_fraction,
 };
-const NEXT_EPISODE: &str = if cfg!(target_os = "macos") {
-    "cmd-]"
-} else {
-    "ctrl-]"
-};
+use ui_model::shortcuts::{NEXT_EPISODE, PREVIOUS_EPISODE, SEARCH, app};
 
-const ADVANCED: &[ShortcutSpec] = &[
-    (Shortcut::PreviousEpisode, "上一集", &[PREVIOUS_EPISODE, "["]),
-    (Shortcut::NextEpisode, "下一集", &[NEXT_EPISODE, "]"]),
-    (Shortcut::Stats, "视频统计信息", &["shift-i"]),
-];
-
-pub fn player_shortcuts() -> impl Iterator<Item = ShortcutSpec> {
-    PLAYER_GROUPS.iter().flat_map(|(_, group)| group.iter().copied())
+pub fn primary_position(action: Shortcut) -> Option<PrimaryNavigationPosition> {
+    PrimaryNavigationPosition::ALL.get(action.primary_index()?).copied()
 }
 
 const BACK: &str = if cfg!(target_os = "macos") {
@@ -203,7 +38,6 @@ const FORWARD: &str = if cfg!(target_os = "macos") {
 } else {
     "alt-right"
 };
-const SEARCH: &str = "secondary-f";
 const COPY: &str = "secondary-c";
 pub const DISMISS: &str = "escape";
 
@@ -237,12 +71,12 @@ impl AdjustInterfaceScale {
 
 const APPLICATION: &[ApplicationShortcut] = &[
     ApplicationShortcut {
-        spec: (Shortcut::Help, "打开快捷键速查", &["shift-/"]),
+        spec: app::HELP,
         action: || Box::new(ShortcutHelp),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::PlayerSettings, "打开设置", &["secondary-,"]),
+        spec: app::SETTINGS,
         action: || Box::new(OpenSettings::Page),
         context: "Global",
     },
@@ -257,7 +91,7 @@ const APPLICATION: &[ApplicationShortcut] = &[
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::Search, "聚焦搜索", &[SEARCH]),
+        spec: app::FIND,
         action: || Box::new(Search),
         context: "Global",
     },
@@ -267,27 +101,27 @@ const APPLICATION: &[ApplicationShortcut] = &[
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::FirstPrimary, "切换到第 1 个主入口", &["secondary-1"]),
+        spec: app::PRIMARY[0],
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::First)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::SecondPrimary, "切换到第 2 个主入口", &["secondary-2"]),
+        spec: app::PRIMARY[1],
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Second)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::ThirdPrimary, "切换到第 3 个主入口", &["secondary-3"]),
+        spec: app::PRIMARY[2],
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Third)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::FourthPrimary, "切换到第 4 个主入口", &["secondary-4"]),
+        spec: app::PRIMARY[3],
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Fourth)),
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::FifthPrimary, "切换到第 5 个主入口", &["secondary-5"]),
+        spec: app::PRIMARY[4],
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Fifth)),
         context: "Global",
     },
@@ -303,7 +137,7 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     #[cfg(target_os = "macos")]
     ApplicationShortcut {
-        spec: (Shortcut::OpenLink, "打开链接或 BV 号", &["secondary-o"]),
+        spec: app::OPEN,
         action: || Box::new(AppMenuCommand::OpenLink),
         context: "Global",
     },
@@ -380,7 +214,7 @@ const APPLICATION: &[ApplicationShortcut] = &[
         context: "Root",
     },
     ApplicationShortcut {
-        spec: (Shortcut::RefreshPage, "刷新当前页面", &["secondary-r"]),
+        spec: app::REFRESH,
         action: || Box::new(RefreshPage),
         context: "Global",
     },
@@ -1448,7 +1282,7 @@ mod tests {
         let (shortcut, _, keys) = application_shortcuts()
             .find(|(shortcut, _, _)| *shortcut == Shortcut::FifthPrimary)
             .unwrap();
-        assert_eq!(shortcut.primary_position(), Some(PrimaryNavigationPosition::Fifth),);
+        assert_eq!(primary_position(shortcut), Some(PrimaryNavigationPosition::Fifth),);
         let [key] = keys else {
             panic!("expected one default binding");
         };

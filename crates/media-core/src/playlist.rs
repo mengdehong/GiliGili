@@ -17,6 +17,14 @@ pub enum EndBehavior {
     Related,
 }
 
+impl EndBehavior {
+    /// An explicit choice wins over the behavior of the source that
+    /// started playback, including a queue that would normally advance.
+    pub fn resolve(preference: Option<Self>, advance: bool) -> Self {
+        preference.unwrap_or(if advance { Self::Advance } else { Self::Stop })
+    }
+}
+
 #[derive(Clone)]
 pub struct Playlist<T> {
     entries: Vec<T>,

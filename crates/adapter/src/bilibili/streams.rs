@@ -76,7 +76,7 @@ impl StreamsPort for Api {
         add_playback(&mut catalog, playback, max_quality, id);
         let follow_up = if catalog.video.is_empty()
             || guest_ugc
-                && catalog.access == PlaybackAccess::Full
+                && !matches!(catalog.access, PlaybackAccess::Preview { .. })
                 && !catalog.video.iter().any(|track| track.quality >= guest_target)
         {
             let quality = if guest_ugc {
@@ -405,7 +405,14 @@ fn add_playback(
                     representation.id,
                     video_label(&labels, representation.id),
                     codec,
-                    VideoSource { segments: vec![urls], separate_audio: true },
+                    VideoSource {
+                        manifest: VideoManifest {
+                            frame_rate: representation.frame_rate(),
+                            bitrate_bps: representation.bitrate_bps(),
+                        },
+                        segments: vec![urls],
+                        separate_audio: true,
+                    },
                 );
             }
         }
@@ -458,7 +465,11 @@ fn add_playback(
                 quality.id,
                 quality.label,
                 progressive_codec,
-                VideoSource { segments, separate_audio: false },
+                VideoSource {
+                    manifest: VideoManifest::default(),
+                    segments,
+                    separate_audio: false,
+                },
             );
         }
     }
@@ -524,12 +535,14 @@ struct LiveProtocol {
 
 #[derive(Deserialize)]
 struct LiveFormat {
+    format_name: Option<String>,
     #[serde(default)]
     codec: Vec<LiveRepresentation>,
 }
 
 #[derive(Deserialize)]
 struct LiveRepresentation {
+    codec_name: Option<String>,
     current_qn: u32,
     accept_qn: Vec<u32>,
     base_url: String,
@@ -560,13 +573,30 @@ impl LivePlayback {
         let labels: BTreeMap<_, _> =
             playurl.g_qn_desc.into_iter().map(|desc| (desc.qn, desc.desc)).collect();
         let mut qualities = HashSet::new();
-        let mut streams = BTreeMap::<u32, Vec<String>>::new();
-        for codec in playurl
+        let mut streams = BTreeMap::<u32, Vec<(String, LiveSourceMetadata)>>::new();
+        for (container, codec) in playurl
             .stream
             .into_iter()
             .flat_map(|protocol| protocol.format)
-            .flat_map(|format| format.codec)
+            .flat_map(|format| {
+                let container = match format.format_name.as_deref() {
+                    Some("flv") => Some(LiveContainer::Flv),
+                    Some("ts") => Some(LiveContainer::Ts),
+                    Some("fmp4") => Some(LiveContainer::Fmp4),
+                    _ => None,
+                };
+                format.codec.into_iter().map(move |codec| (container, codec))
+            })
         {
+            let metadata = LiveSourceMetadata {
+                container,
+                codec: match codec.codec_name.as_deref() {
+                    Some("avc") => Some(Codec::Avc),
+                    Some("hevc") => Some(Codec::Hevc),
+                    Some("av1") => Some(Codec::Av1),
+                    _ => None,
+                },
+            };
             let urls: Vec<_> = codec
                 .url_info
                 .into_iter()
@@ -578,7 +608,17 @@ impl LivePlayback {
             if !urls.is_empty() {
                 qualities.insert(codec.current_qn);
                 qualities.extend(codec.accept_qn);
-                append_urls(streams.entry(codec.current_qn).or_default(), urls);
+                let current = streams.entry(codec.current_qn).or_default();
+                for url in urls {
+                    if let Some((_, existing)) =
+                        current.iter_mut().find(|(existing, _)| *existing == url)
+                    {
+                        existing.container = existing.container.or(metadata.container);
+                        existing.codec = existing.codec.or(metadata.codec);
+                    } else {
+                        current.push((url, metadata));
+                    }
+                }
             }
         }
         let (quality, urls) = match requested {
@@ -602,6 +642,7 @@ impl LivePlayback {
             })
             .collect();
         qualities.sort_by_key(|&(quality, _)| std::cmp::Reverse(quality));
+        let (urls, metadata): (Vec<_>, Vec<_>) = urls.into_iter().unzip();
         let candidates = urls
             .into_iter()
             .map(|url| MediaCandidate { url, audio: None })
@@ -610,7 +651,8 @@ impl LivePlayback {
             quality,
             qualities,
             Media { audio_key: None, volume: None, candidates, referer },
-        ))
+        )
+        .with_metadata(metadata))
     }
 }
 
@@ -903,6 +945,36 @@ mod tests {
     }
 
     #[test]
+    fn video_declarations_follow_actual_urls_even_at_the_same_quality() {
+        let mut catalog = empty_catalog();
+        let rows = serde_json::json!({"dash": {"video":[
+            {"id":80, "codecid":7, "frameRate":"24000/1001", "bandwidth": 4000000,
+             "baseUrl":"https://primary.example/a", "backupUrl":["https://mirror.example/a"]},
+            {"id":80, "codecid":7, "frame_rate":0, "frameRate":30, "bandwidth": 2500000,
+             "baseUrl":"https://primary.example/b"},
+            {"id":80, "codecid":7, "frame_rate":"24/0", "frameRate":{"unknown":1},
+             "baseUrl":"https://primary.example/c"},
+            {"id":80, "codecid":7, "frame_rate":"NaN", "bandwidth":0,
+             "baseUrl":"https://primary.example/d"}
+        ]}});
+        add_test_playback(&mut catalog, serde_json::from_value(rows).unwrap(), 80);
+        assert_eq!(catalog.video.len(), 1);
+        let track = &catalog.video[0];
+        let a = track.manifest_for("https://mirror.example/a");
+        assert_eq!(a.frame_rate, Some(24_000. / 1001.));
+        assert_eq!(a.bitrate_bps, NonZeroU64::new(4_000_000));
+        let b = track.manifest_for("https://primary.example/b");
+        assert_eq!(b.frame_rate, Some(30.));
+        assert_eq!(b.bitrate_bps, NonZeroU64::new(2_500_000));
+        for suffix in ["c", "d", "other"] {
+            assert_eq!(
+                track.manifest_for(&format!("https://primary.example/{suffix}")),
+                VideoManifest::default()
+            );
+        }
+    }
+
+    #[test]
     fn prefers_the_selected_video_cdn_without_rewriting_audio_urls() {
         let video = "https://primary.example/video?sign=video";
         let mirror = "https://mirror.example/video?sign=mirror-video";
@@ -967,5 +1039,75 @@ mod tests {
         assert_eq!(audio_only.candidates[0].url, mirror_audio);
         assert_eq!(audio_only.candidates[1].url, audio);
         assert!(audio_only.candidates.iter().all(|candidate| candidate.audio.is_none()));
+    }
+    #[test]
+    fn live_format_and_codec_metadata_follow_merged_quality_candidates() {
+        let response = serde_json::json!({
+            "room_id": 42, "live_status": 1,
+            "playurl_info": {"playurl": {"stream": [{"format": [
+                {"format_name": "ts", "codec": [{"codec_name": "avc", "current_qn": 400, "accept_qn": [400], "base_url": "/ts.m3u8", "url_info": [
+                    {"host": "https://first.example", "extra": "?sign=first"},
+                    {"host": "https://second.example", "extra": "?sign=second"}]}]},
+                {"format_name": "fmp4", "codec": [{"codec_name": "hevc", "current_qn": 400, "accept_qn": [400], "base_url": "/fmp4.m3u8", "url_info": [
+                    {"host": "https://third.example", "extra": "?sign=third"}]}]},
+                {"format_name": "flv", "codec": [{"codec_name": "av1", "current_qn": 400, "accept_qn": [400], "base_url": "/live.flv", "url_info": [
+                    {"host": "https://fourth.example", "extra": "?sign=fourth"}]}]}
+            ]}]}}
+        });
+        let stream = serde_json::from_value::<LivePlayback>(response)
+            .unwrap()
+            .stream(None, "https://live.bilibili.com/42".into())
+            .unwrap();
+        assert_eq!(stream.quality, 400);
+        let (media, metadata) = stream.into_parts();
+        assert_eq!(media.candidates.len(), 4);
+        assert_eq!(media.candidates[0].url, "https://first.example/ts.m3u8?sign=first");
+        assert_eq!(media.candidates[3].url, "https://fourth.example/live.flv?sign=fourth");
+        assert_eq!(
+            metadata,
+            [
+                LiveSourceMetadata {
+                    container: Some(LiveContainer::Ts),
+                    codec: Some(Codec::Avc)
+                },
+                LiveSourceMetadata {
+                    container: Some(LiveContainer::Ts),
+                    codec: Some(Codec::Avc)
+                },
+                LiveSourceMetadata {
+                    container: Some(LiveContainer::Fmp4),
+                    codec: Some(Codec::Hevc)
+                },
+                LiveSourceMetadata {
+                    container: Some(LiveContainer::Flv),
+                    codec: Some(Codec::Av1)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_live_urls_preserve_order_and_fill_missing_metadata() {
+        let response = serde_json::json!({
+            "room_id": 42, "live_status": 1,
+            "playurl_info": {"playurl": {"stream": [{"format": [
+                {"codec": [{"current_qn": 400, "accept_qn": [400], "base_url": "/live.m3u8", "url_info": [{"host": "https://first.example", "extra": "?sign=same"}]}]},
+                {"format_name": "fmp4", "codec": [{"codec_name": "avc", "current_qn": 400, "accept_qn": [400], "base_url": "/live.m3u8", "url_info": [
+                    {"host": "https://first.example", "extra": "?sign=same"}, {"host": "https://second.example", "extra": "?sign=other"}]}]}
+            ]}]}}
+        });
+        let stream = serde_json::from_value::<LivePlayback>(response)
+            .unwrap()
+            .stream(None, "https://live.bilibili.com/42".into())
+            .unwrap();
+        let (media, metadata) = stream.into_parts();
+        assert_eq!(media.candidates.len(), 2);
+        assert_eq!(metadata.len(), media.candidates.len());
+        assert!(
+            metadata.iter().all(
+                |info| info.container == Some(LiveContainer::Fmp4) && info.codec == Some(Codec::Avc)
+            )
+        );
+        assert_eq!(media.candidates[0].url, "https://first.example/live.m3u8?sign=same");
     }
 }

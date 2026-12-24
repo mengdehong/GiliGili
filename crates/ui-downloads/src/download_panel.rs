@@ -1,11 +1,11 @@
 use ui_core::network::{Priority, ReadExecutor};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use app_core::{
     RequestError,
     accounts::Identity,
     download::{Catalog, EpisodeIndex, Picker, Quality, Source, Streams},
-    offline::{Kind, Options},
+    offline::Kind,
 };
 use gpui_kit::{
     App, Context, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, UniformListScrollHandle,
@@ -72,18 +72,6 @@ struct Selection {
 struct AvailableStreams {
     account: Identity,
     streams: Streams,
-}
-
-impl Selection {
-    fn options(&self, kind: Kind, play_info: bool) -> Option<Options> {
-        match kind {
-            Kind::Video => {
-                self.video
-                    .map(|video| Options::Video { video, audio: self.audio, play_info })
-            }
-            Kind::Audio => self.audio.map(|audio_quality| Options::Audio { audio_quality }),
-        }
-    }
 }
 
 pub struct DownloadPanel {
@@ -314,7 +302,7 @@ impl DownloadPanel {
             return;
         };
         let account = streams.account;
-        let Some(options) = selection.options(self.kind, self.play_info) else {
+        let Some(options) = self.kind.options(selection.video, selection.audio, self.play_info) else {
             return;
         };
         let Ok(available) = available(selection.picker.catalog(), self.kind, cx) else {
@@ -354,7 +342,10 @@ impl DownloadPanel {
         };
         let count = availability.count;
         let can_queue = count > 0
-            && selection.options(self.kind, self.play_info).is_some()
+            && self
+                .kind
+                .options(selection.video, selection.audio, self.play_info)
+                .is_some()
             && matches!(selection.streams, Read::Ready(_));
         let show_episodes = catalog.parts.len() > 1 || !catalog.groups.is_empty();
         let accent: Hsla = rgb(palette.accent).into();
@@ -921,15 +912,7 @@ fn available(catalog: &Catalog, kind: Kind, cx: &App) -> Result<BTreeSet<Episode
         Err(message) if queue.opening() => return Err(message.to_owned()),
         Err(_) => &[],
     };
-    let queued: HashSet<_> = entries
-        .iter()
-        .filter(|entry| entry.options.kind() == kind)
-        .map(|entry| (&entry.episode.bvid, entry.episode.cid))
-        .collect();
-    Ok(catalog
-        .entries()
-        .filter_map(|(id, episode)| (!queued.contains(&(&episode.bvid, episode.cid))).then_some(id))
-        .collect())
+    Ok(kind.available(catalog, entries))
 }
 
 fn text_button(id: &'static str, label: &'static str) -> Button {

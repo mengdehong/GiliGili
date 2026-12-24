@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeSet, HashSet},
     io::{self, Read},
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -17,7 +18,7 @@ use url::Url;
 use crate::{
     Application,
     accounts::{AccountReader, AccountScope, AccountSelection, Identity, Purpose, account_cookie},
-    download::{Episode, Group, Marker, OfflineDownloads, Subtitle},
+    download::{Catalog, Episode, EpisodeIndex, Group, GroupKind, Marker, OfflineDownloads, Subtitle},
     links::Bvid,
     streams::VideoQuality,
 };
@@ -44,6 +45,35 @@ impl Key {
 pub enum Kind {
     Video,
     Audio,
+}
+
+impl Kind {
+    pub fn key(self, episode: &Episode) -> Key {
+        Key {
+            bvid: episode.bvid.clone(),
+            cid: episode.cid,
+            kind: self,
+        }
+    }
+
+    pub fn available(self, catalog: &Catalog, entries: &[Entry]) -> BTreeSet<EpisodeIndex> {
+        let queued: HashSet<_> = entries
+            .iter()
+            .filter(|entry| entry.options.kind() == self)
+            .map(|entry| (&entry.episode.bvid, entry.episode.cid))
+            .collect();
+        catalog
+            .entries()
+            .filter_map(|(id, episode)| (!queued.contains(&(&episode.bvid, episode.cid))).then_some(id))
+            .collect()
+    }
+
+    pub fn options(self, video: Option<u32>, audio: Option<u32>, play_info: bool) -> Option<Options> {
+        match self {
+            Self::Video => Some(Options::Video { video: video?, audio, play_info }),
+            Self::Audio => Some(Options::Audio { audio_quality: audio? }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -80,7 +110,7 @@ pub enum State {
     DeleteFailed(String),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
     pub bytes: u64,
     pub total: Option<u64>,
@@ -99,13 +129,57 @@ pub struct Entry {
     pub progress: Progress,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GroupKey {
+    Album(GroupKind, NonZeroU64),
+    Video(Bvid),
+}
+
+pub struct Query(String);
+
+impl Query {
+    pub fn new(text: &str) -> Self {
+        Self(text.trim().to_lowercase())
+    }
+
+    pub fn matches(&self, entry: &Entry) -> bool {
+        let episode = &entry.episode;
+        self.0.is_empty()
+            || [
+                episode.title.as_str(),
+                episode.video_title.as_str(),
+                episode.bvid.as_str(),
+                entry.group_title(),
+            ]
+            .into_iter()
+            .any(|text| text.to_lowercase().contains(&self.0))
+    }
+}
+
 impl Entry {
+    pub fn group_key(&self) -> GroupKey {
+        self.episode.group.as_ref().map_or_else(
+            || GroupKey::Video(self.episode.bvid.clone()),
+            |group| GroupKey::Album(group.kind, group.id),
+        )
+    }
+
+    pub fn group_title(&self) -> &str {
+        self.episode
+            .group
+            .as_ref()
+            .map_or(&self.episode.video_title, |group| group.title.as_str())
+    }
+
+    pub fn episode_order(&self) -> (u32, u32) {
+        (
+            self.episode.group.as_ref().map_or(0, |group| group.order),
+            self.episode.part.get(),
+        )
+    }
+
     pub fn key(&self) -> Key {
-        Key {
-            bvid: self.episode.bvid.clone(),
-            cid: self.episode.cid,
-            kind: self.options.kind(),
-        }
+        self.options.kind().key(&self.episode)
     }
 
     pub fn has_key(&self, key: &Key) -> bool {
@@ -385,6 +459,14 @@ impl Application {
     ) -> Result<RefreshChange, String> {
         self.offline.refresh(self.remote.as_ref(), entry, kind, fetch)
     }
+
+    /// Resolve the same credentials as the original transfer. Keep the
+    /// caller's read context so navigation can cancel a pending refresh.
+    pub fn refresh_download(&self, entry: &Entry, kind: UpdateKind) -> Result<RefreshChange, String> {
+        let accounts = self.accounts()?;
+        let cookie = download_cookie(accounts.as_ref(), entry.account)?;
+        self.refresh_offline(entry, kind, FetchContext { cookie: cookie.as_ref(), sponsor_server: None })
+    }
 }
 
 fn download_cookie(
@@ -414,6 +496,8 @@ pub trait QueueStore: Send {
         root: &Path,
     ) -> Result<usize, String>;
     fn replace(&mut self, entry: Entry) -> Result<(), String>;
+    /// Apply the matching transitions in one transaction, preserving queue order.
+    fn update_entries(&mut self, change: fn(&Entry) -> Option<Entry>) -> Result<(), String>;
     fn progress(&mut self, key: &Key, progress: Progress);
     fn refresh_progress(&mut self, key: &Key);
     fn finish_removal(&mut self, key: &Key) -> Result<(), String>;
@@ -437,6 +521,29 @@ impl Drop for Running {
 }
 
 impl Scheduler {
+    /// Pausing is also a lifecycle boundary. Cancel active I/O even when
+    /// the disk is full. Resuming never retries failed or removed entries.
+    pub fn set_paused(&mut self, queue: &mut dyn QueueStore, paused: bool) -> Result<(), String> {
+        if paused {
+            if let Some(running) = &self.running {
+                running.stop.store(true, Ordering::Relaxed);
+            }
+            self.next = None;
+            queue.update_entries(|e| {
+                matches!(e.state, State::Queued | State::Downloading)
+                    .then(|| Entry { state: State::Paused, ..e.clone() })
+            })
+        } else {
+            queue.update_entries(|e| {
+                (e.state == State::Paused).then(|| Entry { state: State::Queued, ..e.clone() })
+            })
+        }
+    }
+
+    pub fn clear_positions(queue: &mut dyn QueueStore) -> Result<(), String> {
+        queue.update_entries(|e| (e.position_ms != 0).then(|| Entry { position_ms: 0, ..e.clone() }))
+    }
+
     pub fn start(
         &mut self,
         queue: &mut dyn QueueStore,
@@ -594,6 +701,42 @@ fn edit(queue: &mut dyn QueueStore, key: &Key, change: impl FnOnce(&mut Entry)) 
 mod tests {
     use super::*;
     use crate::accounts::{Account, Buvid, Cookies, LoginMethod, Session};
+
+    #[test]
+    fn offline_index_matches_series_episode_and_identity_independently_of_download_kind() {
+        let episode = Episode {
+            bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
+            aid: None,
+            cid: NonZeroU64::MIN,
+            part: std::num::NonZeroU32::MIN,
+            episode_id: None,
+            video_title: "Rust 教程".into(),
+            title: "第 1 集".into(),
+            cover: None,
+            duration_ms: 1000,
+            group: Some(Group {
+                kind: GroupKind::Collection,
+                season_kind: None,
+                id: NonZeroU64::MIN,
+                title: "编程 · 入门".into(),
+                order: 27,
+            }),
+        };
+        let entry = Entry::new(
+            episode,
+            Options::Audio { audio_quality: 30280 },
+            Identity::Guest,
+            PathBuf::new(),
+        );
+        for term in ["", "  rUsT  ", "BV1b7411m7lv", "入门", "1 集"] {
+            assert!(Query::new(term).matches(&entry));
+        }
+        assert!(!Query::new("第 2 集").matches(&entry));
+        assert_eq!(entry.group_key(), GroupKey::Album(GroupKind::Collection, NonZeroU64::MIN));
+        assert_eq!(entry.episode_order(), (27, 1));
+        assert_eq!(entry.group_title(), "编程 · 入门");
+        assert_eq!(entry.key().storage_id(), "1.audio");
+    }
 
     #[test]
     fn downloads_yield_to_the_most_demanding_online_player_until_it_stops() {

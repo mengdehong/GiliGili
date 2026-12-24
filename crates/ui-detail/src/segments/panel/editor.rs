@@ -16,10 +16,8 @@ use gpui_kit::{
     px, rems, rgb,
 };
 
-use crate::{
-    Progress,
-    seek::{format_time, parse_time},
-};
+use crate::Progress;
+use ui_core::format::{format_time, parse_time};
 use ui_kit::ui;
 
 use super::{DetailView, Playback, Write, buttons, describe_time};

@@ -1,5 +1,7 @@
 use ui_core::network::{Priority, ReadExecutor};
-use app_core::list::{EpisodeHistory, EpisodeKey, Progress, ListAction, PlaylistStart};
+use ui_core::playlist::{AUDIO_POLICIES, ORDERS, playback_positions};
+pub(super) use ui_core::playlist::playback_position;
+use app_core::list::{EpisodeHistory, EpisodeKey, ListAction, PlaylistStart, Progress};
 use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::{
     cell::Cell,
@@ -710,7 +712,10 @@ impl DetailView {
     }
 
     pub(super) fn episode_progress(&self, cx: &gpui_kit::App) -> Option<Progress> {
-        if self.private_playback || cx.global::<Incognito>().is_enabled() || self.media.is_preview() {
+        if self.private_playback
+            || cx.global::<Incognito>().is_enabled()
+            || self.media.access().is_limited()
+        {
             return None;
         }
         let Playback::Active { checkpoint, .. } = &self.playback else {
@@ -1025,11 +1030,7 @@ impl DetailView {
     }
 
     fn queue_behavior(&self, behavior: Option<EndBehavior>) -> EndBehavior {
-        behavior.unwrap_or(if self.episode_queue.autoplay {
-            EndBehavior::Advance
-        } else {
-            EndBehavior::Stop
-        })
+        EndBehavior::resolve(behavior, self.episode_queue.autoplay)
     }
 
     fn next_target(&self) -> Option<(VideoLink, Option<EpisodeMedia>, Option<&str>)> {
@@ -1112,7 +1113,7 @@ impl DetailView {
             || cx.global::<Incognito>().is_enabled()
             || ui_core::services::CachePolicy::constrained(cx)
             || self.timer.read(cx).waiting_for_end()
-            || self.media.is_preview()
+            || self.media.access().is_limited()
             || self.interaction.active_cid().is_some()
         {
             self.next_episode = None;
@@ -2052,29 +2053,17 @@ impl DetailView {
         cx.notify();
     }
 
-    const POLICIES: [(EndBehavior, &'static str); 4] = [
-        (EndBehavior::Advance, "顺序播放"),
-        (EndBehavior::RepeatCurrent, "单集循环"),
-        (EndBehavior::RepeatList, "列表循环"),
-        (EndBehavior::Stop, "播完暂停"),
-    ];
-    const ORDERS: [(Order, &'static str); 3] = [
-        (Order::Forward, "正序"),
-        (Order::Reverse, "倒序"),
-        (Order::Shuffle, "随机"),
-    ];
-
     fn select_policy(&mut self, behavior: EndBehavior, cx: &mut Context<Self>) {
         self.repeat_current = None;
         self.edit_options(cx, |options| options.end_behavior = Some(behavior));
     }
 
     fn queue_label(order: Option<Order>, behavior: EndBehavior) -> String {
-        let policy = Self::POLICIES
+        let policy = AUDIO_POLICIES
             .iter()
             .find(|(value, _)| *value == behavior)
             .map_or("连播推荐", |item| item.1);
-        match Self::ORDERS.iter().find(|(value, _)| Some(*value) == order) {
+        match ORDERS.iter().find(|(value, _)| Some(*value) == order) {
             Some((_, label)) => format!("{label} · {policy}"),
             None => policy.into(),
         }
@@ -2120,7 +2109,7 @@ impl DetailView {
                     }))
                 })
                 .child(button.dropdown_menu_with_anchor(Anchor::BottomCenter, move |mut menu, _, _| {
-                    for (value, label) in Self::ORDERS {
+                    for (value, label) in ORDERS {
                         let owner = owner.clone();
                         menu = menu.item(PopupMenuItem::new(label).checked(order == value).on_click(
                             move |_, _, cx| {
@@ -2129,7 +2118,7 @@ impl DetailView {
                         ));
                     }
                     menu = menu.separator();
-                    for (value, label) in Self::POLICIES {
+                    for (value, label) in AUDIO_POLICIES {
                         let owner = owner.clone();
                         menu = menu.item(PopupMenuItem::new(label).checked(behavior == value).on_click(
                             move |_, _, cx| {
@@ -2151,7 +2140,7 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .child(ui::player::menu_heading("播完后", palette))
-            .children(Self::POLICIES.map(|(behavior, label)| {
+            .children(AUDIO_POLICIES.map(|(behavior, label)| {
                 let icon = match behavior {
                     EndBehavior::Advance | EndBehavior::Related => "skip-next",
                     EndBehavior::RepeatCurrent => "repeat",
@@ -2173,11 +2162,11 @@ impl DetailView {
                         .justify_between()
                         .child(ui::settings::segmented_control(
                             "queue-order",
-                            Self::ORDERS.map(|(_, label)| label),
-                            Self::ORDERS.iter().position(|(value, _)| *value == order),
+                            ORDERS.map(|(_, label)| label),
+                            ORDERS.iter().position(|(value, _)| *value == order),
                             false,
                             cx.listener(move |view, &index: &usize, _, cx| {
-                                let next = Self::ORDERS[index].0;
+                                let next = ORDERS[index].0;
                                 if next != order {
                                     view.set_queue_order(next, cx);
                                 }
@@ -2596,17 +2585,6 @@ pub(super) fn episode_index_in_direction<T>(
     match direction {
         super::input::Direction::Backward => list.previous_index(),
         super::input::Direction::Forward => list.next_index(),
-    }
-}
-
-pub(super) fn playback_positions(len: usize, order: Order) -> impl Iterator<Item = usize> {
-    (0..len).map(move |index| playback_position(index, len, order))
-}
-
-pub(super) fn playback_position(index: usize, len: usize, order: Order) -> usize {
-    match order {
-        Order::Forward | Order::Shuffle => index,
-        Order::Reverse => len - 1 - index,
     }
 }
 

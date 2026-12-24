@@ -174,7 +174,7 @@ fn worker(input: Input) -> Result<()> {
             }
             let cache = Cache::open_or_memory(prefs.cache_max_bytes);
             let app = app_core::Application::new(
-                adapter::connect(&prefs, cache)?,
+                adapter::connect(&prefs, cache, adapter::MediaBudget::Standard)?,
                 storage::Repositories,
                 backup::WebDav,
                 offline::LocalFiles,

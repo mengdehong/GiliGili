@@ -8,11 +8,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["frame-output"]
+frame-output = ["dep:async-channel", "dep:async-io", "dep:futures-util", "dep:video-frame"]
+
 [dependencies]
 fastrand = "2"
-async-channel.workspace = true
-async-io = "2"
-futures-util.workspace = true
+async-channel = { workspace = true, optional = true }
+async-io = { version = "2", optional = true }
+futures-util = { workspace = true, optional = true }
 regex.workspace = true
 serde.workspace = true
-video-frame.workspace = true
+video-frame = { workspace = true, optional = true }

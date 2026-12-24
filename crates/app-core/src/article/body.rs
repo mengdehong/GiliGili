@@ -27,6 +27,8 @@ pub enum TextKind {
 pub struct ArticleSpan {
     pub text: String,
     pub link: Option<Url>,
+    /// An inline emote, with the original token kept in text for fallbacks.
+    pub emoji: Option<String>,
     pub bold: bool,
     pub italic: bool,
     pub strike: bool,

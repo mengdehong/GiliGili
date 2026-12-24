@@ -10,7 +10,7 @@ use media_core::source::{AudioCandidates, AudioResourceKey, Media, MediaCandidat
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
+pub use live::{LiveArea, LiveContainer, LiveRoom, LiveRoomInfo, LiveSourceMetadata, LiveStream};
 pub use preview::{VideoPreview, PreviewTarget, PreviewProgress};
 pub use quality::{AudioQualityPreference, LiveQualityPreference, VideoQualityPreference};
 pub use routes::is_pcdn_host;
@@ -144,6 +144,9 @@ impl PlaybackRestriction {
 pub enum PlaybackAccess {
     #[default]
     Full,
+    /// The server returned less media than the total in the same
+    /// manifest without declaring a trial. Do not infer an entitlement.
+    Partial { available: Duration, total: Duration },
     Preview {
         restriction: PlaybackRestriction,
         limit: Option<Duration>,
@@ -151,11 +154,25 @@ pub enum PlaybackAccess {
 }
 
 impl PlaybackAccess {
+    pub fn is_limited(self) -> bool {
+        self != Self::Full
+    }
+
+    pub fn preview_limit(self) -> Option<Duration> {
+        match self {
+            Self::Preview { limit, .. } => limit,
+            _ => None,
+        }
+    }
+
     fn for_episode(self, known: Option<PlaybackRestriction>) -> Result<Self, RequestError> {
+        if self.is_limited() && known == Some(PlaybackRestriction::Region) {
+            return Err(RequestError::PlaybackRestricted(PlaybackRestriction::Region));
+        }
         let Self::Preview { restriction, limit } = self else {
             return Ok(self);
         };
-        if restriction == PlaybackRestriction::Region || known == Some(PlaybackRestriction::Region) {
+        if restriction == PlaybackRestriction::Region {
             return Err(RequestError::PlaybackRestricted(PlaybackRestriction::Region));
         }
         Ok(Self::Preview { restriction: restriction.specific_or(known), limit })
@@ -163,7 +180,9 @@ impl PlaybackAccess {
 
     pub fn start_position(self, position: Option<Duration>) -> Option<Duration> {
         match self {
-            Self::Preview { limit: Some(limit), .. } => position.filter(|&position| position < limit),
+            Self::Preview { limit: Some(limit), .. } | Self::Partial { available: limit, .. } => {
+                position.filter(|&position| position < limit)
+            }
             _ => position,
         }
     }
@@ -290,7 +309,26 @@ pub struct AudioTrack {
     pub urls: Vec<String>,
 }
 
+/// Declared by the manifest, not a measurement of decoder output or
+/// network speed. One quality and codec can have several representations.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VideoManifest {
+    pub frame_rate: Option<f64>,
+    pub bitrate_bps: Option<NonZeroU64>,
+}
+
+impl VideoTrack {
+    pub fn manifest_for(&self, url: &str) -> VideoManifest {
+        self.sources
+            .iter()
+            .find(|source| source.segments.len() == 1 && source.segments[0].iter().any(|s| s == url))
+            .map(|s| s.manifest)
+            .unwrap_or_default()
+    }
+}
+
 pub struct VideoSource {
+    pub manifest: VideoManifest,
     pub segments: Vec<Vec<String>>,
     pub separate_audio: bool,
 }
@@ -359,6 +397,12 @@ impl StreamCatalog {
         }
         .unwrap_or(0);
         Selection { video, audio: self.audio_selection(audio) }
+    }
+
+    /// Resolve against this catalog. Positions can become stale after a
+    /// track refresh, and a muxed source may have no separate audio at all.
+    pub fn selected_audio(&self, selection: Selection) -> Option<&AudioTrack> {
+        selection.audio.and_then(|index| self.audio.get(index))
     }
 
     pub fn audio_selection(&self, preference: AudioQualityPreference) -> Option<usize> {
@@ -439,7 +483,7 @@ impl StreamCatalog {
         audio_only: bool,
         recent: RecentRoutes<'_>,
     ) -> Media {
-        let audio = selection.audio.and_then(|index| self.audio.get(index));
+        let audio = self.selected_audio(selection);
         let mut candidates = Vec::new();
         if let Some(audio) = audio.filter(|_| audio_only) {
             let order = RouteOrder {
@@ -662,6 +706,7 @@ mod tests {
             "4K".into(),
             Some(Codec::Hevc),
             VideoSource {
+                manifest: Default::default(),
                 segments: vec![vec!["https://cdn.example/4k".into()]],
                 separate_audio: false,
             },
@@ -691,6 +736,20 @@ mod tests {
         assert_eq!(access.start_position(position(180)), None);
         assert_eq!(access.start_position(position(300)), None);
         assert_eq!(PlaybackAccess::Full.start_position(position(300)), position(300));
+    }
+
+    #[test]
+    fn a_partial_stream_cannot_resume_beyond_the_available_media() {
+        let at = |ms| Some(Duration::from_millis(ms));
+        let partial = PlaybackAccess::Partial {
+            available: Duration::from_millis(814998),
+            total: Duration::from_millis(2577109),
+        };
+        assert!(partial.is_limited());
+        assert_eq!(partial.preview_limit(), None);
+        assert_eq!(partial.start_position(at(814997)), at(814997));
+        assert_eq!(partial.start_position(at(814998)), None);
+        assert_eq!(partial.start_position(at(1000000)), None);
     }
 
     #[test]
@@ -740,14 +799,12 @@ mod tests {
             referer: String::new(),
         };
         let selected = |catalog: &StreamCatalog| {
-            let index = catalog
-                .default_selection(
-                    VideoQualityPreference::Automatic,
-                    AudioQualityPreference::default(),
-                    &[],
-                )
-                .audio?;
-            Some(catalog.audio[index].quality)
+            let selection = catalog.default_selection(
+                VideoQualityPreference::Automatic,
+                AudioQualityPreference::default(),
+                &[],
+            );
+            Some(catalog.selected_audio(selection)?.quality)
         };
         assert_eq!(selected(&catalog), Some(AudioQuality::HiRes.code()));
         assert_eq!(
@@ -763,7 +820,14 @@ mod tests {
             .audio
             .retain(|track| track.quality == AudioQuality::Kbps64.code());
         assert_eq!(selected(&catalog), Some(AudioQuality::Kbps64.code()));
+        let choice = Selection { video: 0, audio: Some(0) };
+        catalog.audio[0].urls.push("https://audio.example/track".into());
+        let audio = catalog.media(choice, None, true);
+        assert_eq!(audio.candidates.len(), 1);
+        assert!(audio.candidates[0].audio.is_none());
+        assert_eq!(audio.candidates[0].url, "https://audio.example/track");
         catalog.audio.clear();
+        assert!(catalog.selected_audio(choice).is_none());
         assert_eq!(selected(&catalog), None);
     }
 

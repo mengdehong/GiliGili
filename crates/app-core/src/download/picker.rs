@@ -94,7 +94,9 @@ impl Picker {
             return false;
         }
         let query = query.trim().to_lowercase();
-        let number = query.strip_prefix('p').unwrap_or(&query).parse::<usize>().ok();
+        let number = crate::list::part_query(&query)
+            .map(|part| part.get() as usize)
+            .or_else(|| query.parse().ok());
         let visible: Vec<_> = members(&self.catalog, self.scope)
             .iter()
             .copied()
@@ -267,6 +269,7 @@ mod tests {
         assert!(picker.show_parts());
         assert!(picker.needs_search());
         assert!(picker.filter("P12"));
+        assert!(!picker.filter("Ｐ１２"));
         assert_eq!(picker.visible().len(), 1);
         assert_eq!(picker.catalog().episode(picker.visible()[0]).unwrap().part.get(), 12);
         assert!(picker.filter("第1"));

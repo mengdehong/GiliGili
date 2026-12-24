@@ -483,8 +483,12 @@ impl LibraryView {
                     Ok(Some((account, page))) => {
                         view.account = account;
                         if keep && current == previous && removed.is_empty() {
-                            if matches!(page, Err(RequestError::Network(_) | RequestError::Retryable(_)))
-                            {
+                            if matches!(
+                                page,
+                                Err(RequestError::Network(_)
+                                    | RequestError::Retryable(_)
+                                    | RequestError::Cooldown { .. })
+                            ) {
                                 view.preview_failed = true;
                                 cx.notify();
                                 return;

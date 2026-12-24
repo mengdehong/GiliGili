@@ -41,11 +41,21 @@ impl Cue {
             text,
         })
     }
+
+    /// Reuse the exact validated text and millisecond rounding in native players.
+    pub fn into_parts(self) -> (u64, u64, String) {
+        (self.start_ms, self.end_ms, self.text)
+    }
 }
 
-pub fn render(mut cues: Vec<Cue>, format: TextFormat) -> String {
+pub fn ordered(mut cues: Vec<Cue>) -> Vec<Cue> {
     cues.retain(|cue| !cue.text.is_empty());
     cues.sort_by(|left, right| left.from.total_cmp(&right.from));
+    cues
+}
+
+pub fn render(cues: Vec<Cue>, format: TextFormat) -> String {
+    let cues = ordered(cues);
     let (mut output, separator) = match format {
         TextFormat::WebVtt => (String::from("WEBVTT\n\n"), '.'),
         TextFormat::Srt => (String::new(), ','),

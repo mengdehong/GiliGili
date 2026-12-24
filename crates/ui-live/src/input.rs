@@ -5,7 +5,7 @@ use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::player::{
     danmaku_hint,
     frame::save_png,
-    input::{FullscreenMode, ScrollAction},
+    input::{FullscreenMode, ScrollAction, scroll_action},
     volume::{STEP, VolumeAction},
 };
 
@@ -152,9 +152,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.controls_locked
-            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
-        {
+        if self.controls_locked && !shortcut.allowed_while_locked() {
             return true;
         }
         match shortcut {
@@ -259,9 +257,7 @@ impl LiveView {
         {
             return false;
         }
-        if self.controls_locked
-            && !matches!(shortcut, Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot)
-        {
+        if self.controls_locked && !shortcut.allowed_while_locked() {
             return false;
         }
         match shortcut {
@@ -299,7 +295,7 @@ impl LiveView {
             self.touch_scroll(event, size, None, self.audio_only, window, cx);
             return true;
         }
-        if let Some(ScrollAction::Volume(delta)) = ScrollAction::from_event(event, size) {
+        if let Some(ScrollAction::Volume(delta)) = scroll_action(event, size) {
             self.on_volume_action(VolumeAction::Step(delta), window, cx);
             return true;
         }

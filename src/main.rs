@@ -22,7 +22,7 @@ fn main() {
         |prefs| {
             let cache = Cache::open_or_memory(prefs.cache_max_bytes);
             Ok(Application::new(
-                adapter::connect(prefs, cache)?,
+                adapter::connect(prefs, cache, adapter::MediaBudget::Standard)?,
                 storage::Repositories,
                 WebDav,
                 LocalFiles,

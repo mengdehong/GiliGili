@@ -125,6 +125,16 @@ impl PlaybackHistory for HistoryStore {
         keyword: &str,
         before: Option<NonZeroU64>,
     ) -> HistoryResult<app_core::list::ListPage> {
+        self.local_history(Identity::Guest, keyword, before)
+    }
+
+    fn local_history(
+        &self,
+        identity: Identity,
+        keyword: &str,
+        before: Option<NonZeroU64>,
+    ) -> HistoryResult<app_core::list::ListPage> {
+        let account = account_uid(identity);
         use app_core::{
             links::{LinkTarget, VideoLink, VideoId},
             list::{ListItem, ListPage, ListKey, HistoryKey, Progress, Cursor},
@@ -136,15 +146,16 @@ impl PlaybackHistory for HistoryStore {
                     coalesce(m.author_name,''), m.duration_secs
              FROM playback_activity a LEFT JOIN media_metadata m USING(bvid,part)
              WHERE account_uid=?1 AND a.recency < ?2
-               AND (?3='' OR instr(lower(a.bvid),lower(?3)) OR instr(lower(m.title),lower(?3))
+               AND (?3='' OR a.part=?5 OR instr(lower(a.bvid),lower(?3)) OR instr(lower(m.title),lower(?3))
                     OR instr(lower(m.author_name),lower(?3)))
              ORDER BY a.recency DESC LIMIT ?4",
         )?;
         let mut rows = query.query(params![
-            ANONYMOUS_ACCOUNT,
+            account.as_ref(),
             before.map(|v| i64::try_from(v.get())).transpose()?.unwrap_or(i64::MAX),
             keyword.trim(),
-            PAGE_SIZE + 1
+            PAGE_SIZE + 1,
+            app_core::list::part_query(keyword)
         ])?;
         let mut items = Vec::new();
         let mut last = None;
@@ -183,6 +194,15 @@ impl PlaybackHistory for HistoryStore {
     }
 
     fn delete_guest_history(&self, keys: Option<&[app_core::list::HistoryKey]>) -> HistoryResult<()> {
+        self.delete_local_history(Identity::Guest, keys)
+    }
+
+    fn delete_local_history(
+        &self,
+        identity: Identity,
+        keys: Option<&[app_core::list::HistoryKey]>,
+    ) -> HistoryResult<()> {
+        let account = account_uid(identity);
         let tx = self.connection.unchecked_transaction()?;
         if let Some(keys) = keys {
             for key in keys {
@@ -190,16 +210,16 @@ impl PlaybackHistory for HistoryStore {
                     "DELETE FROM playback_resume WHERE account_uid=?1 AND bvid=?2
                      AND part=(SELECT part FROM playback_activity
                                WHERE account_uid=?1 AND bvid=?2 AND recency=?3)",
-                    params![ANONYMOUS_ACCOUNT, key.business, key.kid],
+                    params![account.as_ref(), key.business, key.kid],
                 )?;
                 tx.execute(
                     "DELETE FROM playback_activity WHERE account_uid=?1 AND bvid=?2 AND recency=?3",
-                    params![ANONYMOUS_ACCOUNT, key.business, key.kid],
+                    params![account.as_ref(), key.business, key.kid],
                 )?;
             }
         } else {
-            tx.execute("DELETE FROM playback_resume WHERE account_uid=?", [ANONYMOUS_ACCOUNT])?;
-            tx.execute("DELETE FROM playback_activity WHERE account_uid=?", [ANONYMOUS_ACCOUNT])?;
+            tx.execute("DELETE FROM playback_resume WHERE account_uid=?", [account.as_ref()])?;
+            tx.execute("DELETE FROM playback_activity WHERE account_uid=?", [account.as_ref()])?;
         }
         tx.execute("DELETE FROM media_metadata WHERE NOT EXISTS(SELECT 1 FROM playback_activity a WHERE a.bvid=media_metadata.bvid AND a.part=media_metadata.part)",[])?;
         tx.commit()?;

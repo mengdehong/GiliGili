@@ -2007,7 +2007,10 @@ impl DetailView {
     }
 
     fn save_position(&mut self, progress: WatchProgress, cx: &mut Context<Self>) -> Option<String> {
-        if self.media.is_preview() || self.private_playback || cx.global::<Incognito>().is_enabled() {
+        if self.media.access().is_limited()
+            || self.private_playback
+            || cx.global::<Incognito>().is_enabled()
+        {
             return None;
         }
         if self.playback_kind().is_offline() {
@@ -2062,7 +2065,8 @@ impl DetailView {
             return;
         }
         let previewing = self.previewing_segment();
-        let trial = self.media.is_preview();
+        let access = self.media.access();
+        let limited = access.is_limited();
         let failed = update.status.as_ref().filter(|s| matches!(s.phase, Phase::Failed(_)));
         let mut retry = failed.and_then(|_| self.selection_start());
         if let (Some(routes), Some(start)) = (failed.and_then(|s| s.exhausted_routes), &mut retry) {
@@ -2132,9 +2136,14 @@ impl DetailView {
         {
             self.api.remember_vod_routes(info);
         }
-        self.watched.observe(&current, awaiting_seek || previewing);
+        self.watched.observe(
+            &current,
+            awaiting_seek
+                || previewing
+                || matches!(access, app_core::streams::PlaybackAccess::Partial { .. }),
+        );
         if let Some(watch) = &mut self.watch {
-            watch.observe(&current, confirmed && !previewing && !trial, cx);
+            watch.observe(&current, confirmed && !previewing && !limited, cx);
         }
         let finished = confirmed
             && current.phase == Phase::Ended
@@ -2173,7 +2182,7 @@ impl DetailView {
             }
             position
         } else {
-            let position = (confirmed && !previewing && !trial)
+            let position = (confirmed && !previewing && !limited)
                 .then(|| checkpoint.update(status, &current))
                 .flatten();
             **status = current;
@@ -2243,7 +2252,7 @@ impl DetailView {
             && !branching
             && !previewing
             && (self.timer.update(cx, |timer, cx| timer.finish_waiting(cx))
-                || trial
+                || limited
                 || !self.finish_episode(behavior, window, cx))
         {
             self.exit_fullscreen_on_completion(window, cx);
@@ -2346,12 +2355,8 @@ impl DetailView {
                 }
                 _ => {}
             },
-            Playback::Idle
-            | Playback::Failed {
-                error:
-                    RequestError::Network(_) | RequestError::Retryable(_) | RequestError::InvalidResponse(_),
-                ..
-            } => self.play(window, cx),
+            Playback::Idle => self.play(window, cx),
+            Playback::Failed { error, .. } if error.can_retry() => self.play(window, cx),
             _ => {}
         }
     }
@@ -3073,6 +3078,7 @@ impl DetailView {
             Playback::Failed {
                 error:
                     error @ (RequestError::Network(_)
+                    | RequestError::Cooldown { .. }
                     | RequestError::Retryable(_)
                     | RequestError::InvalidResponse(_)),
                 ..
@@ -3153,7 +3159,7 @@ impl DetailView {
         };
         let card = card
             .child(self.stage_menu(content, window, cx))
-            .children(self.preview_banner(cx));
+            .children(self.access_banner(cx));
         let card = card.children(shutdown::Timer::badge(&self.timer, cx).map(|badge| {
             div()
                 .absolute()
@@ -3221,15 +3227,7 @@ fn sidebar_time_width(last: Option<Duration>) -> impl Fn(&Window) -> gpui_kit::P
 }
 
 fn timestamp(seconds: f64) -> String {
-    let total = seconds.max(0.) as u64;
-    let hours = total / 3600;
-    let minutes = total / 60 % 60;
-    let seconds = total % 60;
-    if hours == 0 {
-        format!("{minutes:02}:{seconds:02}")
-    } else {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    }
+    ui_core::format::clock(seconds.max(0.) as u64)
 }
 
 #[cfg(test)]

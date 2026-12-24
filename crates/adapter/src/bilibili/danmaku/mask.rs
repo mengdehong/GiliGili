@@ -9,16 +9,22 @@ use resvg::{
 };
 
 const SEGMENT_LIMIT: u64 = 8 * 1024 * 1024;
+const MAX_SEGMENTS: usize = 16_384;
+const MAX_IMAGES: usize = 1024;
+const MAX_ENCODED_IMAGE: usize = 256 * 1024;
 const SVG_PREFIX: &[u8] = b"data:image/svg+xml;base64,";
 const WIDTH: usize = Coverage::WIDTH;
 const HEIGHT: usize = Coverage::HEIGHT;
 
-pub(super) fn parse_track(data: Vec<u8>, fps: NonZeroU32) -> Option<Track> {
+pub(super) fn parse_track(data: Vec<u8>, fps: NonZeroU32, budget: crate::MediaBudget) -> Option<Track> {
     let (header, payload) = data.split_first_chunk::<16>()?;
     if !header.starts_with(b"MASK\0\0\0\x01\x02\0\0\0") {
         return None;
     }
     let count = u32::from_be_bytes(header[12..].try_into().ok()?) as usize;
+    if count > budget.extra_limit(MAX_SEGMENTS) {
+        return None;
+    }
     let table_size = count.checked_mul(16)?;
     let first_offset = header.len().checked_add(table_size)?;
     let mut starts = Vec::new();
@@ -40,6 +46,7 @@ pub(super) fn parse_track(data: Vec<u8>, fps: NonZeroU32) -> Option<Track> {
         return None;
     }
     let decoder = MaskBytes {
+        budget,
         data,
         offsets,
         frame_period_ms: 1000_u64.div_ceil(u64::from(fps.get())),
@@ -50,6 +57,7 @@ pub(super) fn parse_track(data: Vec<u8>, fps: NonZeroU32) -> Option<Track> {
 }
 
 struct MaskBytes {
+    budget: crate::MediaBudget,
     data: Vec<u8>,
     offsets: Vec<usize>,
     frame_period_ms: u64,
@@ -80,14 +88,21 @@ impl MaskBytes {
         };
         let mut encoded = Vec::new();
         let mut svg = Vec::new();
+        let context = app_core::network::ReadContext::current();
+        let mut remaining = self.budget.extra_limit(MAX_IMAGES);
         let end = next.unwrap_or(u64::MAX);
         while !bytes.is_empty() {
+            if context.cancelled() {
+                return None;
+            }
             let (header, data) = bytes.split_first_chunk::<12>()?;
             let length = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
             let position = u64::from_be_bytes(header[4..].try_into().ok()?);
             let (image, tail) = data.split_at_checked(length)?;
             let image = image.strip_prefix(SVG_PREFIX)?;
-            if !(start..end).contains(&position) {
+            if image.len() > self.budget.extra_limit(MAX_ENCODED_IMAGE)
+                || !(start..end).contains(&position)
+            {
                 return None;
             }
             bytes = tail;
@@ -99,6 +114,7 @@ impl MaskBytes {
                     continue;
                 }
             }
+            remaining = remaining.checked_sub(1)?;
             encoded.clear();
             encoded.extend(image.iter().copied().filter(|byte| !byte.is_ascii_whitespace()));
             svg.clear();
@@ -162,6 +178,7 @@ mod tests {
     fn repeated_masks_share_coverage_without_losing_timestamps() {
         let decode = |records| {
             MaskBytes {
+                budget: crate::MediaBudget::Compact,
                 data: block(records),
                 offsets: vec![0],
                 frame_period_ms: 40,
@@ -190,7 +207,8 @@ mod tests {
         bytes.extend(block(&[(44, 50)]));
 
         let at = Duration::from_millis;
-        let track = parse_track(bytes, NonZeroU32::new(25).unwrap()).unwrap();
+        let track =
+            parse_track(bytes, NonZeroU32::new(25).unwrap(), crate::MediaBudget::Standard).unwrap();
         let left = [0., 0.3, 0.4, 0.6];
         let right = [0.6, 0.3, 1., 0.6];
         assert_eq!(track.segments_near(at(0)), [None, Some(0)]);

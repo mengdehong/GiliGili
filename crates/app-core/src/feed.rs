@@ -1,3 +1,11 @@
+mod listing;
+pub mod preferences;
+
+pub use listing::{Listing, Reader};
+
+/// Bound retained recommendations after a manual refresh.
+pub const MAX_FEED_CARDS: usize = 384;
+
 use std::{collections::HashSet, num::NonZeroU64, time::Duration};
 
 use chrono::NaiveDate;

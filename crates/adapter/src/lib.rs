@@ -9,6 +9,7 @@ mod proxy;
 mod playback_relay;
 
 pub use playback_relay::playback_relay;
+pub use bilibili::sized_cover_url;
 
 use app_core::{NetworkPrefs, Remote, cache::ResponseCache};
 use std::sync::Arc;
@@ -16,9 +17,25 @@ use std::sync::Arc;
 #[cfg(feature = "memory-soak")]
 pub use bilibili::soak::connect as memory_soak;
 
+#[derive(Clone, Copy)]
+pub enum MediaBudget {
+    Standard,
+    Compact,
+}
+
+impl MediaBudget {
+    fn extra_limit(self, limit: usize) -> usize {
+        match self {
+            Self::Standard => usize::MAX,
+            Self::Compact => limit,
+        }
+    }
+}
+
 pub fn connect(
     prefs: &NetworkPrefs,
     cache: Arc<dyn ResponseCache>,
+    budget: MediaBudget,
 ) -> Result<impl Remote + use<>, String> {
-    Ok(bilibili::Api::with_network(prefs, cache))
+    Ok(bilibili::Api::with_network(prefs, cache, budget))
 }

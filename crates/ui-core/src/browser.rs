@@ -10,9 +10,4 @@ pub fn open(value: &str, cx: &App) {
     }
 }
 
-pub fn can_open(address: &Url) -> bool {
-    matches!(address.scheme(), "http" | "https")
-        && address.has_host()
-        && address.username().is_empty()
-        && address.password().is_none()
-}
+pub use ui_model::content_links::can_open;

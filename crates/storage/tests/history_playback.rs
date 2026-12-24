@@ -621,6 +621,10 @@ fn local_history_pages_and_deletion_are_guest_only() -> HistoryResult<()> {
         panic!()
     };
     assert_eq!(store.guest_history("", Some(before))?.items.len(), 2);
+    assert_eq!(store.guest_history("Ｐ ２", Some(before))?.items.len(), 1);
+    assert_eq!(store.guest_history("p2", None)?.items.len(), 1);
+    assert!(store.guest_history("P42", Some(before))?.items.is_empty());
+    assert!(store.guest_history("42", None)?.items.is_empty());
     assert!(store.guest_history("absent", None)?.items.is_empty());
     let Some(ListKey::History(key)) = first.items[0].key.clone() else {
         panic!()

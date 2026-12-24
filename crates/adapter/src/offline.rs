@@ -23,7 +23,6 @@ pub(crate) struct Transport {
 impl Transport {
     pub(crate) fn new() -> Self {
         let builder = Client::builder()
-            .tls_backend_native()
             .http1_only()
             .https_only(true)
             .user_agent(USER_AGENT)

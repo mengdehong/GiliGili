@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "frame-output")]
 use video_frame::{Presentation, VideoRange};
 
 use super::PlaybackStats;
@@ -256,6 +257,7 @@ pub struct VideoCapabilities {
 }
 
 impl VideoCapabilities {
+    #[cfg(feature = "frame-output")]
     pub fn presentation(self, hdr: HdrOutput, pipeline: Option<EnhancementPipeline>) -> Presentation {
         use super::DynamicRange::*;
         let range = match (self.backend, hdr, self.range) {
@@ -879,6 +881,7 @@ mod tests {
         assert_eq!(VideoCapabilities::default().render_size(None, source, full), full);
     }
 
+    #[cfg(feature = "frame-output")]
     #[test]
     fn expansion_only_applies_to_known_sdr_on_shared_surfaces() {
         use super::super::DynamicRange::*;

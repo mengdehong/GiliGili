@@ -77,7 +77,7 @@ pub enum MiniPlayerToggle {
     Resume,
 }
 
-pub const ASPECT_RATIO: f32 = 16. / 9.;
+pub use media_core::playback::ASPECT_RATIO;
 
 pub const CONTROL_SIZE: f32 = 32.;
 

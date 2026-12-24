@@ -8,7 +8,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::bilibili::{
-    dynamics::read::response::{array, asset, first_text, flag, ident, number},
+    dynamics::read::response::{array, asset, emoji_asset, first_text, flag, ident, number},
     image_url,
     links::LinkTarget,
 };
@@ -131,7 +131,15 @@ fn nodes(value: &Value, base: &Url) -> Vec<ArticleSpan> {
             let word = &node["word"];
             let rich = &node["rich"];
             let style = word.get("style").or_else(|| rich.get("style")).unwrap_or(&Value::Null);
+            if rich["type"] == "RICH_TEXT_NODE_TYPE_EMOJI" {
+                return Some(ArticleSpan {
+                    text: first_text(&[&rich["orig_text"], &rich["text"]])?.to_owned(),
+                    emoji: emoji_asset(rich),
+                    ..ArticleSpan::default()
+                });
+            }
             Some(ArticleSpan {
+                emoji: None,
                 text: word["words"]
                     .as_str()
                     .or_else(|| {
@@ -166,6 +174,7 @@ pub(super) fn ops(value: &Value, base: &Url) -> Vec<ArticleBlock> {
                 }
                 spans.push(ArticleSpan {
                     text: part.into(),
+                    emoji: None,
                     link: op["attributes"]["link"].as_str().and_then(|url| link(base, url)),
                     bold: flag(&op["attributes"]["bold"]),
                     italic: flag(&op["attributes"]["italic"]),
@@ -308,6 +317,10 @@ fn visit_html(
 }
 
 fn link(base: &Url, raw: &str) -> Option<Url> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
     if raw.starts_with("bilibili://") {
         return match LinkTarget::parse(raw)? {
             LinkTarget::Page(url) | LinkTarget::Short(url) => Some(url),
@@ -335,4 +348,29 @@ fn push_text(kind: TextKind, spans: Vec<ArticleSpan>, blocks: &mut Vec<ArticleBl
     if spans.iter().any(|span| !span.text.trim().is_empty()) {
         blocks.push(ArticleBlock::Text { kind, spans });
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_jump_does_not_turn_a_sticker_into_a_link_to_the_current_post() {
+        let base = Url::parse("https://www.bilibili.com/opus/7").unwrap();
+        let spans = nodes(
+            &serde_json::json!([
+                {"rich":{"type":"RICH_TEXT_NODE_TYPE_EMOJI","orig_text":"[OK]","jump_url":"",
+                    "emoji":{"icon_url":"//i0.hdslb.com/ok.png"}}},
+                {"rich":{"orig_text":"plain","jump_url":" "}},
+                {"rich":{"type":"RICH_TEXT_NODE_TYPE_AT","text":"@UP","rid":"5","jump_url":""}}
+            ]),
+            &base,
+        );
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].emoji.as_deref(), Some("https://i0.hdslb.com/ok.png"));
+        assert!(spans[0].link.is_none() && spans[1].link.is_none());
+        assert_eq!(spans[2].link, Some(LinkTarget::user_home(NonZeroU64::new(5).unwrap())));
+    }
+
+    use std::num::NonZeroU64;
 }

@@ -1,0 +1,14 @@
+//! Presentation rules shared by GPUI and NSH. Opening a link, dispatching
+//! an action and drawing a control are responsibilities of the host.
+pub mod comments;
+pub mod content_links;
+pub mod format;
+pub mod gallery;
+pub mod grid;
+pub mod navigation;
+pub mod notes;
+pub mod playlist;
+pub mod qr;
+pub mod shortcuts;
+pub mod shutdown;
+pub mod statistics;

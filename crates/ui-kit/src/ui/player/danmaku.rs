@@ -922,26 +922,21 @@ impl Motion {
     fn new(start: f64, mode: Mode, text: &Text, viewport: Pixels, style: Style) -> Self {
         let viewport = f64::from(viewport);
         let width = f64::from(text.width);
-        let mut duration = f64::from(style.scroll_duration).max(0.01);
-        let distance = viewport + width;
-        let speed = if style.fixed_speed { viewport } else { distance } / duration;
-        let (left, velocity) = match mode {
-            Mode::Scroll => (viewport, -speed),
-            Mode::Reverse => (-width, speed),
-            _ => ((viewport - width) / 2., 0.),
-        };
-        if velocity == 0. {
-            duration = f64::from(style.fixed_duration).max(0.01);
-        } else {
-            duration = distance / speed;
-        }
+        let motion = danmaku_core::motion::Trajectory::new(
+            mode,
+            viewport,
+            width,
+            f64::from(style.scroll_duration).max(0.01),
+            f64::from(style.fixed_duration).max(0.01),
+            style.fixed_speed,
+        );
         Self {
             time: CueTime::default(),
             mode,
             start,
-            end: start + duration,
-            left,
-            velocity,
+            end: start + motion.duration,
+            left: motion.left,
+            velocity: motion.velocity,
             width,
             y: 0.,
             height: f32::from(text.height),
@@ -964,7 +959,7 @@ impl Motion {
         }
         let at_start = self.x(start) - other.x(start);
         let at_end = self.x(end) - other.x(end);
-        at_start.max(at_end) > -self.width - 2. && at_start.min(at_end) < other.width + 2.
+        danmaku_core::motion::swept_overlap(at_start, at_end, self.width, other.width)
     }
 }
 

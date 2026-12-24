@@ -6,8 +6,10 @@ use url::Url;
 use crate::{RequestError, links::Bvid};
 
 mod connection;
+mod playback;
 
 pub use connection::{Attempt, Connection, ConnectionError, LOOKUP_TIMEOUT};
+pub use playback::{Clip, Clips, SegmentRun};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

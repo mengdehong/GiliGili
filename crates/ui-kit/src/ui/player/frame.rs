@@ -19,10 +19,7 @@ use media_core::playback::{
 use smallvec::smallvec;
 use ui_core::playback::FrameOutput;
 
-use super::{
-    ASPECT_RATIO,
-    statistics::{PaintRate, ViewRates},
-};
+use super::statistics::{PaintRate, ViewRates};
 
 #[derive(Clone)]
 pub struct RenderedFrame {
@@ -177,7 +174,7 @@ impl VideoFrame {
         let (FrameOutput::Window(window) | FrameOutput::Preserve(window)) = output;
         let size = frame.image.size(0);
         let source = display.unwrap_or([size.width.into(), size.height.into()]);
-        let (width, height) = video_layout(fit, available, Some(source), window.scale_factor());
+        let (width, height) = fit.layout(available, Some(source), window.scale_factor());
         Some(
             div().absolute().inset_0().flex().items_center().justify_center().child(
                 img(frame.image.clone())
@@ -439,7 +436,7 @@ pub fn render_frame(
         FrameOutput::Window(window) | FrameOutput::Preserve(window) => window,
     };
     let scale = window.scale_factor();
-    let (width, height) = video_layout(fit, available, display_size, scale);
+    let (width, height) = fit.layout(available, display_size, scale);
     if matches!(output, FrameOutput::Window(_)) {
         VideoFrame::bind_display(frame, player, window, cx);
         if !window.is_fullscreen_transitioning() {
@@ -455,38 +452,6 @@ pub fn render_frame(
             .child(frame.clone()),
         picture,
     )
-}
-
-fn video_layout(mode: PictureFit, stage: [f32; 2], display: Option<[u32; 2]>, scale: f32) -> (f32, f32) {
-    let [width, height] = stage;
-    let [source_width, source_height] = display.unwrap_or([640, 360]);
-    let source_width = (source_width as f32 / scale).max(1.);
-    let source_height = (source_height as f32 / scale).max(1.);
-    match mode {
-        PictureFit::Stretch => (width, height),
-        PictureFit::Width => (width, width * source_height / source_width),
-        PictureFit::Height => (height * source_width / source_height, height),
-        PictureFit::Original => (source_width, source_height),
-        PictureFit::Auto | PictureFit::Crop | PictureFit::ScaleDown => {
-            let x = width / source_width;
-            let y = height / source_height;
-            let scale = match mode {
-                PictureFit::Crop => x.max(y),
-                PictureFit::ScaleDown => x.min(y).min(1.),
-                _ => x.min(y),
-            };
-            (source_width * scale, source_height * scale)
-        }
-        PictureFit::FourThree | PictureFit::SixteenNine => {
-            let ratio = if mode == PictureFit::FourThree {
-                4. / 3.
-            } else {
-                ASPECT_RATIO
-            };
-            let height = height.min(width / ratio);
-            (height * ratio, height)
-        }
-    }
 }
 
 pub fn save_png(

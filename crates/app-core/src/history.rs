@@ -6,7 +6,7 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 use media_core::playback::{PlayerOptions, SEEK_SECONDS};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
@@ -166,10 +166,21 @@ impl BlockedAuthor {
 
 pub type HistoryResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Device-local creator labels keyed by stable uid. Independent of any
+/// account's online block list.
+pub type BlockedCreators = BTreeMap<NonZeroU64, String>;
+
 pub trait CommentHistory {
     fn record_sent_comment(&self, account: NonZeroU64, entry: &SentComment) -> HistoryResult<()>;
     fn sent_comment_links(&self, account: NonZeroU64) -> HistoryResult<Vec<String>>;
     fn blocked_authors(&self) -> HistoryResult<Vec<BlockedAuthor>>;
+    fn blocked_creators(&self) -> HistoryResult<BlockedCreators> {
+        Ok(self
+            .blocked_authors()?
+            .into_iter()
+            .map(|a| (a.uid, a.label()))
+            .collect())
+    }
     fn block_author(&self, uid: NonZeroU64, name: &str) -> HistoryResult<()>;
     fn import_blocked_authors(&self, uids: &BTreeSet<NonZeroU64>) -> HistoryResult<usize>;
     fn unblock_author(&self, uid: NonZeroU64) -> HistoryResult<()>;
@@ -189,6 +200,18 @@ pub trait PlaybackHistory {
         before: Option<NonZeroU64>,
     ) -> HistoryResult<crate::list::ListPage>;
     fn delete_guest_history(&self, keys: Option<&[crate::list::HistoryKey]>) -> HistoryResult<()>;
+    fn local_history(
+        &self,
+        identity: Identity,
+        keyword: &str,
+        before: Option<NonZeroU64>,
+    ) -> HistoryResult<crate::list::ListPage>;
+    fn delete_local_history(
+        &self,
+        identity: Identity,
+        keys: Option<&[crate::list::HistoryKey]>,
+    ) -> HistoryResult<()>;
+
     fn playback_settings(&self) -> HistoryResult<PlaybackSettings>;
     fn set_playback_settings(&self, settings: PlaybackSettings) -> HistoryResult<()>;
     fn resume(&self, identity: Identity, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>>;

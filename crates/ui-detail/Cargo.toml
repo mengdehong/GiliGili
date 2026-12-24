@@ -16,13 +16,13 @@ playback-test = []
 app-core.workspace = true
 serde.workspace = true
 chrono.workspace = true
+danmaku-core.workspace = true
 dirs.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 http.workspace = true
 image.workspace = true
-media-core.workspace = true
-qrcode.workspace = true
+media-core = { workspace = true, features = ["frame-output"] }
 regex.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true

@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 #[derive(Debug)]
 pub enum ExportError {
     ExpectedObject,
+    TooManyCues,
     InvalidDocument(serde_json::Error),
     InvalidCue { index: usize, reason: String },
 }
@@ -15,6 +16,7 @@ pub enum ExportError {
 impl fmt::Display for ExportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TooManyCues => formatter.write_str("too many subtitle entries"),
             Self::ExpectedObject => formatter.write_str("expected a Bilibili subtitle object"),
             Self::InvalidDocument(error) => write!(formatter, "invalid Bilibili subtitle: {error}"),
             Self::InvalidCue { index, reason } => {
@@ -47,15 +49,39 @@ struct BilibiliCue {
 }
 
 pub(super) fn export_bilibili(json: &str, format: SubtitleFormat) -> Result<String, ExportError> {
-    if !json.trim_start().starts_with('{') {
-        return Err(ExportError::ExpectedObject);
-    }
-    let document: Document<'_> = serde_json::from_str(json).map_err(ExportError::InvalidDocument)?;
     let text_format = match format {
         SubtitleFormat::WebVtt => Some(TextFormat::WebVtt),
         SubtitleFormat::Srt => Some(TextFormat::Srt),
         SubtitleFormat::Json => None,
     };
+    let cues = parse(json, text_format.is_some(), usize::MAX)?;
+    Ok(match text_format {
+        Some(format) => render(cues, format),
+        None => json.to_owned(),
+    })
+}
+
+pub(super) fn timed(json: &str, limit: usize) -> Result<Vec<Cue>, ExportError> {
+    parse(json, true, limit).map(media_core::subtitles::ordered)
+}
+
+pub(super) fn cached(json: &str, limit: usize) -> Result<String, ExportError> {
+    let cues = parse(json, true, limit)?;
+    let body = render(cues, TextFormat::WebVtt);
+    if body == "WEBVTT\n\n" {
+        return Err(ExportError::InvalidCue { index: 0, reason: "no displayable cues".to_owned() });
+    }
+    Ok(body)
+}
+
+fn parse(json: &str, timed: bool, limit: usize) -> Result<Vec<Cue>, ExportError> {
+    if !json.trim_start().starts_with('{') {
+        return Err(ExportError::ExpectedObject);
+    }
+    let document: Document<'_> = serde_json::from_str(json).map_err(ExportError::InvalidDocument)?;
+    if document.body.len() > limit {
+        return Err(ExportError::TooManyCues);
+    }
     let mut cues = Vec::new();
     for (index, raw) in document.body.into_iter().enumerate() {
         let invalid = |reason| ExportError::InvalidCue { index, reason };
@@ -64,7 +90,7 @@ pub(super) fn export_bilibili(json: &str, format: SubtitleFormat) -> Result<Stri
         }
         let cue: BilibiliCue =
             serde_json::from_str(raw.get()).map_err(|error| invalid(error.to_string()))?;
-        if text_format.is_some() {
+        if timed {
             cues.push(Cue::new(cue.from, cue.to, cue.content).map_err(|error| {
                 invalid(
                     match error {
@@ -81,15 +107,31 @@ pub(super) fn export_bilibili(json: &str, format: SubtitleFormat) -> Result<Stri
             })?);
         }
     }
-    Ok(match text_format {
-        Some(format) => render(cues, format),
-        None => json.to_owned(),
-    })
+    Ok(cues)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timed_cues_match_export_order_normalization_and_submillisecond_rounding() {
+        let input = r#"{"body":[
+            {"from":1,"to":3,"content":"last"},
+            {"from":0.0004,"to":0.00045,"content":"a\r\n\n&"},
+            {"from":0.0,"to":1,"content":"first"}
+        ]}"#;
+        assert!(matches!(timed(input, 2), Err(ExportError::TooManyCues)));
+        let cues: Vec<_> = timed(input, 3).unwrap().into_iter().map(Cue::into_parts).collect();
+        assert_eq!(
+            cues,
+            [
+                (0, 1000, "first".into()),
+                (0, 1, "a\n&".into()),
+                (1000, 3000, "last".into())
+            ]
+        );
+    }
 
     #[test]
     fn writes_sorted_vtt_with_escaped_multiline_unicode_text() {
@@ -181,6 +223,7 @@ mod tests {
         let empty = "{\"body\":[]}";
         let blank = r#"{"body":[{"from":0,"to":1,"content":" \n\t\r"}]}"#;
         for input in [empty, blank] {
+            assert!(cached(input, app_core::subtitles::MAX_CUES).is_err());
             assert_eq!(export_bilibili(input, SubtitleFormat::WebVtt).unwrap(), "WEBVTT\n\n");
             assert_eq!(export_bilibili(input, SubtitleFormat::Srt).unwrap(), "");
             assert_eq!(export_bilibili(input, SubtitleFormat::Json).unwrap(), input);

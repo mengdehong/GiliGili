@@ -302,6 +302,7 @@ dependencies = [
  "crc32fast",
  "http",
  "media-core",
+ "regex",
  "semver",
  "serde",
  "serde_json",
@@ -1586,6 +1587,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
+]
+
+[[package]]
+name = "danmaku-core"
+version = "0.1.24"
+dependencies = [
+ "app-core",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6638,9 +6649,6 @@ name = "qrcode"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
-dependencies = [
- "image",
-]
 
 [[package]]
 name = "quick-error"
@@ -7115,13 +7123,16 @@ dependencies = [
  "native-tls",
  "percent-encoding",
  "pin-project-lite",
+ "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",
+ "tokio-rustls",
  "tower",
  "tower-http",
  "tower-service",
@@ -7385,6 +7396,33 @@ dependencies = [
  "web-time",
  "zeroize",
 ]
+
+[[package]]
+name = "rustls-platform-verifier"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
+dependencies = [
+ "core-foundation 0.10.0",
+ "core-foundation-sys",
+ "jni",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier-android",
+ "rustls-webpki",
+ "security-framework",
+ "security-framework-sys",
+ "webpki-root-certs",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rustls-platform-verifier-android"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
@@ -8404,9 +8442,13 @@ dependencies = [
  "futures-util",
  "log",
  "native-tls",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
  "tokio-native-tls",
+ "tokio-rustls",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -8687,6 +8729,8 @@ dependencies = [
  "log",
  "native-tls",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
 ]
@@ -8737,13 +8781,13 @@ name = "ui-comments"
 version = "0.1.24"
 dependencies = [
  "app-core",
- "chrono",
  "dirs 5.0.1",
  "gpui-kit",
  "http",
  "image",
  "ui-core",
  "ui-kit",
+ "ui-model",
  "url",
 ]
 
@@ -8754,6 +8798,7 @@ dependencies = [
  "app-core",
  "async-channel",
  "chrono",
+ "danmaku-core",
  "futures-util",
  "gpui",
  "gpui-kit",
@@ -8764,6 +8809,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "ui-model",
  "url",
 ]
 
@@ -8773,13 +8819,13 @@ version = "0.1.24"
 dependencies = [
  "app-core",
  "chrono",
+ "danmaku-core",
  "dirs 5.0.1",
  "gpui",
  "gpui-kit",
  "http",
  "image",
  "media-core",
- "qrcode",
  "regex",
  "serde",
  "smallvec",
@@ -8834,6 +8880,7 @@ dependencies = [
  "core-graphics",
  "core-text",
  "cosmic-text",
+ "danmaku-core",
  "dirs 5.0.1",
  "fast_image_resize",
  "gpui",
@@ -8899,6 +8946,19 @@ dependencies = [
  "ui-comments",
  "ui-core",
  "ui-kit",
+]
+
+[[package]]
+name = "ui-model"
+version = "0.1.24"
+dependencies = [
+ "app-core",
+ "chrono",
+ "media-core",
+ "qrcode",
+ "regex",
+ "serde",
+ "url",
 ]
 
 [[package]]
@@ -9395,6 +9455,33 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-root-certs"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e49d0e65abc00c142e8f9428da991da9f1a250c39be97459901eb12b9b49f62a"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

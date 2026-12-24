@@ -172,6 +172,7 @@ mod tests {
             String::new(),
             None,
             VideoSource {
+                manifest: Default::default(),
                 segments: vec![vec![video.into(), other_port.into(), video_backup.into()]],
                 separate_audio: true,
             },

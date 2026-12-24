@@ -7,9 +7,7 @@ use chrono::{DateTime, Days, NaiveDate, TimeZone, Utc};
 use http::HeaderValue;
 
 use crate::{
-    Application, RequestError,
-    accounts::{AccountScope, Purpose, account_cookie},
-    links::LinkTarget,
+    Application, RequestError, accounts::Purpose, feed::Reader, links::LinkTarget,
     pgc_browse::BrowseKind,
 };
 
@@ -277,11 +275,7 @@ impl Application {
         if anonymous {
             return Ok(None);
         }
-        let (session, buvid) = self
-            .read_account(Purpose::Recommendations, AccountScope::IncludeGuest)
-            .and_then(|account| account.require_saved("所选账号已退出，请重试。"))
-            .map_err(|error| RequestError::Retryable(format!("无法读取搜索账号。{error}")))?;
-        Ok(account_cookie(session.as_ref(), buvid.as_ref()))
+        Ok(Reader::selected(self, Purpose::Recommendations)?.cookie())
     }
 }
 

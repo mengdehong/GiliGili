@@ -14,6 +14,13 @@ use app_core::{
 };
 use rusqlite::{Connection, params};
 
+pub use files::cover_path;
+
+/// App-private media only. Excludes the offline index, history and accounts.
+pub fn media_root() -> Result<PathBuf, String> {
+    Ok(default_path(&crate::paths::data_root()?).join("giligili-cache"))
+}
+
 pub struct LocalFiles;
 
 pub(super) fn default_path(directory: &Path) -> PathBuf {
@@ -172,14 +179,34 @@ impl QueueStore for Queue {
         let Some(current) = self.entries.iter_mut().find(|entry| entry.has_key(&key)) else {
             return Ok(());
         };
-        let json = serde_json::to_string(&entry).map_err(|error| error.to_string())?;
-        self.connection
-            .execute(
-                "UPDATE offline SET entry = ?3 WHERE bvid = ?1 AND cid = ?2",
-                params![key.bvid.as_str(), key.storage_id(), json],
-            )
-            .map_err(database_error)?;
+        persist(&mut self.connection.prepare(UPDATE_SQL).map_err(database_error)?, &entry)?;
         *current = entry;
+        Ok(())
+    }
+
+    fn update_entries(&mut self, change: fn(&Entry) -> Option<Entry>) -> Result<(), String> {
+        let changes: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| change(e).map(|entry| (i, entry)))
+            .collect();
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let tx = self.connection.transaction().map_err(database_error)?;
+        let mut update = tx.prepare(UPDATE_SQL).map_err(database_error)?;
+        for (index, entry) in &changes {
+            if !entry.has_key(&self.entries[*index].key()) {
+                return Err("不能在批量操作中改变离线任务标识。".into());
+            }
+            persist(&mut update, entry)?;
+        }
+        drop(update);
+        tx.commit().map_err(database_error)?;
+        for (index, entry) in changes {
+            self.entries[index] = entry;
+        }
         Ok(())
     }
 
@@ -222,6 +249,20 @@ impl QueueStore for Queue {
     }
 }
 
+const UPDATE_SQL: &str = "UPDATE offline SET entry = ?3 WHERE bvid = ?1 AND cid = ?2";
+
+fn persist(update: &mut rusqlite::Statement<'_>, entry: &Entry) -> Result<(), String> {
+    let key = entry.key();
+    let json = serde_json::to_string(entry).map_err(|error| error.to_string())?;
+    let count = update
+        .execute(params![key.bvid.as_str(), key.storage_id(), json])
+        .map_err(database_error)?;
+    if count != 1 {
+        return Err("离线缓存索引缺少此任务。".into());
+    }
+    Ok(())
+}
+
 fn recover_entry(entry: &mut Entry) -> bool {
     let directory = entry.directory();
     let kind = entry.options.kind();
@@ -234,4 +275,46 @@ fn recover_entry(entry: &mut Entry) -> bool {
 
 fn database_error(error: rusqlite::Error) -> String {
     format!("无法访问离线缓存索引。{error}")
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use std::num::{NonZeroU32, NonZeroU64};
+    use app_core::{links::Bvid, offline::Scheduler};
+
+    #[test]
+    fn second_update_fails_without_persisting_or_publishing_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(dir.path()).unwrap();
+        let episodes = (1..=3)
+            .map(|n| Episode {
+                bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
+                aid: None,
+                cid: NonZeroU64::new(n).unwrap(),
+                part: NonZeroU32::new(n as u32).unwrap(),
+                episode_id: None,
+                video_title: String::new(),
+                title: n.to_string(),
+                cover: None,
+                duration_ms: 0,
+                group: None,
+            })
+            .collect();
+        let options = Options::Video { video: 16, audio: None, play_info: false };
+        queue.enqueue(episodes, options, Identity::Guest, dir.path()).unwrap();
+        queue
+            .connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER interrupted BEFORE UPDATE ON offline
+             WHEN OLD.cid = '2' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+            )
+            .unwrap();
+        assert!(Scheduler::default().set_paused(&mut queue, true).is_err());
+        assert!(queue.entries().iter().all(|e| e.state == State::Queued));
+        drop(queue);
+        let queue = Queue::open(dir.path()).unwrap();
+        assert_eq!(queue.entries().len(), 3);
+        assert!(queue.entries().iter().all(|e| e.state == State::Queued));
+    }
 }

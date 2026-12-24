@@ -131,58 +131,7 @@ pub fn inline_text(
         .with_inline_widths(widths)
 }
 
-pub fn abbreviated_count(count: u64) -> String {
-    match count {
-        100_000_000.. => format!("{:.1}亿", count as f64 / 100_000_000.),
-        10_000.. => format!("{:.1}万", count as f64 / 10_000.),
-        _ => count.to_string(),
-    }
-}
-
-pub fn format_bytes(value: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = KIB * 1024;
-    const GIB: u64 = MIB * 1024;
-    if value >= GIB {
-        format!("{:.2} GiB", value as f64 / GIB as f64)
-    } else if value >= MIB {
-        format!("{:.1} MiB", value as f64 / MIB as f64)
-    } else if value >= KIB {
-        format!("{:.1} KiB", value as f64 / KIB as f64)
-    } else {
-        format!("{value} B")
-    }
-}
-
-pub fn grouped_count(count: u64) -> String {
-    let digits = count.to_string();
-    let mut grouped = String::with_capacity(digits.len() + (digits.len() - 1) / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    grouped
-}
-
-pub fn reaction_count(count: u64) -> String {
-    const WAN: u64 = 10_000;
-    const YI: u64 = WAN * WAN;
-    const TENTHS: u64 = 10;
-
-    if count < WAN {
-        return grouped_count(count);
-    }
-
-    let wan_tenths = count.div_ceil(WAN / TENTHS);
-    let (tenths, unit) = if wan_tenths < YI / WAN * TENTHS {
-        (wan_tenths, "万")
-    } else {
-        (count.div_ceil(YI / TENTHS), "亿")
-    };
-    format!("{}.{}{unit}", tenths / TENTHS, tenths % TENTHS)
-}
+pub use ui_core::format::{abbreviated_count, format_bytes, grouped_count, reaction_count};
 
 pub fn virtual_list<V: 'static>(
     id: &'static str,

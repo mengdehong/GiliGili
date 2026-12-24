@@ -5,6 +5,10 @@ use url::Url;
 
 use crate::{RequestError, links::Bvid};
 
+pub const MAX_TRACKS: usize = 64;
+pub const MAX_CUES: usize = 20_000;
+pub const MAX_TRACK_BYTES: usize = 4 * 1024 * 1024;
+
 pub fn translated_language(label: &str) -> Option<&str> {
     ["（自动翻译）", "(自动翻译)", " (auto-translated)"]
         .into_iter()
@@ -94,6 +98,13 @@ pub trait Subtitles {
         cid: NonZeroU64,
         cookie: &HeaderValue,
     ) -> Result<Option<NonZeroU64>, RequestError>;
+
+    fn subtitle_cues(
+        &self,
+        bvid: &Bvid,
+        track: &OnlineTrack,
+        max_cues: usize,
+    ) -> Result<Vec<media_core::subtitles::Cue>, RequestError>;
 
     fn subtitle_text(
         &self,

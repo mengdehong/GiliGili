@@ -1,23 +1,20 @@
 mod enhancement;
 pub mod interpolation;
+#[cfg(feature = "frame-output")]
+mod output;
+mod picture;
 mod presentation;
 mod startup;
 pub mod stream;
+mod wheel;
+pub use wheel::{ScrollAction, VOLUME_STEP, VolumeSteps};
 
 use std::{
-    io,
     path::{Path, PathBuf},
-    pin::{Pin, pin},
-    sync::{
-        Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::Thread,
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Duration,
 };
 
-use async_io::Timer;
-use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 
 pub use enhancement::{
@@ -25,412 +22,35 @@ pub use enhancement::{
     EnhancementTier, FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
 };
 pub use interpolation::Interpolation;
+#[cfg(feature = "frame-output")]
+pub use output::{
+    Backend, BgraImage, Frame, Options, OutputGate, Player, Reporter, SharedFrame, Target, Update,
+    Updates,
+};
+pub use picture::{ASPECT_RATIO, FITS, Picture, PictureFit};
 pub use presentation::{DisplayTiming, FramePacer};
 pub use startup::{StartupStage, StartupTrace};
-pub use video_frame::{BgraImage, SharedFrame, Target};
 
-use crate::{playlist::EndBehavior, source::Source};
-
-const START_WATCHDOG: Duration = stream::START_TIMEOUT.saturating_add(Duration::from_secs(3));
+use crate::playlist::EndBehavior;
 
 pub const SEEK_SECONDS: i32 = 5;
 pub const NORMAL_RATE: u16 = 100;
 pub const DEFAULT_RATES: &[u16] = &[50, 75, NORMAL_RATE, 125, 150, 175, 200, 250, 300];
 
-pub trait Backend: Send + Sync {
-    fn interpolation_components(
-        &self,
-        _action: interpolation::ComponentAction,
-    ) -> Result<interpolation::Components, String> {
-        Ok(Default::default())
-    }
-
-    fn warm_up(&self) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn prepare_video(&self, _options: Options, _user_agent: &'static str) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn start(
-        &self,
-        media: Source,
-        title: String,
-        options: Options,
-        user_agent: &'static str,
-    ) -> io::Result<(Box<dyn Player>, Updates)>;
-
-    fn start_preview(
-        &self,
-        media: Source,
-        title: String,
-        options: Options,
-        user_agent: &'static str,
-    ) -> io::Result<(Box<dyn Player>, Updates)>;
-
-    fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile>;
-    fn wait_for_stopped_players(&self);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Backward,
+    Forward,
 }
 
-pub trait Player {
-    fn switch_audio_only(&self, _enabled: bool) -> bool {
-        false
+/// Select the next configured step even if the current rate was set
+/// explicitly and falls between entries.
+pub fn step_rate(rates: &[u16], current: u16, direction: Direction) -> Option<u16> {
+    match direction {
+        Direction::Backward => rates.iter().rev().find(|&&rate| rate < current),
+        Direction::Forward => rates.iter().find(|&&rate| rate > current),
     }
-
-    fn is_running(&self) -> bool {
-        true
-    }
-
-    fn output_gate(&self) -> OutputGate;
-    fn send(&self, command: Command);
-    fn resize(&self, width: f32, height: f32, scale: f32);
-    fn capture(
-        &self,
-        frame: SharedFrame,
-    ) -> Pin<Box<dyn std::future::Future<Output = Result<BgraImage, String>> + Send>> {
-        let (reply, captured) = async_channel::bounded(1);
-        self.send(Command::CaptureFrame { frame, reply });
-        Box::pin(async move { captured.recv().await.map_err(|_| "播放器已关闭。")? })
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct OutputGate(Arc<OutputGateState>);
-
-#[derive(Default)]
-struct OutputGateState {
-    levels: Mutex<Option<async_channel::Sender<f32>>>,
-    muted: AtomicBool,
-    video_hidden: AtomicBool,
-    worker: OnceLock<Thread>,
-}
-
-impl OutputGate {
-    fn set(&self, flag: &AtomicBool, value: bool) {
-        if flag.swap(value, Ordering::Release) != value
-            && let Some(worker) = self.0.worker.get()
-        {
-            worker.unpark();
-        }
-    }
-
-    pub fn subscribe_levels(&self) -> async_channel::Receiver<f32> {
-        let (tx, rx) = async_channel::bounded(1);
-        *self.0.levels.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
-        if let Some(worker) = self.0.worker.get() {
-            worker.unpark();
-        }
-        rx
-    }
-
-    pub fn levels_requested(&self) -> bool {
-        self.0
-            .levels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|tx| !tx.is_closed())
-    }
-
-    pub fn publish_level(&self, level: f32) {
-        if let Some(tx) = self.0.levels.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            let _ = tx.try_send(level);
-        }
-    }
-
-    pub fn set_muted(&self, muted: bool) {
-        self.set(&self.0.muted, muted);
-    }
-
-    pub fn set_video_visible(&self, visible: bool) {
-        self.set(&self.0.video_hidden, !visible);
-    }
-
-    pub fn video_visible(&self) -> bool {
-        !self.0.video_hidden.load(Ordering::Acquire)
-    }
-
-    pub fn same_player(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-
-    pub fn muted(&self) -> bool {
-        self.0.muted.load(Ordering::Acquire)
-    }
-
-    pub fn wake_worker_on_change(&self, worker: Thread) {
-        let _ = self.0.worker.set(worker);
-    }
-}
-
-pub enum Frame {
-    Pixels(BgraImage),
-    Shared(SharedFrame),
-}
-
-#[derive(Default)]
-pub struct Update {
-    pub status: Option<Status>,
-    pub frame: Option<Frame>,
-}
-
-#[derive(Default)]
-struct PendingUpdate {
-    update: Update,
-    attempt: Option<Instant>,
-}
-
-enum Startup {
-    Waiting,
-    Watching(Timer),
-    Recovering(Timer),
-    Finished,
-}
-
-pub struct Updates {
-    changed: Option<async_channel::Receiver<()>>,
-    latest: Arc<Mutex<PendingUpdate>>,
-    startup: Startup,
-    wake_on_close: Option<Thread>,
-}
-
-#[derive(Clone)]
-pub struct Reporter {
-    changed: async_channel::Sender<()>,
-    latest: Arc<Mutex<PendingUpdate>>,
-}
-
-impl Updates {
-    pub fn channel() -> (Self, Reporter) {
-        let (sender, changed) = async_channel::bounded(1);
-        let latest = Arc::new(Mutex::new(PendingUpdate::default()));
-        let reporter = Reporter { changed: sender, latest: latest.clone() };
-        (
-            Self {
-                changed: Some(changed),
-                latest,
-                startup: Startup::Waiting,
-                wake_on_close: None,
-            },
-            reporter,
-        )
-    }
-
-    pub fn limit_recovery(&mut self, deadline: Instant) {
-        self.startup = Startup::Recovering(Timer::at(deadline));
-    }
-
-    pub fn wake_worker_on_close(&mut self, worker: Thread) {
-        self.wake_on_close = Some(worker);
-    }
-
-    fn close(&mut self) {
-        self.changed = None;
-        if let Some(worker) = self.wake_on_close.take() {
-            worker.unpark();
-        }
-    }
-
-    pub async fn next(&mut self) -> Option<Update> {
-        loop {
-            let changed = self.changed.as_ref()?.recv();
-            let received = match &mut self.startup {
-                Startup::Watching(deadline) => match select(pin!(changed), deadline).await {
-                    Either::Left((result, _)) => Some(result),
-                    Either::Right(_) => None,
-                },
-                Startup::Recovering(deadline) => match select(deadline, pin!(changed)).await {
-                    Either::Left(_) => None,
-                    Either::Right((result, _)) => Some(result),
-                },
-                Startup::Waiting | Startup::Finished => Some(changed.await),
-            };
-            let Some(received) = received else {
-                let message = if matches!(self.startup, Startup::Recovering(_)) {
-                    stream::CONNECTION_TIMEOUT_MESSAGE.to_owned()
-                } else {
-                    stream::StreamError::Timeout.to_string()
-                };
-                self.close();
-                self.startup = Startup::Finished;
-                return Some(Update {
-                    status: Some(Status { phase: Phase::Failed(message), ..Status::default() }),
-                    frame: None,
-                });
-            };
-            received.ok()?;
-            let PendingUpdate { update, attempt } =
-                std::mem::take(&mut *self.latest.lock().unwrap_or_else(PoisonError::into_inner));
-            if update
-                .status
-                .as_ref()
-                .is_some_and(|status| match (&self.startup, &status.phase) {
-                    (_, Phase::Loading) | (Startup::Recovering(_), Phase::Buffering) => false,
-                    (Startup::Recovering(_), Phase::Playing) => status.confirmed_position.is_some(),
-                    _ => true,
-                })
-            {
-                self.startup = Startup::Finished;
-            } else if let Some(attempt) = attempt {
-                let expires = attempt + START_WATCHDOG;
-                match &mut self.startup {
-                    Startup::Waiting => self.startup = Startup::Watching(Timer::at(expires)),
-                    Startup::Watching(deadline) => deadline.set_at(expires),
-                    Startup::Recovering(_) | Startup::Finished => {}
-                }
-            }
-            if update.status.is_some() || update.frame.is_some() {
-                return Some(update);
-            }
-        }
-    }
-}
-
-impl Drop for Updates {
-    fn drop(&mut self) {
-        self.close();
-    }
-}
-
-impl Reporter {
-    pub fn is_closed(&self) -> bool {
-        self.changed.is_closed()
-    }
-
-    pub fn close(&self) {
-        self.changed.close();
-    }
-
-    pub fn discard(&self) {
-        let pending = {
-            let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-            self.close();
-            std::mem::take(&mut *latest)
-        };
-        drop(pending);
-    }
-
-    pub fn begin_attempt(&self) {
-        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.is_closed() {
-            return;
-        }
-        latest.attempt = Some(Instant::now());
-        let _ = self.changed.try_send(());
-    }
-
-    pub fn discard_frame(&self) {
-        let frame = self
-            .latest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .update
-            .frame
-            .take();
-        drop(frame);
-    }
-
-    pub fn publish(&self, status: Option<Status>, frame: Option<Frame>) {
-        if status.is_none() && frame.is_none() {
-            return;
-        }
-        let previous_frame = {
-            let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.is_closed() {
-                return;
-            }
-            if status.is_some() {
-                latest.update.status = status;
-            }
-            frame.and_then(|frame| latest.update.frame.replace(frame))
-        };
-        let _ = self.changed.try_send(());
-        drop(previous_frame);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use futures_util::FutureExt;
-
-    use super::*;
-
-    #[test]
-    fn watchdog_arms_only_after_the_worker_begins_an_attempt() {
-        let (mut updates, reporter) = Updates::channel();
-        assert!(updates.next().now_or_never().is_none());
-        assert!(matches!(updates.startup, Startup::Waiting));
-
-        reporter.begin_attempt();
-
-        assert!(updates.next().now_or_never().is_none());
-        assert!(matches!(updates.startup, Startup::Watching(_)));
-    }
-
-    #[test]
-    fn stalled_start_reports_one_failure_and_closes_the_reporter() {
-        let (mut updates, reporter) = Updates::channel();
-        updates.startup = Startup::Watching(Timer::at(Instant::now()));
-
-        let update = updates.next().now_or_never().unwrap().unwrap();
-        assert!(matches!(
-            update.status.unwrap().phase,
-            Phase::Failed(message) if message == stream::StreamError::Timeout.to_string()
-        ));
-        assert!(reporter.is_closed());
-        assert!(updates.next().now_or_never().unwrap().is_none());
-    }
-
-    #[test]
-    fn discarding_a_reporter_removes_queued_and_future_updates() {
-        let (mut updates, reporter) = Updates::channel();
-        let status = Status { phase: Phase::Playing, ..Status::default() };
-
-        reporter.publish(Some(status.clone()), None);
-        reporter.discard();
-        reporter.begin_attempt();
-        reporter.publish(Some(status), None);
-
-        assert!(updates.next().now_or_never().unwrap().is_none());
-        assert!(reporter.latest.lock().unwrap().attempt.is_none());
-        assert!(reporter.latest.lock().unwrap().update.status.is_none());
-    }
-
-    #[test]
-    fn recovery_deadline_survives_buffering_and_new_attempts() {
-        let (mut updates, reporter) = Updates::channel();
-        updates.limit_recovery(Instant::now() + Duration::from_secs(1));
-        reporter.begin_attempt();
-        reporter.publish(Some(Status { phase: Phase::Buffering, ..Status::default() }), None);
-        let buffering = updates.next().now_or_never().unwrap().unwrap();
-        assert!(matches!(buffering.status.unwrap().phase, Phase::Buffering));
-        assert!(matches!(updates.startup, Startup::Recovering(_)));
-        updates.limit_recovery(Instant::now());
-        reporter.begin_attempt();
-        reporter.publish(Some(Status { phase: Phase::Buffering, ..Status::default() }), None);
-        let failure = updates.next().now_or_never().unwrap().unwrap();
-        assert!(matches!(
-            failure.status.unwrap().phase,
-            Phase::Failed(message) if message == stream::CONNECTION_TIMEOUT_MESSAGE
-        ));
-        assert!(reporter.is_closed());
-    }
-
-    #[test]
-    fn new_candidate_renews_startup_and_a_ready_status_disarms_it() {
-        let (mut updates, reporter) = Updates::channel();
-        updates.startup = Startup::Watching(Timer::at(Instant::now()));
-
-        reporter.begin_attempt();
-        assert!(updates.next().now_or_never().is_none());
-        reporter.publish(Some(Status { phase: Phase::Playing, ..Status::default() }), None);
-
-        let update = updates.next().now_or_never().unwrap().unwrap();
-        assert!(matches!(update.status.unwrap().phase, Phase::Playing));
-        assert!(matches!(updates.startup, Startup::Finished));
-        assert!(!reporter.is_closed());
-    }
+    .copied()
 }
 
 pub enum Command {
@@ -449,6 +69,7 @@ pub enum Command {
     SetInterpolation(Interpolation),
     Resize([u32; 2]),
     SetDisplay(Option<DisplayTiming>),
+    #[cfg(feature = "frame-output")]
     CaptureFrame {
         frame: SharedFrame,
         reply: async_channel::Sender<Result<BgraImage, String>>,
@@ -504,17 +125,6 @@ impl Mode {
 pub struct Start {
     pub position: Option<Duration>,
     pub paused: bool,
-}
-
-pub struct Options {
-    pub window_id: u64,
-    pub start: Start,
-    pub mode: Mode,
-    pub video: VideoOptions,
-    pub output: OutputOptions,
-    pub target: Option<Target>,
-    pub mode_switch: bool,
-    pub startup_trace: Option<StartupTrace>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -667,9 +277,43 @@ impl Default for Volume {
 impl Volume {
     pub const LIMIT_RANGE: (u16, u16, u16) = (100, 300, 10);
 
+    pub fn effective(mut self, muted: bool) -> Self {
+        if muted {
+            self.level = 0;
+        }
+        self
+    }
+
+    /// Fraction of this output's configured range. Desktop may allow gain
+    /// above unity. Native mobile players use a 100% limit.
+    pub fn fraction(self) -> f32 {
+        f32::from(self.level) / f32::from(self.limit.max(1))
+    }
+
+    pub fn set_fraction(&mut self, fraction: f32) -> u16 {
+        self.level = (fraction.clamp(0., 1.) * f32::from(self.limit)).round() as u16;
+        self.level
+    }
+
     pub fn normalize(&mut self) {
         self.limit = self.limit.clamp(Self::LIMIT_RANGE.0, Self::LIMIT_RANGE.1);
         self.level = self.level.min(self.limit);
+    }
+}
+
+pub struct VolumeChange {
+    pub level: Option<u16>,
+    pub mute_changed: bool,
+    pub committed: Option<u16>,
+}
+
+impl VolumeChange {
+    pub fn between(previous: u16, level: u16) -> Self {
+        Self {
+            level: (previous != level).then_some(level),
+            mute_changed: (previous == 0) != (level == 0),
+            committed: None,
+        }
     }
 }
 
@@ -706,21 +350,6 @@ impl HardwareDecode {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PictureFit {
-    #[default]
-    Auto,
-    Stretch,
-    Crop,
-    Width,
-    Height,
-    Original,
-    ScaleDown,
-    FourThree,
-    SixteenNine,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ProgressStyle {
     #[default]
     Standard,
@@ -733,6 +362,15 @@ pub enum ProgressStyle {
 pub enum HoldRate {
     Fixed(u16),
     Double,
+}
+
+impl HoldRate {
+    pub fn resolve(self, selected: u16) -> u16 {
+        match self {
+            Self::Fixed(rate) => rate,
+            Self::Double => selected.saturating_mul(2),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -896,5 +534,42 @@ impl SubtitleOptions {
         self.opacity = self.opacity.min(Self::MAX_OPACITY);
         self.side_margin = self.side_margin.min(Self::MAX_MARGIN);
         self.bottom_margin = self.bottom_margin.min(Self::MAX_MARGIN);
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::{Volume, VolumeChange};
+
+    #[test]
+    fn slider_range_and_mute_are_independent() {
+        for limit in [100, 150, 300] {
+            let mut volume = Volume { limit, ..Volume::default() };
+            for level in 0..=limit {
+                volume.level = level;
+                assert_eq!(volume.set_fraction(volume.fraction()), level);
+                assert_eq!(volume.effective(true).level, 0);
+                assert_eq!(volume.effective(false).level, level);
+            }
+            assert_eq!(volume.set_fraction(1.01), limit);
+            assert_eq!(volume.set_fraction(-0.02), 0);
+        }
+        assert!(VolumeChange::between(1, 0).mute_changed);
+        assert!(!VolumeChange::between(1, 3).mute_changed);
+        assert_eq!(VolumeChange::between(50, 50).level, None);
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::{DEFAULT_RATES, Direction::*, step_rate};
+
+    #[test]
+    fn steps_through_configured_rates_without_wrapping() {
+        assert_eq!(step_rate(DEFAULT_RATES, 100, Forward), Some(125));
+        assert_eq!(step_rate(DEFAULT_RATES, 50, Backward), None);
+        assert_eq!(step_rate(&[90, 110, 150], 100, Backward), Some(90));
+        assert_eq!(step_rate(&[90, 110, 150], 100, Forward), Some(110));
+        assert_eq!(step_rate(&[100], 100, Forward), None);
     }
 }

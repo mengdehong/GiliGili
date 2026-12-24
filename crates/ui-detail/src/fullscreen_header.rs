@@ -2,20 +2,12 @@ use app_core::links::VideoId;
 use gpui_kit::{Context, Div, Window};
 
 use ui_kit::ui::player;
+use ui_core::playlist::title_with_suffix;
 
 use super::{
     DetailView, Load, local_title,
     overlay::{DOCK_SIDE_INSET, ExpandedLayout},
 };
-
-fn title_with_suffix(title: &str, suffix: Option<&str>) -> String {
-    let title = title.trim();
-    match suffix.map(str::trim).filter(|suffix| !suffix.is_empty()) {
-        Some(suffix) if title.is_empty() => suffix.to_owned(),
-        Some(suffix) if suffix != title => format!("{title} · {suffix}"),
-        _ => title.to_owned(),
-    }
-}
 
 fn preview_title(title: Option<&str>, id: &VideoId) -> String {
     title.map(str::trim).filter(|title| !title.is_empty()).map_or_else(
@@ -100,13 +92,6 @@ mod tests {
     use app_core::links::VideoLink;
 
     use super::*;
-
-    #[test]
-    fn playback_titles_append_only_distinct_nonempty_suffixes() {
-        assert_eq!(title_with_suffix("作品名", Some("分集名")), "作品名 · 分集名");
-        assert_eq!(title_with_suffix("视频名", Some("视频名")), "视频名");
-        assert_eq!(title_with_suffix("视频名", Some("  ")), "视频名");
-    }
 
     #[test]
     fn playback_preview_prefers_a_card_title_and_falls_back_to_the_video_id() {

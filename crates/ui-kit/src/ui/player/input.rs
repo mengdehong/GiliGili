@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use ui_core::shortcuts::{PLAYBACK_SPACE, Shortcut, ShortcutBindings, release_key};
 
+#[cfg(test)]
 use super::volume::STEP;
 
 const POPOVER_CONTENT: &str = "PopoverContent";
@@ -306,33 +307,15 @@ impl TouchPan {
     }
 }
 
-pub enum ScrollAction {
-    Volume(f32),
-    Seek(f64),
-}
+pub use media_core::playback::ScrollAction;
 
-impl ScrollAction {
-    pub fn from_event(event: &ScrollEvent, size: [f32; 2]) -> Option<Self> {
-        if event.source == ScrollSource::Touch || event.modifiers.modified() {
-            return None;
-        }
-        match event.delta {
-            ScrollDelta::Lines(delta) if delta.x.abs() > delta.y.abs() => {
-                Some(Self::Seek(f64::from(delta.x) * 0.75))
-            }
-            ScrollDelta::Lines(delta) if delta.y != 0. => Some(Self::Volume(delta.y.signum() * STEP)),
-            ScrollDelta::Pixels(delta) => {
-                let [x, y] = [f32::from(delta.x), f32::from(delta.y)];
-                if x.abs() > y.abs() && size[0] > 0. {
-                    Some(Self::Seek(f64::from(x / size[0]) * 90.))
-                } else if y != 0. && size[1] > 0. {
-                    Some(Self::Volume(y / size[1] * 200.))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
+pub fn scroll_action(event: &ScrollEvent, size: [f32; 2]) -> Option<ScrollAction> {
+    if event.source == ScrollSource::Touch || event.modifiers.modified() {
+        return None;
+    }
+    match event.delta {
+        ScrollDelta::Lines(delta) => ScrollAction::lines(delta.x, delta.y),
+        ScrollDelta::Pixels(delta) => ScrollAction::points(delta.x.into(), delta.y.into(), size),
     }
 }
 
@@ -433,10 +416,10 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            matches!(ScrollAction::from_event(&wheel(0., 1.), [400., 200.]), Some(ScrollAction::Volume(delta)) if delta == STEP)
+            matches!(scroll_action(&wheel(0., 1.), [400., 200.]), Some(ScrollAction::Volume(delta)) if delta == STEP)
         );
         assert!(
-            matches!(ScrollAction::from_event(&wheel(-1., 0.), [400., 200.]), Some(ScrollAction::Seek(delta)) if delta < 0.)
+            matches!(scroll_action(&wheel(-1., 0.), [400., 200.]), Some(ScrollAction::Seek(delta)) if delta < 0.)
         );
     }
 

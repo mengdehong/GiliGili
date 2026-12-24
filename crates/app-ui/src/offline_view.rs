@@ -7,7 +7,7 @@ use std::{
 
 use app_core::{
     list::Progress,
-    offline::{Entry, Key, Kind, MediaAvailability, Metadata, State, UpdateKind},
+    offline::{Entry, GroupKey, Key, Kind, MediaAvailability, Metadata, Query, State, UpdateKind},
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, ElementId, Entity, FontWeight, ObjectFit, ScrollHandle, ListState,
@@ -27,10 +27,7 @@ use gpui_kit::{
 };
 
 use ui_kit::gallery::{CardMenu, CardRemoval};
-use ui_downloads::{
-    cache::{GroupKey, episode_order, group_key},
-    cache_cover,
-};
+use ui_downloads::cache_cover;
 
 use crate::{
     MainView, PageContent, downloads,
@@ -93,6 +90,7 @@ struct CacheIndex {
 
 impl CacheIndex {
     fn build(entries: &[Entry], tab: OfflineTab, query: &str, columns: usize) -> Self {
+        let query = Query::new(query);
         let mut cached = 0;
         let mut groups: BTreeMap<(GroupKey, Kind), Vec<usize>> = BTreeMap::new();
         let mut rows = Vec::new();
@@ -102,11 +100,11 @@ impl CacheIndex {
                 cached += 1;
                 if tab == OfflineTab::Cached {
                     groups
-                        .entry((group_key(entry), entry.options.kind()))
+                        .entry((entry.group_key(), entry.options.kind()))
                         .or_default()
                         .push(index);
                 }
-            } else if tab == OfflineTab::Queue && matches_query(entry, query) {
+            } else if tab == OfflineTab::Queue && query.matches(entry) {
                 visible.insert(entry.key());
                 rows.push(CacheRow::Download(index));
             }
@@ -114,17 +112,17 @@ impl CacheIndex {
         let (singles, series): (Vec<_>, Vec<_>) =
             groups.into_values().partition(|episodes| episodes.len() == 1);
         for mut episodes in singles.into_iter().chain(series) {
-            episodes.sort_by_key(|&index| episode_order(&entries[index]));
+            episodes.sort_by_key(|&index| entries[index].episode_order());
             let shown = episodes
                 .iter()
                 .copied()
-                .filter(|&i| matches_query(&entries[i], query))
+                .filter(|&i| query.matches(&entries[i]))
                 .collect::<Vec<_>>();
             let Some(&first) = shown.first() else { continue };
             let playlist: Rc<[Key]> = episodes.iter().map(|&i| entries[i].key()).collect();
             if episodes.len() > 1 {
                 rows.push(CacheRow::Heading {
-                    title: group_title(&entries[first]).to_owned(),
+                    title: entries[first].group_title().to_owned(),
                     first,
                     total: episodes.len(),
                     shown: CacheGroup::new(shown.iter().map(|&i| entries[i].key()).collect()),
@@ -416,7 +414,7 @@ impl MainView {
                         let queue = downloads::global(cx);
                         let queue = queue.read(cx);
                         let Some(entry) = queue.get(&key) else { return };
-                        let group = group_key(entry);
+                        let group = entry.group_key();
                         let mut episodes = queue
                             .entries()
                             .unwrap_or_default()
@@ -424,10 +422,10 @@ impl MainView {
                             .filter(|item| {
                                 OfflineTab::Cached.includes(item)
                                     && item.options.kind() == key.kind
-                                    && group_key(item) == group
+                                    && item.group_key() == group
                             })
                             .collect::<Vec<_>>();
-                        episodes.sort_by_key(|entry| episode_order(entry));
+                        episodes.sort_by_key(|entry| entry.episode_order());
                         let playlist = episodes.into_iter().map(Entry::key).collect();
                         view.open_cached(key.clone(), playlist, window, cx);
                     }))
@@ -479,11 +477,12 @@ impl MainView {
             }
         };
         let tab = cache.tab;
-        let query = cache.query.read(cx).value().trim().to_lowercase();
+        let query = cache.query.read(cx).value();
+        let query = query.trim();
         let (grid, _) = cache.layout.row_grid(width, &self.settings);
         let columns = usize::from(grid.columns);
         if cache.index.as_ref().is_none_or(|index| index.columns != columns) {
-            let index = CacheIndex::build(entries, tab, &query, columns);
+            let index = CacheIndex::build(entries, tab, query, columns);
             let top = cache.rows.logical_scroll_top();
             cache.rows.reset(index.rows.len());
             cache.rows.scroll_to(top);
@@ -1137,27 +1136,6 @@ fn download_status(entry: &Entry, fraction: Option<f32>) -> String {
         Some(fraction) => format!("{size} · {:.1}%", fraction * 100.),
         None => size,
     }
-}
-
-fn matches_query(entry: &Entry, query: &str) -> bool {
-    let episode = &entry.episode;
-    query.is_empty()
-        || [
-            episode.title.as_str(),
-            episode.video_title.as_str(),
-            episode.bvid.as_str(),
-            group_title(entry),
-        ]
-        .into_iter()
-        .any(|text| text.to_lowercase().contains(query))
-}
-
-fn group_title(entry: &Entry) -> &str {
-    entry
-        .episode
-        .group
-        .as_ref()
-        .map_or(&entry.episode.video_title, |group| group.title.as_str())
 }
 
 fn cache_progress(entry: &Entry) -> (Duration, Option<Progress>) {

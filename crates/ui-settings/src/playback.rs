@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle};
 
-use media_core::playlist::EndBehavior;
+use ui_core::playlist::END_BEHAVIORS;
 
 use crate::{
     LocalHistory, SettingsView,
@@ -219,15 +219,7 @@ impl SettingsView {
             )
         };
         rows.add(flag("进入详情页自动播放", options.autoplay, |o| &mut o.autoplay), cx);
-        let end_behaviors = [
-            (None, "跟随来源"),
-            (Some(EndBehavior::Stop), "暂停"),
-            (Some(EndBehavior::Advance), "顺序播放"),
-            (Some(EndBehavior::RepeatCurrent), "单集循环"),
-            (Some(EndBehavior::RepeatList), "列表循环"),
-            (Some(EndBehavior::Related), "连播推荐"),
-        ];
-        if let Some(current) = end_behaviors
+        if let Some(current) = END_BEHAVIORS
             .iter()
             .copied()
             .find(|(value, _)| *value == options.end_behavior)
@@ -240,7 +232,7 @@ impl SettingsView {
                     choice(
                         "playback-end-behavior",
                         "播完后",
-                        end_behaviors,
+                        END_BEHAVIORS,
                         current,
                         |view, value, _, cx| {
                             view.edit_player_options(cx, |options| options.end_behavior = value);

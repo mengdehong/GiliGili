@@ -15,7 +15,7 @@ playback-test = []
 image.workspace = true
 libmpv2.workspace = true
 libmpv2-sys.workspace = true
-media-core.workspace = true
+media-core = { workspace = true, features = ["frame-output"] }
 memory-allocator.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true

@@ -341,6 +341,13 @@ fn append_paragraph(body: &mut Vec<Segment>, paragraph: impl IntoIterator<Item =
     }
 }
 
+pub(in crate::bilibili) fn emoji_asset(node: &Value) -> Option<String> {
+    let emoji = &node["emoji"];
+    asset(&emoji["webp_url"])
+        .or_else(|| asset(&emoji["gif_url"]))
+        .or_else(|| asset(&emoji["icon_url"]))
+}
+
 fn segment(node: &Value) -> Option<Segment> {
     let kind = node["type"].as_str().unwrap_or_default();
     if kind == "RICH_TEXT_NODE_TYPE_TEXT" {
@@ -356,15 +363,10 @@ fn segment(node: &Value) -> Option<Segment> {
     match kind {
         "RICH_TEXT_NODE_TYPE_VOTE" => None,
         "RICH_TEXT_NODE_TYPE_LOTTERY" => Some(Segment::Lottery { label: label.into(), url }),
-        "RICH_TEXT_NODE_TYPE_EMOJI" => {
-            let emoji = &node["emoji"];
-            Some(Segment::Emoji {
-                token: text(&node["orig_text"]).unwrap_or(label).into(),
-                url: asset(&emoji["webp_url"])
-                    .or_else(|| asset(&emoji["gif_url"]))
-                    .or_else(|| asset(&emoji["icon_url"])),
-            })
-        }
+        "RICH_TEXT_NODE_TYPE_EMOJI" => Some(Segment::Emoji {
+            token: text(&node["orig_text"]).unwrap_or(label).into(),
+            url: emoji_asset(node),
+        }),
         "RICH_TEXT_NODE_TYPE_AT" if id.is_some() => Some(Segment::Mention(Person {
             id: id?,
             name: label.trim().trim_start_matches('@').into(),

@@ -7,10 +7,7 @@ use app_core::{
     streams::Codec,
 };
 use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
-use media_core::{
-    playback::{Phase, PictureFit},
-    playlist::Playlist,
-};
+use media_core::{playback::Phase, playlist::Playlist};
 
 pub use app_core::list::ListAction;
 
@@ -68,17 +65,7 @@ pub struct CdnSample {
     pub codec: Option<Codec>,
 }
 
-pub const FITS: [(PictureFit, &str); 9] = [
-    (PictureFit::Auto, "自动"),
-    (PictureFit::Stretch, "拉伸"),
-    (PictureFit::Crop, "裁剪"),
-    (PictureFit::Width, "等宽"),
-    (PictureFit::Height, "等高"),
-    (PictureFit::Original, "原始"),
-    (PictureFit::ScaleDown, "限制"),
-    (PictureFit::FourThree, "4:3"),
-    (PictureFit::SixteenNine, "16:9"),
-];
+pub use media_core::playback::FITS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Departure {
