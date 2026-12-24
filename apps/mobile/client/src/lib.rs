@@ -1,6 +1,7 @@
 pub mod account;
 pub mod article;
 pub mod backup;
+pub mod blocks;
 pub mod captions;
 pub mod catalog;
 pub mod comments;

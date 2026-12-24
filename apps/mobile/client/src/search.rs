@@ -235,6 +235,7 @@ pub fn results(app: &Application, query: &Query, number: NonZeroU32) -> Result<P
     let page = app
         .search()
         .search(term, query.category, query.filters, number, cookie.as_ref())?;
+    let page = crate::blocks::filter_search(app, page)?;
     Ok(Page {
         items: page.items.into_iter().filter_map(card).collect(),
         next: if page.has_next {
