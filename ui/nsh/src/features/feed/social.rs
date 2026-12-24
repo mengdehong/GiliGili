@@ -173,7 +173,7 @@ impl Header {
         }
     }
 
-    pub(super) fn view(self, b: Browser) -> View {
+    pub(super) fn view(self, b: Browser, inline: bool) -> View {
         let ctx = b.shell.ui_ctx;
         let subtitle = move || {
             self.data.get().map_or_else(String::new, |data| {
@@ -181,7 +181,7 @@ impl Header {
                 if data.description.is_empty() {
                     likes
                 } else {
-                    format!("{likes}   ·   {}", data.description)
+                    format!("{likes} · {}", data.description)
                 }
             })
         };
@@ -189,7 +189,7 @@ impl Header {
             .bg(rgb(tokens::CHROME))
             .flex_none()
             .test_id("social-header")
-            .border_b_1()
+            .when(!inline, |v| v.border_b_1())
             .border_color(tokens::hairline())
             .child(when(
                 move || self.data.with(Option::is_some),
@@ -222,7 +222,15 @@ impl Header {
                                 .flex_row()
                                 .justify_center()
                                 .items_center()
-                                .h(move || px(if ctx.get().is_tv() { 58. } else { 48. }))
+                                .h(move || {
+                                    px(if inline {
+                                        ctx.get().top_bar_height() - 2.
+                                    } else if ctx.get().is_tv() {
+                                        56.
+                                    } else {
+                                        46.
+                                    })
+                                })
                                 .pl(move || px(b.left_inset() + tokens::space::SM))
                                 .pr(move || {
                                     px(ctx.get().overscan_padding().right + tokens::space::SM)

@@ -474,6 +474,7 @@ pub(crate) fn page(shell: Shell) -> View {
             )
     };
     let ctx = shell.ui_ctx;
+    let inline = computed(move || b.inline_sections());
 
     view()
         .size_full()
@@ -507,11 +508,14 @@ pub(crate) fn page(shell: Shell) -> View {
                                 })
                                 .child(when(
                                     move || route.get() != Browse::Mine,
-                                    move || b.toolbar(),
+                                    move || b.toolbar(inline),
                                 ))
                                 .child(when(
-                                    move || route.with(|r| library::keyword(r).is_some()),
-                                    move || library::bar(b),
+                                    move || {
+                                        !inline.get()
+                                            && route.with(|r| library::keyword(r).is_some())
+                                    },
+                                    move || library::bar(b, false),
                                 ))
                                 .child(when(
                                     move || route.with(|r| channels::controls(r).is_some()),
@@ -522,8 +526,10 @@ pub(crate) fn page(shell: Shell) -> View {
                                     move || b.creator.view(b),
                                 ))
                                 .child(when(
-                                    move || matches!(route.get(), Browse::Social(_)),
-                                    move || b.social.view(b),
+                                    move || {
+                                        !inline.get() && matches!(route.get(), Browse::Social(_))
+                                    },
+                                    move || b.social.view(b, false),
                                 ))
                                 .child(when(
                                     move || {
@@ -1444,6 +1450,15 @@ impl Browser {
                 index
             })
         };
+        let inline = untracked(|| self.inline_sections());
+        let toolbar = || {
+            let mut row: Vec<_> = tools.iter().copied().map(Focus::Tool).collect();
+            if let Some((_, last)) = filter {
+                let index = if inline { 1 } else { row.len() };
+                row.splice(index..index, (0..=last).map(Focus::Filter));
+            }
+            row
+        };
         let next = match (current, key) {
             (_, "tab" | "shiftTab") if !had_keys => restore(),
             (_, "tab" | "shiftTab") => {
@@ -1461,11 +1476,7 @@ impl Browser {
                     }
                     row
                 } else {
-                    let mut row: Vec<_> = tools.iter().copied().map(Focus::Tool).collect();
-                    if let Some((_, last)) = filter {
-                        row.extend((0..=last).map(Focus::Filter));
-                    }
-                    row
+                    toolbar()
                 };
                 chrome.extend(nav.primary.iter().copied().map(Focus::Rail));
                 tab_move(current, key == "tab", n, &chrome)
@@ -1524,6 +1535,19 @@ impl Browser {
             (Focus::Rail(_), "up") => nav.adjacent(ctx, current, false),
             (Focus::Rail(_), "down") if !geo.bottom => nav.adjacent(ctx, current, true),
             (Focus::Rail(_), "right") => restore(),
+            (Focus::Tool(_) | Focus::Filter(_), "left" | "right") if inline => {
+                let row = toolbar();
+                let Some(at) = row.iter().position(|&entry| entry == current) else {
+                    return;
+                };
+                if key == "left" {
+                    if at == 0 { rail_focus } else { row[at - 1] }
+                } else {
+                    row.get(at + 1).copied().unwrap_or(current)
+                }
+            }
+            (Focus::Tool(_), "down") if inline => restore(),
+            (Focus::Filter(_), "up") if inline => current,
             // Single-row Search Results header: Back -> Query Pill -> Categories..Filter -> Refresh
             (Focus::Tool(BACK_TOOL), "left") if is_search_results => rail_focus,
             (Focus::Tool(BACK_TOOL), "right") if is_search_results => Focus::Tool(SEARCH_TOOL),
@@ -1686,6 +1710,25 @@ impl Browser {
         })
     }
 
+    fn inline_sections(self) -> bool {
+        let p = self.shell.policy();
+        let rail = if self.geometry.get().bottom {
+            0.
+        } else {
+            p.rail_width()
+        };
+        if p.content_width() - rail < 660. || self.history.editing.get() {
+            return false;
+        }
+        self.route.with(|r| match r {
+            Browse::Social(q) => {
+                matches!(&q.stream, mobile_client::social::Stream::Topics(term) if term.is_empty())
+            }
+            _ => library::controls(r, self.shell.secure_storage)
+                .is_some_and(|(i, _)| r == &library::section(i)),
+        })
+    }
+
     fn left_inset(self) -> f32 {
         if self.geometry.get().bottom {
             self.shell.policy().overscan_padding().left
@@ -1694,7 +1737,7 @@ impl Browser {
         }
     }
 
-    fn toolbar(self) -> View {
+    fn toolbar(self, inline: Memo<bool>) -> View {
         let ctx = self.shell.ui_ctx;
         let home = computed(move || {
             self.route.with(|r| {
@@ -1808,48 +1851,77 @@ impl Browser {
                                 .child(
                                     when(home, move || self.tab_strip(self.home_tabs)).otherwise(
                                         move || {
-                                            dynamic(move || {
-                                                let (heading, id) = match self.route.get() {
-                                                    Browse::Mine
-                                                    | Browse::Home(_)
-                                                    | Browse::Channel(_)
-                                                    | Browse::Search(_) => return None,
-                                                    Browse::Creator(query) => {
-                                                        (query.title(), "creator-heading")
-                                                    }
-                                                    Browse::Social(q) => {
-                                                        (self.social.title(&q), "social-heading")
-                                                    }
-                                                    Browse::Live(_, name) => {
-                                                        (format!("直播  ·  {name}"), "live-heading")
-                                                    }
-                                                    Browse::History(_)
-                                                        if self.history.editing.get() =>
-                                                    {
-                                                        ("选择记录移除".into(), "history-heading")
-                                                    }
-                                                    route @ (Browse::Library(..)
-                                                    | Browse::Saved(_)
-                                                    | Browse::History(_)) => (
-                                                        library::heading(&route),
-                                                        "history-heading",
-                                                    ),
-                                                };
-                                                Some(
-                                                    text(heading)
-                                                        .test_id(id)
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_size(move || {
-                                                            px(TypeScale::for_distance(
-                                                                ctx.get().distance,
+                                            when(inline, move || {
+                                                view().flex_1().min_w_0().child(
+                                                    when(
+                                                        move || {
+                                                            matches!(
+                                                                self.route.get(),
+                                                                Browse::Social(_)
                                                             )
-                                                            .section)
-                                                        })
-                                                        .text_color(rgb(tokens::INK))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .number_of_lines(1),
+                                                        },
+                                                        move || {
+                                                            view()
+                                                                .test_id("social-heading")
+                                                                .child(self.social.view(self, true))
+                                                        },
+                                                    )
+                                                    .otherwise(move || {
+                                                        view()
+                                                            .test_id("history-heading")
+                                                            .child(library::bar(self, true))
+                                                    }),
                                                 )
+                                            })
+                                            .otherwise(move || {
+                                                dynamic(move || {
+                                                    let (heading, id) = match self.route.get() {
+                                                        Browse::Mine
+                                                        | Browse::Home(_)
+                                                        | Browse::Channel(_)
+                                                        | Browse::Search(_) => return None,
+                                                        Browse::Creator(query) => {
+                                                            (query.title(), "creator-heading")
+                                                        }
+                                                        Browse::Social(q) => (
+                                                            self.social.title(&q),
+                                                            "social-heading",
+                                                        ),
+                                                        Browse::Live(_, name) => (
+                                                            format!("直播  ·  {name}"),
+                                                            "live-heading",
+                                                        ),
+                                                        Browse::History(_)
+                                                            if self.history.editing.get() =>
+                                                        {
+                                                            (
+                                                                "选择记录移除".into(),
+                                                                "history-heading",
+                                                            )
+                                                        }
+                                                        route @ (Browse::Library(..)
+                                                        | Browse::Saved(_)
+                                                        | Browse::History(_)) => (
+                                                            library::heading(&route),
+                                                            "history-heading",
+                                                        ),
+                                                    };
+                                                    Some(
+                                                        text(heading)
+                                                            .test_id(id)
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_size(move || {
+                                                                px(TypeScale::for_distance(
+                                                                    ctx.get().distance,
+                                                                )
+                                                                .section)
+                                                            })
+                                                            .text_color(rgb(tokens::INK))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .number_of_lines(1),
+                                                    )
+                                                })
                                             })
                                         },
                                     ),
@@ -2131,7 +2203,7 @@ impl Browser {
                             error.map_or_else(
                                 || {
                                     if paused {
-                                        "本页没有更多匹配内容 · 继续查找".into()
+                                        "继续查找匹配内容".into()
                                     } else {
                                         "正在加载…".into()
                                     }
@@ -2159,8 +2231,8 @@ impl Browser {
                                 Browse::Library(
                                     mobile_client::library::Query::History { .. },
                                     _,
-                                ) => "登录后，将「观看记录」设为要查看的账号。",
-                                _ => "登录并选择主账号后即可查看。",
+                                ) => "请选择用于「观看记录」的账号",
+                                _ => "请登录并选择主账号",
                             });
                             return notice(
                                 message.into(),
@@ -2173,7 +2245,7 @@ impl Browser {
                             let social = self.route.with(|r| matches!(r, Browse::Social(_)));
                             return notice(
                                 if social {
-                                    "这几页没有匹配的动态"
+                                    "暂无匹配的动态"
                                 } else {
                                     "本页没有符合条件的内容"
                                 }

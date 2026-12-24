@@ -123,8 +123,8 @@ impl Menu {
         let mut rows = Vec::new();
         let present = self.state.get().map(|s| s.present);
         rows.push(match present {
-            Some(true) => (Action::Save, Choice::new("从本机片单移除", "已加入", true)),
-            Some(false) => (Action::Save, Choice::new("加入本机片单", "仅本机", false)),
+            Some(true) => (Action::Save, Choice::new("从本机片单移除", "", true)),
+            Some(false) => (Action::Save, Choice::new("加入本机片单", "", false)),
             None => (
                 Action::Retry,
                 Choice::new("重试读取片单", "读取失败", false),
@@ -137,10 +137,7 @@ impl Menu {
                 Choice::new("进入 UP 主空间", card.owner, false),
             ));
         }
-        rows.push((
-            Action::Queue,
-            Choice::new("播放列表", "选择连播方式", false),
-        ));
+        rows.push((Action::Queue, Choice::new("播放列表", "", false)));
         if card.owner_id.is_some() && self.browser.route.with_untracked(Browse::filters_creators) {
             rows.push((Action::Hide, Choice::new("屏蔽这位 UP 主", "仅本机", false)));
         }
@@ -156,7 +153,7 @@ impl Menu {
             ));
         }
         if self.browser.shell.online_audio {
-            rows.push((Action::Listen, Choice::new("仅听音频", "这条投稿", false)));
+            rows.push((Action::Listen, Choice::new("仅听音频", "", false)));
         }
         self.set(card.title, rows, focus);
     }

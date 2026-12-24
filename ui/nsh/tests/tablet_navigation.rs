@@ -3,6 +3,7 @@ use common::*;
 use nsh_core::prelude::{Size, point, px};
 use nsh_testing::{DragOptions, Screen};
 use serde_json::json;
+
 fn selected(screen: &Screen, id: &str) -> bool {
     screen.accessibility_state(id).is_ok_and(|a| a.selected)
 }
@@ -60,8 +61,18 @@ fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), S
     assert!(selected(ui.screen(), "id:home-tab-1"));
     ui.drag("id:videos", right, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.press("id:rail-social")?;
+    ui.wait_for("id:social-tab-0")?;
+    assert!(position(ui.screen(), "id:social-tab-0").is_some());
     ui.press("id:rail-history")?;
     ui.wait_for("id:grid-empty")?;
+    key(&mut ui, "up")?;
+    key(&mut ui, "right")?;
+    key(&mut ui, "right")?;
+    assert!(selected(ui.screen(), "id:history-find"));
+    key(&mut ui, "left")?;
+    assert!(selected(ui.screen(), "id:library-section-1"));
+    key(&mut ui, "down")?;
     ui.drag("id:grid-empty", left, DragOptions::default())?;
     assert!(selected(ui.screen(), "id:library-section-1"));
     ui.drag("id:videos", left, DragOptions::default())?;

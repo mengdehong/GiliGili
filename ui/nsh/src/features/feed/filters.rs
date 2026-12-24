@@ -422,7 +422,7 @@ impl Panel {
             .map(|g| Choice::new(g.label(), g.current_label(&query), false))
             .collect();
         items.push(Choice::new("重置筛选", "", false));
-        items.push(Choice::new("查看结果", "应用所选条件", true));
+        items.push(Choice::new("查看结果", "", true));
         self.picker.set("筛选", items, focus);
     }
     fn back(self) {

@@ -97,7 +97,9 @@ impl Search {
             rows.set(vec![]);
             term = self.term.get_untracked();
             if !hints::suggestible(&term) {
-                words.prompt.set("仅在此页将输入的关键词发送给哔哩哔哩。请输入 2 至 64 个字，链接和编号不参与联想。".into());
+                words.prompt.set(
+                    "输入 2 至 64 个字获取联想。关键词会发给哔哩哔哩，链接和编号除外。".into(),
+                );
                 return;
             }
         } else if rows.with_untracked(|r| !r.is_empty()) {
@@ -157,15 +159,15 @@ impl Search {
                 text(move || {
                     if !self.is_global() {
                         if matches!(self.scope, Scope::Within(Area::Topics, _)) {
-                            "输入话题关键词，留空浏览话题广场。本机不保留话题搜索记录。".into()
+                            "留空返回话题广场。本机不保存搜索记录。".into()
                         } else {
-                            "留空查看全部条目。列表内搜索不写入搜索记录。".into()
+                            "留空查看全部。列表内搜索不保存记录。".into()
                         }
                     } else if self.words.tab.get() == Tab::History {
                         if self.shell.preferences.with(|p| p.remember()) {
-                            "暂无搜索记录。支持 BV、av、cv、图文、直播和 UP 主空间链接。".into()
+                            "暂无搜索记录".into()
                         } else {
-                            "当前不记录本机搜索。提交关键词或选择联想仍会发送网络请求。".into()
+                            "本机不保存记录，搜索和联想仍会联网。".into()
                         }
                     } else if self.words.loading.get() {
                         "正在加载…".into()

@@ -246,15 +246,16 @@ impl Search {
                     Err(error) => {
                         self.error.set(match error {
                             RequestError::Unavailable(_) => {
-                                "无法打开链接。请检查内容或使用完整的视频、番剧、专栏、直播或空间地址。"
-                                    .into()
+                                "无法打开链接，请检查地址是否完整。".into()
                             }
                             _ => describe(&error),
                         });
                         self.focused.set(Item::Field);
                     }
                     Ok(destination) => {
-                        if let Destination::Results(query) = &destination && let Some(recording) = recording {
+                        if let Destination::Results(query) = &destination
+                            && let Some(recording) = recording
+                        {
                             let term = query.term.clone();
                             let _ = self.shell.client.get().save(move |app| {
                                 recording.check()?;
@@ -349,10 +350,9 @@ impl Search {
         let auto_focus = self.auto_focus();
         let (limit, placeholder) = match self.scope {
             Scope::Within(Area::Topics, _) => (64u32, "搜索话题"),
-            Scope::Within(Area::Creator, _) => (80, "在该 UP 主的当前栏目搜索"),
-            Scope::Within(Area::Library, _) => (128, "在此列表中搜索"),
-            Scope::Global(..) if !auto_focus => (2048, "点击输入关键词或链接"),
-            Scope::Global(..) => (2048, "搜索或粘贴链接"),
+            Scope::Within(Area::Creator, _) => (80, "搜索当前栏目"),
+            Scope::Within(Area::Library, _) => (128, "搜索此列表"),
+            Scope::Global(..) => (2048, "搜索关键词、BV 号或链接"),
         };
         let count = move || self.rows(self.words.tab.get()).with(Vec::len);
         let row_height = move || {
@@ -412,7 +412,7 @@ impl Search {
                     .w_full()
                     .max_w(px(760.))
                     .h(modal_height)
-                    .rounded(px(tokens::radius::XL))
+                    .rounded(px(tokens::radius::LG))
                     .bg(rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA))
                     .border_1()
                     .border_color(tokens::hairline())

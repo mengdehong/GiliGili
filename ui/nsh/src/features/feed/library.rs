@@ -248,7 +248,7 @@ pub(super) fn select(b: Browser, index: usize) {
     }
 }
 
-pub(super) fn bar(b: Browser) -> View {
+pub(super) fn bar(b: Browser, inline: bool) -> View {
     let ctx = b.shell.ui_ctx;
     let secure = b.shell.secure_storage;
     let count = sections(secure);
@@ -264,9 +264,17 @@ pub(super) fn bar(b: Browser) -> View {
         .items_center()
         .justify_center()
         .flex_none()
-        .h(move || px(if ctx.get().is_tv() { 56. } else { 48. }))
+        .h(move || {
+            px(if inline {
+                ctx.get().top_bar_height() - 2.
+            } else if ctx.get().is_tv() {
+                56.
+            } else {
+                46.
+            })
+        })
         .bg(rgb(tokens::CHROME))
-        .border_b_1()
+        .when(!inline, |v| v.border_b_1())
         .border_color(tokens::hairline())
         .pl(move || px(b.left_inset() + if compact() { 4. } else { 14. }))
         .pr(move || px(ctx.get().overscan_padding().right + if compact() { 4. } else { 14. }))
@@ -421,28 +429,25 @@ impl SheetState {
                 oldest,
                 keyword,
             } => {
-                let mut rows = vec![];
-                for (filter, order) in [(false, false), (true, false), (false, true), (true, true)]
-                {
-                    let query = Query::WatchLater {
-                        unfinished: filter,
-                        oldest: order,
-                        keyword: keyword.clone(),
-                    };
-                    rows.push((
-                        Choice::new(
-                            if filter { "未看完" } else { "全部视频" },
-                            if order {
-                                "最早添加"
-                            } else {
-                                "最近添加"
-                            },
-                            unfinished == filter && oldest == order,
-                        ),
-                        Action::Go(query, String::new()),
-                    ));
-                }
-                self.show("稍后再看", rows, None);
+                let go = |unfinished, oldest| {
+                    Action::Go(
+                        Query::WatchLater {
+                            unfinished,
+                            oldest,
+                            keyword: keyword.clone(),
+                        },
+                        String::new(),
+                    )
+                };
+                let rows = vec![
+                    (
+                        Choice::toggle("仅显示未看完", unfinished),
+                        go(!unfinished, oldest),
+                    ),
+                    (Choice::new("最近添加", "", !oldest), go(unfinished, false)),
+                    (Choice::new("最早添加", "", oldest), go(unfinished, true)),
+                ];
+                self.show("稍后再看", rows, Some(0));
             }
             Query::Favorites {
                 folder: key,

@@ -44,5 +44,30 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
             .accessibility_state("id:library-section-1")?
             .selected
     );
+    key(&mut ui, "back")?;
+    ui.press("id:mine-account")?;
+    expect(&mut ui, "id:account-back")?;
+    expect(&mut ui, "id:account-refresh")?;
+    expect(&mut ui, "text:扫码登录")?;
+    assert!(!ui.shows("取消扫码登录"));
+    key(&mut ui, "up")?;
+    key(&mut ui, "right")?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:account-refresh")?
+            .selected
+    );
+    key(&mut ui, "left")?;
+    key(&mut ui, "ok")?;
+    ui.press("id:mine-later")?;
+    ui.press("id:library-filters")?;
+    expect(&mut ui, "text:仅显示未看完")?;
+    key(&mut ui, "ok")?;
+    expect(&mut ui, "text:稍后再看 · 未看完")?;
+    key(&mut ui, "back")?;
+    ui.press("id:mine-downloads")?;
+    expect(&mut ui, "id:downloads-search")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:mine-history")?;
     Ok(())
 }

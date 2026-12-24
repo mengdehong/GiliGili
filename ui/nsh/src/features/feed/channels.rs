@@ -87,7 +87,7 @@ fn label_for(route: &Browse, i: usize) -> String {
         }
         _ => match (route.tab(), i) {
             (Some(Home::Ranking), _) => "分区榜  ·  全站",
-            (Some(Home::Weekly), _) => "最新一期  ·  选期",
+            (Some(Home::Weekly), _) => "最新一期",
             (Some(Home::Film), 1) => "影视索引",
             (Some(Home::Anime), 1) => "时间表",
             (Some(Home::Anime), 2) => "分类索引",
@@ -113,7 +113,6 @@ fn context_label(route: &Browse) -> String {
             .map(|o| o.name.as_str())
             .collect::<Vec<_>>()
             .join(" · "),
-        Browse::Home(Home::Weekly) => "按年份查看往期视频".into(),
         _ => String::new(),
     }
 }
@@ -484,10 +483,7 @@ impl Panel {
                     }));
                 });
                 rows.push((Choice::new("重置筛选", "保留排序", false), Action::Reset));
-                rows.push((
-                    Choice::new("查看结果", "应用所选条件", false),
-                    Action::Apply,
-                ));
+                rows.push((Choice::new("查看结果", "", false), Action::Apply));
                 self.show("分类索引", rows, None, focus);
             }
         }
