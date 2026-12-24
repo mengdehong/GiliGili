@@ -389,6 +389,26 @@ pub fn fixed_tab(
     super::focus::focus_chrome(base, ctx, focused, || false, tokens::radius::SM)
 }
 
+pub fn section_tab(
+    input: impl Into<super::InputContext>,
+    title: impl IntoReactive<SharedString>,
+    selected: impl Fn() -> bool + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let input = input.into();
+    let ctx = input.ui_ctx;
+    super::controls::pill_button(ctx, None, title, focused, selected, move || {
+        input.note_touch();
+        press();
+    })
+    .role(AccessibilityRole::Tab)
+    .flex_1()
+    .min_w_0()
+    .px(px(0.))
+    .max_w(move || px(if ctx.get().is_tv() { 140. } else { 120. }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
