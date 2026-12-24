@@ -47,7 +47,6 @@ public final class LabActivity extends Activity {
         VideoSurface.install(getApplication());
         pip = new LabPictureInPicture(this, mode -> { if (app != null) app.send("lab.pipMode", mode); });
         DevActivity.edgeToEdge(this);
-        DevActivity.systemBars(this, true);
         rotation = new WindowRotation(this, state);
         Object retained = getLastNonConfigurationInstance();
         if (retained instanceof NshView view) {
@@ -67,6 +66,7 @@ public final class LabActivity extends Activity {
         rotation.release();
         app = new NshView(new MutableContextWrapper(this));
         app.useStandaloneLimits();
+        app.ownSystemBars();
         app.setCacheOptions(NshCacheOptions.builder().imagesMaxMegabytes(96).build());
         app.registerComponent(VideoSurface.NAME, VideoSurface::new);
         connect(true);
@@ -333,7 +333,7 @@ public final class LabActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        DevActivity.systemBars(this, true);
+        if (app != null) app.mounter().applySystemBars();
         if (fullscreen) setFullscreen(true);
         updateRotation();
     }

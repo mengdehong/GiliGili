@@ -128,13 +128,7 @@ pub fn switch_indicator(ctx: Memo<UiContext>, checked: impl Fn() -> bool + Copy 
         .rounded(px(tokens::radius::PILL))
         .bg(move || {
             if checked() {
-                tokens::ACCENT
-                    .rgba()
-                    .opacity(if ctx.get().family() == UiFamily::LargeScreen {
-                        0.72
-                    } else {
-                        1.
-                    })
+                tokens::ACCENT.rgba()
             } else if ctx.get().family() == UiFamily::LargeScreen {
                 tokens::MUTED.rgba().opacity(0.35)
             } else {
@@ -148,7 +142,13 @@ pub fn switch_indicator(ctx: Memo<UiContext>, checked: impl Fn() -> bool + Copy 
                 .size(move || px(height() - 4.))
                 .ml(move || px(if checked() { travel() } else { 0. }))
                 .rounded(px(tokens::radius::PILL))
-                .bg(tokens::INK),
+                .bg(move || {
+                    if checked() {
+                        tokens::ON_ACCENT.rgba()
+                    } else {
+                        tokens::INK.rgba()
+                    }
+                }),
         )
 }
 
