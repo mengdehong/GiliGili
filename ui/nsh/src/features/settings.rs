@@ -251,6 +251,7 @@ impl Category {
                         FavoriteFolder,
                         More(Detail::Discussion),
                         RecordSent,
+                        CheckVisibility,
                     ],
                 ),
                 (
@@ -621,6 +622,7 @@ impl Editor {
             Setting::QuickFavorite
             | Setting::FavoriteFolder
             | Setting::RecordSent
+            | Setting::CheckVisibility
             | Setting::WatchSync
             | Setting::More(Detail::Cloud)
             | Setting::ManageAccounts => self.shell.secure_storage,

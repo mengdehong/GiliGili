@@ -116,6 +116,7 @@ pub(super) enum Setting {
     Level,
     AuthorLiked,
     RecordSent,
+    CheckVisibility,
     Commercial,
     Description,
     MentionsOnly,
@@ -159,6 +160,7 @@ impl Setting {
             Self::Level => ("settings-level", "用户等级"),
             Self::AuthorLiked => ("settings-author-liked", "UP 主点赞"),
             Self::RecordSent => ("settings-record-sent", "记录已发送评论"),
+            Self::CheckVisibility => ("settings-check-visibility", "发布后检查游客可见性"),
             Self::Commercial => ("settings-commercial", "屏蔽带货评论"),
             Self::Description => ("settings-description", "屏蔽复制视频简介的评论"),
             Self::MentionsOnly => ("settings-mentions-only", "屏蔽只包含 @ 用户的评论"),
@@ -325,6 +327,7 @@ impl Setting {
             Self::QuickFavorite => {
                 "设置默认收藏夹后，点击收藏可直接加入或移出，长按可选择其他收藏夹。"
             }
+            Self::CheckVisibility => "发送评论或回复后，以游客身份检查是否可见。",
             Self::RecordSent => "在视频评论区的「我的」中查看。关闭后保留已记录的评论。",
             Self::CommercialPost => "同时隐藏转发这些动态的内容。",
             Self::PostWords => "检查标题、正文、附加卡片及转发原文。",
@@ -412,6 +415,9 @@ impl Setting {
                 p.comments.show_author_liked = v
             }),
             Self::RecordSent => toggle(p.comments.record_sent, |p, v| p.comments.record_sent = v),
+            Self::CheckVisibility => toggle(p.interactions.check_visibility, |p, v| {
+                p.interactions.check_visibility = v
+            }),
             Self::Commercial => toggle(p.comments.hide_commercial, |p, v| {
                 p.comments.hide_commercial = v
             }),

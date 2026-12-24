@@ -6,7 +6,7 @@ pub use window::{REPLY_PAGE_SIZE, ReplyWindow};
 use crate::{
     RequestError,
     dynamics::AlbumId,
-    links::{is_main_host, number as path_id, page_path},
+    links::{CommentAnchor, is_main_host, number as path_id, page_path},
 };
 use http::HeaderValue;
 use serde::{Deserialize, Serialize};
@@ -16,9 +16,22 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
     path::Path,
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct InteractionPrefs {
+    pub image_source: bool,
+    pub check_visibility: bool,
+}
+
+impl Default for InteractionPrefs {
+    fn default() -> Self {
+        Self { image_source: true, check_visibility: false }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
@@ -417,6 +430,47 @@ mod reply_export_tests {
     }
 
     #[test]
+    fn guest_visibility_distinguishes_exhaustion_bad_pagination_and_request_failures() {
+        let id = comment(8, 0).id;
+        let root = comment(1, 20).id;
+        let page = |n: NonZeroU32| {
+            Ok(Replies {
+                root: comment(1, 20),
+                items: vec![comment(u64::from(n.get()) + 2, 0)],
+                next: (n.get() < 6).then(|| n.checked_add(1)).flatten(),
+            })
+        };
+        let check = VisibilityCheck::AfterPost;
+        assert!(check.in_replies(id, root, page).unwrap());
+        assert!(!check.in_replies(comment(9, 0).id, root, page).unwrap());
+        assert!(matches!(
+            check.in_replies(id, root, |n| Ok(Replies {
+                root: comment(1, 20),
+                items: vec![],
+                next: Some(n)
+            })),
+            Err(RequestError::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            check.in_replies(id, root, |_| Err(RequestError::PermissionDenied)),
+            Err(RequestError::PermissionDenied)
+        ));
+        let mut pages = 0;
+        assert!(matches!(
+            check.in_replies(id, root, |n| {
+                pages += 1;
+                Ok(Replies {
+                    root: comment(1, 4000),
+                    items: vec![comment(3, 0)],
+                    next: n.checked_add(1),
+                })
+            }),
+            Err(RequestError::Retryable(_))
+        ));
+        assert_eq!(pages, window::WINDOW_PAGES);
+    }
+
+    #[test]
     fn time_window_bounds_storage_and_reloads_in_both_directions() {
         let page = |number: u32| {
             let start = u64::from(number - 1) * u64::from(REPLY_PAGE_SIZE) + 2;
@@ -616,6 +670,61 @@ pub enum Action {
     Delete,
     Pin(bool),
     Report { reason: u32, detail: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VisibilityCheck {
+    AfterPost,
+    Manual,
+}
+
+impl VisibilityCheck {
+    pub const DELAY: Duration = Duration::from_secs(8);
+
+    pub fn run(
+        self,
+        api: &dyn Comments,
+        subject: Subject,
+        anchor: CommentAnchor,
+    ) -> Result<bool, RequestError> {
+        let Some(root) = anchor.root.filter(|root| *root != anchor.id) else {
+            let row = api.comment_at(subject, anchor.id, None)?;
+            return if row.id == anchor.id {
+                Ok(true)
+            } else {
+                Err(RequestError::InvalidResponse("评论与请求不匹配。".into()))
+            };
+        };
+        self.in_replies(anchor.id, root, |page| api.replies(subject, root, page, None))
+    }
+
+    fn in_replies(
+        self,
+        id: NonZeroU64,
+        root: NonZeroU64,
+        mut read: impl FnMut(NonZeroU32) -> Result<Replies, RequestError>,
+    ) -> Result<bool, RequestError> {
+        let mut page = NonZeroU32::MIN;
+        loop {
+            let replies = read(page)?;
+            if replies.root.id != root {
+                return Err(RequestError::InvalidResponse("回复与原评论不匹配。".into()));
+            }
+            if replies.items.iter().any(|row| row.id == id) {
+                return Ok(true);
+            }
+            let Some(next) = replies.next else {
+                return Ok(false);
+            };
+            if next <= page {
+                return Err(RequestError::InvalidResponse("回复分页信息有误。".into()));
+            }
+            if self == Self::AfterPost && page.get() as usize >= window::WINDOW_PAGES {
+                return Err(RequestError::Retryable("回复较多，暂时无法确认可见性。".into()));
+            }
+            page = next;
+        }
+    }
 }
 
 pub trait Comments {

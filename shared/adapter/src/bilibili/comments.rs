@@ -196,8 +196,8 @@ impl Comments for Api {
         let envelope = self.comment_get("/x/v2/reply/detail", params, SITE, cookie)?;
         let value = required_data(envelope)?;
         let root = &value["root"];
-        reply(root)
-            .filter(|reply| reply.id == id && (cookie.is_some() || root["invisible"] != true))
+        visible_reply(root, cookie)
+            .filter(|reply| reply.id == id)
             .ok_or_else(comment_unavailable)
     }
 
@@ -216,11 +216,12 @@ impl Comments for Api {
         let envelope = self.comment_get("/x/v2/reply/reply", params, SITE, cookie)?;
         let value = required_data(envelope)?;
         let requested_root = root;
-        let mut root = reply(&value["root"]).ok_or_else(comment_unavailable)?;
+        let mut root = visible_reply(&value["root"], cookie).ok_or_else(comment_unavailable)?;
         if root.id != requested_root {
             return Err(RequestError::InvalidResponse("回复与原评论不匹配。".into()));
         }
-        let items: Vec<_> = list(&value["replies"]).iter().filter_map(reply).collect();
+        let entries = list(&value["replies"]);
+        let items = entries.iter().filter_map(|row| visible_reply(row, cookie)).collect();
         let pagination = &value["page"];
         let current = number(&pagination["num"]).unwrap_or(u64::from(page.get()));
         let size = number(&pagination["size"]).unwrap_or(u64::from(REPLY_PAGE_SIZE));
@@ -229,7 +230,7 @@ impl Comments for Api {
         if current != u64::from(page.get()) || size == 0 {
             return Err(RequestError::InvalidResponse("回复分页信息有误。".into()));
         }
-        let next = (!items.is_empty() && current.saturating_mul(size) < count)
+        let next = (!entries.is_empty() && current.saturating_mul(size) < count)
             .then(|| page.checked_add(1))
             .flatten();
         Ok(Replies { root, items, next })
@@ -425,6 +426,13 @@ fn episodes_unavailable() -> RequestError {
     RequestError::Unavailable("暂无可用的分集评论".into())
 }
 
+fn visible_reply(value: &Value, cookie: Option<&HeaderValue>) -> Option<Comment> {
+    if cookie.is_none() && value["invisible"] == true {
+        return None;
+    }
+    reply(value)
+}
+
 fn comment_unavailable() -> RequestError {
     RequestError::Unavailable("该评论已不可用".into())
 }
@@ -436,6 +444,14 @@ fn missing_data() -> RequestError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visitor_checks_exclude_replies_only_returned_to_the_author() {
+        let hidden = json!({"rpid": 90, "invisible": true});
+        assert!(visible_reply(&hidden, None).is_none());
+        assert!(visible_reply(&hidden, Some(&HeaderValue::from_static("test"))).is_some());
+        assert!(visible_reply(&json!({"rpid": 91}), None).is_some());
+    }
 
     #[test]
     fn closed_comments_show_only_the_reason() {

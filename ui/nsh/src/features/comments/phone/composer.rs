@@ -41,6 +41,7 @@ pub(in crate::features::comments) struct Controls {
     pub(in crate::features::comments) panel: Stored<ElementRef>,
     pub(in crate::features::comments) busy: Signal<bool>,
     message: Signal<String>,
+    visibility: Task,
     main: Draft,
     pub(in crate::features::comments) sheet: Draft,
 }
@@ -52,12 +53,18 @@ impl Controls {
             panel: stored(element_ref()),
             busy: signal(false),
             message: signal(String::new()),
+            visibility: Task::new(),
             main: Draft::new(),
             sheet: Draft::new(),
         }
     }
-    pub(in crate::features::comments) fn clear(self) {
+    fn dismiss_feedback(self) {
+        self.visibility.cancel();
         self.message.set(String::new());
+    }
+
+    pub(in crate::features::comments) fn clear(self) {
+        self.dismiss_feedback();
         self.main.clear();
         self.busy.set(false);
     }
@@ -122,11 +129,11 @@ impl Discussion {
         let epoch = self.epoch.get();
         let client = self.shell.client.get();
         self.phone.busy.set(true);
-        self.phone.message.set(String::new());
-        let record_sent = self
+        self.phone.dismiss_feedback();
+        let (record_sent, check) = self
             .shell
             .preferences
-            .with_untracked(|p| p.comments.record_sent);
+            .with_untracked(|p| (p.comments.record_sent, p.interactions.check_visibility));
         let version = draft.map(|d| (d, d.version.get()));
         Owner::detached().run(|| {
             spawn(async move {
@@ -146,6 +153,9 @@ impl Discussion {
                             draft.clear();
                         }
                         self.changed(&change);
+                        if check && let Some(anchor) = change.posted() {
+                            self.check_visibility(topic, reader, anchor);
+                        }
                     }
                     Err(error) => {
                         log::warn!("comment interaction: {}", error.diagnostic());
@@ -160,6 +170,40 @@ impl Discussion {
             });
         });
     }
+    fn check_visibility(self, topic: Topic, reader: Identity, anchor: CommentAnchor) {
+        let epoch = self.epoch.get();
+        let client = self.shell.client.get();
+        let current = move || {
+            self.shell.identity_epoch.get_untracked() == epoch
+                && self
+                    .shell
+                    .preferences
+                    .with_untracked(|p| p.interactions.check_visibility)
+        };
+        if !current() {
+            return;
+        }
+        self.phone.message.set("已发送，稍后检查游客可见性…".into());
+        self.phone.visibility.start(async move {
+            timer(app_core::comments::VisibilityCheck::DELAY).await;
+            if !current() {
+                return;
+            }
+            let result = client
+                .read(Priority::Background, move |app| {
+                    topic.guest_visible(app, reader, anchor)
+                })
+                .await;
+            if current() {
+                self.phone.message.set(match result {
+                    Ok(true) => "已发送，游客可见".into(),
+                    Ok(false) => "已发送，游客暂时看不到这条评论".into(),
+                    Err(_) => "已发送，暂时无法确认游客可见性".into(),
+                });
+            }
+        });
+    }
+
     pub(super) fn changed(self, change: &Change) {
         if let Change::Posted { row, root } = change {
             let Some(row) = row else {
@@ -249,7 +293,7 @@ impl Discussion {
                     view()
                         .flex_row()
                         .items_center()
-                        .on_press(move || feedback.set(String::new()))
+                        .on_press(move || self.phone.dismiss_feedback())
                         .child(label(move || feedback.get(), 13., MUTED).flex_1())
                         .child(icon(CLOSE, 16., || MUTED.rgba()))
                 },
@@ -325,7 +369,7 @@ impl Discussion {
                             .on_blur(move || draft.focused.set(false))
                             .on_change(move |s: &str| {
                                 draft.text.set(s.to_owned());
-                                feedback.set(String::new());
+                                self.phone.dismiss_feedback();
                             })
                             .on_submit(send),
                     )

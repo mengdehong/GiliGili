@@ -28,6 +28,19 @@ pub enum Change {
 }
 
 impl Change {
+    pub fn posted(&self) -> Option<CommentAnchor> {
+        match self {
+            Self::Posted {
+                row: Some(row),
+                root,
+            } => Some(CommentAnchor {
+                id: row.id,
+                root: *root,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn apply(&self, row: &mut Comment) {
         match self {
             Self::Vote { id, next } if *id == row.id && row.vote != *next => {
@@ -60,6 +73,28 @@ fn authorize(expected: Identity, actual: Identity) -> Result<(), RequestError> {
 }
 
 impl Topic {
+    pub fn guest_visible(
+        self,
+        app: &Application,
+        reader: Identity,
+        anchor: CommentAnchor,
+    ) -> Result<bool, RequestError> {
+        if !self.phone_interactions() || reader == Identity::Guest {
+            return Err(RequestError::PermissionDenied);
+        }
+        app.verify_reader(Purpose::Main, reader)?;
+        let result = app_core::comments::VisibilityCheck::AfterPost.run(
+            app.comments(),
+            self.subject,
+            anchor,
+        );
+        app.verify_reader(Purpose::Main, reader)?;
+        match result {
+            Err(RequestError::Unavailable(_)) => Ok(false),
+            other => other,
+        }
+    }
+
     pub fn write(
         self,
         app: &Application,
@@ -243,6 +278,21 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(
+            change.posted(),
+            Some(CommentAnchor {
+                id: id(3),
+                root: Some(id(1))
+            })
+        );
+        assert!(
+            Change::Posted {
+                row: None,
+                root: Some(id(1))
+            }
+            .posted()
+            .is_none()
+        );
         let mut root = comment(1);
         change.apply(&mut root);
         assert_eq!(root.reply_count, 1001);

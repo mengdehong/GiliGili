@@ -231,6 +231,7 @@ mod tests {
             ..Default::default()
         };
         p.comments.record_sent = false;
+        p.interactions.check_visibility = true;
         p.danmaku.set_sync_rules(true);
         p.video
             .default_folders
@@ -255,6 +256,7 @@ mod tests {
         let doc: Document = serde_json::from_str(&text).unwrap();
         for key in [
             "record_sent",
+            "interactions",
             "default_folders",
             "network",
             "sync_rules",

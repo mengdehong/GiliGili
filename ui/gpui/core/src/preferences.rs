@@ -412,20 +412,7 @@ impl ThemeSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct InteractionPrefs {
-    pub image_source: bool,
-    pub check_visibility: bool,
-}
-
-impl Default for InteractionPrefs {
-    fn default() -> Self {
-        Self { image_source: true, check_visibility: false }
-    }
-}
-
-pub use app_core::comments::Preferences as CommentPrefs;
+pub use app_core::comments::{InteractionPrefs, Preferences as CommentPrefs};
 
 pub use app_core::favorites::Preferences as VideoPrefs;
 

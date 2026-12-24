@@ -11,6 +11,7 @@ fn disabling_search_modules_skips_their_controls_and_keeps_playback_history() ->
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;
     ui.press("id:settings-content")?;
+    assert!(ui.screen().id("id:settings-check-visibility").is_err());
     for name in ["record", "hot", "discovery", "suggestions", "default"] {
         let id = format!("id:settings-search-{name}");
         ui.press(&id)?;
