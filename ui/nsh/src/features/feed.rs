@@ -686,6 +686,7 @@ pub(crate) fn page(shell: Shell) -> View {
             });
         }
     });
+    b.observe_platform_blocks();
     effect(move || {
         if let Some(change) = shell.creator_change.get() {
             untracked(|| b.creator_changed(change));
@@ -1124,7 +1125,15 @@ impl Browser {
         Ok((!opening.stale || !engaged).then_some(page))
     }
 
-    fn display(self, loaded: catalog::Loaded, mode: Load) {
+    fn display(self, mut loaded: catalog::Loaded, mode: Load) {
+        if self.route.with_untracked(Browse::filters_creators) {
+            self.shell.platform_blocks.with(|blocked| {
+                loaded
+                    .page
+                    .items
+                    .retain(|card| card.owner_id.is_none_or(|uid| !blocked.contains(&uid)));
+            });
+        }
         let append = mode == Load::More;
         if !append
             && matches!(

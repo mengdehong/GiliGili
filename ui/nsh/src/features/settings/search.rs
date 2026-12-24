@@ -24,6 +24,8 @@ impl Hit {
             Setting::More(Detail::Navigation) => "启动页 首页 导航栏 侧栏宽度",
             Setting::More(Detail::Sponsor) => "社区 片段 空降助手 赞助 推广 跳过 标记",
             Setting::Rules => "正则 关键词 UID 用户 黑名单",
+            Setting::More(Detail::Blacklist) => "本机 仅在搜索中屏蔽 平台 黑名单 UID UP 主",
+            Setting::AddBlock(_) => "添加 UID 用户",
             Setting::More(Detail::Cloud) => "哔哩哔哩 B站 弹幕屏蔽 同步 云端",
             Setting::More(Detail::Diagnostics) => "关于 系统 环境 设备 版本 解码器",
             Setting::Feedback | Setting::Repository => "GitHub 项目主页 仓库 问题反馈",

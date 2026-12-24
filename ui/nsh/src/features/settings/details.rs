@@ -10,6 +10,7 @@ use mobile_client::preferences::feed::{Change, MAX_INPUT, TextField};
 pub(super) enum Detail {
     Video,
     Discussion,
+    Blacklist,
     Comments,
     Posts,
     Navigation,
@@ -32,6 +33,7 @@ impl Detail {
             Self::Discussion => ("settings-discussion", "评论显示与阅读"),
             Self::Comments => ("settings-comment-filter", "评论屏蔽"),
             Self::Posts => ("settings-post-filter", "动态屏蔽"),
+            Self::Blacklist => ("settings-blacklist", "用户黑名单"),
             Self::Video => ("settings-feed", "视频过滤"),
             Self::Typeface => ("settings-danmaku-style", "弹幕字号与样式"),
             Self::Cloud => ("settings-cloud", "云端屏蔽规则"),
@@ -50,7 +52,9 @@ impl Detail {
 
     pub(super) fn parent(self) -> Category {
         match self {
-            Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
+            Self::Discussion | Self::Comments | Self::Posts | Self::Video | Self::Blacklist => {
+                Category::Content
+            }
             Self::Navigation | Self::Personal => Category::Appearance,
             Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
@@ -63,6 +67,7 @@ impl Detail {
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Blacklist => blocks::GROUPS,
             Self::Inbox => messages::INBOX,
             Self::Keywords => messages::WORDS,
             Self::Cloud => &[
@@ -202,6 +207,7 @@ impl Detail {
             Self::Network => network::proxy_name(&p.network.proxy).into(),
             Self::Cdn => "延迟与速率".into(),
             Self::Cache => Setting::CacheLimit.value(p),
+            Self::Blacklist => "屏蔽的 UP 主".into(),
             Self::Backup => "WebDAV".into(),
             Self::Personal => p.appearance.source.label().into(),
             Self::Diagnostics => env!("CARGO_PKG_VERSION").into(),
@@ -269,6 +275,7 @@ impl Editor {
         let ctx = self.shell.ui_ctx;
         view()
             .test_id(match page {
+                Detail::Blacklist => "blacklist-settings",
                 Detail::Discussion => "discussion-settings",
                 Detail::Comments => "comment-filters",
                 Detail::Posts => "post-filters",
@@ -420,6 +427,9 @@ impl Editor {
             }
             return;
         }
+        if let Setting::AddBlock(kind) = setting {
+            return self.add_block(kind, value);
+        }
         if setting == Setting::CdnVideo {
             return self.set_cdn_target(value);
         }
@@ -486,6 +496,7 @@ impl Editor {
 
     pub(super) fn text_dialog(self, setting: Setting) -> View {
         let (id, hint, limit) = match setting {
+            Setting::AddBlock(kind) => ("settings-block-uid", kind.description(), 20),
             Setting::Message(messages::Item::Add) => (
                 "settings-message-word-input",
                 "添加到哔哩哔哩主账号，其他设备也会使用这个词。",

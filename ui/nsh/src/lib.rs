@@ -122,6 +122,8 @@ struct Shell {
     identity_epoch: Signal<u64>,
     cloud: cloud::Cloud,
     creator_change: Signal<Option<library::CreatorChange>>,
+    platform_blocks: Stored<std::collections::HashSet<std::num::NonZeroU64>>,
+    block_load: Task,
     saved: Signal<Option<(app_core::links::Bvid, mobile_client::saved::State)>>,
     preferences: Signal<mobile_client::preferences::Preferences>,
 }
@@ -535,6 +537,8 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     identity_epoch: signal(0),
                     cloud: cloud::Cloud::new(),
                     creator_change: signal_with(None, SignalEquals::Never),
+                    platform_blocks: stored(Default::default()),
+                    block_load: Task::new(),
                     saved: signal_with(None, SignalEquals::Never),
                 };
                 let recording = computed(move || preferences.with(|p| p.remember()));

@@ -1,5 +1,6 @@
 mod accounts;
 mod backup;
+mod blocks;
 mod cdn;
 mod cloud;
 mod details;
@@ -238,7 +239,7 @@ impl Category {
                         More(Detail::Video),
                         More(Detail::Comments),
                         More(Detail::Posts),
-                        Hidden,
+                        More(Detail::Blacklist),
                     ],
                 ),
             ],
@@ -599,6 +600,8 @@ impl Editor {
             Setting::Binding(action, _) => {
                 !self.shell.tv && super::shortcuts::available(self.shell, action)
             }
+            Setting::Blocked(blocks::Kind::Platform)
+            | Setting::AddBlock(blocks::Kind::Platform) => self.shell.secure_storage,
             Setting::ResetKeys => !self.shell.tv,
             Setting::More(Detail::Personal) => self.shell.policy_untracked().is_tablet(),
             Setting::Visual(item) => {
@@ -729,6 +732,12 @@ impl Editor {
                         } else {
                             "登录主账号".into()
                         }
+                    }
+                    Setting::Blocked(blocks::Kind::Platform)
+                    | Setting::AddBlock(blocks::Kind::Platform)
+                        if self.accounts.main().is_none() =>
+                    {
+                        "登录主账号".into()
                     }
                     Setting::CdnVideo => self.cdn.title(self.shell),
                     Setting::CdnStart => self.cdn.label().into(),
@@ -976,11 +985,8 @@ impl Editor {
             Setting::Filter(_) | Setting::CommentWords | Setting::PostWords | Setting::Rates => {
                 return self.edit_text(setting);
             }
-            Setting::Hidden => {
-                self.feed.show_hidden();
-                self.feed_open.set(true);
-                return;
-            }
+            Setting::Blocked(kind) => return self.block_item(kind, false),
+            Setting::AddBlock(kind) => return self.block_item(kind, true),
             _ => {}
         }
         if let Setting::Search(hint) = setting {

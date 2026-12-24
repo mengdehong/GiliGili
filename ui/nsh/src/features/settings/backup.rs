@@ -6,6 +6,7 @@ use nsh_core::picker::{FilePickRequest, PickedStatus};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confirm {
     Cache,
+    Block(mobile_client::blocks::Scope, std::num::NonZeroU64),
     Reset,
     Bindings,
     Wallpaper,
@@ -99,6 +100,20 @@ impl Editor {
 
     pub(super) fn confirm_dialog(self, confirm: Confirm) -> View {
         let (id, title, message, action) = match confirm {
+            Confirm::Block(scope, uid) => {
+                let group = blocks::kind(scope);
+                return confirmation_dialog(
+                    self.shell,
+                    format!("{}？", group.info(true).1),
+                    Some(format!("UID {uid}\n{}", group.description()).into()),
+                    "确认添加",
+                    true,
+                    self.yes,
+                    move || !self.busy.get(),
+                    move |yes| self.confirm_action(yes),
+                )
+                .test_id("settings-confirm-block");
+            }
             Confirm::Cache => (
                 "settings-confirm-cache",
                 "清理请求与页面缓存？",
@@ -163,6 +178,7 @@ impl Editor {
             return;
         }
         match action {
+            Some(Confirm::Block(scope, uid)) => self.confirm_block(scope, uid),
             Some(Confirm::Cache) => self.clear_cache(),
             Some(Confirm::Wallpaper | Confirm::Font) => {
                 let mut next = self.shell.preferences.get_untracked();

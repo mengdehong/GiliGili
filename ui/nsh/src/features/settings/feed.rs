@@ -4,6 +4,7 @@ use crate::{
     tokens,
 };
 use app_core::feed::preferences::{FeedPrefs, FilterField};
+use mobile_client::blocks::Scope;
 use mobile_client::preferences::feed::{Change, MAX_INPUT, TextField};
 use std::num::NonZeroU64;
 
@@ -88,6 +89,8 @@ pub(super) fn source_label(prefs: &FeedPrefs) -> &'static str {
 enum Step {
     Main,
     Sources,
+    Loading(usize),
+    Retry(usize),
     Hidden(usize),
     Restore(usize, usize),
 }
@@ -98,7 +101,9 @@ pub(super) struct Panel {
     picker: Picker,
     owner: Owner,
     step: Stored<Step>,
-    standalone: Stored<bool>,
+    standalone: Stored<Option<Scope>>,
+    page: Stored<NonZeroU64>,
+    more: Stored<bool>,
     creators: Stored<Vec<(NonZeroU64, String)>>,
     field: Signal<Option<TextField>>,
     draft: Signal<String>,
@@ -115,7 +120,9 @@ impl Panel {
             picker: Picker::for_shell(shell),
             owner: Owner::current(),
             step: stored(Step::Main),
-            standalone: stored(false),
+            standalone: stored(None),
+            page: stored(NonZeroU64::MIN),
+            more: stored(false),
             creators: stored(Vec::new()),
             field: signal(None),
             draft: signal(String::new()),
@@ -126,20 +133,25 @@ impl Panel {
         }
     }
 
-    pub(super) fn show_hidden(self) {
-        self.standalone.replace(true);
-        self.step.replace(Step::Hidden(0));
-        self.picker.set(
-            "屏蔽的 UP 主",
-            vec![Choice::new("正在读取…", "", false)],
-            None,
-        );
+    pub(super) fn show_hidden(self, scope: Scope) {
+        self.standalone.replace(Some(scope));
+        self.load_hidden(0, NonZeroU64::MIN);
+    }
+
+    pub(super) fn drop_platform(self) -> bool {
+        if !matches!(self.standalone.get(), Some(Scope::Platform(_))) {
+            return false;
+        }
+        self.task.cancel();
+        self.standalone.replace(None);
+        self.creators.with(Vec::clear);
+        self.busy.set(false);
         self.error.set(None);
-        self.load_hidden(0);
+        true
     }
 
     pub(super) fn show(self, focus: usize) {
-        self.standalone.replace(false);
+        self.standalone.replace(None);
         self.step.replace(Step::Main);
         self.creators.with(Vec::clear);
         self.field.set(None);
@@ -197,20 +209,36 @@ impl Panel {
         });
     }
 
-    fn load_hidden(self, origin: usize) {
-        self.busy.set(true);
+    fn scope(self) -> Scope {
+        self.standalone.get().unwrap_or(Scope::Local)
+    }
+
+    fn load_hidden(self, origin: usize, page: NonZeroU64) {
+        let scope = self.scope();
+        let title = blocks::kind(scope).info(false).1;
+        self.step.replace(Step::Loading(origin));
+        self.page.replace(page);
+        self.creators.with(Vec::clear);
+        self.error.set(None);
+        self.picker
+            .set(title, vec![Choice::new("正在读取…", "", false)], None);
         self.shell.load(
             self.task,
             Priority::Interactive,
-            mobile_client::creator::blocked,
-            move |result| {
-                self.busy.set(false);
-                match result {
-                    Ok(labels) => {
-                        self.creators.replace(labels.into_iter().collect());
-                        self.hidden_list(origin, 0);
-                    }
-                    Err(_) => self.error.set(Some("未能读取本机屏蔽名单，请重试")),
+            move |app| scope.list(app, page),
+            move |result| match result {
+                Ok(list) => {
+                    self.creators.replace(list.rows);
+                    self.more.replace(list.more);
+                    self.hidden_list(origin, 0);
+                }
+                Err(_) => {
+                    self.step.replace(Step::Retry(origin));
+                    self.picker.set(
+                        title,
+                        vec![Choice::new("未能读取名单", "重试", false)],
+                        None,
+                    );
                 }
             },
         );
@@ -221,15 +249,35 @@ impl Panel {
         self.error.set(None);
         let mut items: Vec<_> = self.creators.with(|v| {
             v.iter()
-                .map(|(_, label)| Choice::new(label, "解除屏蔽", false))
+                .map(|(uid, label)| {
+                    let detail = if matches!(self.scope(), Scope::Platform(_)) {
+                        format!("UID {uid}")
+                    } else {
+                        "解除屏蔽".to_owned()
+                    };
+                    Choice::new(label, detail, false)
+                })
                 .collect()
         });
         let count = items.len();
-        if items.is_empty() {
-            items.push(Choice::new("暂时没有屏蔽的 UP 主", "返回", false));
+        let page = self.page.get();
+        if self.more.get() {
+            items.push(Choice::new("下一页", "", false));
         }
-        self.picker
-            .set(format!("本机屏蔽  ·  {count} 人"), items, Some(focus));
+        if page > NonZeroU64::MIN {
+            items.push(Choice::new("上一页", "", false));
+        }
+        if items.is_empty() {
+            items.push(Choice::new("名单为空", "返回", false));
+        }
+        let scope = self.scope();
+        let label = blocks::kind(scope).info(false).1;
+        let title = if matches!(scope, Scope::Platform(_)) {
+            format!("{label} · 第 {page} 页")
+        } else {
+            format!("{label} · {count} 人")
+        };
+        self.picker.set(title, items, Some(focus));
     }
 
     fn restore(self, origin: usize, index: usize) {
@@ -238,19 +286,40 @@ impl Panel {
             return;
         };
         self.busy.set(true);
-        self.shell.set_hidden(self.owner, uid, None, move |result| {
-            self.busy.set(false);
-            match result {
-                Ok(()) => {
-                    self.creators.with(|v| v.retain(|(key, _)| *key != uid));
-                    self.hidden_list(origin, index);
+        let scope = self.scope();
+        let change = crate::library::CreatorChange {
+            scope,
+            uid,
+            hidden: false,
+        };
+        self.shell
+            .change_block(self.owner, change, None, move |result| {
+                if self.scope() != scope {
+                    return;
                 }
-                Err(_) => self.error.set(Some("未能解除屏蔽，请重试")),
-            }
-        });
+                self.busy.set(false);
+                match result {
+                    Ok(()) if matches!(scope, Scope::Platform(_)) => {
+                        let page = self.page.get();
+                        let single = self.creators.with(|users| users.len() == 1);
+                        let previous = NonZeroU64::new(page.get() - 1);
+                        self.load_hidden(
+                            origin,
+                            previous
+                                .filter(|_| single && !self.more.get())
+                                .unwrap_or(page),
+                        );
+                    }
+                    Ok(()) => {
+                        self.creators.with(|v| v.retain(|(key, _)| *key != uid));
+                        self.hidden_list(origin, index);
+                    }
+                    Err(_) => self.error.set(Some("未能解除屏蔽，请重试")),
+                }
+            });
     }
 
-    fn select(self, index: usize) {
+    fn select(self, index: usize, close: impl Fn()) {
         if self.busy.get_untracked() || self.field.get_untracked().is_some() {
             return;
         }
@@ -261,6 +330,8 @@ impl Panel {
                 }
                 return;
             }
+            Step::Loading(_) => return,
+            Step::Retry(origin) => return self.load_hidden(origin, self.page.get()),
             Step::Hidden(origin) => {
                 if let Some(label) = self
                     .creators
@@ -271,14 +342,31 @@ impl Panel {
                         label,
                         vec![
                             Choice::new("取消", "", false),
-                            Choice::new("解除本机屏蔽", "恢复显示", false),
+                            match self.scope() {
+                                Scope::Local => Choice::new("解除本机屏蔽", "恢复显示", false),
+                                Scope::Search => {
+                                    Choice::new("解除搜索屏蔽", "仅在搜索中恢复", false)
+                                }
+                                Scope::Platform(_) => {
+                                    Choice::new("移出平台黑名单", "同步到其他设备", false)
+                                }
+                            },
                         ],
                         Some(0),
                     );
-                } else if self.standalone.get() {
-                    return;
                 } else {
-                    self.show(origin);
+                    let page = self.page.get();
+                    let count = self.creators.with(|items| items.len());
+                    if index == count
+                        && self.more.get()
+                        && let Some(next) = page.checked_add(1)
+                    {
+                        self.load_hidden(origin, next);
+                    } else if let Some(previous) = NonZeroU64::new(page.get() - 1) {
+                        self.load_hidden(origin, previous);
+                    } else {
+                        self.back(close);
+                    }
                 }
                 return;
             }
@@ -300,7 +388,7 @@ impl Panel {
         let prefs = self.shell.preferences.with_untracked(|p| p.feed.clone());
         match row {
             Entry::Source => self.source(&prefs),
-            Entry::Hidden => self.load_hidden(index),
+            Entry::Hidden => self.load_hidden(index, NonZeroU64::MIN),
             Entry::Keep => self.save(Change::Keep(!prefs.keep_on_refresh), index),
             Entry::Exempt => self.save(Change::Exempt(!prefs.filters.exempt_followed), index),
             Entry::Related => self.save(Change::Related(!prefs.filters.apply_to_related), index),
@@ -324,8 +412,15 @@ impl Panel {
             self.error.set(None);
             match self.step.get() {
                 Step::Sources => self.show(0),
-                Step::Hidden(_) if self.standalone.get() => close(),
-                Step::Hidden(origin) => self.show(origin),
+                Step::Loading(origin) | Step::Retry(origin) | Step::Hidden(origin) => {
+                    self.task.cancel();
+                    self.creators.with(Vec::clear);
+                    if self.standalone.replace(None).is_some() {
+                        close()
+                    } else {
+                        self.show(origin)
+                    }
+                }
                 Step::Restore(origin, i) => self.hidden_list(origin, i),
                 Step::Main => close(),
             }
@@ -353,7 +448,7 @@ impl Panel {
             }
         } else {
             self.picker
-                .key(key, || self.back(&close), |i| self.select(i));
+                .key(key, || self.back(&close), |i| self.select(i, &close));
         }
     }
 
@@ -366,7 +461,7 @@ impl Panel {
             .test_id("feed-settings")
             .child(
                 self.picker
-                    .view(back, move |i| self.select(i))
+                    .view(back, move |i| self.select(i, close))
                     .accessibility_elements_hidden(move || self.field.get().is_some()),
             )
             .child(dynamic(move || {

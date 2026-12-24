@@ -108,7 +108,8 @@ pub(super) enum Setting {
     FoldLines,
     MentionLimit,
     Attachment(AttachmentKind),
-    Hidden,
+    Blocked(blocks::Kind),
+    AddBlock(blocks::Kind),
 }
 
 impl Setting {
@@ -178,7 +179,8 @@ impl Setting {
             ),
             Self::Exempt => ("settings-exempt", "已关注 UP 主豁免"),
             Self::Related => ("settings-related", "同时过滤相关推荐"),
-            Self::Hidden => ("settings-hidden", "屏蔽的 UP 主"),
+            Self::Blocked(kind) => kind.info(false),
+            Self::AddBlock(kind) => kind.info(true),
             Self::Source => ("settings-source", "首页推荐来源"),
             Self::Keep => ("settings-keep", "刷新时保留已加载的推荐"),
             Self::Search(None) => ("settings-search-record", "记录搜索历史"),
@@ -271,6 +273,7 @@ impl Setting {
     /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
     pub(super) fn description(self, input: InputMode) -> &'static str {
         match self {
+            Self::Blocked(kind) => kind.description(),
             Self::Visual(item) => item.description(),
             Self::QuickFavorite => {
                 "设置默认收藏夹后，点击收藏可直接加入或移出，长按可选择其他收藏夹。"
@@ -413,7 +416,8 @@ impl Setting {
             Self::Related => toggle(p.feed.filters.apply_to_related, |p, b| {
                 p.feed.filters.apply_to_related = b
             }),
-            Self::Hidden => Link("本机名单".into()),
+            Self::Blocked(_) => Link("管理".into()),
+            Self::AddBlock(_) => Link("输入 UID".into()),
             Self::Source => choices(
                 p.feed.source,
                 app_core::feed::preferences::FeedPrefs::SOURCES,

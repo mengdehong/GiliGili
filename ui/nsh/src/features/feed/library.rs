@@ -42,22 +42,82 @@ impl Browser {
         });
     }
 
-    pub(super) fn creator_changed(self, change: crate::library::CreatorChange) {
-        self.tabs
-            .with(|tabs| tabs.retain(|r| !r.filters_creators()));
+    pub(super) fn observe_platform_blocks(self) {
+        let shell = self.shell;
+        if !shell.secure_storage {
+            return;
+        }
+        effect(move || {
+            let epoch = shell.identity_epoch.get();
+            shell.platform_blocks.with(|uids| uids.clear());
+            self.reload_platform(epoch);
+        })
+    }
+
+    fn reload_platform(self, epoch: u64) {
+        let shell = self.shell;
+        shell.load(
+            shell.block_load,
+            Priority::Background,
+            mobile_client::blocks::platform,
+            move |result| {
+                if shell.identity_epoch.get_untracked() != epoch {
+                    return;
+                }
+                let Ok(blocked) = result else { return };
+                if blocked.is_empty() {
+                    return;
+                }
+                self.invalidate_creators(Browse::filters_creators);
+                if self.route.with_untracked(Browse::filters_creators) {
+                    self.remove_cards(|card| {
+                        card.owner_id.is_some_and(|uid| blocked.contains(&uid))
+                    });
+                }
+                shell.platform_blocks.replace(blocked);
+            },
+        );
+    }
+
+    fn invalidate_creators(self, affected: impl Fn(&Browse) -> bool) {
+        self.tabs.with(|tabs| tabs.retain(|r| !affected(r)));
         for pages in [self.previous, self.forward] {
             pages.with(|origins| {
                 for entry in origins {
-                    if entry.grid.route.filters_creators() {
+                    if affected(&entry.grid.route) {
                         entry.grid.rows = Rows::default();
                     }
                 }
             });
         }
-        if !self.route.with_untracked(Browse::filters_creators) {
+    }
+
+    pub(super) fn creator_changed(self, change: crate::library::CreatorChange) {
+        use mobile_client::blocks::Scope;
+        if matches!(change.scope, Scope::Platform(_)) {
+            self.shell.platform_blocks.with(|uids| {
+                if change.hidden {
+                    uids.insert(change.uid);
+                } else {
+                    uids.remove(&change.uid);
+                }
+            });
+            self.reload_platform(self.shell.identity_epoch.get_untracked());
+        }
+        let posts = |route: &Browse| {
+            matches!(route, Browse::Social(_))
+                || matches!(route,Browse::Creator(q) if q.at.shelf.posts())
+        };
+        let affected = |route: &Browse| match change.scope {
+            Scope::Search => matches!(route, Browse::Search(_)),
+            Scope::Local => route.filters_creators() || posts(route),
+            Scope::Platform(_) => route.filters_creators(),
+        };
+        self.invalidate_creators(affected);
+        if !self.route.with_untracked(affected) {
             return;
         }
-        if !change.hidden {
+        if !change.hidden || self.loading.get_untracked() || self.route.with_untracked(posts) {
             self.reset_grid();
             self.fetch(Load::Open);
             return;
@@ -69,7 +129,11 @@ impl Browser {
     }
 
     fn remove_cards(self, remove: impl Fn(&Card) -> bool) {
-        let (removed, count, more) = self.rows.with(|rows| {
+        let (removed, count, more, related) = self.rows.with(|rows| {
+            let related = rows.related.as_ref().is_some_and(|item| remove(item));
+            if related && let Some(card) = rows.related.take() {
+                rows.keys.remove(&card.target.key());
+            }
             let mut removed = Vec::new();
             let mut index = 0;
             rows.items.retain(|card| {
@@ -81,9 +145,12 @@ impl Browser {
                 index += 1;
                 !drop
             });
-            (removed, rows.items.len(), rows.next.is_some())
+            (removed, rows.items.len(), rows.next.is_some(), related)
         });
-        if removed.is_empty() {
+        if related && matches!(self.focus.get_untracked(), Focus::Related(_)) {
+            self.focus.set(Focus::Card(0));
+        }
+        if removed.is_empty() && !related {
             return;
         }
         let restore = |i: usize| {

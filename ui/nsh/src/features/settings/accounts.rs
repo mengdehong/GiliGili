@@ -81,6 +81,21 @@ impl Editor {
         effect(move || {
             let epoch = self.shell.identity_epoch.get();
             self.cloud.close();
+            if self.feed.drop_platform() {
+                self.feed_open.set(false);
+            }
+            if matches!(
+                self.text.setting.get_untracked(),
+                Some(Setting::AddBlock(blocks::Kind::Platform))
+            ) {
+                self.close_text();
+            }
+            if matches!(
+                self.confirm.get_untracked(),
+                Some(Confirm::Block(mobile_client::blocks::Scope::Platform(_), _))
+            ) {
+                self.confirm.set(None);
+            }
             self.accounts.profile.set(None);
             self.accounts.choices.set(vec![]);
             self.accounts.folders.cancel();
