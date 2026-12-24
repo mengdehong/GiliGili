@@ -4,6 +4,41 @@ use app_core::video::CoinAmount;
 use mobile_client::catalog::engagement::{self, Edit, Follow, Status};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Button {
+    Follow,
+    Like,
+    Coin,
+    Favorite,
+    Download,
+    Share,
+}
+
+impl Button {
+    pub(super) fn info(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Follow => ("detail-follow", "关注", PLUS),
+            Self::Like => ("detail-like", "点赞", THUMB),
+            Self::Coin => ("detail-coin", "投币", COINS),
+            Self::Favorite => ("detail-favorite", "收藏", STAR),
+            Self::Download => ("download-open", "下载", DOWNLOAD),
+            Self::Share => ("detail-share", "分享", SHARE),
+        }
+    }
+
+    pub(super) fn caption(self, stats: Option<&app_core::video::VideoStats>) -> String {
+        stats
+            .and_then(|s| match self {
+                Self::Like => s.likes,
+                Self::Coin => s.coins,
+                Self::Favorite => s.favorites,
+                _ => None,
+            })
+            .filter(|&v| v > 0)
+            .map_or_else(|| self.info().1.to_owned(), number)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum State<T> {
     Loading,
     Guest,
@@ -82,7 +117,9 @@ impl Panel {
                 self.busy.set(false);
                 self.tags.set(Vec::new());
                 self.followers.set(None);
-                if let Some(owner) = d.author() {
+                if d.workspace.phone().is_some()
+                    && let Some(owner) = d.author()
+                {
                     d.shell.load(
                         fans,
                         Priority::Background,
@@ -101,7 +138,8 @@ impl Panel {
         });
         effect(move || {
             let epoch = d.shell.identity_epoch.get();
-            if d.about_expanded.get()
+            if d.workspace.phone().is_some()
+                && d.about_expanded.get()
                 && d.data.get().is_upload()
                 && self.tags.with_untracked(Vec::is_empty)
             {
@@ -395,7 +433,7 @@ impl Panel {
         }
         self.open.set(false);
         match self.actions.with(|rows| rows.get(i).cloned()) {
-            Some(Action::Login) => d.phone_login(),
+            Some(Action::Login) => d.action_login(),
             Some(Action::Local) => d.saved.activate(d),
             Some(Action::Edit(status, edit)) => self.edit_video(d, status, edit),
             Some(Action::Unfollow(s)) => self.edit_follow(d, s),
@@ -471,8 +509,8 @@ impl Panel {
 }
 
 impl Details {
-    pub(in crate::features::detail) fn phone_login(self) {
-        if let Some(panel) = self.workspace.phone() {
+    pub(in crate::features::detail) fn action_login(self) {
+        if let Some(panel) = self.workspace.actions() {
             if !self.shell.secure_storage {
                 return self.player.message("当前设备不支持账号登录");
             }

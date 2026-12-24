@@ -175,3 +175,23 @@ impl Button {
         .opacity(move || if self.busy.get() { 0.45_f32 } else { 1. })
     }
 }
+
+impl Button {
+    pub(super) fn compact(self, d: Details) -> View {
+        let saved = move || self.state.get().is_some_and(|s| s.present);
+        icon_button(
+            d.shell.ui_ctx,
+            SAVE,
+            "本机片单",
+            move || d.focus.get() == Focus::Save,
+            saved,
+            move || {
+                d.shell.note_touch_input();
+                self.activate(d)
+            },
+        )
+        .test_id("save-video")
+        .accessibility_state(move || selection(saved()))
+        .opacity(move || if self.busy.get() { 0.45_f32 } else { 1. })
+    }
+}

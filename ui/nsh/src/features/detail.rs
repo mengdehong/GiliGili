@@ -1,3 +1,4 @@
+mod actions;
 mod article;
 mod collections;
 mod download;
@@ -8,6 +9,7 @@ mod notes;
 mod phone;
 mod queue;
 mod saved;
+mod workflow;
 
 use std::sync::Arc;
 
@@ -69,6 +71,11 @@ enum Focus {
     Author,
     Tab(usize),
     Phone(phone::Item),
+    Action(actions::Button),
+    Description,
+    CommentHeading,
+    MainComment(usize),
+    Recommendation(usize),
     CommentTool(CommentTool),
     Row(usize),
 }
@@ -101,6 +108,11 @@ struct Details {
     drawer_panel: ElementRef,
     drawer_tool: Signal<Option<CommentTool>>,
     panel: ElementRef,
+    main_comments: ElementRef,
+    recommendations: ElementRef,
+    recommendation_offset: Stored<f32>,
+    main_comment_start: Stored<usize>,
+    read_comments: Signal<bool>,
     scroll: Stored<ScrollEvent>,
     related: Signal<Vec<Card>>,
     related_state: Signal<RelatedState>,
@@ -113,20 +125,25 @@ struct Details {
 
 #[derive(Clone, Copy)]
 enum Workspace {
-    Phone(Option<phone::Panel>),
-    LargeScreen(Option<notes::Panel>),
+    Phone(Option<actions::Panel>),
+    LargeScreen(Option<notes::Panel>, Option<actions::Panel>),
 }
 
 impl Workspace {
-    fn phone(self) -> Option<phone::Panel> {
+    fn phone(self) -> Option<actions::Panel> {
         if let Self::Phone(panel) = self {
             panel
         } else {
             None
         }
     }
+    fn actions(self) -> Option<actions::Panel> {
+        match self {
+            Self::Phone(p) | Self::LargeScreen(_, p) => p,
+        }
+    }
     fn notes(self) -> Option<notes::Panel> {
-        if let Self::LargeScreen(panel) = self {
+        if let Self::LargeScreen(panel, _) = self {
             panel
         } else {
             None
@@ -261,7 +278,7 @@ impl Details {
 
         on_host_event("lab.shortcut", move |e| {
             let Some(key) = e.as_str() else { return };
-            if self.workspace.phone().is_some_and(|p| p.visible()) {
+            if self.workspace.actions().is_some_and(|p| p.visible()) {
                 return;
             }
             self.player.handle_shortcut(
@@ -326,14 +343,28 @@ impl Details {
                 data.get()
                     .local()
                     .is_none()
-                    .then(|| phone::Panel::new(shell)),
+                    .then(|| actions::Panel::new(shell)),
             ),
             UiFamily::LargeScreen => Workspace::LargeScreen(
                 (data.get().is_upload() && data.get().video.aid().is_some())
                     .then(|| notes::Panel::new(shell)),
+                data.get().is_upload().then(|| actions::Panel::new(shell)),
             ),
         };
         let phone = workspace.phone();
+        let links = rich::Links::new(shell, data.get().is_upload(), move || {
+            player.key("pause");
+        });
+        let discussion = Discussion::new(
+            shell,
+            if phone.is_some() {
+                mobile_client::replies::Topic::phone_video(&data.get().video)
+            } else {
+                mobile_client::replies::Topic::video(&data.get().video)
+            },
+            links,
+        );
+        let read_comments = signal(false);
         let inline = computed(move || {
             let mut policy = shell.policy();
             let ime = phone.is_some() && keyboard_height().0 > policy.safe_area.bottom;
@@ -341,6 +372,10 @@ impl Details {
                 policy.safe_area.bottom = keyboard_height().0;
             }
             let mut layout = Layout::read(policy, false, player.inline_aspect());
+            if layout.two_pane && (read_comments.get() || discussion.in_replies()) {
+                layout.player_h = layout.player_h.min(layout.h * 0.35);
+                layout.summary_h = layout.h - layout.player_h;
+            }
             if ime {
                 layout.player_h = layout.player_h.min((layout.h - 164.).max(1.));
             }
@@ -370,12 +405,25 @@ impl Details {
                 return Arc::<[Tab]>::from(phone::TABS);
             }
             let has_chapters = player.chapter_count() > 0;
-            Self::tabs_for(&data.get(), queued, has_chapters, shell.family)
+            let tabs = Self::tabs_for(&data.get(), queued, has_chapters, shell.family);
+            if inline.get().two_pane && tabs.contains(&Tab::Comments) {
+                tabs.iter()
+                    .copied()
+                    .filter(|t| *t != Tab::Comments)
+                    .collect()
+            } else {
+                tabs
+            }
         });
-        let initial_tab = tabs.get_untracked()[0];
-        let links = rich::Links::new(shell, data.get().is_upload(), move || {
-            player.key("pause");
-        });
+        let initial_tab = if inline.get_untracked().two_pane {
+            tabs.get_untracked()
+                .iter()
+                .copied()
+                .find(|tab| matches!(tab, Tab::Queue | Tab::Parts | Tab::Collection))
+                .unwrap_or(tabs.get_untracked()[0])
+        } else {
+            tabs.get_untracked()[0]
+        };
         let this = Self {
             shell,
             data,
@@ -395,24 +443,21 @@ impl Details {
             drawer_panel: element_ref(),
             drawer_tool: signal(None),
             panel: element_ref(),
+            main_comments: element_ref(),
+            recommendations: element_ref(),
+            recommendation_offset: stored(0.),
+            main_comment_start: stored(0),
+            read_comments,
             scroll: stored(ScrollEvent::default()),
             related,
             related_state: signal(RelatedState::Idle),
             get_related: Task::new(),
             workspace,
-            discussion: Discussion::new(
-                shell,
-                if phone.is_some() {
-                    mobile_client::replies::Topic::phone_video(&data.get().video)
-                } else {
-                    mobile_client::replies::Topic::video(&data.get().video)
-                },
-                links,
-            ),
+            discussion,
             links,
             saved: saved::Button::new(shell, data),
         };
-        if let Some(panel) = phone {
+        if let Some(panel) = workspace.actions() {
             panel.bind(this);
         }
         if this.player.has_episodes() {
@@ -464,6 +509,9 @@ impl Details {
                 this.discussion.show();
             }
         }
+        if shell.family == UiFamily::LargeScreen && this.data.get().local().is_none() {
+            this.observe_workspace();
+        }
         effect(move || {
             let list = this.tabs.get();
             let current = this.tab.get_untracked();
@@ -491,6 +539,7 @@ impl Details {
             effect(move || {
                 let tab = this.tab.get();
                 let wants_related = tab == Tab::Related
+                    || (this.inline.get().two_pane && !player.fills_window())
                     || (phone.is_some() && tab == Tab::About)
                     || player.drawer.get() == Some(FullscreenDrawerTab::Related)
                     || player.needs_recommendations();
@@ -643,7 +692,11 @@ impl Details {
     }
 
     fn back(self) {
-        if self.workspace.phone().is_some_and(|p| p.key(self, "back")) {
+        if self
+            .workspace
+            .actions()
+            .is_some_and(|p| p.key(self, "back"))
+        {
             return;
         }
         if self.locator.back() || self.links.key("back") {
@@ -653,6 +706,11 @@ impl Details {
             return;
         }
         if self.discussion.key("back") {
+            return;
+        }
+        if self.read_comments.get_untracked() && !self.player.fills_window() {
+            self.read_comments.set(false);
+            self.focus.set(Focus::CommentHeading);
             return;
         }
         if self.player.back() {
@@ -935,7 +993,7 @@ impl Details {
             self.back();
             return;
         }
-        if self.workspace.phone().is_some_and(|p| p.key(self, key)) {
+        if self.workspace.actions().is_some_and(|p| p.key(self, key)) {
             return;
         }
         if self.locator_key(key) || self.links.key(key) {
@@ -958,6 +1016,12 @@ impl Details {
             return;
         }
         if self.discussion.key(key) {
+            return;
+        }
+        if self.inline.get_untracked().two_pane
+            && self.data.get().local().is_none()
+            && self.workspace_key(key)
+        {
             return;
         }
         if let Some(panel) = self.workspace.phone()
@@ -1151,7 +1215,8 @@ impl Details {
     fn render(self) -> View {
         let g = self.layout;
         let ctx = self.shell.ui_ctx;
-        let tv_inline_card = move || !self.player.fills_window() && ctx.get().is_tv();
+        let tv_inline_card =
+            move || !self.player.fills_window() && (ctx.get().is_tv() || g.get().two_pane);
         view()
             .size_full()
             .bg(rgb(tokens::BG))
@@ -1160,7 +1225,7 @@ impl Details {
                     .size_full()
                     .accessibility_elements_hidden(move || {
                         self.links.visible()
-                            || self.workspace.phone().is_some_and(|p| p.visible())
+                            || self.workspace.actions().is_some_and(|p| p.visible())
                             || self.locator.visible()
                             || self.player.downloading.get()
                             || self.player.menu_open()
@@ -1175,7 +1240,7 @@ impl Details {
                             .h(move || px(g.get().player_h))
                             .rounded(move || {
                                 px(if tv_inline_card() {
-                                    tokens::radius::XL
+                                    tokens::radius::SM
                                 } else {
                                     0.
                                 })
@@ -1207,7 +1272,7 @@ impl Details {
                     )
                     .child(match self.workspace {
                         Workspace::Phone(panel) => self.phone_workspace(panel),
-                        Workspace::LargeScreen(_) => self.large_workspace(),
+                        Workspace::LargeScreen(..) => self.large_workspace(),
                     })
                     .child(self.saved.confirmation(self)),
             )
@@ -1221,7 +1286,7 @@ impl Details {
             .child(self.links.layer())
             .child(self.locator_layer())
             .child(when(self.player.downloading, move || download::page(self)))
-            .children(self.workspace.phone().map(|p| p.layer(self)))
+            .children(self.workspace.actions().map(|p| p.layer(self)))
     }
 
     fn select_tab(self, index: usize) {
@@ -1238,6 +1303,8 @@ impl Details {
     fn comment_tool(self, tool: CommentTool, drawer: bool) {
         let panel = if drawer {
             self.drawer_panel
+        } else if self.inline.get_untracked().two_pane {
+            self.main_comments
         } else {
             self.panel
         };
@@ -1275,7 +1342,7 @@ impl Details {
         };
         let content = if !drawer && self.workspace.phone().is_some() {
             self.discussion
-                .phone_view(self.panel, focused, press, move || self.phone_login())
+                .phone_view(self.panel, focused, press, move || self.action_login())
         } else {
             self.discussion.view(
                 |list| {
@@ -1396,6 +1463,13 @@ impl Details {
             .bg(rgb(tokens::BG))
             .flex_col()
             .overflow_hidden()
+            .pl(move || {
+                px(if g.get().two_pane {
+                    if self.shell.tv { 12. } else { 24. }
+                } else {
+                    0.
+                })
+            })
             .border_l(move || px(if g.get().two_pane { 1. } else { 0. }))
             .border_color(tokens::hairline())
             .left(move || {
@@ -1423,7 +1497,11 @@ impl Details {
                             && self.count() > 1)
                             .then(|| self.locator_button(false))
                     }))
-                    .child(body),
+                    .child(body)
+                    .child(when(
+                        move || self.split_recommendations(),
+                        move || self.sidebar_recommendations(),
+                    )),
             )
             .child(replies)
             .child(when(
@@ -1667,10 +1745,6 @@ impl Details {
     /// Focusable list row helper — strictly guards focus ring via `ctx.shows_focus_ring()`
     /// so touch taps never leave a stuck blue focus border (`detail.rs:1058` fix).
     fn row(self, at: Position) -> View {
-        self.row_indexed(at.index())
-    }
-
-    fn row_indexed(self, index: usize) -> View {
         let ctx = self.shell.ui_ctx;
         let base = view()
             .w_full()
@@ -1678,12 +1752,12 @@ impl Details {
             .hover(|s| s.bg(rgb(tokens::HOVER)))
             .on_press(move || {
                 self.shell.note_touch_input();
-                self.choose(index);
+                self.choose(at.index());
             });
         focus_ring_only(
             base,
             ctx,
-            move || self.focus.get() == Focus::Row(index),
+            move || self.focus.get() == Focus::Row(at.index()),
             tokens::radius::MD,
         )
     }
@@ -1707,6 +1781,9 @@ impl Details {
                     },
                 )
                 .element_ref(&self.panel)
+                .on_scroll(move |event: &ScrollEvent| {
+                    self.scroll.replace(*event);
+                })
                 .estimated_item_size(px(62.))
                 .content_padding(px(tokens::space::SM + 2.))
                 .flex_1(),
@@ -1737,11 +1814,14 @@ impl Details {
         index: impl Fn() -> usize + Copy + 'static,
         grid_tile: bool,
         drawer: bool,
+        secondary: bool,
     ) -> View {
         let ctx = self.shell.ui_ctx;
         let cover = self.related_cover(index, if grid_tile { 480 } else { 360 });
         let focused = move || {
-            if drawer {
+            if secondary {
+                self.focus.get() == Focus::Recommendation(index())
+            } else if drawer {
                 self.drawer_row(FullscreenDrawerTab::Related).get() == index()
             } else {
                 self.tab.get() == Tab::Related && self.focus.get() == Focus::Row(index())
@@ -1749,12 +1829,30 @@ impl Details {
         };
         let open = move || {
             self.shell.note_touch_input();
-            if drawer {
+            if secondary {
+                self.focus.set(Focus::Recommendation(index()));
+                self.choose_in(Tab::Related, index());
+            } else if drawer {
                 self.choose_drawer(FullscreenDrawerTab::Related, index());
             } else {
                 self.choose_in(Tab::Related, index());
             }
         };
+        if !drawer && self.workspace.actions().is_some() {
+            let row = VideoRow {
+                cover,
+                width: computed(move || if ctx.get().is_tv() { 115. } else { 96. }),
+            };
+            return row.sidebar(index, focused, open, move || {
+                self.shell.note_touch_input();
+                self.focus.set(if secondary {
+                    Focus::Recommendation(index())
+                } else {
+                    Focus::Row(index())
+                });
+                self.more_related(index());
+            });
+        }
         if !grid_tile {
             return VideoRow {
                 cover,
@@ -1814,6 +1912,10 @@ impl Details {
         }
     }
     fn related_list(self, drawer: bool) -> impl IntoElement {
+        self.recommendation_rows(drawer, false)
+    }
+
+    fn recommendation_rows(self, drawer: bool, secondary: bool) -> impl IntoElement {
         let columns = computed(move || {
             if drawer {
                 self.shell.policy().drawer_related_columns()
@@ -1828,7 +1930,7 @@ impl Details {
             }
             let columns = columns.get();
             let list = list(count, move |at| {
-                self.related_card(move || at.index(), columns == 2, drawer)
+                self.related_card(move || at.index(), columns == 2, drawer, secondary)
                     .bind_test_id(move || {
                         format!(
                             "{}-related-{}",
@@ -1852,8 +1954,15 @@ impl Details {
             if drawer {
                 self.drawer_list(FullscreenDrawerTab::Related, list)
             } else {
-                list.element_ref(&self.panel)
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+                list.on_scroll(move |event: &ScrollEvent| {
+                    self.recommendation_offset.replace(event.offset.y.0.max(0.));
+                })
+                .element_ref(if secondary {
+                    &self.recommendations
+                } else {
+                    &self.panel
+                })
+                .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
             }
             .into_element()
         })
@@ -1938,6 +2047,9 @@ impl Details {
         .flex_1()
         .estimated_item_size(px(60.))
         .initial_scroll_index(start)
+        .on_scroll(move |event: &ScrollEvent| {
+            self.scroll.replace(*event);
+        })
         .row_gap(px(tokens::space::XS))
         .content_padding(px(tokens::space::SM + 2.))
         .element_ref(&self.panel)
@@ -2193,7 +2305,7 @@ mod tests {
         );
         let layout = Layout::read(tv, false, 16. / 9.);
         assert!(layout.two_pane && layout.summary_h > 150.);
-        assert_eq!((layout.x, layout.y), (24., 20.));
+        assert_eq!((layout.x, layout.y), (24., 60.));
         for (width, height) in [(412., 915.), (915., 412.), (985., 600.)] {
             let ctx = make_ctx(
                 DeviceKind::Handheld,

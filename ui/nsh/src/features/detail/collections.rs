@@ -30,6 +30,12 @@ impl Details {
         let selected = computed(move || self.data.get().collection_index(self.player.part.get()));
         let data = self.data.get();
         let tv = self.shell.tv;
+        let large = self.shell.family == UiFamily::LargeScreen;
+        let height = if large {
+            if tv { 62. } else { 50. }
+        } else {
+            78.
+        };
         let collection = data.video.collection.as_ref();
         let title = collection.map_or_else(String::new, |c| c.title.clone());
         let count = collection.map_or(0, |c| c.episodes.len());
@@ -50,7 +56,13 @@ impl Details {
             self.row(at)
                 .role(AccessibilityRole::Button)
                 .accessibility_state(move || selection(active()))
-                .h(px(if tv { 86. } else { 78. }))
+                .h(move || {
+                    px(if large && at.index() == 0 {
+                        if tv { 70. } else { 60. }
+                    } else {
+                        height
+                    })
+                })
                 .flex_row()
                 .items_center()
                 .gap(px(10.))
@@ -84,6 +96,17 @@ impl Details {
                         },
                     )
                     .otherwise(move || {
+                        if large {
+                            let cover = VideoCover::new(self.shell.ui_ctx, move || {
+                                episode().map_or_else(Default::default, |v| kit::media::Video {
+                                    title: v.title,
+                                    cover: catalog::thumbnail(v.cover.as_deref(), 224),
+                                    duration: v.duration,
+                                    ..Default::default()
+                                })
+                            });
+                            return cover.playlist_entry(active);
+                        }
                         view()
                             .flex_1()
                             .flex_row()
@@ -134,8 +157,11 @@ impl Details {
                 )
         })
         .element_ref(&self.panel)
+        .on_scroll(move |event: &ScrollEvent| {
+            self.scroll.replace(*event);
+        })
         .flex_1()
-        .estimated_item_size(px(if tv { 86. } else { 78. }))
+        .estimated_item_size(px(height))
         .row_gap(px(4.))
         .content_padding(px(8.))
     }
@@ -167,6 +193,9 @@ impl Details {
                 )
         })
         .element_ref(&self.panel)
+        .on_scroll(move |event: &ScrollEvent| {
+            self.scroll.replace(*event);
+        })
         .flex_1()
         .initial_scroll_index(selected.unwrap_or_default())
         .estimated_item_size(px(58.))

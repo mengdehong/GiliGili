@@ -28,8 +28,29 @@ fn tablet_keeps_the_active_episode_list_and_comments_sort_across_layouts() -> Re
         assert!(ui.screen().id("id:phone-detail").is_err());
         assert!((summary.origin.y.0 - stage.origin.y.0 - stage.size.height.0).abs() < 2.);
         assert_eq!(browser.origin.x.0 >= stage.size.width.0 - 1., beside);
-        if !beside {
+        if beside {
+            let comments = rect("id:detail-main-comments");
+            assert!(comments.origin.y.0 > summary.origin.y.0);
+            assert!(comments.origin.x.0 + comments.size.width.0 <= browser.origin.x.0);
+            for target in [
+                "id:detail-like",
+                "id:detail-coin",
+                "id:detail-favorite",
+                "id:detail-description",
+                "id:save-video",
+                "id:comment-refresh",
+            ] {
+                let area = rect(target);
+                assert!(
+                    area.origin.x.0 >= stage.origin.x.0 - 1.
+                        && area.origin.x.0 + area.size.width.0 <= browser.origin.x.0 + 1.,
+                    "{target} outside main pane"
+                );
+            }
+            assert!(ui.shows("相关推荐"));
+        } else {
             assert!((browser.origin.y.0 - summary.origin.y.0 - summary.size.height.0).abs() < 2.);
+            assert!(ui.screen().id("id:detail-main-comments").is_err());
         }
     }
     key(&mut ui, "right")?;

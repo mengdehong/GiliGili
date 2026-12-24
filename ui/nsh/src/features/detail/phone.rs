@@ -1,17 +1,6 @@
-mod actions;
 use super::*;
 use crate::kit::focus::focus_chrome;
-pub(super) use actions::Panel;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Button {
-    Follow,
-    Like,
-    Coin,
-    Favorite,
-    Download,
-    Share,
-}
+use actions::{Button, Panel};
 
 pub(super) const TABS: [Tab; 2] = [Tab::About, Tab::Comments];
 
@@ -22,31 +11,6 @@ const ACTIONS: [Button; 5] = [
     Button::Download,
     Button::Share,
 ];
-
-impl Button {
-    fn info(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Follow => ("detail-follow", "关注", PLUS),
-            Self::Like => ("detail-like", "点赞", THUMB),
-            Self::Coin => ("detail-coin", "投币", COINS),
-            Self::Favorite => ("detail-favorite", "收藏", STAR),
-            Self::Download => ("download-open", "下载", DOWNLOAD),
-            Self::Share => ("detail-share", "分享", SHARE),
-        }
-    }
-
-    fn caption(self, stats: Option<&app_core::video::VideoStats>) -> String {
-        stats
-            .and_then(|s| match self {
-                Self::Like => s.likes,
-                Self::Coin => s.coins,
-                Self::Favorite => s.favorites,
-                _ => None,
-            })
-            .filter(|&v| v > 0)
-            .map_or_else(|| self.info().1.to_owned(), number)
-    }
-}
 
 fn stats(values: Option<&app_core::video::VideoStats>, published: Option<u64>) -> String {
     [
@@ -658,7 +622,7 @@ impl Details {
             ),
             when(
                 move || !self.player.fills_window(),
-                move || self.discussion.phone_replies(move || self.phone_login()),
+                move || self.discussion.phone_replies(move || self.action_login()),
             ),
         )
         .test_id("phone-detail")

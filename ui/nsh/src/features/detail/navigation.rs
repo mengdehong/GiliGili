@@ -20,6 +20,7 @@ pub(super) struct Bookmark {
     pub sort: Sort,
     pub notes: Option<notes::Saved>,
     pub offset: f32,
+    pub related_offset: f32,
     pub expanded: bool,
     pub anchor: Option<app_core::links::CommentAnchor>,
 }
@@ -286,8 +287,21 @@ impl Details {
             sort: self.discussion.sort.get_untracked(),
             notes: self.workspace.notes().and_then(notes::Panel::save),
             offset: self.scroll.get().offset.y.0,
+            related_offset: self.recommendation_offset.get(),
             expanded: self.about_expanded.get_untracked(),
-            anchor: self.discussion.current_anchor(),
+            anchor: self.discussion.current_anchor().or_else(|| {
+                if !self.inline.get_untracked().two_pane {
+                    return None;
+                }
+                let index = if let Focus::MainComment(i) = focus {
+                    i
+                } else {
+                    self.main_comment_start.get()
+                };
+                (index > 0)
+                    .then(|| self.discussion.row_anchor(index))
+                    .flatten()
+            }),
         };
         self.player.leave();
         Some(state)
@@ -313,7 +327,12 @@ impl Details {
     }
 
     pub(super) fn follow(self, target: Target, index: usize) {
-        if let Some(previous) = self.bookmark(Focus::Row(index)) {
+        let focus = if self.focus.get_untracked() == Focus::Recommendation(index) {
+            Focus::Recommendation(index)
+        } else {
+            Focus::Row(index)
+        };
+        if let Some(previous) = self.bookmark(focus) {
             self.nav
                 .path
                 .with(|path| path.push(Previous::Video(Box::new(previous))));
@@ -377,10 +396,16 @@ impl Details {
         if resume.tab == Tab::Notes {
             self.show_notes();
         }
-        if resume.tab == Tab::Comments {
+        if resume.tab == Tab::Comments
+            || self.inline.get_untracked().two_pane && resume.anchor.is_some()
+        {
             self.discussion.anchor.replace(resume.anchor);
             if resume.anchor.is_some() {
-                self.focus.set(Focus::Row(0));
+                if resume.tab == Tab::Comments {
+                    self.focus.set(Focus::Row(0));
+                } else if matches!(resume.focus, Focus::MainComment(_)) {
+                    self.focus.set(Focus::MainComment(0));
+                }
             }
             self.discussion.show();
         }
@@ -398,11 +423,28 @@ impl Details {
             {
                 return;
             }
+            if self.split_recommendations() || resume.tab == Tab::Related {
+                let panel = if self.split_recommendations() {
+                    self.recommendations
+                } else {
+                    self.panel
+                };
+                if let Focus::Recommendation(i) = resume.focus {
+                    panel.scroll_to_index(i as u32, Percentage(0.4), px(0.), false);
+                }
+                if resume.related_offset > 0. {
+                    panel.scroll_to_offset(px(resume.related_offset), false);
+                }
+            }
             if let Some(index) = index {
                 self.focus.set(Focus::Row(index));
-                self.panel
-                    .scroll_to_index(index as u32, Percentage(0.4), px(0.), false);
-            } else if resume.tab == Tab::About && resume.offset > 1. {
+                if resume.tab != Tab::Related || resume.related_offset <= 0. {
+                    self.panel
+                        .scroll_to_index(index as u32, Percentage(0.4), px(0.), false);
+                }
+            } else if (resume.tab == Tab::About || self.split_recommendations())
+                && resume.offset > 1.
+            {
                 self.panel.scroll_to_offset(px(resume.offset), false);
             }
         });

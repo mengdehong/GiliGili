@@ -121,7 +121,8 @@ impl Details {
                         })
                     };
                     let selected = move || at.index() == current;
-                    self.row(at)
+                    let row = self
+                        .row(at)
                         .role(AccessibilityRole::Button)
                         .label(move || {
                             item().map_or_else(String::new, |c| {
@@ -135,14 +136,28 @@ impl Details {
                             } else {
                                 transparent()
                             }
-                        })
-                        .flex_row()
+                        });
+                    if self.shell.family == UiFamily::LargeScreen {
+                        let cover = VideoCover::new(self.shell.ui_ctx, move || {
+                            item().map_or_else(Default::default, |v| kit::media::Video {
+                                title: v.title().to_owned(),
+                                duration: v.duration(),
+                                cover: v.cover_url(224),
+                                ..Default::default()
+                            })
+                        });
+                        return row
+                            .h(px(if tv { 62. } else { 50. }))
+                            .justify_center()
+                            .child(cover.playlist_entry(selected));
+                    }
+                    row.flex_row()
                         .items_center()
                         .gap(px(9.))
-                        .h(px(if tv { 83. } else { 76. }))
+                        .h(px(76.))
                         .child(
                             view()
-                                .w(px(if tv { 100. } else { 91. }))
+                                .w(px(91.))
                                 .aspect_ratio(16. / 9.)
                                 .rounded(px(5.))
                                 .overflow_hidden()
@@ -167,7 +182,7 @@ impl Details {
                                     text(move || {
                                         item().map_or_else(String::new, |v| v.title().to_owned())
                                     })
-                                    .text_size(px(if tv { 16. } else { 14. }))
+                                    .text_size(px(14.))
                                     .text_color(move || {
                                         rgb(if selected() { ACCENT } else { PRIMARY })
                                     })
@@ -181,13 +196,22 @@ impl Details {
                                         let tag = if selected() { "当前  " } else { "" };
                                         format!("{tag}第 {} 条   {length}", at.index() + 1)
                                     },
-                                    if tv { 14. } else { 12. },
+                                    12.,
                                     MUTED,
                                 )),
                         )
                 })
                 .element_ref(&self.panel)
-                .estimated_item_size(px(if tv { 83. } else { 76. }))
+                .on_scroll(move |event: &ScrollEvent| {
+                    self.scroll.replace(*event);
+                })
+                .estimated_item_size(px(if tv {
+                    62.
+                } else if self.shell.family == UiFamily::LargeScreen {
+                    50.
+                } else {
+                    76.
+                }))
                 .content_padding(px(6.))
                 .row_gap(px(4.))
                 .flex_1(),

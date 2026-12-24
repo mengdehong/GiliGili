@@ -96,6 +96,15 @@ impl Discussion {
         this
     }
 
+    pub(super) fn row_anchor(self, index: usize) -> Option<CommentAnchor> {
+        self.rows.with_untracked(|rows| {
+            rows.get(index).map(|row| CommentAnchor {
+                id: row.id,
+                root: None,
+            })
+        })
+    }
+
     pub(super) fn current_anchor(self) -> Option<CommentAnchor> {
         self.thread
             .get()
