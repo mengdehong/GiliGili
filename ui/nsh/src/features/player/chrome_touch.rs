@@ -130,7 +130,7 @@ impl Player {
                         .left(px(tokens::space::MD))
                         .bg(tokens::player::floating_btn_bg())
                         .border_1()
-                        .border_color(tokens::hairline())
+                        .border_color(tokens::hairline)
                         .rounded(px(tokens::radius::XS))
                         .px(px(tokens::space::SM))
                         .py(px(tokens::space::XS))
@@ -280,7 +280,7 @@ impl Player {
                                 .px(px(tokens::space::SM))
                                 .py(px(2.))
                                 .rounded(px(tokens::radius::XS))
-                                .bg(rgb(tokens::status::WARNING_TINT))
+                                .bg(tokens::status::WARNING_TINT)
                                 .child(label("试看", 12., tokens::status::WARNING))
                         },
                     ))

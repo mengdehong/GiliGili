@@ -470,7 +470,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .max_w(px(420.))
             .flex_row()
             .border_b_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .children(self.methods().map(move |(item, name, method)| {
                 let active = move || self.form.method.get() == method;
                 self.control(item, name, active)
@@ -489,11 +489,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                             })
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || {
-                                rgb(if active() {
+                                (if active() {
                                     tokens::ACCENT
                                 } else {
                                     tokens::MUTED
                                 })
+                                .rgba()
                             }),
                     )
                     .child(when(active, || {
@@ -503,7 +504,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                             .w(px(32.))
                             .h(px(3.))
                             .rounded(px(2.))
-                            .bg(rgb(tokens::ACCENT))
+                            .bg(tokens::ACCENT)
                     }))
             }))
     }
@@ -519,7 +520,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .gap(px(10.))
             .px(px(12.))
             .h(move || px(if ctx.get().is_tv() { 60. } else { 54. }))
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .rounded(px(tokens::radius::LG))
             .border(move || {
                 px(if shows_focus(ctx.get(), focused()) {
@@ -530,13 +531,13 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             })
             .border_color(move || {
                 if shows_focus(ctx.get(), focused()) {
-                    rgb(tokens::FOCUS_RING)
+                    tokens::FOCUS_RING.rgba()
                 } else if f
                     .editing
                     .get()
                     .is_some_and(|it| it == leading || it == trailing)
                 {
-                    rgb(tokens::ACCENT).opacity(0.85)
+                    tokens::ACCENT.rgba().opacity(0.85)
                 } else {
                     tokens::hairline_strong()
                 }
@@ -567,15 +568,15 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     46.
                 })
             })
-            .text_color(rgb(tokens::INK))
-            .selection_color(Hsla::from(rgb(tokens::ACCENT)))
-            .caret_color(Hsla::from(rgb(tokens::ACCENT)))
+            .text_color(tokens::INK)
+            .selection_color(Hsla::from(tokens::ACCENT.rgba()))
+            .caret_color(Hsla::from(tokens::ACCENT.rgba()))
             .text_size(move || {
                 px(TypeScale::for_distance(self.shell.ui_ctx.get().distance).body + 2.)
             })
             .max_length(limit)
             .placeholder(placeholder)
-            .placeholder_color(Hsla::from(rgb(tokens::META)))
+            .placeholder_color(Hsla::from(tokens::META.rgba()))
             .element_ref(&input)
             .test_id(match item {
                 Item::Country => "login-country",
@@ -631,7 +632,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             self.control(item, name, || false)
                 .h(px(42.))
                 .px(px(1.))
-                .child(text(name).text_size(size).text_color(rgb(tokens::ACCENT)))
+                .child(text(name).text_size(size).text_color(tokens::ACCENT))
         };
         view()
             .flex_row()
@@ -654,11 +655,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                         .rounded(px(tokens::radius::XS))
                         .border_1()
                         .border_color(move || {
-                            rgb(if f.agreed.get() {
+                            (if f.agreed.get() {
                                 tokens::ACCENT
                             } else {
                                 tokens::INPUT
                             })
+                            .rgba()
                         })
                         .bg(move || {
                             if f.agreed.get() {
@@ -667,16 +669,16 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                 tokens::transparent()
                             }
                         })
-                        .child(when(f.agreed, || icon(DONE, 15., || rgb(tokens::ACCENT)))),
+                        .child(when(f.agreed, || icon(DONE, 15., || tokens::ACCENT.rgba()))),
                 )
                 .child(
                     text("我已阅读并同意")
                         .text_size(size)
-                        .text_color(rgb(tokens::MUTED)),
+                        .text_color(tokens::MUTED),
                 ),
             )
             .child(link(Item::Terms, "用户协议"))
-            .child(text("和").text_color(rgb(tokens::MUTED)).text_size(size))
+            .child(text("和").text_color(tokens::MUTED).text_size(size))
             .child(link(Item::Privacy, "隐私政策"))
     }
 
@@ -684,7 +686,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
         let f = self.form;
         let ctx = self.shell.ui_ctx;
         let password = computed(move || f.password());
-        let divider = || view().w(px(1.)).h(px(21.)).bg(tokens::hairline_strong());
+        let divider = || view().w(px(1.)).h(px(21.)).bg(tokens::hairline_strong);
         let message = move || {
             if f.method.get() == Method::Qr {
                 String::new()
@@ -700,8 +702,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .child(when(
                 move || !f.masked.get().is_empty(),
                 move || {
-                    text(move || format!("绑定手机  {}", f.masked.get()))
-                        .text_color(rgb(tokens::INK))
+                    text(move || format!("绑定手机  {}", f.masked.get())).text_color(tokens::INK)
                 },
             ))
             .child(when(
@@ -724,9 +725,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                     .flex_row()
                                     .items_center()
                                     .gap(px(3.))
-                                    .child(
-                                        text("+").text_size(px(16.)).text_color(rgb(tokens::INK)),
-                                    )
+                                    .child(text("+").text_size(px(16.)).text_color(tokens::INK))
                                     .child(self.field(
                                         Item::Country,
                                         "区号",
@@ -737,7 +736,9 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                     .child(divider())
                             },
                         ))
-                        .child(when(password, || icon(PROFILE, 21., || rgb(tokens::MUTED))))
+                        .child(when(password, || {
+                            icon(PROFILE, 21., || tokens::MUTED.rgba())
+                        }))
                         .child(dynamic(move || {
                             if password.get() {
                                 self.field(
@@ -769,7 +770,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                 SHIELD
                             },
                             21.,
-                            || rgb(tokens::MUTED),
+                            || tokens::MUTED.rgba(),
                         )
                     }))
                     .child(dynamic(move || {
@@ -799,11 +800,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                         .test_id("login-reveal")
                         .child(dynamic(move || {
                             icon(if f.reveal.get() { EYE } else { HIDDEN }, 21., move || {
-                                rgb(if f.reveal.get() {
+                                (if f.reveal.get() {
                                     tokens::ACCENT
                                 } else {
                                     tokens::MUTED
                                 })
+                                .rgba()
                             })
                         }))
                     }))
@@ -830,11 +832,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                             })
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(move || {
-                                                rgb(if self.enabled(Item::Send) {
+                                                (if self.enabled(Item::Send) {
                                                     tokens::ACCENT
                                                 } else {
                                                     tokens::META
                                                 })
+                                                .rgba()
                                             }),
                                         ),
                                 )
@@ -855,11 +858,12 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     })
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
                     .text_color(move || {
-                        rgb(if message().is_empty() {
+                        (if message().is_empty() {
                             tokens::META
                         } else {
                             tokens::INK
                         })
+                        .rgba()
                     }),
                 ),
             )
@@ -902,7 +906,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             } else {
                 40.
             };
-            icon(BRAND_MARK, size, || rgb(tokens::INK))
+            icon(BRAND_MARK, size, || tokens::INK.rgba())
         }))
     }
 
@@ -925,7 +929,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                         if self.image.get().is_some() {
                             rgb(0xffffff)
                         } else {
-                            rgb(tokens::CHROME)
+                            tokens::CHROME.rgba()
                         }
                     })
                     .items_center()
@@ -945,7 +949,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                     REFRESH
                                 },
                                 32.,
-                                || rgb(tokens::MUTED),
+                                || tokens::MUTED.rgba(),
                             )
                         },
                     )),
@@ -953,7 +957,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .child(
                 text(move || self.message.get())
                     .text_center()
-                    .text_color(rgb(tokens::MUTED))
+                    .text_color(tokens::MUTED)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body)),
             )
             .child(button(
@@ -1036,7 +1040,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                             move || self.login_qr(),
                                         ))
                                         .child(when(expanded, || {
-                                            view().w(px(1.)).h(px(236.)).bg(tokens::hairline())
+                                            view().w(px(1.)).h(px(236.)).bg(tokens::hairline)
                                         }))
                                         .child(when(
                                             move || {

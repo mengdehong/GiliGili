@@ -2,6 +2,9 @@ use super::*;
 use crate::sidebar::Sidebar;
 use app_core::dynamics::AttachmentKind;
 use app_core::feed::preferences::FilterField;
+use mobile_client::preferences::appearance::{
+    AccentChoice, AppearanceMode, DarkTheme, FONT_SCALES, LightTheme,
+};
 use mobile_client::preferences::feed::TextField;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +30,11 @@ pub(super) enum Setting {
     Feed,
     Navigation,
     Density,
+    ThemeMode,
+    DayTheme,
+    NightTheme,
+    AccentColor,
+    FontSize,
     ManageAccounts,
     QuickFavorite,
     FavoriteFolder,
@@ -154,6 +162,11 @@ impl Setting {
             Self::Rules => ("settings-comment-rules", "弹幕屏蔽词"),
             Self::Feed => ("settings-feed", "首页推荐与过滤"),
             Self::Navigation => ("settings-home-start", "启动时打开"),
+            Self::ThemeMode => ("settings-mode", "外观模式"),
+            Self::DayTheme => ("settings-light-theme", "浅色主题"),
+            Self::NightTheme => ("settings-dark-theme", "深色主题"),
+            Self::AccentColor => ("settings-accent", "强调色"),
+            Self::FontSize => ("settings-text-size", "文字大小"),
             Self::Density => ("settings-density", "卡片密度"),
         }
     }
@@ -303,6 +316,28 @@ impl Setting {
                     PgcKind::Opening => p.opening = v,
                     PgcKind::Ending => p.ending = v,
                 },
+            ),
+            Self::ThemeMode => choices(p.appearance.mode, AppearanceMode::ALL, |p, v| {
+                p.appearance.mode = v
+            }),
+            Self::DayTheme => choices(
+                p.appearance.light,
+                LightTheme::ALL.map(|v| (v, v.label())),
+                |p, v| p.appearance.light = v,
+            ),
+            Self::NightTheme => choices(
+                p.appearance.dark,
+                DarkTheme::ALL.map(|v| (v, v.label())),
+                |p, v| p.appearance.dark = v,
+            ),
+            Self::AccentColor => choices(p.appearance.accent, AccentChoice::ALL, |p, v| {
+                p.appearance.accent = v
+            }),
+            Self::FontSize => choices(
+                p.appearance.font_scale,
+                std::iter::once((None, "跟随系统".to_owned()))
+                    .chain(FONT_SCALES.iter().map(|&v| (Some(v), format!("{v}%")))),
+                |p, v| p.appearance.font_scale = v,
             ),
             Self::Density => choices(
                 p.card_density,

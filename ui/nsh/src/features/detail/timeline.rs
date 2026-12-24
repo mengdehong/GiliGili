@@ -24,7 +24,7 @@ impl Details {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
-                    .hover(|s| s.bg(rgb(tokens::HOVER)))
+                    .hover(|s| s.bg(tokens::HOVER))
                     .on_press(move || {
                         self.shell.note_touch_input();
                         if drawer {
@@ -50,7 +50,7 @@ impl Details {
                         })
                         .flex_1()
                         .number_of_lines(2)
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .text_size(px(scale.body)),
                     );
                 focus_ring_only(item, ctx, focused, tokens::radius::SM)

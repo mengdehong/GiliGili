@@ -189,7 +189,7 @@ impl Editor {
             .items_center()
             .h(move || px(ctx.get().sheet_row_height()))
             .border_b_1()
-            .border_b_color(tokens::hairline())
+            .border_b_color(tokens::hairline)
             .child(
                 toolbar_button(
                     ctx,
@@ -208,7 +208,7 @@ impl Editor {
                 text(page.info().1)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(tokens::INK)),
+                    .text_color(tokens::INK),
             )
     }
 

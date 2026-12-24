@@ -126,7 +126,7 @@ impl Editor {
             .w_full()
             .flex_none()
             .border_b_1()
-            .border_b_color(tokens::hairline())
+            .border_b_color(tokens::hairline)
             .h(move || px(ctx.get().sheet_row_height()))
             .items_center()
             .gap(px(tokens::space::XS))

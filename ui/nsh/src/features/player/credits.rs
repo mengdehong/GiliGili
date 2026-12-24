@@ -190,7 +190,7 @@ impl Player {
                     .label(title)
                     .rounded(px(tokens::radius::MD))
                     .border(move || px(kit::focus::focus_border_width(ctx.get())))
-                    .border_color(rgb(tokens::FOCUS_RING))
+                    .border_color(tokens::FOCUS_RING)
                     .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::DRAWER_ALPHA))
                     .px(px(tokens::space::MD + 2.))
                     .h(move || {

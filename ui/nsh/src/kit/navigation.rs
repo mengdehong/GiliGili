@@ -50,11 +50,11 @@ pub fn destinations<T: Copy + 'static>(
     if horizontal {
         return view()
             .test_id("bottom-nav")
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .flex_none()
             .w_full()
             .border_t_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .pb(move || px(ctx.get().overscan_padding().bottom))
             .pl(move || px(ctx.get().overscan_padding().left + tokens::space::XS))
             .pr(move || px(ctx.get().overscan_padding().right + tokens::space::XS))
@@ -77,11 +77,12 @@ pub fn destinations<T: Copy + 'static>(
                         let focused = move || focused(value);
                         let active = move || active(value);
                         let tint = move || {
-                            rgb(if active() {
+                            (if active() {
                                 tokens::ACCENT
                             } else {
                                 tokens::MUTED
                             })
+                            .rgba()
                         };
                         let button = view()
                             .test_id(id)
@@ -171,13 +172,14 @@ pub fn destinations<T: Copy + 'static>(
         let size = design::RAIL_ICON * scale;
         let glyph = move || {
             icon(glyph, size, move || {
-                rgb(if shows_focus(ctx.get(), focused()) || active() {
+                (if shows_focus(ctx.get(), focused()) || active() {
                     tokens::ACCENT
                 } else if policy.family() == crate::policy::UiFamily::LargeScreen {
                     tokens::INK
                 } else {
                     tokens::MUTED
                 })
+                .rgba()
             })
             .into_element()
         };
@@ -225,7 +227,7 @@ pub fn destinations<T: Copy + 'static>(
                         .right(px(4.))
                         .size(px(8. * scale))
                         .rounded(px(5.))
-                        .bg(rgb(tokens::status::DANGER))
+                        .bg(tokens::status::DANGER)
                 },
             )
         }));
@@ -236,11 +238,12 @@ pub fn destinations<T: Copy + 'static>(
                     .text_size(px(14. * scale))
                     .number_of_lines(1)
                     .text_color(move || {
-                        rgb(if active() {
+                        (if active() {
                             tokens::ACCENT
                         } else {
                             tokens::INK
                         })
+                        .rgba()
                     })
             },
         ));
@@ -249,11 +252,11 @@ pub fn destinations<T: Copy + 'static>(
 
     view()
         .test_id("side-rail")
-        .bg(rgb(tokens::CHROME))
+        .bg(tokens::CHROME)
         .flex_none()
         .flex_col()
         .border_r_1()
-        .border_color(tokens::hairline())
+        .border_color(tokens::hairline)
         .pl(move || px(ctx.get().safe_area.left))
         .pt(move || {
             px(if policy.family() == crate::policy::UiFamily::Phone {
@@ -309,7 +312,7 @@ pub fn destinations<T: Copy + 'static>(
                                 view()
                                     .w(move || px(button.get()))
                                     .h(px(1.))
-                                    .bg(tokens::hairline()),
+                                    .bg(tokens::hairline),
                             )
                     });
                     let stack = view()
@@ -392,12 +395,12 @@ pub fn toolbar_at(
     view()
         .w_full()
         .flex_none()
-        .bg(rgb(tokens::CHROME))
+        .bg(tokens::CHROME)
         .pt(move || px(ctx.get().overscan_padding().top))
         .pl(move || px(ctx.get().overscan_padding().left + inset()))
         .pr(move || px(ctx.get().overscan_padding().right + inset()))
         .border_b_1()
-        .border_color(rgb(tokens::BORDER))
+        .border_color(tokens::BORDER)
         .child(
             view()
                 .w_full()
@@ -533,7 +536,7 @@ impl SectionBar {
             .child(
                 view()
                     .border_b_1()
-                    .border_color(tokens::hairline())
+                    .border_color(tokens::hairline)
                     .h(move || px(if ctx.get().is_tv() { 54. } else { 47. }))
                     .justify_center()
                     .on_layout(move |b: &Bounds<Points>| self.width.set(b.size.width.0))
@@ -619,11 +622,11 @@ impl SectionBar {
                             design::TAB_FONT
                         })
                     })
-                    .text_color(rgb(if active {
+                    .text_color(if active {
                         tokens::ACCENT
                     } else {
                         tokens::MUTED
-                    }))
+                    })
                     .font_weight(if active {
                         tokens::TITLE_WEIGHT
                     } else {
@@ -634,10 +637,6 @@ impl SectionBar {
     }
 
     pub fn divider(self) -> View {
-        view()
-            .h(px(16.))
-            .w(px(1.))
-            .mx(px(5.))
-            .bg(rgb(tokens::BORDER))
+        view().h(px(16.)).w(px(1.)).mx(px(5.)).bg(tokens::BORDER)
     }
 }

@@ -150,7 +150,7 @@ pub(super) fn page(
         .test_id("article")
         .absolute()
         .inset_0()
-        .bg(rgb(BG))
+        .bg(BG)
         .child(dynamic(move || match state.get() {
             Some(Ok(saved)) => untracked(|| Reader::new(shell, nav, grid_link, saved).render()),
             pending => view()
@@ -483,13 +483,13 @@ impl Reader {
                 .border_2()
                 .border_color(move || {
                     if self.focused(i) {
-                        rgb(ACCENT)
+                        ACCENT.rgba()
                     } else {
                         transparent()
                     }
                 })
                 .rounded(px(6.))
-                .hover(|s| s.bg(rgb(RAISED)))
+                .hover(|s| s.bg(RAISED))
                 .on_press(move || {
                     self.shell.keys.set(false);
                     self.activate(i)
@@ -497,7 +497,7 @@ impl Reader {
                 .child(label(title, font, PRIMARY))
         };
         view()
-            .bg(rgb(BAR))
+            .bg(BAR)
             .flex_none()
             .child(
                 view()
@@ -535,10 +535,10 @@ impl Reader {
                     })),
             )
             .child(
-                view().h(px(2.)).bg(rgb(DIVIDER)).child(
+                view().h(px(2.)).bg(DIVIDER).child(
                     view()
                         .h_full()
-                        .bg(rgb(ACCENT))
+                        .bg(ACCENT)
                         .w(move || relative(f32::from(self.progress.get()) / 100.)),
                 ),
             )
@@ -551,7 +551,7 @@ impl Reader {
         view()
             .absolute()
             .inset_0()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .child(
                 view()
                     .size_full()
@@ -602,9 +602,9 @@ impl Reader {
             .bottom_0()
             .right_0()
             .w(move || relative(if wide() { 0.38 } else { 1. }))
-            .bg(rgb(BG))
+            .bg(BG)
             .border_l_1()
-            .border_color(rgb(DIVIDER))
+            .border_color(DIVIDER)
             .child(
                 view()
                     .flex_1()
@@ -716,12 +716,12 @@ impl Reader {
             .w_full()
             .pb(px(15.))
             .border_b_1()
-            .border_color(rgb(DIVIDER))
+            .border_color(DIVIDER)
             .child(
                 text(doc.title.clone())
                     .text_size(px(if tv { 31. } else { 25. }))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(PRIMARY)),
+                    .text_color(PRIMARY),
             )
             .child(doc.author.as_ref().map(|person| {
                 let uid = person.id;
@@ -737,7 +737,7 @@ impl Reader {
             }))
             .child((!info.is_empty()).then(|| {
                 text(info.join("  ·  "))
-                    .text_color(rgb(MUTED))
+                    .text_color(MUTED)
                     .text_size(px(if tv { 17. } else { 14. }))
             }))
     }
@@ -760,7 +760,7 @@ impl Reader {
                     .border_2()
                     .border_color(move || {
                         if selected() {
-                            rgb(ACCENT)
+                            ACCENT.rgba()
                         } else {
                             transparent()
                         }
@@ -771,7 +771,7 @@ impl Reader {
                     .p(px(9.))
                     .items_center()
                     .rounded(px(8.))
-                    .bg(rgb(RAISED))
+                    .bg(RAISED)
                     .gap(px(10.))
                     .role(AccessibilityRole::Button)
                     .label(format!("打开{label}"))
@@ -789,15 +789,15 @@ impl Reader {
                         text(label.clone())
                             .flex_1()
                             .min_w_0()
-                            .text_color(rgb(PRIMARY))
+                            .text_color(PRIMARY)
                             .text_size(px(if tv { 20. } else { 16. }))
                             .number_of_lines(3),
                     )
                     .child(icon(CHEVRON_RIGHT, if tv { 22. } else { 18. }, || {
-                        rgb(MUTED)
+                        MUTED.rgba()
                     }))
             }
-            Some(Block::Rule) => view().h(px(1.)).bg(rgb(DIVIDER)),
+            Some(Block::Rule) => view().h(px(1.)).bg(DIVIDER),
             Some(&Block::Image(i)) => {
                 let picture = &doc.body.images[i];
                 let ratio = signal(picture.size.map_or(1.78, |(w, h)| w as f32 / h as f32));
@@ -823,7 +823,7 @@ impl Reader {
                     .overflow_hidden()
                     .test_id(&format!("article-image-{i}"))
                     .accessibility_state(move || selection(selected()))
-                    .bg(rgb(BAR))
+                    .bg(BAR)
                     .items_center()
                     .justify_center()
                     .role(AccessibilityRole::Button)
@@ -872,7 +872,7 @@ impl Reader {
                                 .inset_0()
                                 .rounded(px(6.))
                                 .border_2()
-                                .border_color(rgb(ACCENT))
+                                .border_color(ACCENT)
                                 .pointer_events(PointerEvents::None)
                         },
                     ))
@@ -918,7 +918,7 @@ impl Reader {
         let topic = text("")
             .text_size(move || px(size()))
             .line_height(move || px(size() * 1.58))
-            .text_color(rgb(if quote { MUTED } else { PRIMARY }))
+            .text_color(if quote { MUTED } else { PRIMARY })
             .when(heading, |t| t.font_weight(FontWeight::BOLD))
             .when(code, |t| t.font_family("monospace"))
             .children(runs.iter().map(|run| {
@@ -936,7 +936,7 @@ impl Reader {
                     .when(span.strike, |t| t.line_through())
                     .when_some(run.reference, |t, i| {
                         t.underline()
-                            .text_color(rgb(ACCENT))
+                            .text_color(ACCENT)
                             .on_press(move || self.link(i))
                     })
                     .into_element()
@@ -944,9 +944,9 @@ impl Reader {
         view()
             .w_full()
             .when(heading, |v| v.pt(px(8.)))
-            .when(code, |v| v.bg(rgb(BAR)).p(px(12.)).rounded(px(6.)))
+            .when(code, |v| v.bg(BAR).p(px(12.)).rounded(px(6.)))
             .when(quote, |v| {
-                v.border_l(px(3.)).border_color(rgb(ACCENT)).pl(px(12.))
+                v.border_l(px(3.)).border_color(ACCENT).pl(px(12.))
             })
             .child(topic)
     }

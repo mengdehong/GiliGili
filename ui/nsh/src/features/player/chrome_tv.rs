@@ -87,7 +87,7 @@ impl Player {
                         .left(move || px(ctx.get().fullscreen_hud_insets().left))
                         .bg(tokens::player::floating_btn_bg())
                         .border_1()
-                        .border_color(tokens::hairline())
+                        .border_color(tokens::hairline)
                         .rounded(px(tokens::radius::SM))
                         .px(px(tokens::space::SM))
                         .py(px(tokens::space::XS))
@@ -115,7 +115,7 @@ impl Player {
                                 .py(px(tokens::space::SM + 2.))
                                 .bg(tokens::player::floating_btn_bg())
                                 .border_1()
-                                .border_color(tokens::hairline_strong())
+                                .border_color(tokens::hairline_strong)
                                 .child(label(s, TypeScale::TEN_FOOT.label, tokens::player::INK)),
                         )
                 })
@@ -152,7 +152,7 @@ impl Player {
                         .rounded_full()
                         .bg(tokens::player::floating_btn_bg())
                         .border_1()
-                        .border_color(tokens::hairline_strong())
+                        .border_color(tokens::hairline_strong)
                         .flex_row()
                         .items_center()
                         .gap(px(tokens::space::XS + 2.))
@@ -175,7 +175,7 @@ impl Player {
                     .child(
                         view()
                             .h_full()
-                            .bg(rgb(tokens::ACCENT))
+                            .bg(tokens::ACCENT)
                             .w(move || relative(progress().clamp(0., 1.))),
                     ),
             )
@@ -245,7 +245,7 @@ impl Player {
                                 .px(px(tokens::space::SM))
                                 .py(px(tokens::space::XS))
                                 .rounded(px(tokens::radius::XS))
-                                .bg(rgb(tokens::status::WARNING_TINT))
+                                .bg(tokens::status::WARNING_TINT)
                                 .child(label(
                                     "试看",
                                     TypeScale::TEN_FOOT.badge,

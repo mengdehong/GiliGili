@@ -24,7 +24,7 @@ pub fn search_trigger(
             .label("搜索")
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .on_press(press)
-            .child(icon(SEARCH, 20., || rgb(tokens::INK)));
+            .child(icon(SEARCH, 20., || tokens::INK.rgba()));
         return super::focus::focus_chrome(button, ctx, focused, || false, tokens::radius::SM);
     }
 
@@ -44,21 +44,21 @@ pub fn search_field(
         .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
         .px(px(tokens::space::MD))
         .rounded(px(tokens::radius::MD))
-        .bg(rgb(tokens::CHROME))
+        .bg(tokens::CHROME)
         .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
         .border_color(move || {
             if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
+                tokens::FOCUS_RING.rgba()
             } else {
                 tokens::hairline()
             }
         })
         .select_text_on_focus(true)
         .max_length(limit)
-        .text_color(rgb(tokens::INK))
+        .text_color(tokens::INK)
         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
         .placeholder(placeholder)
-        .placeholder_color(Hsla::from(rgb(tokens::MUTED)))
+        .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
         .return_key_type(ReturnKeyType::Search)
 }
 
@@ -130,9 +130,13 @@ pub fn search_surface(
                 } else {
                     tokens::radius::LG
                 }))
-                .bg(rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA))
+                .bg(move || {
+                    tokens::POPOVER
+                        .rgba()
+                        .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
+                })
                 .border_1()
-                .border_color(tokens::hairline())
+                .border_color(tokens::hairline)
                 .p(px(tokens::space::MD))
                 .gap(px(tokens::space::SM))
                 .overflow_hidden(),
@@ -163,19 +167,19 @@ pub fn query_button(
         .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
         .border_color(move || {
             if shows_focus(ctx.get(), query_focused()) {
-                rgb(tokens::FOCUS_RING)
+                tokens::FOCUS_RING.rgba()
             } else {
                 tokens::hairline()
             }
         })
         .bg(move || {
             if shows_focus(ctx.get(), query_focused()) {
-                rgb(tokens::FOCUS_SURFACE)
+                tokens::FOCUS_SURFACE.rgba()
             } else {
-                rgb(tokens::SURFACE)
+                tokens::SURFACE.rgba()
             }
         })
-        .hover(|s| s.bg(rgb(tokens::RAISED)))
+        .hover(|s| s.bg(tokens::RAISED))
         .active(|s| s.opacity(0.76))
         .role(AccessibilityRole::Button)
         .label(move || format!("编辑搜索关键词 {}", term()))
@@ -184,11 +188,12 @@ pub fn query_button(
         .child(dynamic(move || {
             let size = ControlScale::for_distance(ctx.get().distance).icon * 0.8;
             icon(SEARCH, size, move || {
-                rgb(if shows_focus(ctx.get(), query_focused()) {
+                (if shows_focus(ctx.get(), query_focused()) {
                     tokens::ACCENT
                 } else {
                     tokens::MUTED
                 })
+                .rgba()
             })
         }))
         .child(
@@ -197,7 +202,7 @@ pub fn query_button(
                 .flex_1()
                 .min_w_0()
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(rgb(tokens::INK))
+                .text_color(tokens::INK)
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         )
@@ -221,21 +226,22 @@ pub fn query_field(
             .gap(px(8.))
             .px(px(10.))
             .rounded(px(4.))
-            .bg(rgb(tokens::BORDER))
+            .bg(tokens::BORDER)
             .border_1()
             .border_color(move || {
-                rgb(if shows_focus(ctx.get(), focused()) {
+                (if shows_focus(ctx.get(), focused()) {
                     tokens::FOCUS_RING
                 } else {
                     tokens::INPUT
                 })
+                .rgba()
             })
-            .hover(|v| v.bg(rgb(tokens::HOVER)))
+            .hover(|v| v.bg(tokens::HOVER))
             .role(AccessibilityRole::Button)
             .label(format!("编辑搜索关键词 {term}"))
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .on_press(press)
-            .child(icon(SEARCH, 16., || rgb(tokens::INK)))
+            .child(icon(SEARCH, 16., || tokens::INK.rgba()))
             .child(
                 text(term)
                     .test_id("search-heading")
@@ -243,7 +249,7 @@ pub fn query_field(
                     .flex_1()
                     .number_of_lines(1)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                    .text_color(rgb(tokens::INK)),
+                    .text_color(tokens::INK),
             ),
     )
 }

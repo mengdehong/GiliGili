@@ -22,7 +22,7 @@ impl Notice {
         };
         view().p(px(12.)).child(
             text(title)
-                .text_color(rgb(color))
+                .text_color(color)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label)),
         )
     }
@@ -51,20 +51,20 @@ impl Notice {
             .px(px(16.))
             .child(when(
                 move || roomy.get(),
-                move || icon(glyph, 24., move || rgb(color)),
+                move || icon(glyph, 24., move || color.rgba()),
             ))
             .child(
                 text(title)
                     .text_size(move || px(scale().body))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(tokens::INK))
+                    .text_color(tokens::INK)
                     .number_of_lines(3),
             )
             .child(detail.map(|message| {
                 text(message)
                     .max_w(px(400.))
                     .text_size(move || px(scale().label))
-                    .text_color(rgb(tokens::MUTED))
+                    .text_color(tokens::MUTED)
             }))
     }
     pub fn action(

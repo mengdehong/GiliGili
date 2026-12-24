@@ -38,10 +38,10 @@ impl Popover {
             .test_id(self.id)
             .w(move || px(self.width.min(ctx.get().safe_width() - 24.)))
             .h(height)
-            .bg(rgb(tokens::POPOVER).opacity(0.98))
+            .bg(move || tokens::POPOVER.rgba().opacity(0.98))
             .rounded(px(tokens::radius::SM))
             .border_1()
-            .border_color(tokens::hairline_strong())
+            .border_color(tokens::hairline_strong)
             .overflow_hidden()
             .on_mouse_enter(move |_: &MouseEvent| hover(true))
             .on_mouse_leave(move |_: &MouseEvent| hover(false))
@@ -52,7 +52,7 @@ impl Popover {
                     .items_center()
                     .pl(px(12.))
                     .border_b_1()
-                    .border_color(tokens::hairline())
+                    .border_color(tokens::hairline)
                     .child(
                         text(self.title)
                             .flex_1()
@@ -61,7 +61,7 @@ impl Popover {
                                 move || px(TypeScale::for_distance(ctx.get().distance).label),
                             )
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .number_of_lines(1),
                     )
                     .child(icon_button(
@@ -133,10 +133,10 @@ pub(crate) fn step_slider(
                     .indicator_style(|s| {
                         s.h(px(4.))
                             .rounded_full()
-                            .bg(rgb(tokens::MUTED).opacity(0.3))
+                            .bg(move || tokens::MUTED.rgba().opacity(0.3))
                     })
-                    .range_style(|s| s.h_full().bg(rgb(tokens::ACCENT)).rounded_full())
-                    .thumb_style(|s| s.size(px(15.)).rounded_full().bg(rgb(tokens::INK)))
+                    .range_style(|s| s.h_full().bg(tokens::ACCENT).rounded_full())
+                    .thumb_style(|s| s.size(px(15.)).rounded_full().bg(tokens::INK))
                     .on_change(move |v: &SliderValue| {
                         if let SliderValue::Single(v) = v {
                             change(v.round().clamp(0., f64::from(maximum)) as u16);
@@ -148,7 +148,7 @@ pub(crate) fn step_slider(
             text(caption)
                 .w(move || px(if ctx.get().is_tv() { 56. } else { 44. }))
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(rgb(tokens::INK)),
+                .text_color(tokens::INK),
         );
     focus_chrome(row, ctx, focused, || false, tokens::radius::SM)
 }

@@ -123,7 +123,7 @@ impl Header {
             move || browser.focused(Focus::Filter(count + usize::from(shelf().playable())));
         view()
             .flex_none()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .test_id("creator-section")
             .child(
                 view()
@@ -140,15 +140,15 @@ impl Header {
                             + if ctx.get().is_tv() { 24. } else { 16. })
                     })
                     .gap(px(tokens::space::MD))
-                    .bg(rgb(tokens::CHROME))
+                    .bg(tokens::CHROME)
                     .border_b_1()
-                    .border_color(tokens::hairline())
+                    .border_color(tokens::hairline)
                     .child(
                         view()
                             .size(move || px(if ctx.get().is_tv() { 54. } else { 44. }))
                             .rounded_full()
                             .overflow_hidden()
-                            .bg(rgb(tokens::RAISED))
+                            .bg(tokens::RAISED)
                             .child(
                                 image(move || {
                                     ImageSrc::from(
@@ -179,7 +179,7 @@ impl Header {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).section)
                                 })
-                                .text_color(rgb(tokens::INK))
+                                .text_color(tokens::INK)
                                 .font_weight(FontWeight::MEDIUM)
                                 .number_of_lines(1)
                                 .test_id("creator-name"),
@@ -189,7 +189,7 @@ impl Header {
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).meta)
                                     })
-                                    .text_color(rgb(tokens::MUTED))
+                                    .text_color(tokens::MUTED)
                                     .number_of_lines(1),
                             ),
                     )
@@ -219,13 +219,13 @@ impl Header {
                                         browser.open(Target::Live(room));
                                     }
                                 })
-                                .child(icon(LIVE, 17., || rgb(tokens::ACCENT)))
+                                .child(icon(LIVE, 17., || tokens::ACCENT.rgba()))
                                 .child(
                                     text("直播中")
                                         .text_size(move || {
                                             px(TypeScale::for_distance(ctx.get().distance).label)
                                         })
-                                        .text_color(rgb(tokens::ACCENT))
+                                        .text_color(tokens::ACCENT)
                                         .number_of_lines(1),
                                 );
                             focus_chrome(base, ctx, focused, || true, tokens::radius::MD)
@@ -247,7 +247,7 @@ impl Header {
                     .pl(move || px(browser.left_inset() + tokens::space::SM))
                     .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
                     .border_b_1()
-                    .border_color(tokens::hairline())
+                    .border_color(tokens::hairline)
                     .children((0..=4).map(move |i| {
                         let title = move || {
                             if i < 4 {

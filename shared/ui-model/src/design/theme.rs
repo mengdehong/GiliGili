@@ -327,3 +327,89 @@ impl DarkTheme {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentChoice {
+    #[default]
+    Theme,
+    Blue,
+    Jade,
+    Rose,
+    Violet,
+    Amber,
+}
+
+impl AccentChoice {
+    pub const ALL: [(Self, &'static str); 6] = [
+        (Self::Theme, "跟随主题"),
+        (Self::Blue, "天蓝"),
+        (Self::Jade, "青绿"),
+        (Self::Rose, "樱粉"),
+        (Self::Violet, "紫罗兰"),
+        (Self::Amber, "琥珀"),
+    ];
+
+    fn colors(self, dark: bool, base: Base, family: Accent) -> AccentColors {
+        let fill = match self {
+            Self::Theme => return family.colors(dark),
+            Self::Blue => return Accent::Blue.colors(dark),
+            Self::Jade => return Accent::Jade.colors(dark),
+            Self::Rose => {
+                if dark {
+                    0xff9dba
+                } else {
+                    0xa02959
+                }
+            }
+            Self::Violet => {
+                if dark {
+                    0xc0afff
+                } else {
+                    0x6540ac
+                }
+            }
+            Self::Amber => {
+                if dark {
+                    0xf6ba6b
+                } else {
+                    0x884608
+                }
+            }
+        };
+        AccentColors {
+            fill,
+            hover: shade(fill, base.ink, 12),
+            active: shade(fill, base.ink, 20),
+            selection: shade(base.background, fill, 13),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub base: Base,
+    pub status: StatusColors,
+    pub accent: AccentColors,
+    pub on_accent: u32,
+    pub divider: u32,
+    pub player_accent: u32,
+}
+
+impl Palette {
+    pub fn new(light: LightTheme, night: DarkTheme, accent: AccentChoice, dark: bool) -> Palette {
+        let (base, family) = if dark { night.palette() } else { light.palette() };
+        Palette {
+            base,
+            status: if dark {
+                StatusColors::DARK
+            } else {
+                StatusColors::LIGHT
+            },
+            accent: accent.colors(dark, base, family),
+            on_accent: if dark { 0x0c1b29 } else { 0xffffff },
+            player_accent: accent.colors(true, night.palette().0, night.palette().1).fill,
+            divider: if dark { 0xffffff } else { 0x0 },
+        }
+    }
+}

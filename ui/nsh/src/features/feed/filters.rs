@@ -263,7 +263,7 @@ fn large_toolbar(b: Browser) -> View {
                 .test_id(&format!("search-filter-{i}"))
                 .px(px(if compact { 3. } else { 6. }))
                 .gap(px(4.))
-                .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)));
+                .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()));
                 line = line.child(control);
             }
             line
@@ -691,18 +691,14 @@ pub(super) fn related(b: Browser, user: Rc<Card>) -> View {
                     .test_id("search-more-users"),
                 ),
         )
-        .child(
-            view()
-                .w_full()
-                .rounded(px(6.))
-                .bg(rgb(tokens::SURFACE))
-                .child(crate::kit::focus::focus_chrome(
-                    row,
-                    ctx,
-                    move || b.focused(Focus::Related(false)),
-                    || false,
-                    6.,
-                )),
-        )
+        .child(view().w_full().rounded(px(6.)).bg(tokens::SURFACE).child(
+            crate::kit::focus::focus_chrome(
+                row,
+                ctx,
+                move || b.focused(Focus::Related(false)),
+                || false,
+                6.,
+            ),
+        ))
         .child(label("相关视频", scale.label, tokens::MUTED))
 }

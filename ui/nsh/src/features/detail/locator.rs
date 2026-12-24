@@ -352,9 +352,9 @@ impl Details {
             .px(px(if compact { 5. } else { 16. }))
             .role(AccessibilityRole::Button)
             .label(title.clone())
-            .hover(|v| v.bg(rgb(RAISED)))
+            .hover(|v| v.bg(RAISED))
             .on_press(press)
-            .child(icon(SEARCH, font + 3., || rgb(ACCENT)))
+            .child(icon(SEARCH, font + 3., || ACCENT.rgba()))
             .child((!compact).then(|| label(title, font, ACCENT)))
             .child(
                 label(

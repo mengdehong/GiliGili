@@ -25,11 +25,11 @@ pub(crate) fn avatar(raw: Option<&str>, size: f32) -> impl IntoElement {
         .flex_none()
         .overflow_hidden()
         .rounded(px(size * 0.5))
-        .bg(rgb(RAISED))
+        .bg(RAISED)
         .items_center()
         .justify_center()
         .child(when(show_icon, move || {
-            icon(PROFILE, size * 0.76, || rgb(MUTED))
+            icon(PROFILE, size * 0.76, || MUTED.rgba())
         }))
         .child(source.map(|s| {
             image(ImageSrc::from(s))
@@ -166,11 +166,12 @@ impl VideoCover {
                     .number_of_lines(1)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(move || {
-                        rgb(if selected() {
+                        (if selected() {
                             tokens::ACCENT
                         } else {
                             tokens::INK
                         })
+                        .rgba()
                     }),
             )
             .child(label(
@@ -231,7 +232,7 @@ impl VideoCover {
             })
             .overflow_hidden()
             .rounded(px(radius))
-            .bg(rgb(tokens::RAISED))
+            .bg(tokens::RAISED)
             .child(when(
                 move || url.with(Option::is_some),
                 move || {
@@ -252,7 +253,7 @@ impl VideoCover {
                         .inset_0()
                         .items_center()
                         .justify_center()
-                        .when(grid, |v| v.bg(rgb(tokens::SELECTION)))
+                        .when(grid, |v| v.bg(tokens::SELECTION))
                         .child(dynamic(move || {
                             let glyph =
                                 data.with(|v| v.fallback.as_ref().map_or(PLAY, |pair| pair.0));
@@ -264,7 +265,7 @@ impl VideoCover {
                                 32.
                             };
                             icon(glyph, size, move || {
-                                rgb(if grid { tokens::ACCENT } else { tokens::MUTED })
+                                (if grid { tokens::ACCENT } else { tokens::MUTED }).rgba()
                             })
                         }))
                         .child(when(
@@ -280,7 +281,7 @@ impl VideoCover {
                                 })
                                 .mt(px(5.))
                                 .number_of_lines(1)
-                                .text_color(rgb(tokens::MUTED))
+                                .text_color(tokens::MUTED)
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).meta)
                                 })
@@ -296,7 +297,7 @@ impl VideoCover {
                         .bottom_0()
                         .left_0()
                         .h(px(if grid && !large { 3. } else { 2. }))
-                        .bg(rgb(tokens::ACCENT))
+                        .bg(tokens::ACCENT)
                         .w(move || relative(data.with(|v| v.fraction())))
                 },
             ))
@@ -463,7 +464,7 @@ impl VideoRow {
                         .size(px(34.))
                         .items_center()
                         .justify_center()
-                        .child(icon(MORE_HORIZ, 16., || rgb(tokens::MUTED)))
+                        .child(icon(MORE_HORIZ, 16., || tokens::MUTED.rgba()))
                 },
             ))
     }
@@ -490,7 +491,7 @@ impl VideoRow {
                     .items_center()
                     .justify_center()
                     .bind_test_id(move || format!("related-more-{}", index()))
-                    .child(icon(MORE_VERT, 17., || rgb(tokens::MUTED))),
+                    .child(icon(MORE_VERT, 17., || tokens::MUTED.rgba())),
             )
     }
 
@@ -518,11 +519,11 @@ impl VideoRow {
             .role(AccessibilityRole::Button)
             .label(move || data.get().summary())
             .accessibility_state(move || selection(active() || shows_focus(ctx.get(), focused())))
-            .hover(|s| s.bg(rgb(tokens::HOVER)))
+            .hover(|s| s.bg(tokens::HOVER))
             .active(|s| s.opacity(0.80))
             .bg(move || {
                 if active() {
-                    rgb(tokens::SELECTION)
+                    tokens::SELECTION.rgba()
                 } else {
                     tokens::transparent()
                 }
@@ -546,7 +547,7 @@ impl VideoRow {
                     .child(
                         text(move || data.get().title.clone())
                             .text_size(move || px(if compact { 14. } else { scale().card_title }))
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .number_of_lines(2)
                             .when(compact, |v| v.line_height(px(19.)))
                             .when(!compact, |v| v.font_weight(FontWeight::MEDIUM)),
@@ -560,7 +561,7 @@ impl VideoRow {
                             v.metadata()
                         })
                         .number_of_lines(1)
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .text_size(move || px(if compact { 12. } else { scale().meta }))
                         .when(compact, |v| v.mr(px(24.))),
                     )
@@ -588,7 +589,7 @@ fn more_button(name: &'static str, press: impl Fn() + 'static) -> View {
         .label(name)
         .tooltip(super::controls::icon_hint(name))
         .rounded(px(tokens::radius::MD))
-        .hover(|s| s.bg(rgb(tokens::HOVER)))
-        .active(|s| s.bg(rgb(tokens::PRESSED)))
+        .hover(|s| s.bg(tokens::HOVER))
+        .active(|s| s.bg(tokens::PRESSED))
         .on_press(press)
 }

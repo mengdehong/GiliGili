@@ -67,7 +67,7 @@ fn KitFixture() -> impl IntoElement {
 
     view()
         .size_full()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .child(view().flex_row().items_center().h(px(48.)).child(tabs.view(
             ctx,
             || {
@@ -94,12 +94,12 @@ fn KitFixture() -> impl IntoElement {
         .child(
             text(move || format!("chosen:{}", chosen_tool.get()))
                 .test_id("chosen-tool")
-                .text_color(rgb(tokens::INK)),
+                .text_color(tokens::INK),
         )
         .child(
             text(move || format!("quick:{}", chosen_quick.get()))
                 .test_id("chosen-quick")
-                .text_color(rgb(tokens::INK)),
+                .text_color(tokens::INK),
         )
         .child(floating_pill_button(
             ctx,
@@ -127,7 +127,7 @@ fn KitFixture() -> impl IntoElement {
                         .child(
                             svg(ImageSrc::svg_markup(tokens::icons::UNLOCK))
                                 .size(px(20.))
-                                .text_color(|| rgb(tokens::ACCENT)),
+                                .text_color(|| tokens::ACCENT.rgba()),
                         ),
                 )
                 .child(
@@ -152,7 +152,7 @@ fn KitFixture() -> impl IntoElement {
                     Some(tokens::icons::FRAME),
                     "常规设置",
                     Some("主题与启动项".into()),
-                    text("默认").text_color(rgb(tokens::MUTED)),
+                    text("默认").text_color(tokens::MUTED),
                     true,
                     48.,
                     || false,
@@ -163,7 +163,7 @@ fn KitFixture() -> impl IntoElement {
                     Some(tokens::icons::REPEAT),
                     "播放设置",
                     None,
-                    text("硬解").text_color(rgb(tokens::MUTED)),
+                    text("硬解").text_color(tokens::MUTED),
                     false,
                     48.,
                     || false,
@@ -199,17 +199,14 @@ fn TvSheetFixture() -> impl IntoElement {
     let keyboard = signal(true);
     let ctx = reactive_context(DeviceKind::AndroidTv, keyboard, Some(540.));
     let open = signal(true);
-    view()
-        .size_full()
-        .bg(rgb(tokens::BG))
-        .child(when(open, move || {
-            adaptive_sheet(
-                ctx,
-                SheetConfig::new("tv-drawer", "播放选项").translucent(),
-                move || open.set(false),
-                text("画质选择").text_color(rgb(tokens::INK)),
-            )
-        }))
+    view().size_full().bg(tokens::BG).child(when(open, move || {
+        adaptive_sheet(
+            ctx,
+            SheetConfig::new("tv-drawer", "播放选项").translucent(),
+            move || open.set(false),
+            text("画质选择").text_color(tokens::INK),
+        )
+    }))
 }
 
 #[test]

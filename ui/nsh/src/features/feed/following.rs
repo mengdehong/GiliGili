@@ -157,20 +157,20 @@ impl Following {
                                     .rounded_full()
                                     .border(px(2.))
                                     .border_color(if live || active {
-                                        rgb(tokens::ACCENT)
+                                        tokens::ACCENT.rgba()
                                     } else {
                                         tokens::transparent()
                                     })
                                     .child(if let Some(author) = person {
                                         rich::avatar(author.avatar.as_deref(), 38.).into_element()
                                     } else {
-                                        icon(LIST, 23., || rgb(tokens::MUTED)).into_element()
+                                        icon(LIST, 23., || tokens::MUTED.rgba()).into_element()
                                     })
                                     .children(live.then(|| {
                                         view()
                                             .absolute()
                                             .bottom(px(-3.))
-                                            .bg(rgb(tokens::ACCENT))
+                                            .bg(tokens::ACCENT)
                                             .rounded(px(tokens::radius::SM))
                                             .px(px(4.))
                                             .child(label("直播中", 10., 0xffffff))
@@ -182,7 +182,7 @@ impl Following {
                                             .top(px(0.))
                                             .size(px(9.))
                                             .rounded_full()
-                                            .bg(rgb(tokens::ACCENT))
+                                            .bg(tokens::ACCENT)
                                     }));
                                 let base = view()
                                     .w(px(66.))
@@ -209,11 +209,11 @@ impl Following {
                                     .child(
                                         text(name)
                                             .text_size(px(12.))
-                                            .text_color(rgb(if active {
+                                            .text_color(if active {
                                                 tokens::ACCENT
                                             } else {
                                                 tokens::INK
-                                            }))
+                                            })
                                             .number_of_lines(1)
                                             .max_w(px(62.)),
                                     );
@@ -236,7 +236,7 @@ pub(super) fn guest(b: Browser) -> View {
         .child(
             text("登录后查看关注动态")
                 .text_size(px(17.))
-                .text_color(rgb(tokens::INK)),
+                .text_color(tokens::INK),
         )
         .child(
             view()
@@ -356,14 +356,14 @@ impl Following {
                                         .right_0()
                                         .size(px(6.))
                                         .rounded_full()
-                                        .bg(rgb(tokens::ACCENT))
+                                        .bg(tokens::ACCENT)
                                 }))
                         }))
                         .child(
                             text(name)
                                 .max_w(px(132.))
                                 .number_of_lines(1)
-                                .text_color(rgb(if active { tokens::ACCENT } else { tokens::INK }))
+                                .text_color(if active { tokens::ACCENT } else { tokens::INK })
                                 .text_size(px(scale.label)),
                         );
                     focus_chrome(base, ctx, focused, move || active, tokens::radius::PILL)
@@ -395,7 +395,7 @@ impl Following {
                             )),
                     )
                     .child(chip(authors.len() + 1, "更多".into(), None, false))
-                    .child(view().w(px(1.)).h(px(16.)).bg(tokens::hairline()))
+                    .child(view().w(px(1.)).h(px(16.)).bg(tokens::hairline))
                     .child(chip(authors.len() + 2, "我的动态".into(), None, false)),
             )
         })

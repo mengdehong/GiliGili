@@ -157,14 +157,14 @@ impl Links {
         text("")
             .text_size(px(font))
             .line_height(px(font * 1.56))
-            .text_color(rgb(PRIMARY))
+            .text_color(PRIMARY)
             .children(body.runs.iter().map(|run| {
                 match run {
                     Run::Text(s) => text(s.clone()).into_element(),
                     Run::Link(label, index) => {
                         let action = body.choices[*index].action.clone();
                         text(label.clone())
-                            .text_color(rgb(ACCENT))
+                            .text_color(ACCENT)
                             .underline()
                             .on_press(move || self.activate(action.clone()))
                             .into_element()
@@ -197,7 +197,7 @@ impl Links {
                 view()
                     .size(px(size))
                     .rounded(px(5.))
-                    .bg(rgb(RAISED))
+                    .bg(RAISED)
                     .overflow_hidden()
                     .role(AccessibilityRole::Button)
                     .label(format!("查看第 {} 张图片", index + 1))

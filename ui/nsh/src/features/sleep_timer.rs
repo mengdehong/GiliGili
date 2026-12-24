@@ -140,14 +140,14 @@ impl Clock {
                     .justify_center()
                     .bg(tokens::player::floating_btn_bg())
                     .border_1()
-                    .border_color(tokens::hairline_strong())
+                    .border_color(tokens::hairline_strong)
                     .pointer_events(PointerEvents::None)
                     .child(
                         nsh_core::prelude::text(move || text.get())
                             .text_size(move || {
                                 px(tokens::TypeScale::for_distance(ctx.get().distance).badge)
                             })
-                            .text_color(rgb(tokens::ACCENT))
+                            .text_color(tokens::ACCENT)
                             .number_of_lines(1),
                     ),
             )

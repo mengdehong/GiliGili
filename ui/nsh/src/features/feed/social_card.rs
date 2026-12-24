@@ -58,8 +58,8 @@ impl Browser {
                             let grid = geometry.columns > 1;
                             base.when(grid, |v| {
                                 v.border_1()
-                                    .border_color(rgb(tokens::BORDER))
-                                    .bg(rgb(tokens::SURFACE))
+                                    .border_color(tokens::BORDER)
+                                    .bg(tokens::SURFACE)
                                     .rounded(px(tokens::radius::SM))
                             })
                             .child(large_screen::post(
@@ -96,7 +96,7 @@ fn body(value: &str, lines: u32) -> Text {
     text(value.to_owned())
         .text_size(px(15.))
         .line_height(px(22.))
-        .text_color(rgb(tokens::INK))
+        .text_color(tokens::INK)
         .number_of_lines(lines)
 }
 
@@ -200,7 +200,7 @@ fn post_view(
                 .test_id(&format!("social-original-{id}"))
                 .w_full()
                 .rounded(px(tokens::radius::SM))
-                .bg(rgb(tokens::SURFACE))
+                .bg(tokens::SURFACE)
                 .p(px(tokens::space::MD))
                 .role(AccessibilityRole::Button)
                 .label("查看原动态")
@@ -238,7 +238,7 @@ fn preview_image(url: String) -> impl IntoElement {
     view()
         .absolute()
         .inset_0()
-        .bg(rgb(tokens::RAISED))
+        .bg(tokens::RAISED)
         .items_center()
         .justify_center()
         .child(
@@ -250,7 +250,7 @@ fn preview_image(url: String) -> impl IntoElement {
         .child(when(failed, || {
             view()
                 .absolute()
-                .child(icon(MEDIA_IMAGE, 24., || rgb(tokens::MUTED)))
+                .child(icon(MEDIA_IMAGE, 24., || tokens::MUTED.rgba()))
         }))
 }
 
@@ -301,7 +301,7 @@ fn pictures(id: &str, sources: &[Picture], activate: impl Fn(Action) + Copy + 's
                             .inset_0()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(tokens::BG).opacity(0.56))
+                            .bg(move || tokens::BG.rgba().opacity(0.56))
                             .child(label(format!("+{}", sources.len() - 9), 18., tokens::INK))
                     })),
             );
@@ -373,7 +373,7 @@ fn attachment(
         .w_full()
         .overflow_hidden()
         .rounded(px(tokens::radius::MD))
-        .bg(rgb(tokens::RAISED))
+        .bg(tokens::RAISED)
         .role(AccessibilityRole::Button)
         .label(title.to_owned())
         .on_press(move || activate(target.clone().map_or(Action::Read, Action::Open)))
@@ -389,7 +389,7 @@ fn attachment(
                     .gap(px(tokens::space::SM))
                     .p(px(10.))
                     .child(icon(if live { LIVE } else { PLAY }, 18., || {
-                        rgb(tokens::MUTED)
+                        tokens::MUTED.rgba()
                     }))
                     .child(
                         view()
@@ -424,7 +424,7 @@ fn attachment(
                             .test_id(&format!("social-summary-{id}"))
                             .text_size(px(13.))
                             .line_height(px(18.))
-                            .text_color(rgb(tokens::MUTED))
+                            .text_color(tokens::MUTED)
                             .number_of_lines(2)
                     })),
             )

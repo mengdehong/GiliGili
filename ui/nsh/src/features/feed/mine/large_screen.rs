@@ -203,11 +203,11 @@ impl Browser {
                             .flex_shrink(1.)
                             .min_w_0()
                             .text_size(px(scale.section))
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .font_weight(FontWeight::MEDIUM)
                             .number_of_lines(1),
                     )
-                    .child(icon(CHEVRON_DOWN, 14., || rgb(tokens::MUTED)))
+                    .child(icon(CHEVRON_DOWN, 14., || tokens::MUTED.rgba()))
                     .child(
                         profile
                             .level
@@ -229,14 +229,14 @@ impl Browser {
                         move || ctx.get().safe_width() >= 690.,
                         move || label(details.clone(), scale.label, tokens::MUTED),
                     ))
-                    .child(icon(MORE_HORIZ, 16., || rgb(tokens::MUTED)))
+                    .child(icon(MORE_HORIZ, 16., || tokens::MUTED.rgba()))
             }));
         view()
             .w_full()
             .rounded(px(tokens::radius::SM))
             .border_1()
-            .border_color(tokens::hairline())
-            .bg(rgb(tokens::SURFACE))
+            .border_color(tokens::hairline)
+            .bg(tokens::SURFACE)
             .child(self.mine_button(Account, row, "主账号管理", || false))
     }
 
@@ -357,7 +357,7 @@ impl Browser {
                                 .px(px(4.))
                                 .gap(px(3.))
                                 .child(label(all_title, scale.label, tokens::INK))
-                                .child(icon(CHEVRON_RIGHT, 14., || rgb(tokens::MUTED))),
+                                .child(icon(CHEVRON_RIGHT, 14., || tokens::MUTED.rgba())),
                             format!("{} {all_title}", rail.label()),
                             || false,
                         ),

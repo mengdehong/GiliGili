@@ -176,21 +176,21 @@ impl ScrollableTabs {
             .border(move || px(focus_border_width(ctx.get())))
             .border_color(move || {
                 if is_focused() {
-                    rgb(tokens::FOCUS_RING)
+                    tokens::FOCUS_RING.rgba()
                 } else {
                     tokens::transparent()
                 }
             })
             .bg(move || {
                 if is_focused() {
-                    rgb(tokens::FOCUS_SURFACE)
+                    tokens::FOCUS_SURFACE.rgba()
                 } else if desktop && is_selected() {
-                    rgb(tokens::SELECTION)
+                    tokens::SELECTION.rgba()
                 } else {
                     tokens::transparent()
                 }
             })
-            .hover(|s| s.bg(rgb(tokens::HOVER).opacity(0.65)))
+            .hover(|s| s.bg(move || tokens::HOVER.rgba().opacity(0.65)))
             .active(|s| s.opacity(0.75))
             .role(AccessibilityRole::Tab)
             .label(label_text.clone())
@@ -225,13 +225,14 @@ impl ScrollableTabs {
                                 })
                             })
                             .text_color(move || {
-                                rgb(if desktop && is_selected() {
+                                (if desktop && is_selected() {
                                     tokens::ACCENT
                                 } else if desktop || is_selected() || is_focused() {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED
                                 })
+                                .rgba()
                             })
                             .font_weight(weight)
                             .number_of_lines(1)
@@ -242,11 +243,12 @@ impl ScrollableTabs {
                                 move || px(TypeScale::for_distance(ctx.get().distance).badge),
                             )
                             .text_color(move || {
-                                rgb(if is_selected() {
+                                (if is_selected() {
                                     tokens::MUTED
                                 } else {
                                     tokens::META
                                 })
+                                .rgba()
                             })
                             .number_of_lines(1)
                     })),
@@ -261,7 +263,7 @@ impl ScrollableTabs {
                         .bottom(px(2.))
                         .h(px(2.))
                         .rounded(px(1.))
-                        .bg(rgb(tokens::ACCENT))
+                        .bg(tokens::ACCENT)
                         .pointer_events(PointerEvents::None)
                 },
             ));
@@ -376,11 +378,12 @@ pub fn fixed_tab(
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1)
                 .text_color(move || {
-                    rgb(if selected() {
+                    (if selected() {
                         tokens::ACCENT
                     } else {
                         tokens::INK
                     })
+                    .rgba()
                 }),
         )
         .child(when(selected, || {
@@ -390,7 +393,7 @@ pub fn fixed_tab(
                 .w(px(22.))
                 .h(px(3.))
                 .rounded(px(2.))
-                .bg(rgb(tokens::ACCENT))
+                .bg(tokens::ACCENT)
                 .pointer_events(PointerEvents::None)
         }));
     super::focus::focus_chrome(base, ctx, focused, || false, tokens::radius::SM)

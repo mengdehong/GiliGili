@@ -153,7 +153,7 @@ pub(in crate::features::feed) fn large_bar(b: Browser) -> View {
                                     select(b, i);
                                 },
                             )
-                            .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)))
+                            .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()))
                             .test_id("library-filters"),
                         )
                     }

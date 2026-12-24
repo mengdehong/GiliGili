@@ -192,7 +192,7 @@ impl Details {
                                 Fetch::Idle if empty => format!("第 {number} 页  ·  暂无笔记"),
                                 Fetch::Idle => format!("公开笔记  ·  第 {number} 页"),
                             })
-                            .text_color(rgb(MUTED))
+                            .text_color(MUTED)
                             .number_of_lines(2)
                             .text_size(px(if self.shell.tv { 16. } else { 14. })),
                         ),
@@ -231,7 +231,7 @@ impl Details {
                 .justify_center()
                 .bg(move || {
                     if focused() {
-                        rgb(ACTIVE)
+                        ACTIVE.rgba()
                     } else {
                         transparent()
                     }
@@ -245,7 +245,7 @@ impl Details {
                         .child(
                             text(note.title.clone())
                                 .text_size(px(size))
-                                .text_color(rgb(PRIMARY))
+                                .text_color(PRIMARY)
                                 .number_of_lines(4),
                         )
                         .child((!note.byline.is_empty()).then(|| {

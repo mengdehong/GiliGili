@@ -91,7 +91,7 @@ impl ControlLock {
                     .rounded_full()
                     .bg(move || {
                         if focused() {
-                            rgb(tokens::FOCUS_SURFACE)
+                            tokens::FOCUS_SURFACE.rgba()
                         } else {
                             tokens::player::floating_btn_bg()
                         }
@@ -99,7 +99,7 @@ impl ControlLock {
                     .border(move || px(kit::focus::focus_border_width(ctx.get())))
                     .border_color(move || {
                         if focused() {
-                            rgb(tokens::FOCUS_RING)
+                            tokens::FOCUS_RING.rgba()
                         } else {
                             tokens::player::floating_btn_border()
                         }
@@ -111,7 +111,7 @@ impl ControlLock {
                     })
                     .child(dynamic(move || {
                         let size = tokens::ControlScale::for_distance(ctx.get().distance).icon;
-                        icon(tokens::icons::UNLOCK, size, || rgb(tokens::ACCENT))
+                        icon(tokens::icons::UNLOCK, size, || tokens::ACCENT.rgba())
                     }))
                     .child(
                         text("解锁控件")

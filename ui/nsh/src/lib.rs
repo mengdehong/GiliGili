@@ -449,7 +449,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
     };
     view()
         .size_full()
-        .bg(rgb(BG))
+        .bg(BG)
         .child(dynamic(move || match ready.get() {
             Some(Ok((client, platform))) => untracked(|| {
                 let device_kind = platform.device();
@@ -474,6 +474,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 let keys = signal(tv);
                 let base = policy::reactive_context(device_kind, keys, smallest_width_dp);
                 let preferences = signal(client.preferences());
+                theme::install(preferences);
                 let sidebars = sidebar::Sidebars::new();
                 let ui_ctx = computed(move || {
                     let mut ctx = base.get();

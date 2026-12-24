@@ -166,19 +166,19 @@ impl Discussion {
             .gap(px(tokens::space::SM - 1.))
             .bg(move || {
                 if is_focused() {
-                    rgb(tokens::FOCUS_FILL)
+                    tokens::FOCUS_FILL.rgba()
                 } else {
                     tokens::transparent()
                 }
             })
             .border_color(move || {
                 if is_focused() {
-                    rgb(tokens::FOCUS_RING)
+                    tokens::FOCUS_RING.rgba()
                 } else {
                     transparent()
                 }
             })
-            .hover(|s| s.bg(rgb(tokens::HOVER)))
+            .hover(|s| s.bg(tokens::HOVER))
             .on_press(move || {
                 self.shell.note_touch_input();
                 press(index);
@@ -319,7 +319,7 @@ impl Discussion {
                         .h(px(if self.shell.tv { 38. } else { 32. }))
                         .min_w(px(44.))
                         .px(px(4.))
-                        .child(icon(icon_name, scale.body, move || rgb(tint)))
+                        .child(icon(icon_name, scale.body, move || tint.rgba()))
                         .child(label(caption, scale.meta, tint));
                     kit::focus::focus_chrome(
                         target,
@@ -346,7 +346,7 @@ impl Discussion {
                     .min_w_0()
                     .gap(px(4.))
                     .border_b_1()
-                    .border_color(tokens::hairline())
+                    .border_color(tokens::hairline)
                     .child(
                         view()
                             .role(AccessibilityRole::Button)
@@ -411,7 +411,7 @@ impl Discussion {
                                     .items_center()
                                     .gap(px(3.))
                                     .child(label(title, scale.meta, MUTED))
-                                    .child(icon(CHEVRON_RIGHT, scale.meta, || rgb(MUTED)))
+                                    .child(icon(CHEVRON_RIGHT, scale.meta, || MUTED.rgba()))
                             })),
                     );
             let item = view()

@@ -589,7 +589,7 @@ impl Space {
             .w_full()
             .rounded(px(tokens::radius::MD))
             .overflow_hidden()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .h(move || {
                 px(if ctx.get().content_height() < 460. {
                     if narrow() { 118. } else { 86. }

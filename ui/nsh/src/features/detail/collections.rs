@@ -68,7 +68,13 @@ impl Details {
                 .flex_row()
                 .items_center()
                 .gap(px(10.))
-                .bg(move || if active() { rgb(ACTIVE) } else { transparent() })
+                .bg(move || {
+                    if active() {
+                        ACTIVE.rgba()
+                    } else {
+                        transparent()
+                    }
+                })
                 .child(
                     when(
                         move || at.index() == 0,
@@ -96,7 +102,7 @@ impl Details {
                                 .items_center()
                                 .gap(px(10.))
                                 .test_id("play-collection")
-                                .child(icon(PLAY, 24., || rgb(ACCENT)))
+                                .child(icon(PLAY, 24., || ACCENT.rgba()))
                                 .child(
                                     view()
                                         .flex_1()
@@ -143,7 +149,7 @@ impl Details {
                                 })
                                 .w(px(if tv { 108. } else { 96. }))
                                 .aspect_ratio(16. / 9.)
-                                .bg(rgb(RAISED))
+                                .bg(RAISED)
                                 .rounded(px(4.)),
                             )
                             .child(
@@ -156,7 +162,7 @@ impl Details {
                                         })
                                         .text_size(px(if tv { 17. } else { 14. }))
                                         .text_color(move || {
-                                            rgb(if active() { ACCENT } else { PRIMARY })
+                                            (if active() { ACCENT } else { PRIMARY }).rgba()
                                         })
                                         .number_of_lines(2),
                                     )
@@ -195,7 +201,13 @@ impl Details {
                 .accessibility_state(move || selection(active()))
                 .min_h(px(58.))
                 .justify_center()
-                .bg(move || if active() { rgb(ACTIVE) } else { transparent() })
+                .bg(move || {
+                    if active() {
+                        ACTIVE.rgba()
+                    } else {
+                        transparent()
+                    }
+                })
                 .child(
                     text(move || {
                         let i = at.index();
@@ -208,7 +220,7 @@ impl Details {
                     })
                     .number_of_lines(2)
                     .text_size(px(if tv { 18. } else { 15. }))
-                    .text_color(move || rgb(if active() { ACCENT } else { PRIMARY })),
+                    .text_color(move || (if active() { ACCENT } else { PRIMARY }).rgba()),
                 )
         })
         .element_ref(&self.panel)

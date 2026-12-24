@@ -119,14 +119,16 @@ pub fn adaptive_sheet(
         }
     };
     let panel_bg = move || match presentation() {
-        SheetPresentation::BottomSheet => {
-            rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-        }
+        SheetPresentation::BottomSheet => tokens::POPOVER
+            .rgba()
+            .opacity(tokens::player::SHEET_OPAQUE_ALPHA),
         SheetPresentation::RightDrawer => {
             if translucent {
-                rgb(tokens::POPOVER).opacity(tokens::player::TV_DRAWER_ALPHA)
+                tokens::POPOVER
+                    .rgba()
+                    .opacity(tokens::player::TV_DRAWER_ALPHA)
             } else {
-                rgb(tokens::CHROME)
+                tokens::CHROME.rgba()
             }
         }
     };
@@ -138,7 +140,7 @@ pub fn adaptive_sheet(
         .min_h(move || px(if ctx.get().is_tv() { 60. } else { 52. }))
         .px(px(tokens::space::MD))
         .border_b_1()
-        .border_b_color(tokens::hairline())
+        .border_b_color(tokens::hairline)
         // Omit the mouse `×` close button on TV top-level drawers (TV closes via Back/Menu).
         .child(when(
             move || show_back || !ctx.get().is_tv(),
@@ -151,12 +153,12 @@ pub fn adaptive_sheet(
                     .rounded(px(tokens::radius::MD))
                     .role(AccessibilityRole::Button)
                     .label(dismiss_label)
-                    .hover(|s| s.bg(rgb(tokens::HOVER)))
+                    .hover(|s| s.bg(tokens::HOVER))
                     .active(|s| s.opacity(0.75))
                     .on_press(on_dismiss)
                     .child(dynamic(move || {
                         let size = ControlScale::for_distance(ctx.get().distance).icon;
-                        icon(glyph, size, || rgb(tokens::INK))
+                        icon(glyph, size, || tokens::INK.rgba())
                     }))
             },
         ))
@@ -176,14 +178,14 @@ pub fn adaptive_sheet(
                 .child(
                     text(title)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .font_weight(FontWeight::SEMIBOLD)
                         .number_of_lines(1),
                 )
                 .children(subtitle.map(|sub| {
                     text(sub)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(1)
                 })),
         );
@@ -198,14 +200,14 @@ pub fn adaptive_sheet(
                 SheetPresentation::BottomSheet => 0.,
             })
         })
-        .border_l_color(tokens::hairline())
+        .border_l_color(tokens::hairline)
         .border_t(move || {
             px(match presentation() {
                 SheetPresentation::BottomSheet => 1.,
                 SheetPresentation::RightDrawer => 0.,
             })
         })
-        .border_t_color(tokens::hairline())
+        .border_t_color(tokens::hairline)
         .w(move || {
             let policy = ctx.get();
             match presentation() {
@@ -385,11 +387,12 @@ pub fn option_row(
                 let icon_size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
                 icon(source, icon_size, move || {
                     let is_focused = shows_focus(ctx.get(), focused());
-                    rgb(if is_focused || selected() {
+                    (if is_focused || selected() {
                         tokens::ACCENT
                     } else {
                         tokens::MUTED
                     })
+                    .rgba()
                 })
             })
         }))
@@ -400,13 +403,14 @@ pub fn option_row(
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
                 .text_color(move || {
                     let is_focused = shows_focus(ctx.get(), focused());
-                    rgb(if is_focused {
+                    (if is_focused {
                         tokens::INK
                     } else if selected() {
                         tokens::ACCENT
                     } else {
                         tokens::INK
                     })
+                    .rgba()
                 })
                 .number_of_lines(1),
         )
@@ -416,20 +420,20 @@ pub fn option_row(
                 text(detail.clone())
                     .flex_shrink(1.)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(tokens::MUTED))
+                    .text_color(tokens::MUTED)
                     .number_of_lines(1)
             },
         ))
         .child(when(selected, move || {
             dynamic(move || {
                 let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
-                icon(DONE, size, || rgb(tokens::ACCENT))
+                icon(DONE, size, || tokens::ACCENT.rgba())
             })
         }))
         .children(has_submenu.then(|| {
             dynamic(move || {
                 let size = ControlScale::for_distance(ctx.get().distance).icon * 0.78;
-                icon(CHEVRON_RIGHT, size, || rgb(tokens::MUTED))
+                icon(CHEVRON_RIGHT, size, || tokens::MUTED.rgba())
             })
         }));
 
@@ -554,18 +558,18 @@ pub fn confirmation_dialog(
                         tokens::radius::XL
                     })
                 })
-                .bg(rgb(tokens::POPOVER))
+                .bg(tokens::POPOVER)
                 .border_1()
-                .border_color(tokens::hairline())
+                .border_color(tokens::hairline)
                 .child(
                     text(title)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .children(message.map(|body| {
                     text(body)
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
                 }))
                 .child(actions),

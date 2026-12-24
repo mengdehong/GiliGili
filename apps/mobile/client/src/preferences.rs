@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod feed;
 pub mod navigation;
 pub use ui_model::grid::{CardDensity, GridKind};
@@ -177,6 +178,7 @@ pub struct Preferences {
     pub dynamics: app_core::dynamics::Filters,
     pub feed: FeedPrefs,
     pub navigation: navigation::Navigation,
+    pub appearance: appearance::Appearance,
     pub card_density: CardDensity,
     pub sidebars: SidebarWidths,
     pub grid_widths: GridWidths,
@@ -210,6 +212,7 @@ impl Default for Preferences {
             dynamics: Default::default(),
             feed: FeedPrefs::default(),
             navigation: navigation::Navigation::default(),
+            appearance: Default::default(),
             card_density: CardDensity::default(),
             sidebars: SidebarWidths::default(),
             grid_widths: GridWidths::default(),
@@ -342,6 +345,7 @@ impl Preferences {
     }
 
     pub fn normalized(mut self) -> Self {
+        self.appearance.normalize();
         self.navigation.normalize();
         self.comments.normalize();
         use ui_model::design;
@@ -394,6 +398,7 @@ impl Preferences {
             dynamics: field(&map, "dynamics", default.dynamics),
             feed: field(&map, "feed", default.feed),
             navigation: field(&map, "navigation", default.navigation),
+            appearance: field(&map, "appearance", default.appearance),
             card_density: field(&map, "card_density", default.card_density),
             sidebars: field(&map, "sidebars", default.sidebars),
             grid_widths: field(&map, "grid_widths", default.grid_widths),

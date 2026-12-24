@@ -187,7 +187,7 @@ pub(super) fn page(
         return view()
             .absolute()
             .inset_0()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .test_id("detail")
             .child(
                 Details::new(
@@ -268,7 +268,7 @@ pub(super) fn page(
     view()
         .absolute()
         .inset_0()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .test_id("detail")
         .child(dynamic(move || match loading.get() {
             Some(Ok(data)) => untracked(|| {
@@ -1345,7 +1345,7 @@ impl Details {
             move || !self.player.fills_window() && (ctx.get().is_tv() || g.get().two_pane);
         view()
             .size_full()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .child(
                 view()
                     .size_full()
@@ -1385,7 +1385,7 @@ impl Details {
                             .border_color(move || {
                                 if tv_inline_card() {
                                     if shows_focus(ctx.get(), self.focus.get() == Focus::Player) {
-                                        rgb(tokens::FOCUS_RING)
+                                        tokens::FOCUS_RING.rgba()
                                     } else {
                                         tokens::hairline()
                                     }
@@ -1516,7 +1516,7 @@ impl Details {
             .w_full()
             .px(px(tokens::space::XS))
             .border_b_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .flex_row()
             .items_center()
             .child(view().flex_1().min_w_0().child(self.tab_strip.view(
@@ -1605,7 +1605,7 @@ impl Details {
         view()
             .accessibility_elements_hidden(move || self.player.fills_window())
             .absolute()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .flex_col()
             .overflow_hidden()
             .pl(move || {
@@ -1615,7 +1615,7 @@ impl Details {
                     0.
                 })
             })
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .left(move || {
                 px(if self.player.fills_window() {
                     window().width.0 + 1.
@@ -1703,7 +1703,7 @@ impl Details {
                     })
                     .pr(px(tokens::space::XS))
                     .border_b_1()
-                    .border_b_color(tokens::hairline())
+                    .border_b_color(tokens::hairline)
                     .child(when(
                         move || !ctx.get().is_tv(),
                         move || {
@@ -1717,12 +1717,12 @@ impl Details {
                                 .rounded(px(tokens::radius::MD))
                                 .role(AccessibilityRole::Button)
                                 .label("关闭")
-                                .hover(|s| s.bg(rgb(tokens::HOVER)))
+                                .hover(|s| s.bg(tokens::HOVER))
                                 .active(|s| s.opacity(0.75))
                                 .on_press(dismiss)
                                 .child(dynamic(move || {
                                     let size = ControlScale::for_distance(ctx.get().distance).icon;
-                                    icon(CLOSE, size, || rgb(tokens::INK))
+                                    icon(CLOSE, size, || tokens::INK.rgba())
                                 }))
                         },
                     ))
@@ -1900,7 +1900,7 @@ impl Details {
         let base = view()
             .w_full()
             .p(px(tokens::space::SM - 2.))
-            .hover(|s| s.bg(rgb(tokens::HOVER)))
+            .hover(|s| s.bg(tokens::HOVER))
             .on_press(move || {
                 self.shell.note_touch_input();
                 self.choose(at.index());
@@ -1926,7 +1926,7 @@ impl Details {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).body)
                                 })
-                                .text_color(rgb(tokens::INK))
+                                .text_color(tokens::INK)
                                 .number_of_lines(1),
                         )
                     },
@@ -1943,7 +1943,7 @@ impl Details {
                 self.player.chapter_status().map(|msg| {
                     text(msg)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .m(px(14.))
                         .on_press(move || self.player.retry_chapters())
                 })
@@ -2033,13 +2033,13 @@ impl Details {
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .p(px(tokens::space::SM - 2.))
             .gap(px(tokens::space::SM))
-            .bg(rgb(tokens::SURFACE))
-            .hover(|s| s.bg(rgb(tokens::HOVER)))
+            .bg(tokens::SURFACE)
+            .hover(|s| s.bg(tokens::HOVER))
             .on_press(open)
             .child(cover.thumbnail().w_full())
             .child(
                 text(title)
-                    .text_color(rgb(tokens::INK))
+                    .text_color(tokens::INK)
                     .text_size(px(TypeScale::ARMS_LENGTH.card_title))
                     .number_of_lines(2),
             )
@@ -2166,9 +2166,9 @@ impl Details {
                 .min_h(px(56.))
                 .bg(move || {
                     if shows_focus(ctx.get(), self.focus.get() == Focus::Row(at.index())) {
-                        rgb(tokens::FOCUS_FILL)
+                        tokens::FOCUS_FILL.rgba()
                     } else if playing() {
-                        rgb(tokens::SELECTION)
+                        tokens::SELECTION.rgba()
                     } else {
                         transparent()
                     }
@@ -2181,7 +2181,7 @@ impl Details {
                 .child(
                     text(move || part().map_or_else(String::new, |p| p.1))
                         .number_of_lines(2)
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
                         .flex_1(),
                 )
@@ -2254,7 +2254,7 @@ impl Details {
             .border(move || px(focus_border_width(ctx.get())))
             .border_color(move || {
                 if shows_focus(ctx.get(), self.focus.get() == Focus::Row(0)) {
-                    rgb(tokens::FOCUS_RING)
+                    tokens::FOCUS_RING.rgba()
                 } else {
                     transparent()
                 }
@@ -2268,7 +2268,7 @@ impl Details {
                         text(v.title.clone())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(size + 2.))
-                            .text_color(rgb(tokens::INK)),
+                            .text_color(tokens::INK),
                     )
                     .child(
                         view()

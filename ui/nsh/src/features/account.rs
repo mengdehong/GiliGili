@@ -215,7 +215,7 @@ pub(super) fn page(
     view()
         .absolute()
         .inset_0()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .child(when(
             move || form.open.get(),
             move || {
@@ -260,7 +260,7 @@ pub(super) fn page(
                     .test_id("account-back"),
                     text("账号管理")
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .font_weight(FontWeight::SEMIBOLD)
                         .number_of_lines(1),
                     toolbar_button(
@@ -307,7 +307,7 @@ pub(super) fn page(
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).meta)
                                     })
-                                    .text_color(rgb(tokens::MUTED)),
+                                    .text_color(tokens::MUTED),
                                 )
                         },
                     ))

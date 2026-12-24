@@ -178,7 +178,7 @@ impl Chat {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).meta)
                                 })
-                                .text_color(rgb(tokens::ACCENT))
+                                .text_color(tokens::ACCENT)
                                 .number_of_lines(1)
                                 .max_w(move || px(if ctx.get().is_tv() { 116. } else { 88. })),
                         )
@@ -222,7 +222,7 @@ impl Chat {
             })
             .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::HUD_BAR_ALPHA))
             .border_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .p(px(tokens::space::SM + 2.))
             .gap(px(tokens::space::XS + 1.))
             .rounded(px(tokens::radius::MD))
@@ -247,7 +247,7 @@ impl Chat {
                         })
                     })
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                    .text_color(rgb(tokens::status::WARNING))
+                    .text_color(tokens::status::WARNING)
                     .number_of_lines(2)
                 },
             ))
@@ -286,14 +286,14 @@ impl Chat {
                         .border(move || px(focus_border_width(ctx.get())))
                         .border_color(move || {
                             if focused() {
-                                rgb(tokens::FOCUS_RING)
+                                tokens::FOCUS_RING.rgba()
                             } else {
                                 tokens::transparent()
                             }
                         })
                         .bg(move || {
                             if focused() {
-                                rgb(tokens::FOCUS_FILL)
+                                tokens::FOCUS_FILL.rgba()
                             } else {
                                 tokens::transparent()
                             }
@@ -306,7 +306,7 @@ impl Chat {
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).meta)
                                     })
-                                    .text_color(rgb(tokens::ACCENT))
+                                    .text_color(tokens::ACCENT)
                                     .number_of_lines(1)
                             },
                         ))

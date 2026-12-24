@@ -240,7 +240,7 @@ pub(crate) fn width_handle(
                     .h(px(42.))
                     .rounded_full()
                     .pointer_events(PointerEvents::None)
-                    .bg(rgb(tokens::ACCENT))
+                    .bg(tokens::ACCENT)
             },
         ))
 }

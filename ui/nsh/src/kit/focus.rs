@@ -58,7 +58,7 @@ pub fn focus_chrome(
         .border_color(move || {
             let policy = ctx.get();
             if shows_focus(policy, focused()) {
-                rgb(tokens::FOCUS_RING)
+                tokens::FOCUS_RING.rgba()
             } else {
                 tokens::transparent()
             }
@@ -66,16 +66,16 @@ pub fn focus_chrome(
         .bg(move || {
             let policy = ctx.get();
             if shows_focus(policy, focused()) {
-                rgb(tokens::FOCUS_SURFACE)
+                tokens::FOCUS_SURFACE.rgba()
             } else if active() && policy.family() == crate::policy::UiFamily::LargeScreen {
-                rgb(tokens::SELECTION)
+                tokens::SELECTION.rgba()
             } else if active() {
                 tokens::active_fill_rgba()
             } else {
                 tokens::transparent()
             }
         })
-        .hover(|s| s.bg(rgb(tokens::HOVER)))
+        .hover(|s| s.bg(tokens::HOVER))
         .active(|s| s.opacity(0.76))
 }
 
@@ -91,23 +91,23 @@ pub fn focus_card_chrome(
         .border(move || px(focus_border_width(ctx.get())))
         .border_color(move || {
             if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
+                tokens::FOCUS_RING.rgba()
             } else {
                 tokens::transparent()
             }
         })
         .bg(move || {
             if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_SURFACE)
+                tokens::FOCUS_SURFACE.rgba()
             } else {
                 if ctx.get().family() == crate::policy::UiFamily::LargeScreen {
                     tokens::transparent()
                 } else {
-                    rgb(tokens::SURFACE)
+                    tokens::SURFACE.rgba()
                 }
             }
         })
-        .hover(|s| s.bg(rgb(tokens::RAISED)))
+        .hover(|s| s.bg(tokens::RAISED))
         .active(|s| s.opacity(0.80))
 }
 
@@ -123,7 +123,7 @@ pub fn focus_ring_only(
         .border(move || px(focus_border_width(ctx.get())))
         .border_color(move || {
             if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
+                tokens::FOCUS_RING.rgba()
             } else {
                 tokens::transparent()
             }

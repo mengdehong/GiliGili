@@ -138,7 +138,7 @@ pub(super) fn page(b: Browser, close: impl Fn() + Copy + 'static) -> View {
     });
     view()
         .size_full()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .test_id("notifications")
         .child(
             view()
@@ -454,23 +454,23 @@ fn notification_card(
                         .number_of_lines(1)
                         .text_size(move || px(scale().body))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(tokens::INK)),
+                        .text_color(tokens::INK),
                 )
                 .child(
                     text(n.timestamp)
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .text_size(move || px(scale().meta)),
                 ),
         )
         .child(
             text(n.content)
                 .text_size(move || px(scale().body))
-                .text_color(rgb(tokens::INK)),
+                .text_color(tokens::INK),
         )
         .child(n.quoted_reply.map(|quote| {
             text(quote)
                 .text_size(move || px(scale().label))
-                .text_color(rgb(tokens::MUTED))
+                .text_color(tokens::MUTED)
         }));
     focus_card_chrome(card, ctx, focused, tokens::radius::SM)
 }

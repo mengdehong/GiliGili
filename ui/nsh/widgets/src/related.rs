@@ -1,10 +1,10 @@
 use nsh_core::prelude::*;
 
 #[derive(Clone, Copy)]
-pub struct RelatedStyle {
+pub struct RelatedStyle<T = Rgba> {
     pub scale: f32,
-    pub ink: u32,
-    pub meta: u32,
+    pub ink: T,
+    pub meta: T,
     pub gap: f32,
     pub inset: f32,
     pub menu: f32,
@@ -15,15 +15,17 @@ impl RelatedStyle {
     pub const fn desktop(ink: u32, meta: u32) -> Self {
         Self {
             scale: 1.,
-            ink,
-            meta,
+            ink: rgb(ink),
+            meta: rgb(meta),
             gap: 10.5,
             inset: 3.5,
             menu: 0.,
             owner_size: 12.25,
         }
     }
+}
 
+impl<T: IntoReactive<AdaptiveColor>> RelatedStyle<T> {
     pub fn row(
         self,
         cover: impl IntoElement,
@@ -56,7 +58,7 @@ impl RelatedStyle {
                     .child(
                         text(title)
                             .number_of_lines(2)
-                            .text_color(rgb(self.ink))
+                            .text_color(self.ink)
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(14. * self.scale))
                             .line_height(px(22. * self.scale)),
@@ -64,7 +66,7 @@ impl RelatedStyle {
                     .children(subtitle.map(|subtitle| {
                         text(subtitle)
                             .text_size(px(self.owner_size * self.scale))
-                            .text_color(rgb(self.meta))
+                            .text_color(self.meta)
                             .number_of_lines(1)
                             .mr(px(self.menu))
                     }))

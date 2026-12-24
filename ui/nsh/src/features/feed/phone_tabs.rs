@@ -79,11 +79,11 @@ impl Browser {
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .child(icon(glyph, 16., || rgb(tokens::INK)))
+                            .child(icon(glyph, 16., || tokens::INK.rgba()))
                             .child(
                                 text(title)
                                     .number_of_lines(1)
-                                    .text_color(rgb(tokens::INK))
+                                    .text_color(tokens::INK)
                                     .text_size(move || {
                                         px(if ctx.get().safe_width() < 350. {
                                             12.
@@ -111,7 +111,7 @@ impl Browser {
                                 focus_chrome(surface, ctx, focused, || false, 8.)
                                     .bg(move || {
                                         if shows_focus(ctx.get(), focused()) {
-                                            rgb(tokens::FOCUS_SURFACE)
+                                            tokens::FOCUS_SURFACE.rgba()
                                         } else {
                                             rgb(0xffffff).opacity(0.05)
                                         }
@@ -168,7 +168,7 @@ impl Browser {
                                 16.
                             })
                         })
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1),
                 );
@@ -184,7 +184,7 @@ impl Browser {
                         self.shell.note_touch_input();
                         channels::open(self);
                     })
-                    .child(icon(CHEVRON_DOWN, 15., || rgb(tokens::MUTED))),
+                    .child(icon(CHEVRON_DOWN, 15., || tokens::MUTED.rgba())),
                 ctx,
                 focused,
                 || false,
@@ -194,7 +194,7 @@ impl Browser {
         view()
             .w_full()
             .flex_none()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .pt(move || px(ctx.get().overscan_padding().top))
             .pl(move || px(ctx.get().overscan_padding().left))
             .pr(move || px(ctx.get().overscan_padding().right + 4.))

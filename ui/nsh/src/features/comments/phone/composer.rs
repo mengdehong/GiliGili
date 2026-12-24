@@ -239,7 +239,7 @@ impl Discussion {
         let ready = move || !busy.get() && draft.text.with(|s| !s.trim().is_empty());
         view()
             .flex_none()
-            .bg(rgb(if desktop { BG } else { BAR }))
+            .bg(if desktop { BG } else { BAR })
             .px(px(if desktop { 4. } else { 12. }))
             .py(px(if desktop { 3. } else { 7. }))
             .gap(px(4.))
@@ -251,7 +251,7 @@ impl Discussion {
                         .items_center()
                         .on_press(move || feedback.set(String::new()))
                         .child(label(move || feedback.get(), 13., MUTED).flex_1())
-                        .child(icon(CLOSE, 16., || rgb(MUTED)))
+                        .child(icon(CLOSE, 16., || MUTED.rgba()))
                 },
             ))
             .child(when(
@@ -276,7 +276,7 @@ impl Discussion {
                             )
                             .flex_1(),
                         )
-                        .child(icon(CLOSE, 16., || rgb(MUTED)))
+                        .child(icon(CLOSE, 16., || MUTED.rgba()))
                 },
             ))
             .child(
@@ -300,14 +300,14 @@ impl Discussion {
                             .when(desktop, |field| {
                                 field.border_1().border_color(move || {
                                     if draft.focused.get() {
-                                        rgb(ACCENT)
+                                        ACCENT.rgba()
                                     } else {
-                                        rgb(tokens::BORDER)
+                                        tokens::BORDER.rgba()
                                     }
                                 })
                             })
-                            .bg(rgb(if desktop { BG } else { RAISED }))
-                            .text_color(rgb(PRIMARY))
+                            .bg(if desktop { BG } else { RAISED })
+                            .text_color(PRIMARY)
                             .text_size(px(if self.shell.tv { 17. } else { 14. }))
                             .max_length(1000)
                             .placeholder(if root.is_some() {
@@ -317,7 +317,7 @@ impl Discussion {
                             } else {
                                 "发一条友善的评论…"
                             })
-                            .placeholder_color(Hsla::from(rgb(MUTED)))
+                            .placeholder_color(Hsla::from(MUTED.rgba()))
                             .return_key_type(ReturnKeyType::Send)
                             .disabled(move || busy.get())
                             .value(move || draft.text.get())
@@ -345,9 +345,9 @@ impl Discussion {
                             .disabled(move || !ready())
                             .on_press(move || send(&draft.text.get_untracked()))
                             .child(
-                                text("发送")
-                                    .text_size(px(14.))
-                                    .text_color(move || rgb(if ready() { ACCENT } else { MUTED })),
+                                text("发送").text_size(px(14.)).text_color(move || {
+                                    (if ready() { ACCENT } else { MUTED }).rgba()
+                                }),
                             ),
                     ),
             )

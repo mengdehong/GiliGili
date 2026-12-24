@@ -53,7 +53,7 @@ impl Links {
             self.prose(&prose::Prose::preview(&row.message, &row.emotes), font)
         }
         .text_size(px(font))
-        .text_color(rgb(PRIMARY))
+        .text_color(PRIMARY)
     }
 }
 

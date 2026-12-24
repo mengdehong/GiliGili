@@ -220,17 +220,18 @@ pub fn hud_action(
                 .rounded(px(tokens::radius::SM))
                 .bg(move || {
                     if active() {
-                        rgb(tokens::ACCENT).opacity(0.16)
+                        tokens::PLAYER_ACCENT.rgba().opacity(0.16)
                     } else {
                         tokens::transparent()
                     }
                 })
                 .child(icon(action().glyph, size, move || {
-                    rgb(if active() {
-                        tokens::ACCENT
+                    (if active() {
+                        tokens::PLAYER_ACCENT
                     } else {
-                        tokens::player::INK
+                        tokens::Tone::Fixed(tokens::player::INK)
                     })
+                    .rgba()
                 }))
         }))
 }
@@ -265,11 +266,12 @@ pub fn hud_chip(
             text(caption)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
                 .text_color(move || {
-                    rgb(if active() {
-                        tokens::ACCENT
+                    (if active() {
+                        tokens::PLAYER_ACCENT
                     } else {
-                        tokens::player::INK
+                        tokens::Tone::Fixed(tokens::player::INK)
                     })
+                    .rgba()
                 })
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
@@ -303,7 +305,7 @@ pub fn progress_bar(
                 .left_0()
                 .top_0()
                 .bottom_0()
-                .bg(rgb(tokens::ACCENT))
+                .bg(tokens::PLAYER_ACCENT)
                 .w(move || relative(progress().clamp(0., 1.))),
         )
 }
@@ -322,7 +324,7 @@ pub fn status_overlay(
             .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
             .px(px(tokens::space::XL))
             .rounded(px(tokens::radius::SM))
-            .bg(rgb(tokens::ACCENT).opacity(0.13))
+            .bg(move || tokens::PLAYER_ACCENT.rgba().opacity(0.13))
             .border(move || {
                 px(if ctx.get().shows_focus_ring() {
                     focus_border_width(ctx.get())
@@ -330,16 +332,16 @@ pub fn status_overlay(
                     0.
                 })
             })
-            .border_color(rgb(tokens::FOCUS_RING))
+            .border_color(tokens::FOCUS_RING)
             .items_center()
             .justify_center()
-            .hover(|s| s.bg(rgb(tokens::RAISED)))
+            .hover(|s| s.bg(tokens::RAISED))
             .active(|s| s.opacity(0.75))
             .on_press(move || callback())
             .child(
                 text(caption)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                    .text_color(rgb(tokens::ACCENT))
+                    .text_color(tokens::PLAYER_ACCENT)
                     .font_weight(FontWeight::MEDIUM)
                     .number_of_lines(1),
             )
@@ -647,10 +649,10 @@ pub(crate) fn tools_menu(
                         .bg(if active {
                             tokens::active_fill_rgba()
                         } else {
-                            rgb(tokens::RAISED)
+                            tokens::RAISED.rgba()
                         })
                         .opacity(if enabled { 1. } else { 0.45 })
-                        .hover(|s| s.bg(rgb(tokens::HOVER)))
+                        .hover(|s| s.bg(tokens::HOVER))
                         .active(|s| s.opacity(0.75))
                         .role(AccessibilityRole::Button)
                         .label(label_text.clone())
@@ -660,7 +662,7 @@ pub(crate) fn tools_menu(
                             let icon_size =
                                 ControlScale::for_distance(ctx.get().distance).icon * 0.9;
                             icon(tile.icon, icon_size, move || {
-                                rgb(if active { tokens::ACCENT } else { tokens::INK })
+                                (if active { tokens::ACCENT } else { tokens::INK }).rgba()
                             })
                         }))
                         .children(value_text.map(|value| {
@@ -668,7 +670,7 @@ pub(crate) fn tools_menu(
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).badge)
                                 })
-                                .text_color(rgb(if active { tokens::ACCENT } else { tokens::INK }))
+                                .text_color(if active { tokens::ACCENT } else { tokens::INK })
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .number_of_lines(1)
                         }))
@@ -677,11 +679,11 @@ pub(crate) fn tools_menu(
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).badge)
                                 })
-                                .text_color(rgb(if active {
+                                .text_color(if active {
                                     tokens::ACCENT
                                 } else {
                                     tokens::MUTED
-                                }))
+                                })
                                 .number_of_lines(1),
                         )
                 }))
@@ -728,9 +730,9 @@ pub(crate) fn tools_menu(
                         .flex_col()
                         .when(anchor.is_none(), |v| {
                             v.rounded(px(tokens::radius::XL))
-                                .bg(rgb(tokens::SURFACE).opacity(0.85))
+                                .bg(move || tokens::SURFACE.rgba().opacity(0.85))
                                 .border_1()
-                                .border_color(tokens::hairline())
+                                .border_color(tokens::hairline)
                         })
                         .overflow_hidden()
                         .children(group.into_iter().enumerate().map(

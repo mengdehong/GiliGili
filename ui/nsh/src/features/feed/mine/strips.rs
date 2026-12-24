@@ -58,7 +58,7 @@ impl Browser {
                                         .flex_row()
                                         .items_center()
                                         .gap(px(4.))
-                                        .child(icon(PLAY, 14., || rgb(ACCENT)))
+                                        .child(icon(PLAY, 14., || ACCENT.rgba()))
                                         .child(label("连播", 13., ACCENT)),
                                     "连播已显示的视频",
                                     || false,
@@ -77,7 +77,7 @@ impl Browser {
                                 .justify_center()
                                 .gap(px(3.))
                                 .child(label(action, 13., MUTED))
-                                .child(icon(CHEVRON_RIGHT, 14., || rgb(MUTED))),
+                                .child(icon(CHEVRON_RIGHT, 14., || MUTED.rgba())),
                             format!("{}，查看全部", rail.label()),
                             || false,
                         ),

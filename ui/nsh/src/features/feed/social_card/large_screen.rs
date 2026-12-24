@@ -19,7 +19,7 @@ pub(super) fn post(
                 .p(px(12.))
                 .gap(px(6.))
                 .border_1()
-                .border_color(rgb(tokens::BORDER))
+                .border_color(tokens::BORDER)
                 .rounded(px(tokens::radius::SM))
                 .role(AccessibilityRole::Button)
                 .label("查看原动态")
@@ -63,7 +63,7 @@ pub(super) fn post(
                                     .items_center()
                                     .gap(px(5.))
                                     .label(format!("{n} {title}"))
-                                    .child(icon(glyph, scale.label, || rgb(tokens::MUTED)))
+                                    .child(icon(glyph, scale.label, || tokens::MUTED.rgba()))
                                     .child(label(number(n), scale.meta, tokens::MUTED))
                             },
                         ),
@@ -116,7 +116,7 @@ fn author(
         ))
         .child(
             text(name)
-                .text_color(rgb(tokens::INK))
+                .text_color(tokens::INK)
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(scale.body))
                 .number_of_lines(1)
@@ -125,7 +125,7 @@ fn author(
         )
         .child((!time.is_empty()).then(|| {
             text(format!("· {time}"))
-                .text_color(rgb(tokens::MUTED))
+                .text_color(tokens::MUTED)
                 .text_size(px(scale.meta))
                 .number_of_lines(1)
                 .flex_shrink(1.)
@@ -154,7 +154,7 @@ fn content(
         .gap(px(5.))
         .child(show_title.then(|| {
             text(title.to_owned())
-                .text_color(rgb(tokens::INK))
+                .text_color(tokens::INK)
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(2)
                 .text_size(px(scale.body))
@@ -162,7 +162,7 @@ fn content(
         .child(show_text.then(|| {
             text(text_body.to_owned())
                 .test_id(&format!("social-body-{id}"))
-                .text_color(rgb(tokens::INK))
+                .text_color(tokens::INK)
                 .text_size(px(scale.body))
                 .line_height(px(scale.body * 1.48))
                 .number_of_lines(7)
@@ -208,9 +208,9 @@ fn preview(
         .p(px(7.))
         .gap(px(12.))
         .border_1()
-        .border_color(rgb(tokens::BORDER))
+        .border_color(tokens::BORDER)
         .rounded(px(tokens::radius::SM))
-        .bg(rgb(tokens::SURFACE))
+        .bg(tokens::SURFACE)
         .role(AccessibilityRole::Button)
         .label(title.to_owned())
         .on_press(move || activate(target.clone().map_or(Action::Read, Action::Open)))
@@ -224,7 +224,7 @@ fn preview(
                 .gap(px(6.))
                 .child(
                     text(title.to_owned())
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .text_size(px(scale.card_title))
                         .number_of_lines(2)
                         .font_weight(FontWeight::MEDIUM),

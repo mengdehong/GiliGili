@@ -30,6 +30,11 @@ impl Hit {
             Setting::AudioQualityChoice => "Hi-Res 杜比 声音 比特率 kbps",
             Setting::PreferredCodec => "解码 HEVC AVC AV1 H264 H265",
             Setting::Hold => "加速",
+            Setting::ThemeMode => "主题 跟随系统 暗色 夜间 日间",
+            Setting::NightTheme => "OLED 黑色 松林",
+            Setting::DayTheme => "薄荷 暖白 冰川蓝",
+            Setting::AccentColor => "主题色 颜色 配色",
+            Setting::FontSize => "字号 缩放 字体",
             _ => "",
         };
         let keys = format!(

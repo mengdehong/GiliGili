@@ -49,7 +49,7 @@ impl Player {
                     .top(move || px(bounds().1))
                     .w(move || px(bounds().2))
                     .h(move || px(bounds().3))
-                    .bg(rgb(BAR))
+                    .bg(BAR)
                     .p(px(10.))
                     .gap(px(6.))
                     .child(
@@ -131,23 +131,23 @@ impl Player {
                                         })
                                         .border_color(move || {
                                             if focused() {
-                                                rgb(tokens::FOCUS_RING)
+                                                tokens::FOCUS_RING.rgba()
                                             } else {
                                                 transparent()
                                             }
                                         })
                                         .bg(move || {
                                             if focused() {
-                                                rgb(tokens::FOCUS_FILL)
+                                                tokens::FOCUS_FILL.rgba()
                                             } else if row()
                                                 .is_some_and(|r| matches!(r.pick, Pick::Follow(_)))
                                             {
-                                                rgb(tokens::RAISED)
+                                                tokens::RAISED.rgba()
                                             } else {
                                                 transparent()
                                             }
                                         })
-                                        .hover(|s| s.bg(rgb(tokens::HOVER)))
+                                        .hover(|s| s.bg(tokens::HOVER))
                                         .on_press(move || {
                                             let i = at.index();
                                             let panel = data.get();
@@ -162,7 +162,7 @@ impl Player {
                                                 .text_size(px(size))
                                                 .number_of_lines(4)
                                                 .text_color(move || {
-                                                    rgb(if focused() {
+                                                    (if focused() {
                                                         ACCENT
                                                     } else {
                                                         match row().map(|r| r.pick) {
@@ -170,6 +170,7 @@ impl Player {
                                                             _ => MUTED,
                                                         }
                                                     })
+                                                    .rgba()
                                                 }),
                                         )
                                 })

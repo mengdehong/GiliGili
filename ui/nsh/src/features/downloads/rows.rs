@@ -108,7 +108,7 @@ impl Manager {
                     })
                 })
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::MUTED))
+                .text_color(tokens::MUTED)
                 .number_of_lines(1)
                 .flex_1()
                 .min_w_0(),
@@ -123,7 +123,7 @@ impl Manager {
                 move || {
                     text("离开应用会暂停下载")
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(1)
                 },
             ))
@@ -183,12 +183,12 @@ impl Tile {
             .flex_none()
             .rounded(px(tokens::radius::SM))
             .overflow_hidden()
-            .bg(rgb(tokens::SELECTION))
+            .bg(tokens::SELECTION)
             .items_center()
             .justify_center()
             .child(dynamic(move || {
                 icon(DOWNLOAD, if ctx.get().is_tv() { 36. } else { 25. }, || {
-                    rgb(tokens::MUTED)
+                    tokens::MUTED.rgba()
                 })
             }))
             .child(when(
@@ -240,7 +240,7 @@ impl Tile {
                         let remember = shell.preferences.with(|prefs| prefs.remember());
                         relative(self.read(|row| fraction(row, remember)).unwrap_or_default())
                     })
-                    .bg(rgb(tokens::ACCENT)),
+                    .bg(tokens::ACCENT),
             )
     }
 
@@ -304,7 +304,7 @@ impl Tile {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).card_title)
                                 })
-                                .text_color(rgb(tokens::INK))
+                                .text_color(tokens::INK)
                                 .number_of_lines(2),
                         )
                         .child(
@@ -312,13 +312,13 @@ impl Tile {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).meta)
                                 })
-                                .text_color(rgb(tokens::MUTED))
+                                .text_color(tokens::MUTED)
                                 .number_of_lines(1),
                         )
                         .child(when(narrow, move || {
                             text(caption)
                                 .text_size(px(13.))
-                                .text_color(rgb(tokens::ACCENT))
+                                .text_color(tokens::ACCENT)
                                 .number_of_lines(1)
                         })),
                 )
@@ -332,13 +332,13 @@ impl Tile {
                             .items_center()
                             .justify_center()
                             .rounded(px(tokens::radius::MD))
-                            .bg(rgb(tokens::SELECTION))
+                            .bg(tokens::SELECTION)
                             .child(
                                 text(caption)
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).label)
                                     })
-                                    .text_color(rgb(tokens::ACCENT))
+                                    .text_color(tokens::ACCENT)
                                     .number_of_lines(1),
                             )
                     },
@@ -353,7 +353,7 @@ impl Tile {
             .flex_row()
             .items_center()
             .border_b_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .px(move || {
                 let p = ctx.get();
                 px(if p.is_tv() {

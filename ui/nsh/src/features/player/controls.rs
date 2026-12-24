@@ -493,7 +493,7 @@ impl Player {
                             .left_0()
                             .h_full()
                             .w(move || relative(play()))
-                            .bg(rgb(tokens::ACCENT))
+                            .bg(tokens::ACCENT)
                             .rounded_full(),
                     )
                     .child(self.credit_marks())
@@ -513,7 +513,7 @@ impl Player {
                             .top(px(-3.))
                             .size(px(10.))
                             .rounded_full()
-                            .bg(rgb(tokens::ACCENT)),
+                            .bg(tokens::ACCENT),
                     ),
             )
     }

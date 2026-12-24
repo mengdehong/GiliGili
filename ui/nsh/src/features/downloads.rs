@@ -154,7 +154,7 @@ pub(super) fn page(
     };
     view()
         .size_full()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .accessibility_elements_hidden(covered)
         .style_when(covered, |s| s.invisible())
         .child(
@@ -180,7 +180,7 @@ pub(super) fn page(
                             .text_size(move || {
                                 px(TypeScale::for_distance(ctx.get().distance).section)
                             })
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .font_weight(FontWeight::SEMIBOLD)
                             .number_of_lines(1)
                     }),
@@ -277,9 +277,9 @@ pub(super) fn page(
                                                 + tokens::space::SM)
                                         })
                                         .pt(px(tokens::space::SM))
-                                        .bg(rgb(tokens::CHROME))
+                                        .bg(tokens::CHROME)
                                         .border_t_1()
-                                        .border_color(tokens::hairline())
+                                        .border_color(tokens::hairline)
                                         .child(label(
                                             move || manager.message().unwrap_or_default(),
                                             14.,

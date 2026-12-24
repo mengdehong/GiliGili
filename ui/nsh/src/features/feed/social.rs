@@ -152,11 +152,11 @@ pub(super) fn tile(
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(tokens::CHROME))
+                    .bg(tokens::CHROME)
                     .rounded_full()
                     .child(dynamic(move || {
                         let icon_size = if ctx.get().is_tv() { 30. } else { 24. };
-                        icon(SOCIAL, icon_size, || rgb(tokens::ACCENT))
+                        icon(SOCIAL, icon_size, || tokens::ACCENT.rgba())
                     }))
             }),
         )
@@ -167,7 +167,7 @@ pub(super) fn tile(
                 .gap(px(3.))
                 .child(
                     text(title)
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(move || {
                             px(TypeScale::for_distance(ctx.get().distance).card_title)
@@ -177,7 +177,7 @@ pub(super) fn tile(
                 .child(when(person, move || {
                     text(move || read().map_or_else(String::new, |c| c.owner.clone()))
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(1)
                 })),
         );
@@ -256,17 +256,17 @@ impl Header {
             })
         };
         view()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .flex_none()
             .test_id("social-header")
             .when(!inline, |v| v.border_b_1())
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .child(when(
                 move || self.data.with(Option::is_some),
                 move || {
                     text(subtitle)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(1)
                         .pl(move || px(b.left_inset() + tokens::space::LG))
                         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
@@ -325,7 +325,7 @@ impl Header {
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).meta)
                                     })
-                                    .text_color(rgb(tokens::MUTED))
+                                    .text_color(tokens::MUTED)
                                     .number_of_lines(1)
                                     .px(px(tokens::space::MD))
                                     .mb(px(5.)),

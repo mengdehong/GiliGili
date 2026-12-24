@@ -553,7 +553,7 @@ impl Panel {
                     .max_w(px(if tv { 820. } else { 780. }))
                     .h_full()
                     .max_h(px(820.))
-                    .bg(rgb(BG))
+                    .bg(BG)
                     .rounded(px(8.))
                     .overflow_hidden()
                     .accessibility_elements_hidden(move || self.dialog.get().is_some())
@@ -564,7 +564,7 @@ impl Panel {
                             .flex_none()
                             .px(px(8.))
                             .h(px(size + 8.))
-                            .bg(rgb(BAR))
+                            .bg(BAR)
                             .gap(px(8.))
                             .child(
                                 crate::kit::controls::sized_icon_button(
@@ -717,19 +717,26 @@ impl Panel {
             .label(title)
             .accessibility_state(move || selection(point != COMMIT && selected()))
             .border_2()
-            .border_color(move || if active() { rgb(ACCENT) } else { transparent() })
+            .border_color(move || {
+                if active() {
+                    ACCENT.rgba()
+                } else {
+                    transparent()
+                }
+            })
             .bg(move || {
-                rgb(if active() || selected() {
+                (if active() || selected() {
                     ACTIVE
                 } else {
                     RAISED
                 })
+                .rgba()
             })
-            .hover(|v| v.bg(rgb(DIVIDER)))
+            .hover(|v| v.bg(DIVIDER))
             .on_press(move || self.press(point))
             .child(
                 label(title, font, PRIMARY)
-                    .text_color(move || rgb(if selected() { ACCENT } else { PRIMARY })),
+                    .text_color(move || (if selected() { ACCENT } else { PRIMARY }).rgba()),
             )
     }
 
@@ -814,7 +821,7 @@ impl Panel {
             .child(
                 view()
                     .flex_none()
-                    .bg(rgb(BAR))
+                    .bg(BAR)
                     .p(px(8.))
                     .gap(px(7.))
                     .child(
@@ -874,9 +881,21 @@ impl Panel {
             .accessibility_state(move || selection(chosen()))
             .border_2()
             .rounded(px(6.))
-            .border_color(move || if active() { rgb(ACCENT) } else { transparent() })
-            .bg(move || if active() { rgb(ACTIVE) } else { transparent() })
-            .hover(|v| v.bg(rgb(RAISED)))
+            .border_color(move || {
+                if active() {
+                    ACCENT.rgba()
+                } else {
+                    transparent()
+                }
+            })
+            .bg(move || {
+                if active() {
+                    ACTIVE.rgba()
+                } else {
+                    transparent()
+                }
+            })
+            .hover(|v| v.bg(RAISED))
             .on_press(move || self.press(PanelFocus::Row(at.index())))
             .on_long_press(move || self.activate(PanelFocus::Row(at.index()), true))
             .child(
@@ -885,11 +904,17 @@ impl Panel {
                     .flex_none()
                     .rounded(px(4.))
                     .border_1()
-                    .bg(move || if chosen() { rgb(ACCENT) } else { transparent() })
-                    .border_color(move || rgb(if chosen() { ACCENT } else { MUTED }))
+                    .bg(move || {
+                        if chosen() {
+                            ACCENT.rgba()
+                        } else {
+                            transparent()
+                        }
+                    })
+                    .border_color(move || (if chosen() { ACCENT } else { MUTED }).rgba())
                     .items_center()
                     .justify_center()
-                    .child(when(chosen, move || icon(DONE, font + 1., || rgb(BAR)))),
+                    .child(when(chosen, move || icon(DONE, font + 1., || BAR.rgba()))),
             )
             .child(
                 text(title)
@@ -897,11 +922,12 @@ impl Panel {
                     .flex_1()
                     .text_size(px(font))
                     .text_color(move || {
-                        rgb(if item().is_some_and(|ep| ep.available) {
+                        (if item().is_some_and(|ep| ep.available) {
                             PRIMARY
                         } else {
                             MUTED
                         })
+                        .rgba()
                     }),
             )
             .child(label(meta, font - 1., MUTED))

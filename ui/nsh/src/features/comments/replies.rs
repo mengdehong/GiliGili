@@ -513,7 +513,7 @@ impl Panel {
                     .text_size(
                         move || px(tokens::TypeScale::for_distance(ctx.get().distance).label),
                     )
-                    .text_color(rgb(tokens::INK))
+                    .text_color(tokens::INK)
                     .number_of_lines(1),
             );
         kit::focus::focus_chrome(
@@ -551,15 +551,15 @@ impl Panel {
                 .rounded(px(tokens::radius::MD))
                 .bg(move || {
                     if self.focused(Focus::Root) {
-                        rgb(tokens::FOCUS_FILL)
+                        tokens::FOCUS_FILL.rgba()
                     } else {
-                        rgb(tokens::SURFACE)
+                        tokens::SURFACE.rgba()
                     }
                 })
                 .border(move || px(kit::focus::focus_border_width(self.shell.policy())))
                 .border_color(move || {
                     if self.focused(Focus::Root) {
-                        rgb(tokens::FOCUS_RING)
+                        tokens::FOCUS_RING.rgba()
                     } else {
                         transparent()
                     }
@@ -592,7 +592,7 @@ impl Panel {
 
         view()
             .size_full()
-            .bg(rgb(BG))
+            .bg(BG)
             .child(
                 view()
                     .flex_1()
@@ -603,7 +603,7 @@ impl Panel {
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .bg(rgb(BAR))
+                            .bg(BAR)
                             .flex_none()
                             .child(self.button("返回", "返回评论", 0, close))
                             .child(label(
@@ -655,7 +655,7 @@ impl Panel {
                                     .border_color(move || {
                                         if row().is_some_and(|row| self.focused(Focus::Row(row.id)))
                                         {
-                                            rgb(tokens::FOCUS_RING)
+                                            tokens::FOCUS_RING.rgba()
                                         } else {
                                             transparent()
                                         }
@@ -663,9 +663,9 @@ impl Panel {
                                     .bg(move || {
                                         if row().is_some_and(|row| self.focused(Focus::Row(row.id)))
                                         {
-                                            rgb(tokens::FOCUS_FILL)
+                                            tokens::FOCUS_FILL.rgba()
                                         } else {
-                                            rgb(tokens::SURFACE)
+                                            tokens::SURFACE.rgba()
                                         }
                                     })
                                     .role(AccessibilityRole::Button)
@@ -796,7 +796,7 @@ impl Panel {
                         view()
                             .flex_row()
                             .justify_between()
-                            .bg(rgb(BAR))
+                            .bg(BAR)
                             .flex_none()
                             .child(self.button(
                                 move || {
@@ -872,7 +872,7 @@ impl Panel {
             .test_id("full-comment")
             .absolute()
             .inset_0()
-            .bg(rgb(BG))
+            .bg(BG)
             .flex_col()
             .child(
                 view()
@@ -881,7 +881,7 @@ impl Panel {
                     .gap(px(8.))
                     .px(px(10.))
                     .py(px(5.))
-                    .bg(rgb(BAR))
+                    .bg(BAR)
                     .flex_none()
                     .child(label(row.author.name.clone(), font, ACCENT).flex_1())
                     .child(has_menu.then(|| {
@@ -896,7 +896,7 @@ impl Panel {
                             .rounded(px(7.))
                             .border_color(move || {
                                 if self.shell.keys.get() {
-                                    rgb(ACCENT)
+                                    ACCENT.rgba()
                                 } else {
                                     transparent()
                                 }

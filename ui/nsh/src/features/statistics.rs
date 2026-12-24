@@ -293,7 +293,7 @@ impl Statistics {
                         .text_size(move || {
                             px(tokens::TypeScale::for_distance(ctx.get().distance).body)
                         })
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                 },
             ))
             .child(when(
@@ -303,7 +303,7 @@ impl Statistics {
                         .text_size(move || {
                             px(tokens::TypeScale::for_distance(ctx.get().distance).body)
                         })
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(2)
                 },
             ))
@@ -327,7 +327,7 @@ impl Statistics {
                                     .px(px(tokens::space::XS))
                                     .py(move || px(if ctx.get().is_tv() { 10. } else { 9. }))
                                     .border_b_1()
-                                    .border_color(tokens::hairline())
+                                    .border_color(tokens::hairline)
                                     .child(
                                         nsh_core::prelude::text(key)
                                             .text_size(move || {
@@ -336,7 +336,7 @@ impl Statistics {
                                                 )
                                                 .meta)
                                             })
-                                            .text_color(rgb(tokens::MUTED))
+                                            .text_color(tokens::MUTED)
                                             .w(move || {
                                                 px(if ctx.get().is_tv() { 84. } else { 68. })
                                             })

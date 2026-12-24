@@ -65,7 +65,7 @@ impl Details {
                         .top(move || px(frame.get().y + frame.get().player_h))
                         .w(move || px(frame.get().player_w))
                         .h(move || px(frame.get().summary_h))
-                        .bg(rgb(tokens::BG))
+                        .bg(tokens::BG)
                         .child(
                             self.discussion
                                 .workspace_replies(self.workspace.actions().is_some(), move || {
@@ -112,7 +112,7 @@ impl Details {
             .child(
                 text(owner)
                     .text_size(px(scale.label))
-                    .text_color(rgb(tokens::INK))
+                    .text_color(tokens::INK)
                     .number_of_lines(1)
                     .flex_shrink(1.)
                     .min_w_0(),
@@ -184,9 +184,9 @@ impl Details {
             .w(move || px(g.get().player_w))
             .h(move || px(g.get().summary_h))
             .overflow_hidden()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .border_b_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .px(px(tokens::space::MD))
             .pt(move || px(if compact() { 0. } else { tokens::space::SM }))
             .gap(px(tokens::space::XS))
@@ -195,7 +195,7 @@ impl Details {
                 move || {
                     text(move || self.player.display_title())
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .text_size(px(scale.section))
                         .number_of_lines(move || if g.get().summary_h >= 150. { 2_u32 } else { 1 })
                 },
@@ -214,7 +214,7 @@ impl Details {
                     text(stats.clone())
                         .test_id("detail-stats-line")
                         .text_size(px(scale.meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(1)
                 }
             }))
@@ -225,7 +225,7 @@ impl Details {
                         text(preview.clone())
                             .test_id("detail-intro-preview")
                             .text_size(px(scale.body))
-                            .text_color(rgb(tokens::MUTED))
+                            .text_color(tokens::MUTED)
                             .number_of_lines(2)
                     },
                 )
@@ -328,7 +328,7 @@ impl Details {
                             .flex_row()
                             .items_center()
                             .gap(px(10.))
-                            .child(icon(DOWNLOAD, 18., || rgb(tokens::MUTED)))
+                            .child(icon(DOWNLOAD, 18., || tokens::MUTED.rgba()))
                             .child(label("离线播放", scale.label, tokens::MUTED));
                     }
                     let width = g.get().player_w;
@@ -358,7 +358,7 @@ impl Details {
                             .child(
                                 text(move || self.player.display_title())
                                     .text_size(px(scale.section))
-                                    .text_color(rgb(tokens::INK)),
+                                    .text_color(tokens::INK),
                             )
                             .child(label(
                                 current.video.bvid.to_string(),
@@ -475,11 +475,12 @@ impl Details {
             _ => None,
         };
         let tint = move || {
-            rgb(if active() || is_follow {
+            (if active() || is_follow {
                 tokens::ACCENT
             } else {
                 tokens::INK
             })
+            .rgba()
         };
         let row = view()
             .test_id(id)
@@ -560,7 +561,7 @@ impl Details {
                 icon(
                     if self.read_comments.get() { SMALL } else { BIG },
                     14.,
-                    || rgb(tokens::META),
+                    || tokens::META.rgba(),
                 )
             }));
         let heading = view()
@@ -635,7 +636,7 @@ impl Details {
             .basis(px(0.))
             .min_h_0()
             .border_t_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .child(
                 label("相关推荐", scale.body, tokens::INK)
                     .font_weight(FontWeight::MEDIUM)

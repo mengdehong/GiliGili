@@ -132,7 +132,7 @@ impl Details {
                         .accessibility_state(move || selection(selected()))
                         .bg(move || {
                             if selected() {
-                                rgb(ACTIVE)
+                                ACTIVE.rgba()
                             } else {
                                 transparent()
                             }
@@ -161,7 +161,7 @@ impl Details {
                                 .aspect_ratio(16. / 9.)
                                 .rounded(px(5.))
                                 .overflow_hidden()
-                                .bg(rgb(RAISED))
+                                .bg(RAISED)
                                 .child(
                                     image(move || {
                                         ImageSrc::from(
@@ -184,7 +184,7 @@ impl Details {
                                     })
                                     .text_size(px(14.))
                                     .text_color(move || {
-                                        rgb(if selected() { ACCENT } else { PRIMARY })
+                                        (if selected() { ACCENT } else { PRIMARY }).rgba()
                                     })
                                     .number_of_lines(2),
                                 )

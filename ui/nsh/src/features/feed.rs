@@ -685,7 +685,7 @@ pub(crate) fn page(shell: Shell) -> View {
 
     view()
         .size_full()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .child(
             view()
                 .flex_1()
@@ -714,13 +714,13 @@ pub(crate) fn page(shell: Shell) -> View {
                             .py(px(tokens::space::MD))
                             .bg(rgb(tokens::player::SCRIM).opacity(0.94))
                             .border_1()
-                            .border_color(tokens::hairline())
+                            .border_color(tokens::hairline)
                             .child(
                                 text(message)
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).body)
                                     })
-                                    .text_color(rgb(tokens::INK))
+                                    .text_color(tokens::INK)
                                     .number_of_lines(2),
                             ),
                     ),
@@ -772,7 +772,7 @@ pub(crate) fn page(shell: Shell) -> View {
                                     | Sheet::Account
                                     | Sheet::Notifications
                             ),
-                            |v| v.bg(rgb(tokens::BG)),
+                            |v| v.bg(tokens::BG),
                         )
                         .child(content)
                 })
@@ -2215,7 +2215,7 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                    .text_color(rgb(tokens::INK))
+                    .text_color(tokens::INK)
                     .font_weight(tokens::TITLE_WEIGHT)
                     .number_of_lines(1),
             )
@@ -2246,7 +2246,7 @@ impl Browser {
                     .gap(px(tokens::space::MD))
                     .pl(move || px(b.left_inset() + tokens::space::MD))
                     .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
-                    .bg(rgb(tokens::RAISED))
+                    .bg(tokens::RAISED)
                     .role(AccessibilityRole::Button)
                     .label("更新失败，已保留原内容。重试")
                     .on_press(move || b.fetch(Load::Refresh))
@@ -2255,7 +2255,7 @@ impl Browser {
                             .text_size(
                                 move || px(TypeScale::for_distance(ctx.get().distance).label),
                             )
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .number_of_lines(1)
                             .flex_shrink(1.),
                     )
@@ -2264,7 +2264,7 @@ impl Browser {
                             .text_size(
                                 move || px(TypeScale::for_distance(ctx.get().distance).label),
                             )
-                            .text_color(rgb(tokens::ACCENT))
+                            .text_color(tokens::ACCENT)
                             .number_of_lines(1),
                     )
             },
@@ -2410,7 +2410,7 @@ impl Browser {
                 view()
                     .when(header == GridHeader::Anime, |v| v.h(px(180.)))
                     .when(header != GridHeader::Anime, |v| v.absolute().inset_0())
-                    .bg(rgb(tokens::BG))
+                    .bg(tokens::BG)
                     .child(when(
                         move || {
                             self.shell.family == UiFamily::Phone

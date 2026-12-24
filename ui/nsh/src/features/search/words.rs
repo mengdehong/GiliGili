@@ -207,7 +207,7 @@ impl Search {
                 })
                 .number_of_lines(3)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::MUTED)),
+                .text_color(tokens::MUTED),
             )
     }
 
@@ -291,18 +291,19 @@ impl Search {
                                         })
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || {
-                                            rgb(if at.index() < 3 {
+                                            (if at.index() < 3 {
                                                 tokens::ACCENT
                                             } else {
                                                 tokens::MUTED
                                             })
+                                            .rgba()
                                         })
                                         .number_of_lines(1)
                                 },
                             )
                             .otherwise(move || {
-                                when(recent, || icon(HISTORY, 19., || rgb(tokens::MUTED)))
-                                    .otherwise(|| icon(SEARCH, 19., || rgb(tokens::MUTED)))
+                                when(recent, || icon(HISTORY, 19., || tokens::MUTED.rgba()))
+                                    .otherwise(|| icon(SEARCH, 19., || tokens::MUTED.rgba()))
                             }),
                         )
                         .child(
@@ -312,7 +313,7 @@ impl Search {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).body)
                                 })
-                                .text_color(rgb(tokens::INK))
+                                .text_color(tokens::INK)
                                 .number_of_lines(1),
                         ),
                     ctx,

@@ -557,7 +557,7 @@ impl Search {
                     .px(px(tokens::space::MD))
                     .number_of_lines(2)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(tokens::MUTED))
+                    .text_color(tokens::MUTED)
                 },
             ))
             .child(

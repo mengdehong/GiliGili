@@ -98,7 +98,16 @@ impl Category {
                 ),
             ],
             Self::Appearance if phone => &[("外观与导航", &[Navigation, Feed, Density])],
-            Self::Appearance => &[("排版与布局", &[More(details::Detail::Navigation), Density])],
+            Self::Appearance => &[
+                (
+                    "排版与布局",
+                    &[More(details::Detail::Navigation), Density, FontSize],
+                ),
+                (
+                    "主题与颜色",
+                    &[ThemeMode, DayTheme, NightTheme, AccentColor],
+                ),
+            ],
             Self::Danmaku => &[
                 ("弹幕与屏蔽", &[Comment(Control::Enabled), Rules]),
                 (
@@ -307,7 +316,7 @@ pub(super) fn recording(shell: Shell, close: impl Fn() + Copy + 'static) -> View
                     .bottom(px(12.))
                     .w_full()
                     .items_center()
-                    .child(text(move || editor.message.get()).text_color(rgb(tokens::INK)))
+                    .child(text(move || editor.message.get()).text_color(tokens::INK))
             },
         ))
 }
@@ -344,7 +353,7 @@ pub(super) fn page(
     view()
         .test_id("settings")
         .size_full()
-        .bg(rgb(tokens::BG))
+        .bg(tokens::BG)
         .child(
             view()
                 .flex_1()
@@ -380,7 +389,7 @@ pub(super) fn page(
                             .text_size(move || {
                                 px(TypeScale::for_distance(ctx.get().distance).page_title)
                             })
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .font_weight(FontWeight::SEMIBOLD)
                             .number_of_lines(1)
                             .into_element(),
@@ -399,7 +408,7 @@ pub(super) fn page(
                                     * if ctx.get().is_phone() { 0.6 } else { 0.35 })
                             })
                             .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                            .text_color(rgb(tokens::MUTED))
+                            .text_color(tokens::MUTED)
                             .number_of_lines(1),
                         )
                         .children(

@@ -5,43 +5,44 @@ use nsh_core::prelude::*;
 
 use crate::policy::ViewingDistance;
 
-pub use ui_model::design::{
-    ACCENT, ACCENT_ACTIVE, ACCENT_HOVER, BG, BORDER, CHROME, HOVER, INK, INPUT, META, MUTED,
-    POPOVER, PRESSED, SELECTION, SURFACE,
+pub use super::paint::Tone;
+pub use Tone::{
+    Accent as ACCENT, AccentActive as ACCENT_ACTIVE, AccentHover as ACCENT_HOVER, Background as BG,
+    Border as BORDER, Chrome as CHROME, Divider as HAIRLINE_COLOR, Hover as HOVER, Ink as INK,
+    Input as INPUT, Meta as META, Muted as MUTED, OnAccent as ON_ACCENT,
+    PlayerAccent as PLAYER_ACCENT, Popover as POPOVER, Pressed as PRESSED, Selection as SELECTION,
+    Surface as SURFACE,
 };
 pub const TITLE_WEIGHT: FontWeight = FontWeight(ui_model::design::TITLE_WEIGHT);
-pub const RAISED: u32 = POPOVER;
+pub const RAISED: Tone = POPOVER;
 
-/// Translucent white hairline base color (`8–10%` alpha over obsidian).
-pub const HAIRLINE_COLOR: u32 = 0xffffff;
 /// Standard whisper hairline opacity (~9% white).
 pub const HAIRLINE_ALPHA: f32 = 0.09;
 /// Stronger subtle edge ring opacity (~14% white) for floating overlays.
 pub const HAIRLINE_STRONG_ALPHA: f32 = 0.14;
-/// High-contrast foreground rendered on top of solid [`ACCENT`] fills.
-pub const ON_ACCENT: u32 = 0x0c1b29;
 
 // ---- Distinct Focus Ring vs Active Toggle tokens ----
 
 /// Crisp keyboard/remote focus outline (`2.5dp` on TV, `2dp` on pointer/keyboard).
-pub const FOCUS_RING: u32 = ACCENT_HOVER;
+pub const FOCUS_RING: Tone = ACCENT_HOVER;
 /// Gentle neutral surface lift for focused items (never a loud blue spreadsheet fill).
-pub const FOCUS_SURFACE: u32 = HOVER;
+pub const FOCUS_SURFACE: Tone = HOVER;
 /// Backward-compatible alias for [`FOCUS_SURFACE`].
-pub const FOCUS_FILL: u32 = FOCUS_SURFACE;
+pub const FOCUS_FILL: Tone = FOCUS_SURFACE;
 /// Subtle opaque fallback for an active / toggled-ON control when unfocused
 /// (prefer [`active_fill_rgba`] for borderless `~13%` accent tint).
-pub const ACTIVE_FILL: u32 = SELECTION;
+pub const ACTIVE_FILL: Tone = SELECTION;
 /// Quiet border token retained for compatibility; active controls are borderless by default.
-pub const ACTIVE_BORDER: u32 = BORDER;
+pub const ACTIVE_BORDER: Tone = BORDER;
 
 /// Focus ring and active-toggle dimension/alpha constants.
 pub mod focus {
-    pub const RING: u32 = super::FOCUS_RING;
-    pub const SURFACE: u32 = super::FOCUS_SURFACE;
-    pub const FILL: u32 = super::FOCUS_FILL;
-    pub const ACTIVE_FILL: u32 = super::ACTIVE_FILL;
-    pub const ACTIVE_BORDER: u32 = super::ACTIVE_BORDER;
+    use super::Tone;
+    pub const RING: Tone = super::FOCUS_RING;
+    pub const SURFACE: Tone = super::FOCUS_SURFACE;
+    pub const FILL: Tone = super::FOCUS_FILL;
+    pub const ACTIVE_FILL: Tone = super::ACTIVE_FILL;
+    pub const ACTIVE_BORDER: Tone = super::ACTIVE_BORDER;
     /// Whisper-soft borderless accent fill alpha for active/selected unfocused controls.
     pub const ACTIVE_FILL_ALPHA: f32 = 0.13;
     /// 10-foot TV focus outline width (dp).
@@ -55,7 +56,12 @@ pub mod focus {
 }
 
 /// Semantic status colors (matching desktop `StatusColors::DARK`).
-pub use ui_model::design::status;
+pub mod status {
+    pub use super::Tone::{
+        Danger as DANGER, DangerTint as DANGER_TINT, InfoTint as INFO_TINT, Warning as WARNING,
+        WarningTint as WARNING_TINT,
+    };
+}
 
 /// Shared VOD and Live player surfaces, scrims, pills, and track tokens.
 pub mod player {
@@ -101,7 +107,7 @@ pub mod player {
 
     /// Hover fill for floating overlay buttons.
     pub fn floating_btn_hover() -> Rgba {
-        rgb(super::POPOVER).opacity(0.86)
+        rgb(ui_model::design::POPOVER).opacity(0.86)
     }
 }
 
@@ -228,17 +234,17 @@ pub use super::icons;
 
 /// Whisper-thin translucent hairline divider/outline (`~9%` white).
 pub fn hairline() -> Rgba {
-    rgb(HAIRLINE_COLOR).opacity(HAIRLINE_ALPHA)
+    HAIRLINE_COLOR.rgba().opacity(HAIRLINE_ALPHA)
 }
 
 /// Slightly stronger translucent overlay ring (`~14%` white).
 pub fn hairline_strong() -> Rgba {
-    rgb(HAIRLINE_COLOR).opacity(HAIRLINE_STRONG_ALPHA)
+    HAIRLINE_COLOR.rgba().opacity(HAIRLINE_STRONG_ALPHA)
 }
 
 /// Whisper-soft borderless accent tint for active/selected unfocused controls (`~13%` accent).
 pub fn active_fill_rgba() -> Rgba {
-    rgb(ACCENT).opacity(focus::ACTIVE_FILL_ALPHA)
+    ACCENT.rgba().opacity(focus::ACTIVE_FILL_ALPHA)
 }
 
 pub fn transparent() -> Rgba {
@@ -251,13 +257,15 @@ mod tests {
 
     #[test]
     fn obsidian_surfaces_and_focus_tokens_are_distinct() {
-        const {
+        {
             assert!(BG != CHROME);
             assert!(CHROME != SURFACE);
             assert!(SURFACE != RAISED);
             assert!(FOCUS_SURFACE == FOCUS_FILL);
             assert!(FOCUS_FILL != ACTIVE_FILL);
             assert!(FOCUS_RING != ACTIVE_BORDER);
+        }
+        const {
             assert!(focus::TV_BORDER > focus::POINTER_BORDER);
             assert!(focus::TV_BORDER >= 2.5 && focus::TV_BORDER <= 3.);
             assert!(focus::POINTER_BORDER == 2.);

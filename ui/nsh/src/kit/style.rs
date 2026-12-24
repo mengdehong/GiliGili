@@ -17,10 +17,14 @@ pub fn icon(
         .text_color(tint)
 }
 
-pub fn label(s: impl IntoReactive<SharedString>, size: f32, color: u32) -> Text {
+pub fn label(
+    s: impl IntoReactive<SharedString>,
+    size: f32,
+    color: impl Into<crate::tokens::Tone>,
+) -> Text {
     text(s)
         .text_size(px(size))
-        .text_color(rgb(color))
+        .text_color(color.into())
         .number_of_lines(1)
 }
 

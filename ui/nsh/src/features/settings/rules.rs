@@ -250,7 +250,7 @@ impl Rules {
         view()
             .absolute()
             .inset_0()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .test_id("comment-rules")
             .child(
                 view()
@@ -259,9 +259,9 @@ impl Rules {
                     .accessibility_elements_hidden(move || self.remove.get().is_some())
                     .child(
                         view()
-                            .bg(rgb(tokens::CHROME))
+                            .bg(tokens::CHROME)
                             .border_b_1()
-                            .border_color(tokens::hairline())
+                            .border_color(tokens::hairline)
                             .pt(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
                             .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
                             .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
@@ -295,7 +295,7 @@ impl Rules {
                                         .text_size(move || {
                                             px(TypeScale::for_distance(ctx.get().distance).section)
                                         })
-                                        .text_color(rgb(tokens::INK))
+                                        .text_color(tokens::INK)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .number_of_lines(1),
                                     )
@@ -307,7 +307,7 @@ impl Rules {
                                         .text_size(move || {
                                             px(TypeScale::for_distance(ctx.get().distance).meta)
                                         })
-                                        .text_color(rgb(tokens::MUTED))
+                                        .text_color(tokens::MUTED)
                                         .number_of_lines(1)
                                         .mr(px(tokens::space::SM)),
                                     ),
@@ -338,7 +338,7 @@ impl Rules {
                                                         )
                                                         .label)
                                                     })
-                                                    .text_color(rgb(tokens::ACCENT))
+                                                    .text_color(tokens::ACCENT)
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .number_of_lines(1),
                                             ),
@@ -358,23 +358,23 @@ impl Rules {
                                             })
                                             .px(px(tokens::space::MD))
                                             .rounded(px(tokens::radius::MD))
-                                            .bg(rgb(tokens::RAISED))
+                                            .bg(tokens::RAISED)
                                             .border(move || px(focus_border_width(ctx.get())))
                                             .border_color(move || {
                                                 if shows_focus(
                                                     ctx.get(),
                                                     self.focused(Focus::Input),
                                                 ) {
-                                                    rgb(tokens::FOCUS_RING)
+                                                    tokens::FOCUS_RING.rgba()
                                                 } else {
                                                     tokens::hairline()
                                                 }
                                             })
                                             .placeholder("输入要屏蔽的内容")
-                                            .placeholder_color(Hsla::from(rgb(tokens::MUTED)))
+                                            .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
                                             .max_length(limit)
                                             .value(self.draft)
-                                            .text_color(rgb(tokens::INK))
+                                            .text_color(tokens::INK)
                                             .text_size(move || {
                                                 px(TypeScale::for_distance(ctx.get().distance).body)
                                             })
@@ -414,7 +414,7 @@ impl Rules {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).meta)
                                 })
-                                .text_color(rgb(tokens::MUTED))
+                                .text_color(tokens::MUTED)
                                 .mx(px(tokens::space::XS))
                                 .number_of_lines(2),
                             ),
@@ -430,14 +430,14 @@ impl Rules {
                                         .text_size(move || {
                                             px(TypeScale::for_distance(ctx.get().distance).body)
                                         })
-                                        .text_color(rgb(tokens::INK)),
+                                        .text_color(tokens::INK),
                                 )
                                 .child(
                                     text("规则只在本机生效")
                                         .text_size(move || {
                                             px(TypeScale::for_distance(ctx.get().distance).meta)
                                         })
-                                        .text_color(rgb(tokens::MUTED))
+                                        .text_color(tokens::MUTED)
                                         .mt(px(tokens::space::SM)),
                                 )
                         },
@@ -478,7 +478,7 @@ impl Rules {
                                             .gap(px(tokens::space::SM))
                                             .p(px(tokens::space::SM))
                                             .border_b_1()
-                                            .border_color(tokens::hairline())
+                                            .border_color(tokens::hairline)
                                             .child(focus_chrome(
                                                 view()
                                                     .flex_1()
@@ -504,11 +504,11 @@ impl Rules {
                                                                 )
                                                                 .meta)
                                                             })
-                                                            .text_color(rgb(tokens::ACCENT)),
+                                                            .text_color(tokens::ACCENT),
                                                     )
                                                     .child(
                                                         text(value)
-                                                            .text_color(rgb(tokens::INK))
+                                                            .text_color(tokens::INK)
                                                             .text_size(move || {
                                                                 px(TypeScale::for_distance(
                                                                     ctx.get().distance,

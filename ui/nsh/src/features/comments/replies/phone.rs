@@ -23,7 +23,7 @@ impl Panel {
         drop(request_animation_frame(move |_| offset.set(0.)));
         view()
             .size_full()
-            .bg(rgb(BG))
+            .bg(BG)
             .rounded_t(px(10.))
             .overflow_hidden()
             .translate_y(move || px(offset.get()))

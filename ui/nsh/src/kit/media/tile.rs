@@ -92,12 +92,12 @@ impl VideoTile {
                                 .px(px(5.))
                                 .py(px(2.))
                                 .rounded(px(4.))
-                                .bg(rgb(tokens::CHROME).opacity(0.85))
+                                .bg(move || tokens::CHROME.rgba().opacity(0.85))
                                 .child(
                                     text(move || read().badge.clone().unwrap_or_default())
                                         .number_of_lines(1)
                                         .text_size(move || px(11. * geo.get().scale))
-                                        .text_color(rgb(tokens::INK)),
+                                        .text_color(tokens::INK),
                                 )
                         },
                     ))
@@ -123,7 +123,7 @@ impl VideoTile {
                                 .px(px(4. * scale))
                                 .rounded(px(4. * scale))
                                 .bg(if vip {
-                                    rgb(tokens::status::WARNING_TINT)
+                                    tokens::status::WARNING_TINT.rgba()
                                 } else {
                                     rgb(0).opacity(0.65)
                                 })
@@ -136,7 +136,7 @@ impl VideoTile {
                                         .text_size(px(11. * scale))
                                         .line_height(px(16. * scale))
                                         .text_color(if vip {
-                                            rgb(tokens::status::WARNING)
+                                            tokens::status::WARNING.rgba()
                                         } else {
                                             rgb(0xffffff).opacity(0.92)
                                         }),
@@ -153,7 +153,7 @@ impl VideoTile {
                             .py(px(3.))
                             .bg(move || {
                                 if index() < 3 {
-                                    rgb(tokens::ACCENT_ACTIVE)
+                                    tokens::ACCENT_ACTIVE.rgba()
                                 } else {
                                     rgb(tokens::player::COVER_BADGE)
                                         .opacity(tokens::player::COVER_BADGE_ALPHA)
@@ -180,8 +180,8 @@ impl VideoTile {
                     .pointer_events(PointerEvents::None)
                     .items_center()
                     .justify_center()
-                    .bg(rgb(tokens::status::DANGER_TINT).opacity(0.92))
-                    .child(icon(ERASE, 20., || rgb(tokens::status::DANGER)))
+                    .bg(move || tokens::status::DANGER_TINT.rgba().opacity(0.92))
+                    .child(icon(ERASE, 20., || tokens::status::DANGER.rgba()))
             }));
         let base = if large {
             base.child(self.large_caption(state, hovered, index, creator))
@@ -191,7 +191,7 @@ impl VideoTile {
                     .mt(px(8.))
                     .number_of_lines(2)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(tokens::INK))
+                    .text_color(tokens::INK)
                     .text_size(move || px(geo.get().title))
                     .h(move || px(geo.get().title * 2.85)),
             )
@@ -215,7 +215,7 @@ impl VideoTile {
                             .number_of_lines(1)
                             .flex_1()
                             .min_w_0()
-                            .text_color(rgb(tokens::MUTED))
+                            .text_color(tokens::MUTED)
                             .text_size(move || px(geo.get().metadata)),
                     )
                     .child(when(
@@ -224,7 +224,7 @@ impl VideoTile {
                             text(move || read().views.map_or_else(String::new, number))
                                 .flex_none()
                                 .number_of_lines(1)
-                                .text_color(rgb(tokens::MUTED))
+                                .text_color(tokens::MUTED)
                                 .text_size(move || px(geo.get().metadata))
                         },
                     ))
@@ -240,19 +240,21 @@ impl VideoTile {
                 .border(move || px(if ring() { 2. } else { 1. }))
                 .border_color(move || {
                     if ring() {
-                        rgb(tokens::FOCUS_RING)
+                        tokens::FOCUS_RING.rgba()
                     } else {
-                        rgb(tokens::INK).opacity(if hovered.get() { 0.20 } else { 0.08 })
+                        tokens::INK
+                            .rgba()
+                            .opacity(if hovered.get() { 0.20 } else { 0.08 })
                     }
                 })
                 .bg(move || {
                     if ring() {
-                        rgb(tokens::FOCUS_SURFACE)
+                        tokens::FOCUS_SURFACE.rgba()
                     } else {
-                        rgb(tokens::SURFACE)
+                        tokens::SURFACE.rgba()
                     }
                 })
-                .hover(|v| v.bg(rgb(tokens::HOVER)))
+                .hover(|v| v.bg(tokens::HOVER))
                 .active(|v| v.opacity(0.8))
         } else {
             focus_card_chrome(base, ctx, focused, tokens::radius::LG)
@@ -274,7 +276,7 @@ impl VideoTile {
                             px(design::METADATA_HEIGHT * geo.get().scale + 2. * TileMetrics::INSET)
                         })
                         .pr(px(TileMetrics::INSET))
-                        .child(icon(MORE_HORIZ, 18., || rgb(tokens::MUTED)))
+                        .child(icon(MORE_HORIZ, 18., || tokens::MUTED.rgba()))
                 }));
         }
         wrapper.child(when(has_menu, move || {
@@ -293,7 +295,7 @@ impl VideoTile {
                     .justify_end()
                     .pr(px(2.))
                     .pb(move || px(((geo.get().metadata * 2. - 16.) / 2. + 3.).max(4.)))
-                    .child(icon(MORE_VERT, 16., || rgb(tokens::MUTED)))
+                    .child(icon(MORE_VERT, 16., || tokens::MUTED.rgba()))
             })
             .otherwise(move || {
                 button()
@@ -301,7 +303,7 @@ impl VideoTile {
                     .items_center()
                     .justify_center()
                     .pt(px(6.))
-                    .child(icon(MORE, 19., || rgb(tokens::MUTED)))
+                    .child(icon(MORE, 19., || tokens::MUTED.rgba()))
             })
         }))
     }
@@ -352,7 +354,7 @@ impl VideoTile {
                     move || data.get().owner.clone(),
                     move || geo.get().scale,
                     portrait,
-                    rgb(if portrait { tokens::MUTED } else { tokens::INK }),
+                    (if portrait { tokens::MUTED } else { tokens::INK }).rgba(),
                 )
             })
         };
@@ -365,11 +367,12 @@ impl VideoTile {
             },
             FontWeight(design::CARD_WEIGHT),
             move || {
-                rgb(if hovered.get() {
+                (if hovered.get() {
                     tokens::ACCENT
                 } else {
                     tokens::INK
                 })
+                .rgba()
             },
             ui_nsh_widgets::tile_metadata(
                 move || px(if geo.get().width < 210. { 2. } else { 4. }),
@@ -390,7 +393,7 @@ impl VideoTile {
                             .label(move || format!("打开 {} 的主页", data.get().owner))
                             .tooltip(super::super::controls::icon_hint("打开 UP 主空间"))
                             .on_press(creator)
-                            .hover(|v| v.bg(rgb(tokens::SELECTION)))
+                            .hover(|v| v.bg(tokens::SELECTION))
                             .child(owner())
                     },
                 )
@@ -405,7 +408,7 @@ impl VideoTile {
                 move || {
                     text(move || date.get().unwrap_or_default())
                         .number_of_lines(1)
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .text_size(move || px(geo.get().metadata))
                 },
             )),
@@ -417,7 +420,7 @@ impl VideoTile {
 fn metric(
     geo: Memo<TileMetrics>,
     glyph: &'static str,
-    color: u32,
+    color: tokens::Tone,
     value: impl Fn() -> Option<u64> + Copy + 'static,
 ) -> View {
     view()
@@ -432,12 +435,12 @@ fn metric(
             } else {
                 13.
             };
-            icon(glyph, size, move || rgb(color))
+            icon(glyph, size, move || color.rgba())
         }))
         .child(
             text(move || value().map_or_else(String::new, number))
                 .number_of_lines(1)
-                .text_color(rgb(color))
+                .text_color(color)
                 .text_size(move || px(geo.get().metadata)),
         )
 }

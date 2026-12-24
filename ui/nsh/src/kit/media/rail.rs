@@ -154,7 +154,7 @@ impl MediaRail {
                             .flex_row()
                             .gap(px(3.))
                             .items_center()
-                            .child(icon(EYE, scale.meta, || rgb(tokens::MUTED)))
+                            .child(icon(EYE, scale.meta, || tokens::MUTED.rgba()))
                             .child(label(number(count), scale.meta, tokens::MUTED))
                     })),
             );

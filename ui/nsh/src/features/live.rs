@@ -1450,7 +1450,7 @@ impl Room {
                                 .py(px(tokens::space::SM + 2.))
                                 .bg(tokens::player::floating_btn_bg())
                                 .border_1()
-                                .border_color(tokens::hairline_strong())
+                                .border_color(tokens::hairline_strong)
                                 .rounded_full()
                                 .child(
                                     text(move || message.get())
@@ -1564,7 +1564,7 @@ impl Room {
                                                     .px(px(tokens::space::SM))
                                                     .py(px(2.))
                                                     .rounded(px(tokens::radius::XS))
-                                                    .bg(rgb(tokens::status::INFO_TINT))
+                                                    .bg(tokens::status::INFO_TINT)
                                                     .child(label("直播中", 13., tokens::ACCENT))
                                             },
                                         ))

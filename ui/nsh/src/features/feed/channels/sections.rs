@@ -415,7 +415,7 @@ impl Sections {
                             },
                         );
                         pill_button(ctx, None, title, focused, || false, press)
-                            .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)))
+                            .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()))
                             .test_id("weekly-issue")
                     }
                     Entry::Select(index) => {
@@ -463,7 +463,7 @@ impl Sections {
                         )
                         .px(px(6.))
                         .gap(px(4.))
-                        .child(icon(CHEVRON_DOWN, 13., || rgb(tokens::MUTED)))
+                        .child(icon(CHEVRON_DOWN, 13., || tokens::MUTED.rgba()))
                         .test_id(&id)
                     }
                     Entry::Reset => pill_button(ctx, None, "重置", focused, || false, press)

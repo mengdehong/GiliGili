@@ -301,11 +301,11 @@ impl Manager {
                     .child(
                         text(caption)
                             .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                            .text_color(rgb(if approve {
+                            .text_color(if approve {
                                 tokens::status::DANGER
                             } else {
                                 tokens::INK
-                            }))
+                            })
                             .number_of_lines(1),
                     );
                 focus_chrome(base, ctx, focused, || false, tokens::radius::MD)
@@ -323,9 +323,9 @@ impl Manager {
                             .test_id("history-confirm")
                             .w_full()
                             .max_w(px(470.))
-                            .bg(rgb(tokens::POPOVER))
+                            .bg(tokens::POPOVER)
                             .border_1()
-                            .border_color(tokens::hairline())
+                            .border_color(tokens::hairline)
                             .rounded(px(tokens::radius::XL))
                             .p(px(tokens::space::LG))
                             .gap(px(tokens::space::MD))
@@ -334,7 +334,7 @@ impl Manager {
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).section)
                                     })
-                                    .text_color(rgb(tokens::INK))
+                                    .text_color(tokens::INK)
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(removal.item.map(|(_, name)| {
@@ -342,7 +342,7 @@ impl Manager {
                                     .text_size(move || {
                                         px(TypeScale::for_distance(ctx.get().distance).body)
                                     })
-                                    .text_color(rgb(tokens::INK))
+                                    .text_color(tokens::INK)
                                     .number_of_lines(2)
                             }))
                             .child(
@@ -356,7 +356,7 @@ impl Manager {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).meta)
                                 })
-                                .text_color(rgb(tokens::MUTED)),
+                                .text_color(tokens::MUTED),
                             )
                             .child(
                                 view()

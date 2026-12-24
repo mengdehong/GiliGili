@@ -70,7 +70,7 @@ fn title_row(title: &str, expanded: Signal<bool>, press: impl Fn() + 'static) ->
                 .text_size(px(16.))
                 .line_height(px(23.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(tokens::INK))
+                .text_color(tokens::INK)
                 .number_of_lines(move || if expanded.get() { 0u32 } else { 2u32 }),
         )
         .child(dynamic(move || {
@@ -81,7 +81,7 @@ fn title_row(title: &str, expanded: Signal<bool>, press: impl Fn() + 'static) ->
                     CHEVRON_DOWN
                 },
                 18.,
-                || rgb(tokens::MUTED),
+                || tokens::MUTED.rgba(),
             )
         }))
 }
@@ -123,11 +123,12 @@ impl Details {
                             .text_size(px(15.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || {
-                                rgb(if selected() {
+                                (if selected() {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED
                                 })
+                                .rgba()
                             })
                             .number_of_lines(1),
                     )
@@ -138,7 +139,7 @@ impl Details {
                             .w(px(22.))
                             .h(px(2.))
                             .rounded(px(1.))
-                            .bg(rgb(tokens::ACCENT))
+                            .bg(tokens::ACCENT)
                     }));
                 focus_chrome(base, ctx, focused, || false, tokens::radius::SM)
             }))
@@ -348,7 +349,7 @@ impl Details {
                         .test_id("description-links")
                         .bg(move || {
                             if self.phone_focused(Item::Links) {
-                                rgb(tokens::FOCUS_SURFACE)
+                                tokens::FOCUS_SURFACE.rgba()
                             } else {
                                 tokens::transparent()
                             }
@@ -364,7 +365,7 @@ impl Details {
                         text(names.join("   ·   "))
                             .text_size(px(12.))
                             .line_height(px(19.))
-                            .text_color(rgb(tokens::MUTED))
+                            .text_color(tokens::MUTED)
                     })
                 }))
         };
@@ -413,12 +414,12 @@ impl Details {
                                                     .items_center()
                                                     .gap(px(4.))
                                                     .bg(if following {
-                                                        rgb(tokens::RAISED)
+                                                        tokens::RAISED.rgba()
                                                     } else {
                                                         tokens::active_fill_rgba()
                                                     })
                                                     .children((!following).then(|| {
-                                                        icon(PLUS, 15., || rgb(tokens::ACCENT))
+                                                        icon(PLUS, 15., || tokens::ACCENT.rgba())
                                                     }))
                                                     .child(label(
                                                         title,
@@ -500,7 +501,7 @@ impl Details {
                                             self.activate_phone(panel, item)
                                         })
                                         .child(label(tab.label(), 13., tokens::INK))
-                                        .child(icon(CHEVRON_RIGHT, 14., || rgb(tokens::MUTED)));
+                                        .child(icon(CHEVRON_RIGHT, 14., || tokens::MUTED.rgba()));
                                     focus_chrome(
                                         base,
                                         ctx,
@@ -519,11 +520,12 @@ impl Details {
         let (id, name, glyph) = button.info();
         let selected = move || panel.active(button);
         let tint = move || {
-            rgb(if selected() {
+            (if selected() {
                 tokens::ACCENT
             } else {
                 tokens::MUTED
             })
+            .rgba()
         };
         let caption = button.caption(self.data.get().video.stats.as_ref());
         let base = view()
@@ -598,7 +600,7 @@ impl Details {
                         .role(AccessibilityRole::Button)
                         .label("返回简介")
                         .on_press(move || self.select_tab(0))
-                        .child(icon(BACK, 16., || rgb(tokens::MUTED)))
+                        .child(icon(BACK, 16., || tokens::MUTED.rgba()))
                         .child(label(self.tab.get().label(), 13., tokens::INK))
                 },
             ))

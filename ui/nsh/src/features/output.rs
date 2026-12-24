@@ -167,7 +167,7 @@ impl Levels {
                         .p(px(tokens::space::LG))
                         .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::TV_DRAWER_ALPHA))
                         .border_1()
-                        .border_color(tokens::hairline())
+                        .border_color(tokens::hairline)
                         .child(label(title, 16., tokens::player::INK))
                         .child(
                             view()
@@ -179,7 +179,7 @@ impl Levels {
                                     view()
                                         .h_full()
                                         .rounded_full()
-                                        .bg(rgb(tokens::ACCENT))
+                                        .bg(tokens::ACCENT)
                                         .w(move || relative(f32::from(self.value(channel)) / 100.)),
                                 ),
                         ),

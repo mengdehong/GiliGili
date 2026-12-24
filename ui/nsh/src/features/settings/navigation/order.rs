@@ -30,7 +30,7 @@ impl Editor {
             .min_h(move || px(if ctx.get().is_tv() { 76. } else { 68. }))
             .px(px(tokens::space::MD))
             .border_b_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .child(icon_button(ctx, BACK, "返回", || false, || false, back))
             .child(
                 view()
@@ -42,21 +42,21 @@ impl Editor {
                             .text_size(move || {
                                 px(TypeScale::for_distance(ctx.get().distance).section)
                             })
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .font_weight(FontWeight::SEMIBOLD)
                             .number_of_lines(1),
                     )
                     .child(
                         text(hint)
                             .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                            .text_color(rgb(tokens::MUTED))
+                            .text_color(tokens::MUTED)
                             .number_of_lines(1),
                     ),
             );
 
         let panel_view = view()
             .flex_col()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .overflow_hidden()
             .w(move || {
                 let p = ctx.get();
@@ -158,7 +158,7 @@ impl Editor {
                     .min_w_0()
                     .h_full()
                     .on_press(toggle)
-                    .hover(|v| v.bg(rgb(tokens::HOVER)));
+                    .hover(|v| v.bg(tokens::HOVER));
                 match list_item(panel.rows, at) {
                     Some(entry) => self.order_entry(group, index, entry, button),
                     None => button
@@ -172,7 +172,7 @@ impl Editor {
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).label)
                                 })
-                                .text_color(rgb(tokens::ACCENT))
+                                .text_color(tokens::ACCENT)
                                 .number_of_lines(1),
                         ),
                 }
@@ -208,17 +208,17 @@ impl Editor {
                     .flex_1()
                     .min_w_0()
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                    .text_color(rgb(if visible { tokens::INK } else { tokens::MUTED }))
+                    .text_color(if visible { tokens::INK } else { tokens::MUTED })
                     .number_of_lines(1),
             )
             .children((!detail.is_empty()).then(|| {
                 text(detail)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                    .text_color(rgb(if entry.startup {
+                    .text_color(if entry.startup {
                         tokens::ACCENT
                     } else {
                         tokens::MUTED
-                    }))
+                    })
                     .number_of_lines(1)
             }))
             .child(

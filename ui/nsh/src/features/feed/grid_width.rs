@@ -147,7 +147,7 @@ impl GridResize {
                             text(move || {
                                 format!("{} 列 · {:.0} dp", geometry.get().columns, width())
                             })
-                            .text_color(rgb(tokens::INK))
+                            .text_color(tokens::INK)
                             .text_size(px(14.)),
                         )
                 },

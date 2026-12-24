@@ -178,14 +178,14 @@ pub(crate) fn choice_header(
         .min_h(move || px(if ctx.get().is_tv() { 60. } else { 48. }))
         .px(px(tokens::space::MD))
         .border_b_1()
-        .border_color(tokens::hairline())
+        .border_color(tokens::hairline)
         .child(icon_button(ctx, BACK, "返回", || false, || false, back))
         .child(
             text(title)
                 .flex_1()
                 .min_w_0()
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).section))
-                .text_color(rgb(tokens::INK))
+                .text_color(tokens::INK)
                 .font_weight(FontWeight::SEMIBOLD)
                 .number_of_lines(1),
         )
@@ -213,10 +213,10 @@ pub(crate) fn choice_panel(
                 let pad = policy.overscan_padding();
                 px(h.min((policy.viewport.height.0 - pad.top - pad.bottom - 24.).max(96.)))
             })
-            .bg(rgb(tokens::POPOVER))
+            .bg(tokens::POPOVER)
             .rounded(px(tokens::radius::SM))
             .border_1()
-            .border_color(tokens::hairline_strong())
+            .border_color(tokens::hairline_strong)
             .overflow_hidden()
             .child(header)
             .child(view().flex_1().min_h_0().child(rows));
@@ -237,10 +237,10 @@ pub(crate) fn choice_panel(
     let panel = view()
         .flex_col()
         .bg(move || match SheetPresentation::from_context(ctx.get()) {
-            SheetPresentation::BottomSheet => {
-                rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-            }
-            SheetPresentation::RightDrawer => rgb(tokens::CHROME),
+            SheetPresentation::BottomSheet => tokens::POPOVER
+                .rgba()
+                .opacity(tokens::player::SHEET_OPAQUE_ALPHA),
+            SheetPresentation::RightDrawer => tokens::CHROME.rgba(),
         })
         .overflow_hidden()
         .border_l(move || {
@@ -249,14 +249,14 @@ pub(crate) fn choice_panel(
                 SheetPresentation::BottomSheet => 0.,
             })
         })
-        .border_l_color(tokens::hairline())
+        .border_l_color(tokens::hairline)
         .border_t(move || {
             px(match SheetPresentation::from_context(ctx.get()) {
                 SheetPresentation::BottomSheet => 1.,
                 SheetPresentation::RightDrawer => 0.,
             })
         })
-        .border_t_color(tokens::hairline())
+        .border_t_color(tokens::hairline)
         .w(move || {
             let policy = ctx.get();
             match SheetPresentation::from_context(policy) {
@@ -429,9 +429,13 @@ pub(crate) fn filter_dialog(
             view()
                 .w_full()
                 .max_w(px(620.))
-                .bg(rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA))
+                .bg(move || {
+                    tokens::POPOVER
+                        .rgba()
+                        .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
+                })
                 .border_1()
-                .border_color(tokens::hairline())
+                .border_color(tokens::hairline)
                 .p(px(tokens::space::SM))
                 .gap(px(tokens::space::SM))
                 .rounded(px(tokens::radius::XL))
@@ -458,9 +462,9 @@ pub(crate) fn filter_dialog(
                                 .text_size(move || {
                                     px(TypeScale::for_distance(ctx.get().distance).body)
                                 })
-                                .text_color(rgb(tokens::INK))
+                                .text_color(tokens::INK)
                                 .placeholder(placeholder)
-                                .placeholder_color(Hsla::from(rgb(tokens::MUTED)))
+                                .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
                                 .value(move || query.get())
                                 .return_key_type(key)
                                 // Return to the dialog for validation when a
@@ -484,7 +488,7 @@ pub(crate) fn filter_dialog(
                                 .px(px(tokens::space::MD))
                                 .rounded(px(tokens::radius::MD))
                                 .flex_1()
-                                .bg(rgb(tokens::CHROME)),
+                                .bg(tokens::CHROME),
                         )
                         .child(icon_button(
                             ctx,
@@ -498,7 +502,7 @@ pub(crate) fn filter_dialog(
                 .child(
                     text(hint)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(2)
                         .px(px(tokens::space::XS)),
                 ),

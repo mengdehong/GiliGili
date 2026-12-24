@@ -38,7 +38,7 @@ pub fn section_header(title: impl IntoReactive<SharedString>, ctx: Memo<UiContex
         .child(
             text(title)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::MUTED))
+                .text_color(tokens::MUTED)
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         )
@@ -46,7 +46,7 @@ pub fn section_header(title: impl IntoReactive<SharedString>, ctx: Memo<UiContex
 
 /// Whisper-thin horizontal hairline divider (`~9%` white).
 pub fn divider() -> View {
-    view().h(px(1.)).w_full().flex_none().bg(tokens::hairline())
+    view().h(px(1.)).w_full().flex_none().bg(tokens::hairline)
 }
 
 /// Internal inset hairline divider placed between rows inside [`grouped_surface`].
@@ -56,7 +56,7 @@ pub fn inset_divider(inset_left: f32) -> View {
         .flex_none()
         .pl(px(inset_left))
         .pr(px(tokens::space::LG))
-        .child(view().h(px(1.)).w_full().bg(tokens::hairline()))
+        .child(view().h(px(1.)).w_full().bg(tokens::hairline))
 }
 
 /// Single rounded obsidian card grouping related Settings or menu rows with one outer
@@ -73,9 +73,9 @@ pub fn grouped_surface(ctx: Memo<UiContext>, content: impl IntoElement + 'static
                 tokens::radius::MD
             })
         })
-        .bg(rgb(tokens::SURFACE))
+        .bg(tokens::SURFACE)
         .border_1()
-        .border_color(tokens::hairline())
+        .border_color(tokens::hairline)
         .overflow_hidden()
         .child(content)
 }
@@ -128,15 +128,17 @@ pub fn switch_indicator(ctx: Memo<UiContext>, checked: impl Fn() -> bool + Copy 
         .rounded(px(tokens::radius::PILL))
         .bg(move || {
             if checked() {
-                rgb(tokens::ACCENT).opacity(if ctx.get().family() == UiFamily::LargeScreen {
-                    0.72
-                } else {
-                    1.
-                })
+                tokens::ACCENT
+                    .rgba()
+                    .opacity(if ctx.get().family() == UiFamily::LargeScreen {
+                        0.72
+                    } else {
+                        1.
+                    })
             } else if ctx.get().family() == UiFamily::LargeScreen {
-                rgb(tokens::MUTED).opacity(0.35)
+                tokens::MUTED.rgba().opacity(0.35)
             } else {
-                rgb(tokens::INPUT)
+                tokens::INPUT.rgba()
             }
         })
         .p(px(2.))
@@ -146,7 +148,7 @@ pub fn switch_indicator(ctx: Memo<UiContext>, checked: impl Fn() -> bool + Copy 
                 .size(move || px(height() - 4.))
                 .ml(move || px(if checked() { travel() } else { 0. }))
                 .rounded(px(tokens::radius::PILL))
-                .bg(rgb(tokens::INK)),
+                .bg(tokens::INK),
         )
 }
 
@@ -208,30 +210,31 @@ fn control_row(
         .border(move || px(focus_border_width(ctx.get())))
         .border_color(move || {
             if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
+                tokens::FOCUS_RING.rgba()
             } else {
                 tokens::transparent()
             }
         })
         .bg(move || {
             if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_SURFACE)
+                tokens::FOCUS_SURFACE.rgba()
             } else {
                 tokens::transparent()
             }
         })
-        .hover(|s| s.bg(rgb(tokens::HOVER).opacity(0.6)))
-        .active(|s| s.bg(rgb(tokens::PRESSED).opacity(0.6)))
+        .hover(|s| s.bg(move || tokens::HOVER.rgba().opacity(0.6)))
+        .active(|s| s.bg(move || tokens::PRESSED.rgba().opacity(0.6)))
         .label(move || label_a11y.get())
         .children(leading_icon.map(|source| {
             dynamic(move || {
                 let icon_size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
                 icon(source, icon_size, move || {
-                    rgb(if shows_focus(ctx.get(), focused()) {
+                    (if shows_focus(ctx.get(), focused()) {
                         tokens::ACCENT
                     } else {
                         tokens::MUTED
                     })
+                    .rgba()
                 })
             })
         }))
@@ -244,13 +247,13 @@ fn control_row(
                 .child(
                     text(title)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                        .text_color(rgb(tokens::INK))
+                        .text_color(tokens::INK)
                         .number_of_lines(1),
                 )
                 .children(subtitle.map(|sub| {
                     text(sub)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(4)
                 })),
         )
@@ -285,8 +288,8 @@ pub fn value_indicator(
             .px(px(7.))
             .rounded(px(tokens::radius::SM))
             .border_1()
-            .border_color(tokens::hairline_strong())
-            .bg(rgb(tokens::POPOVER))
+            .border_color(tokens::hairline_strong)
+            .bg(tokens::POPOVER)
         })
         .flex_row()
         .items_center()
@@ -301,7 +304,7 @@ pub fn value_indicator(
                     })
                 })
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(rgb(if selector { tokens::INK } else { tokens::MUTED }))
+                .text_color(if selector { tokens::INK } else { tokens::MUTED })
                 .number_of_lines(1),
         )
         .child(dynamic(move || {
@@ -313,7 +316,7 @@ pub fn value_indicator(
                     tokens::icons::CHEVRON_RIGHT
                 },
                 size,
-                || rgb(tokens::META),
+                || tokens::META.rgba(),
             )
         }))
 }

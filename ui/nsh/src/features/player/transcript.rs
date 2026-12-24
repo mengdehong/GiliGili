@@ -308,7 +308,7 @@ impl Player {
         view()
             .absolute()
             .inset_0()
-            .bg(rgb(BG))
+            .bg(BG)
             .test_id("transcript")
             .child(
                 view()
@@ -334,19 +334,19 @@ impl Player {
                             .h(px(size))
                             .px(px(9.))
                             .rounded(px(6.))
-                            .bg(rgb(BAR))
+                            .bg(BAR)
                             .border_2()
                             .border_color(move || {
                                 if focused(Focus::Search) {
-                                    rgb(ACCENT)
+                                    ACCENT.rgba()
                                 } else {
                                     transparent()
                                 }
                             })
                             .placeholder("搜索字幕")
-                            .placeholder_color(Hsla::from(rgb(MUTED)))
+                            .placeholder_color(Hsla::from(MUTED.rgba()))
                             .text_size(px(if tv { 16. } else { 14. }))
-                            .text_color(rgb(PRIMARY))
+                            .text_color(PRIMARY)
                             .max_length(96u32)
                             .value(move || reader.query.get())
                             .return_key_type(ReturnKeyType::Search)
@@ -424,19 +424,19 @@ impl Player {
                             .border_2()
                             .border_color(move || {
                                 if focused(Focus::Row(at.index())) {
-                                    rgb(ACCENT)
+                                    ACCENT.rgba()
                                 } else {
                                     transparent()
                                 }
                             })
                             .bg(move || {
                                 if current() {
-                                    rgb(ACTIVE)
+                                    ACTIVE.rgba()
                                 } else {
                                     transparent()
                                 }
                             })
-                            .hover(|v| v.bg(rgb(RAISED)))
+                            .hover(|v| v.bg(RAISED))
                             .active(|v| v.opacity(0.7))
                             .on_press(move || {
                                 self.shell.keys.set(false);
@@ -450,7 +450,7 @@ impl Player {
                             .child(
                                 text(move || value().unwrap_or_default())
                                     .text_size(px(if tv { 18. } else { 15. }))
-                                    .text_color(rgb(PRIMARY)),
+                                    .text_color(PRIMARY),
                             )
                     },
                 )

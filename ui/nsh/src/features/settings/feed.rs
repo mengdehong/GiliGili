@@ -390,9 +390,9 @@ impl Panel {
                         .top(move || px(ctx.get().overscan_padding().top + tokens::space::SM))
                         .left(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
                         .rounded(px(tokens::radius::MD))
-                        .bg(rgb(tokens::CHROME))
+                        .bg(tokens::CHROME)
                         .border_1()
-                        .border_color(tokens::hairline())
+                        .border_color(tokens::hairline)
                         .p(px(tokens::space::MD))
                         .child(label(message, 15., tokens::INK)),
                 )

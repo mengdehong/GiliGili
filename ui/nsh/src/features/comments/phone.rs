@@ -148,7 +148,7 @@ impl Discussion {
             .gap(px(10.))
             .bg(move || {
                 if focused() {
-                    rgb(tokens::FOCUS_FILL)
+                    tokens::FOCUS_FILL.rgba()
                 } else {
                     transparent()
                 }
@@ -182,7 +182,7 @@ impl Discussion {
                                         view()
                                             .rounded(px(3.))
                                             .px(px(3.))
-                                            .bg(rgb(ACCENT).opacity(0.14))
+                                            .bg(move || ACCENT.rgba().opacity(0.14))
                                             .child(label("UP", 11., ACCENT))
                                     }))
                                     .child(view().flex_1())
@@ -242,7 +242,7 @@ impl Discussion {
                                                     login,
                                                 )
                                             })
-                                            .child(icon(glyph, 17., move || rgb(tint)))
+                                            .child(icon(glyph, 17., move || tint.rgba()))
                                             .child(
                                                 (button == Vote::Like && likes > 0)
                                                     .then(|| label(number(likes), 12., tint)),
@@ -303,7 +303,7 @@ impl Discussion {
                                         13.,
                                         ACCENT,
                                     ))
-                                    .child(icon(CHEVRON_RIGHT, 14., || rgb(ACCENT))),
+                                    .child(icon(CHEVRON_RIGHT, 14., || ACCENT.rgba())),
                             )
                     }))
                     .child(view().h(px(0.5)).bg(rgb(0xffffff).opacity(0.06))),

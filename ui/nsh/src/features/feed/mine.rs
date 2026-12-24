@@ -164,7 +164,7 @@ fn header(
                     .size(px(44.))
                     .items_center()
                     .justify_center()
-                    .child(icon(SAVE, 20., || rgb(PRIMARY))),
+                    .child(icon(SAVE, 20., || PRIMARY.rgba())),
                 "收藏夹",
             )
         }))
@@ -174,7 +174,7 @@ fn header(
                 .size(px(44.))
                 .items_center()
                 .justify_center()
-                .child(icon(SETTINGS, 20., || rgb(PRIMARY))),
+                .child(icon(SETTINGS, 20., || PRIMARY.rgba())),
             "设置",
         ))
 }

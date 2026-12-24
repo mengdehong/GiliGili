@@ -102,24 +102,25 @@ impl Search {
                     .flex_row()
                     .items_center()
                     .rounded(px(4.))
-                    .bg(rgb(tokens::BORDER))
+                    .bg(tokens::BORDER)
                     .border_1()
                     .border_color(move || {
-                        rgb(if self.focused.get() == Item::Field {
+                        (if self.focused.get() == Item::Field {
                             tokens::ACCENT
                         } else {
                             tokens::INPUT
                         })
+                        .rgba()
                     })
                     .pl(px(10.))
-                    .child(icon(SEARCH, 16., || rgb(tokens::INK)))
+                    .child(icon(SEARCH, 16., || tokens::INK.rgba()))
                     .child(
                         search_field(ctx, "搜索关键词、BV 号或链接", 2048, move || {
                             self.active(Item::Field)
                         })
                         .placeholder(move || self.placeholder("搜索关键词、BV 号或链接"))
                         .border(px(0.))
-                        .bg(rgb(tokens::BORDER))
+                        .bg(tokens::BORDER)
                         .h(move || px(ctx.get().top_bar_height() - 14.))
                         .element_ref(&self.input)
                         .test_id("search-input")
@@ -210,7 +211,7 @@ impl Search {
         view()
             .absolute()
             .inset_0()
-            .bg(rgb(tokens::BG))
+            .bg(tokens::BG)
             .child(chrome::workspace(
                 bar,
                 rail,
@@ -245,11 +246,12 @@ impl Search {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
                     .text_color(move || {
-                        rgb(if tab == Tab::Suggestions || focused() {
+                        (if tab == Tab::Suggestions || focused() {
                             tokens::ACCENT
                         } else {
                             tokens::INK
                         })
+                        .rgba()
                     }),
             );
         focus_chrome(btn, ctx, focused, || false, tokens::radius::SM)
@@ -268,8 +270,8 @@ impl Search {
             .w_full()
             .rounded(px(6.))
             .border_1()
-            .border_color(rgb(tokens::BORDER))
-            .bg(rgb(tokens::SURFACE))
+            .border_color(tokens::BORDER)
+            .bg(tokens::SURFACE)
             .p(px(10.))
             .gap(px(5.))
             .child(
@@ -336,7 +338,7 @@ impl Search {
                                 }
                             }
                         })
-                        .text_color(rgb(tokens::MUTED))
+                        .text_color(tokens::MUTED)
                         .number_of_lines(3)
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta)),
                     );
@@ -388,7 +390,7 @@ impl Search {
                 text((i + 1).to_string())
                     .w(px(30.))
                     .text_size(px(13.))
-                    .text_color(rgb(if i < 3 { tokens::ACCENT } else { tokens::MUTED }))
+                    .text_color(if i < 3 { tokens::ACCENT } else { tokens::MUTED })
             }))
             .child(
                 text(move || {
@@ -398,7 +400,7 @@ impl Search {
                 .flex_shrink(1.)
                 .min_w_0()
                 .number_of_lines(1)
-                .text_color(rgb(if chip { tokens::MUTED } else { tokens::INK }))
+                .text_color(if chip { tokens::MUTED } else { tokens::INK })
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label)),
             );
         let button = focus_chrome(body, ctx, focused, || false, if chip { 99. } else { 4. })
@@ -415,7 +417,7 @@ impl Search {
             .items_center()
             .h(move || px(if ctx.get().is_tv() { 38. } else { 32. }))
             .when(chip, |v| {
-                v.bg(rgb(tokens::HOVER)).rounded(px(99.)).max_w(move || {
+                v.bg(tokens::HOVER).rounded(px(99.)).max_w(move || {
                     px(
                         (ctx.get().content_width() - ctx.get().rail_width() - 64.)
                             .clamp(102., 290.),

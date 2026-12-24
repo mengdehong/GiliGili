@@ -91,11 +91,12 @@ pub(crate) fn render_icon_button(
                 |value| value * 0.5,
             );
             icon(glyph, size, move || {
-                rgb(if shows_focus(ctx.get(), focused()) || active() {
+                (if shows_focus(ctx.get(), focused()) || active() {
                     tokens::ACCENT
                 } else {
                     tokens::INK
                 })
+                .rgba()
             })
         }));
     focus_chrome(base, ctx, focused, active, tokens::radius::MD)
@@ -116,7 +117,7 @@ pub fn button(
     let label = caption.clone();
     let ring = move || shows_focus(ctx.get(), focused());
     let ink = move || {
-        rgb(if variant == ButtonVariant::Primary {
+        (if variant == ButtonVariant::Primary {
             tokens::ON_ACCENT
         } else if variant == ButtonVariant::Destructive {
             tokens::status::DANGER
@@ -127,6 +128,7 @@ pub fn button(
         } else {
             tokens::INK
         })
+        .rgba()
     };
     let base = action(view(), ctx, focused, active, enabled, press)
         .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
@@ -175,34 +177,34 @@ pub fn button(
     })
     .border_color(move || {
         if ring() && primary {
-            rgb(tokens::INK)
+            tokens::INK.rgba()
         } else if ring() {
-            rgb(tokens::FOCUS_RING)
+            tokens::FOCUS_RING.rgba()
         } else if primary {
             tokens::transparent()
         } else if active() {
-            rgb(tokens::ACCENT).opacity(0.24)
+            tokens::ACCENT.rgba().opacity(0.24)
         } else {
             tokens::hairline()
         }
     })
     .bg(move || {
         if primary {
-            rgb(tokens::ACCENT)
+            tokens::ACCENT.rgba()
         } else if ring() {
-            rgb(tokens::FOCUS_SURFACE)
+            tokens::FOCUS_SURFACE.rgba()
         } else if active() {
             tokens::active_fill_rgba()
         } else {
-            rgb(tokens::SURFACE)
+            tokens::SURFACE.rgba()
         }
     })
     .hover(move |s| {
-        s.bg(rgb(if primary {
+        s.bg(if primary {
             tokens::ACCENT_HOVER
         } else {
             tokens::HOVER
-        }))
+        })
     })
     .active(|s| s.opacity(0.76))
 }
@@ -249,11 +251,11 @@ pub fn action_pill(
 
 pub(crate) fn icon_hint(name: impl IntoReactive<SharedString>) -> View {
     view()
-        .bg(rgb(tokens::POPOVER))
+        .bg(tokens::POPOVER)
         .px(px(tokens::space::SM))
         .py(px(tokens::space::XS))
         .rounded(px(tokens::radius::SM))
         .border_1()
-        .border_color(tokens::hairline())
-        .child(text(name).text_size(px(13.)).text_color(rgb(tokens::INK)))
+        .border_color(tokens::hairline)
+        .child(text(name).text_size(px(13.)).text_color(tokens::INK))
 }

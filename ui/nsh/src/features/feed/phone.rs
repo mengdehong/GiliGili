@@ -132,9 +132,9 @@ impl Browser {
         view()
             .w_full()
             .flex_none()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .border_b_1()
-            .border_color(tokens::hairline())
+            .border_color(tokens::hairline)
             .pt(move || px(ctx.get().overscan_padding().top))
             .pl(move || px(self.left_inset()))
             .pr(move || px(ctx.get().overscan_padding().right))
@@ -185,7 +185,7 @@ impl Browser {
                         }))
                         .child(when(private, move || {
                             text(move || self.shell.preferences.with(|p| p.history_mode.label()))
-                                .text_color(rgb(tokens::status::WARNING))
+                                .text_color(tokens::status::WARNING)
                                 .text_size(px(13.))
                         }))
                 },
@@ -196,7 +196,7 @@ impl Browser {
         let ctx = self.shell.ui_ctx;
         view()
             .flex_none()
-            .bg(rgb(tokens::CHROME))
+            .bg(tokens::CHROME)
             .pt(move || px(ctx.get().overscan_padding().top))
             .pl(move || px(self.left_inset() + 4.))
             .pr(move || px(ctx.get().overscan_padding().right + 4.))

@@ -194,9 +194,9 @@ pub(super) fn bar(b: Browser) -> View {
         .items_center()
         .test_id("channel-bar")
         .h(move || px(if ctx.get().is_tv() { 56. } else { 48. }))
-        .bg(rgb(tokens::CHROME))
+        .bg(tokens::CHROME)
         .border_b_1()
-        .border_color(tokens::hairline())
+        .border_color(tokens::hairline)
         .pl(move || {
             px(b.left_inset()
                 + if b.geometry.get().bottom {
@@ -305,7 +305,7 @@ fn filters(b: Browser, row: View) -> View {
     .child(
         text(move || b.route.with(context_label))
             .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-            .text_color(rgb(tokens::MUTED))
+            .text_color(tokens::MUTED)
             .number_of_lines(1)
             .flex_1()
             .min_w_0(),

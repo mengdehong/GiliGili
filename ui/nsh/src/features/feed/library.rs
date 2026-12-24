@@ -281,9 +281,9 @@ pub(super) fn bar(b: Browser, inline: bool) -> View {
                 46.
             })
         })
-        .bg(rgb(tokens::CHROME))
+        .bg(tokens::CHROME)
         .when(!inline, |v| v.border_b_1())
-        .border_color(tokens::hairline())
+        .border_color(tokens::hairline)
         .pl(move || px(b.left_inset() + if compact() { 4. } else { 14. }))
         .pr(move || px(ctx.get().overscan_padding().right + if compact() { 4. } else { 14. }))
         .gap(move || px(if compact() { 2. } else { 6. }))

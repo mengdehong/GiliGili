@@ -275,7 +275,7 @@ impl Player {
                         .child(view().absolute().inset_0().on_press(close))
                         .child(
                             view()
-                                .bg(rgb(RAISED))
+                                .bg(RAISED)
                                 .rounded(px(12.))
                                 .p(px(12.))
                                 .max_w(move || px((window().width.0 - 20.).clamp(190., 460.)))

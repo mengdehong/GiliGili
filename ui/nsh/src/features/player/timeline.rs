@@ -424,7 +424,7 @@ impl Player {
                     .rounded(px(tokens::radius::MD))
                     .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::TV_DRAWER_ALPHA))
                     .border_1()
-                    .border_color(tokens::hairline())
+                    .border_color(tokens::hairline)
                     .child(dynamic(move || {
                         let src = guide.sheet.get()?;
                         let grid = guide
