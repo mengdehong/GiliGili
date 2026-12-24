@@ -46,38 +46,16 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
     snapshot::covers(cx).await?;
     let items = compare(&main, "mine-covers", cx).await?;
     let original = activity(cx)?;
-    let (_, center) = visible(&items, &original)?;
+    let (_, center) = snapshot::visible_rail_item(&items, &original.scroll)?;
     snapshot::hover(center, cx)?;
     compare(&main, "mine-hover", cx).await?;
     snapshot::context_menu(center, "mine-menu", cx, async |reference, cx| {
         capture(&main, reference, cx).await
     })
     .await?;
-    if original.scroll.max_offset().x > px(0.) {
-        for (source, delta) in [
-            (gpui::ScrollSource::Wheel, point(px(0.), px(-64.))),
-            (gpui::ScrollSource::Trackpad, point(px(-80.), px(0.))),
-        ] {
-            let before = original.scroll.offset().x;
-            cx.update(|window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
-                        position: center,
-                        delta: gpui::ScrollDelta::Pixels(delta),
-                        source,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })?;
-            snapshot::settle(cx).await?;
-            if original.scroll.offset().x >= before {
-                return Err(io::Error::other(format!("横向列表未响应 {source:?}")).into());
-            }
-        }
-    }
+    snapshot::scroll_rail(&original.scroll, center, cx).await?;
     let shifted = compare(&main, "mine-scroll", cx).await?;
-    let (item, center) = visible(&shifted, &original)?;
+    let (item, center) = snapshot::visible_rail_item(&shifted, &original.scroll)?;
     let offset = original.scroll.offset();
     let visit = main.read_with(cx, |main, _| main.history.current_visit_id())?;
     snapshot::visit_video(&main, &item.target, center, cx).await?;
@@ -126,18 +104,6 @@ fn activity(cx: &mut AsyncWindowContext) -> Result<Activity> {
         .ok_or_else(|| io::Error::other("未显示最近投币和点赞").into())
 }
 
-fn visible<'a>(items: &'a [Item], rail: &Activity) -> Result<(&'a Item, gpui::Point<Pixels>)> {
-    items
-        .iter()
-        .find_map(|item| {
-            let cover = item.bounds.first()?;
-            let center = cover.center();
-            (cover.size.width > px(80.) && rail.scroll.bounds().contains(&center))
-                .then_some((item, center))
-        })
-        .ok_or_else(|| io::Error::other("未找到可点击的横向卡片").into())
-}
-
 async fn switch_tab(
     main: &WeakEntity<MainView>,
     name: &str,
@@ -174,6 +140,7 @@ async fn capture(
     reference: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
+    super::library::wait_for_previews(main, cx).await?;
     main.update_in(cx, |_, _, cx| {
         Grid::begin(reference, cx);
         cx.set_global(Probe::default());

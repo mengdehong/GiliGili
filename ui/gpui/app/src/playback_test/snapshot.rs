@@ -239,6 +239,51 @@ pub(super) async fn context_menu<T: PartialEq>(
     Ok(())
 }
 
+pub(super) fn visible_rail_item<'a, T>(
+    items: &'a [Item<T>],
+    scroll: &ScrollHandle,
+) -> Result<(&'a Item<T>, gpui::Point<Pixels>)> {
+    items
+        .iter()
+        .find_map(|item| {
+            let cover = item.bounds.first()?;
+            let center = cover.center();
+            (cover.size.width > px(80.) && scroll.bounds().contains(&center)).then_some((item, center))
+        })
+        .ok_or_else(|| io::Error::other("未找到可点击的横向卡片").into())
+}
+
+pub(super) async fn scroll_rail(
+    scroll: &ScrollHandle,
+    center: gpui::Point<Pixels>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    if scroll.max_offset().x > px(0.) {
+        for (source, delta) in [
+            (gpui::ScrollSource::Wheel, point(px(0.), px(-64.))),
+            (gpui::ScrollSource::Trackpad, point(px(-80.), px(0.))),
+        ] {
+            let before = scroll.offset().x;
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position: center,
+                        delta: gpui::ScrollDelta::Pixels(delta),
+                        source,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            settle(cx).await?;
+            if scroll.offset().x >= before {
+                return Err(io::Error::other(format!("横向列表未响应 {source:?}")).into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn scroll_list(
     scroll: &ScrollHandle,
     position: gpui::Point<Pixels>,

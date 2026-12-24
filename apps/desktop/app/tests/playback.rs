@@ -41,6 +41,7 @@ fn main() -> Result<()> {
         } else if let Ok(mode) = env::var("GILIGILI_TEST_CARDS") {
             match mode.as_str() {
                 "mine" => Input::Mine,
+                "library" => Input::Library,
                 "search" => Input::Search,
                 "space" => {
                     Input::Space(input.to_str().and_then(Bvid::parse).ok_or("空间测试需要 BV 号")?)
@@ -63,11 +64,13 @@ fn main() -> Result<()> {
         return worker(input);
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if let Some(flag @ ("--mine" | "--search" | "--space" | "--home" | "--related" | "--finished")) =
-        args.first().map(String::as_str)
+    if let Some(
+        flag @ ("--mine" | "--library" | "--search" | "--space" | "--home" | "--related" | "--finished"),
+    ) = args.first().map(String::as_str)
     {
         let (mode, input) = match (flag, &args[1..]) {
             ("--mine", []) => (CardTest::Mine, "mine"),
+            ("--library", []) => (CardTest::Library, "library"),
             ("--space", [id]) => {
                 Bvid::parse(id).ok_or("空间测试需要 BV 号")?;
                 (CardTest::Space, id.as_str())
@@ -88,7 +91,7 @@ fn main() -> Result<()> {
             }
             _ => {
                 return Err(
-                    "用法：--mine、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
+                    "用法：--mine、--library、--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
                         .into(),
                 );
             }
@@ -135,6 +138,7 @@ enum Mode {
 #[derive(Clone, Copy)]
 enum CardTest {
     Mine,
+    Library,
     Space,
     Search,
     Home,
@@ -220,6 +224,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
                 CardTest::Home => "home",
                 CardTest::Search => "search",
                 CardTest::Mine => "mine",
+                CardTest::Library => "library",
                 CardTest::Space => "space",
             },
         );
@@ -264,6 +269,7 @@ fn worker(input: Input) -> Result<()> {
         Input::RelatedSeason(link) => link.address(),
         Input::Space(id) => id.to_string(),
         Input::Mine => "mine".into(),
+        Input::Library => "library".into(),
         Input::Search => "search".into(),
         Input::Home(id) => id.as_ref().map_or_else(|| "home".into(), ToString::to_string),
     };
@@ -271,6 +277,7 @@ fn worker(input: Input) -> Result<()> {
         Input::Related(_) | Input::Search => &[Purpose::Recommendations],
         Input::RelatedSeason(_) => &[Purpose::Playback],
         Input::Mine | Input::Space(_) => &[Purpose::Main, Purpose::Recommendations],
+        Input::Library => &[Purpose::Main, Purpose::History, Purpose::Recommendations],
         Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],
     };

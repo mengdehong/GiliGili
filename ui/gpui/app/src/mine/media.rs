@@ -40,6 +40,14 @@ impl PageContent {
 }
 
 impl MediaPage {
+    #[cfg(feature = "playback-test")]
+    pub(crate) fn preview(&self, list: LibraryList) -> &Entity<LibraryView> {
+        match list {
+            LibraryList::History => &self.history,
+            LibraryList::WatchLater => &self.later,
+        }
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let history = cx.new(|cx| LibraryView::preview(LibraryList::History, window, cx));
         let later = cx.new(|cx| LibraryView::preview(LibraryList::WatchLater, window, cx));

@@ -88,3 +88,9 @@ class GiliGiliEmulator(unittest.TestCase):
         self.assertTrue(Path(lines[0]).is_relative_to(mobile / "build"))
         self.assertIn("playback-test,nsh", lines)
         self.assertEqual(lines[-2:], ["--related", "BV1GJ411x7h7"])
+        args = [self.script, "nsh-library", "x11"]
+        result = subprocess.run(args, capture_output=True, text=True, check=True, env=env)
+        lines = result.stdout.splitlines()
+        self.assertEqual(Path(lines[0]), mobile / "build/nsh-desktop-test/library/x11")
+        self.assertEqual(lines[-1], "--library")
+        self.assertNotEqual(subprocess.run([*args, "extra"], capture_output=True, env=env).returncode, 0)

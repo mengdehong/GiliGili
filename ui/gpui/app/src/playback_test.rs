@@ -1,5 +1,6 @@
 mod home;
 mod journey;
+mod library;
 mod mine;
 mod related;
 mod search;
@@ -28,6 +29,7 @@ pub enum Input {
     Online(Bvid),
     Home(Option<Bvid>),
     Mine,
+    Library,
     Search,
     Space(Bvid),
     Related(Bvid),
@@ -43,6 +45,7 @@ async fn measure(
 ) -> gpui_kit::Result<()> {
     match input {
         Input::Mine => return mine::run(main, cx).await,
+        Input::Library => return library::run(main, cx).await,
         Input::Space(id) => return space::run(main, id, cx).await,
         Input::Search => return search::run(main, cx).await,
         Input::Home(None) => return home::run(main, cx).await,
@@ -115,6 +118,7 @@ pub fn run(
         Input::Journey(..) => !cfg!(target_os = "macos"),
         #[cfg(target_os = "linux")]
         Input::Mine
+        | Input::Library
         | Input::Search
         | Input::Space(_)
         | Input::Home(None)
