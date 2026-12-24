@@ -1,0 +1,411 @@
+use std::num::{NonZeroU32, NonZeroU64};
+
+use app_core::{
+    Application, RequestError, VideoDetail,
+    accounts::{Identity, Purpose},
+    comments::{Comment, Replies, ReplyWindow, Sort, Subject, SubjectKind},
+    links::CommentAnchor,
+};
+
+/// Topic owns both the subject and the account purpose. A page opened
+/// under a specific reader cannot silently continue under a new account.
+#[derive(Clone, Copy)]
+pub struct Topic {
+    subject: Subject,
+    purpose: Purpose,
+    expected: Option<Identity>,
+}
+
+fn changed() -> RequestError {
+    RequestError::Unavailable("阅读账号已变更，请重新打开。".into())
+}
+
+impl Topic {
+    pub fn video(video: &VideoDetail) -> Option<Self> {
+        Some(Self {
+            subject: Subject {
+                kind: SubjectKind::Video,
+                oid: video.aid()?,
+            },
+            purpose: Purpose::Playback,
+            expected: None,
+        })
+    }
+
+    pub(crate) fn main(subject: Subject, identity: Identity) -> Self {
+        Self {
+            subject,
+            purpose: Purpose::Main,
+            expected: Some(identity),
+        }
+    }
+
+    fn read<T>(
+        self,
+        app: &Application,
+        fetch: impl FnOnce(&app_core::accounts::PlaybackAccount) -> Result<T, RequestError>,
+    ) -> Result<T, RequestError> {
+        let account = app.playback_account_for(self.purpose)?;
+        let identity = account.uid.map_or(Identity::Guest, Identity::Saved);
+        if self.expected.is_some_and(|previous| previous != identity) {
+            return Err(changed());
+        }
+        let data = fetch(&account)?;
+        app.verify_reader(self.purpose, identity)?;
+        Ok(data)
+    }
+
+    pub fn page(
+        self,
+        app: &Application,
+        sort: Sort,
+        offset: Option<&str>,
+    ) -> Result<app_core::comments::Page, RequestError> {
+        self.read(app, |account| {
+            app.comments()
+                .comments(self.subject, sort, offset, account.cookie.as_ref())
+        })
+    }
+
+    /// Resolve a shared row and its surrounding list under one account lease.
+    /// Losing the shared row must not hide a usable first page.
+    pub fn anchored(
+        self,
+        app: &Application,
+        sort: Sort,
+        offset: Option<&str>,
+        anchor: Option<CommentAnchor>,
+    ) -> Result<(app_core::comments::Page, Option<bool>), RequestError> {
+        let Some(anchor) = anchor.filter(|_| offset.is_none()) else {
+            return self.page(app, sort, offset).map(|page| (page, None));
+        };
+        let anchor = CommentAnchor {
+            id: anchor.root.unwrap_or(anchor.id),
+            root: anchor.root,
+        };
+        self.read(app, |account| {
+            let service = app.comments();
+            let cookie = account.cookie.as_ref();
+            let mut page = service.comments(self.subject, sort, None, cookie)?;
+            let matched = page
+                .items
+                .iter()
+                .position(|r| validate_anchor(anchor, r).is_ok());
+            let row = if let Some(index) = matched {
+                Some(page.items.remove(index))
+            } else {
+                service
+                    .comment_at(self.subject, anchor.id, cookie)
+                    .ok()
+                    .filter(|r| validate_anchor(anchor, r).is_ok())
+            };
+            let found = row.is_some();
+            if let Some(row) = row {
+                page.items.insert(0, row);
+            }
+            Ok((page, Some(found)))
+        })
+    }
+
+    pub fn supports_timestamps(self) -> bool {
+        self.subject.kind == SubjectKind::Video
+    }
+
+    pub fn replies(
+        self,
+        app: &Application,
+        root: NonZeroU64,
+        page: NonZeroU32,
+        target: Option<NonZeroU64>,
+    ) -> Result<Batch, RequestError> {
+        self.read(app, |account| {
+            collect(root, page, target, |number| {
+                app.comments()
+                    .replies(self.subject, root, number, account.cookie.as_ref())
+            })
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Location {
+    Ordinary,
+    Found(NonZeroU64),
+    More,
+    Missing,
+}
+
+pub struct Batch {
+    pub pages: Vec<(NonZeroU32, Replies)>,
+    pub location: Location,
+    pub paused: Option<RequestError>,
+}
+
+/// Manual search in a thread runs inside the same identity/cancellation scope.
+/// Stop after three pages per user action, even with an unending next cursor.
+/// A later failure keeps valid preceding pages and surfaces the error.
+fn collect(
+    root: NonZeroU64,
+    mut page: NonZeroU32,
+    target: Option<NonZeroU64>,
+    mut read: impl FnMut(NonZeroU32) -> Result<Replies, RequestError>,
+) -> Result<Batch, RequestError> {
+    let mut batch = Batch {
+        pages: vec![],
+        location: Location::Ordinary,
+        paused: None,
+    };
+    loop {
+        let result = read(page).and_then(|data| {
+            validate(root, &data)?;
+            Ok(data)
+        });
+        let replies = match result {
+            Ok(replies) => replies,
+            Err(error) if !batch.pages.is_empty() => {
+                batch.paused = Some(error);
+                return Ok(batch);
+            }
+            Err(error) => return Err(error),
+        };
+        let next = replies.next.filter(|p| *p > page);
+        batch.location = match target {
+            None => Location::Ordinary,
+            Some(id) if replies.items.iter().any(|c| c.id == id) => Location::Found(id),
+            _ if next.is_none() => Location::Missing,
+            _ => Location::More,
+        };
+        batch.pages.push((page, replies));
+        if batch.location != Location::More || batch.pages.len() >= 3 {
+            return Ok(batch);
+        }
+        let Some(next) = next else { return Ok(batch) };
+        page = next;
+    }
+}
+
+fn validate_anchor(anchor: CommentAnchor, row: &Comment) -> Result<(), RequestError> {
+    if row.id != anchor.id
+        || anchor
+            .root
+            .is_some_and(|id| row.root.unwrap_or(row.id) != id)
+    {
+        return Err(RequestError::InvalidResponse(
+            "目标评论与分享链接不匹配。".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate(root: NonZeroU64, replies: &Replies) -> Result<(), RequestError> {
+    if replies.root.id != root
+        || replies
+            .items
+            .iter()
+            .any(|row| row.root.is_some_and(|id| id != root))
+    {
+        return Err(RequestError::InvalidResponse(
+            "子回复与原评论不匹配。".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub struct Thread {
+    window: ReplyWindow,
+}
+
+impl Thread {
+    pub fn new(page: NonZeroU32, replies: Replies) -> Result<Self, RequestError> {
+        validate(replies.root.id, &replies)?;
+        Ok(Self {
+            window: ReplyWindow::new(page, replies),
+        })
+    }
+
+    pub fn receive(&mut self, page: NonZeroU32, incoming: Replies) -> Result<(), RequestError> {
+        validate(self.window.replies.root.id, &incoming)?;
+        if self.previous() != Some(page) && self.next() != Some(page) {
+            return Err(RequestError::Unavailable("回复分页已变更，请重试。".into()));
+        }
+        let root = incoming.root.clone();
+        self.window.extend(page, incoming, false);
+        self.window.replies.root = root;
+        Ok(())
+    }
+
+    pub fn root(&self) -> &Comment {
+        &self.window.replies.root
+    }
+    pub fn previous(&self) -> Option<NonZeroU32> {
+        self.window.previous()
+    }
+    pub fn next(&self) -> Option<NonZeroU32> {
+        self.window.replies.next
+    }
+    pub fn rows(&self, sort: Sort) -> Vec<Comment> {
+        let mut rows = self.window.replies.items.clone();
+        sort.sort_replies(&mut rows);
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::comments::{Author, Vote};
+    use std::collections::BTreeMap;
+
+    fn id(value: u64) -> NonZeroU64 {
+        NonZeroU64::new(value).unwrap()
+    }
+    fn comment(value: u64) -> Comment {
+        Comment {
+            id: id(value),
+            root: (value != 1).then(|| id(1)),
+            parent: None,
+            author: Author {
+                name: format!("author-{value}"),
+                ..Author::default()
+            },
+            message: format!("reply-{value}"),
+            posted_at: value,
+            ip_location: None,
+            likes: value % 3,
+            vote: Vote::None,
+            reply_count: 1000,
+            pictures: Vec::new(),
+            emotes: BTreeMap::new(),
+            mentions: BTreeMap::new(),
+            links: BTreeMap::new(),
+            folded: false,
+            pin: None,
+            author_liked: false,
+            commercial: false,
+        }
+    }
+    #[test]
+    fn anchor_must_match_requested_row_and_parent() {
+        let child = CommentAnchor {
+            id: id(2),
+            root: Some(id(1)),
+        };
+        assert!(validate_anchor(child, &comment(2)).is_ok());
+        assert!(validate_anchor(child, &comment(3)).is_err());
+        assert!(
+            validate_anchor(
+                CommentAnchor {
+                    root: Some(id(3)),
+                    ..child
+                },
+                &comment(2)
+            )
+            .is_err()
+        );
+        assert!(
+            validate_anchor(
+                CommentAnchor {
+                    id: id(1),
+                    root: Some(id(1))
+                },
+                &comment(1)
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_anchor(
+                CommentAnchor {
+                    root: None,
+                    ..child
+                },
+                &comment(2)
+            )
+            .is_ok()
+        );
+    }
+
+    fn page(number: u32) -> Replies {
+        Replies {
+            root: comment(1),
+            items: (0..20)
+                .map(|at| comment(100 + u64::from(number) * 20 + at))
+                .collect(),
+            next: NonZeroU32::new(number + 1),
+        }
+    }
+
+    #[test]
+    fn locate_short_circuits_bounds_and_retains_partial_results() {
+        let start = NonZeroU32::MIN;
+        let read = |p: NonZeroU32| Ok(page(p.get()));
+        let found = collect(id(1), start, Some(id(149)), read).unwrap();
+        assert_eq!(found.location, Location::Found(id(149)));
+        assert_eq!(found.pages.len(), 2);
+        let limited = collect(id(1), start, Some(id(599)), read).unwrap();
+        assert_eq!(limited.location, Location::More);
+        assert_eq!(limited.pages.len(), 3);
+        let partial = collect(id(1), start, Some(id(599)), |n| {
+            if n.get() == 2 {
+                Err(changed())
+            } else {
+                read(n)
+            }
+        })
+        .unwrap();
+        assert_eq!(partial.pages.len(), 1);
+        assert_eq!(partial.location, Location::More);
+        assert!(partial.paused.is_some());
+        let missing = collect(id(1), start, Some(id(599)), |n| {
+            let mut data = page(n.get());
+            data.next = Some(n);
+            Ok(data)
+        })
+        .unwrap();
+        assert_eq!(missing.location, Location::Missing);
+        assert_eq!(missing.pages.len(), 1);
+        assert_eq!(collect(id(1), start, None, read).unwrap().pages.len(), 1);
+    }
+
+    #[test]
+    fn replies_share_the_bounded_window_and_restore_preceding_pages() {
+        let mut thread = Thread::new(NonZeroU32::MIN, page(1)).unwrap();
+        for number in 2..=14 {
+            thread
+                .receive(NonZeroU32::new(number).unwrap(), page(number))
+                .unwrap();
+        }
+        assert_eq!(thread.rows(Sort::New).len(), 240);
+        assert_eq!(thread.previous().unwrap().get(), 2);
+        thread
+            .receive(NonZeroU32::new(2).unwrap(), page(2))
+            .unwrap();
+        assert_eq!(thread.previous().unwrap().get(), 1);
+        assert_eq!(thread.next().unwrap().get(), 14);
+        assert_eq!(thread.root().author.name, "author-1");
+        assert!(
+            thread
+                .receive(NonZeroU32::new(99).unwrap(), page(99))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn replies_reject_a_different_thread_and_use_shared_sorting_without_duplicates() {
+        let mut incoming = page(1);
+        incoming.items.push(incoming.items[0].clone());
+        let mut thread = Thread::new(NonZeroU32::MIN, incoming).unwrap();
+        assert_eq!(thread.rows(Sort::New).len(), 20);
+        let hot = thread.rows(Sort::Hot);
+        assert!(
+            hot.windows(2)
+                .all(|pair| Sort::Hot.reply_order(&pair[0]) <= Sort::Hot.reply_order(&pair[1]))
+        );
+        let mut wrong = page(2);
+        wrong.root.id = id(2);
+        assert!(thread.receive(NonZeroU32::new(2).unwrap(), wrong).is_err());
+        let mut wrong = page(2);
+        wrong.items[0].root = Some(id(2));
+        assert!(thread.receive(NonZeroU32::new(2).unwrap(), wrong).is_err());
+        assert_eq!(thread.rows(Sort::New).len(), 20);
+    }
+}

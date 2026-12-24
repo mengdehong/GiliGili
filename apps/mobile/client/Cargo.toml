@@ -1,0 +1,30 @@
+[package]
+name = "mobile-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+adapter.workspace = true
+app-core.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+ui-model.workspace = true
+danmaku-core.workspace = true
+image.workspace = true
+native-overlay.workspace = true
+media-core.workspace = true
+log.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+storage.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+futures-executor = "0.3"
+tempfile.workspace = true

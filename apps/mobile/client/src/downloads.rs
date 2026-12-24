@@ -1,0 +1,804 @@
+mod selection;
+pub use selection::{Batch, Field, Item, MAX_BATCH, Selection};
+
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::Ordering},
+    thread,
+};
+
+pub use app_core::offline::{Key, Options, Progress, State};
+use app_core::{
+    Application, RequestError, VideoDetail,
+    offline::{Entry, GroupKey, Metadata, Query, QueueStore, Scheduler, UpdateKind},
+    streams::VideoQuality,
+};
+use media_core::source::{LocalMedia, LocalTracks};
+
+#[derive(Clone)]
+pub struct Downloads(Arc<Owner>);
+
+struct Owner {
+    shared: Arc<Shared>,
+    app: Application,
+    root: PathBuf,
+}
+
+struct Shared {
+    state: Mutex<Queue>,
+    wake: Condvar,
+}
+
+struct Queue {
+    store: Box<dyn QueueStore>,
+    scheduler: Scheduler,
+    foreground: bool,
+    shutdown: bool,
+    notice: Option<String>,
+    updating: Option<Key>,
+}
+
+/// Reserve only the affected entry. Never hold the queue lock over HTTP.
+/// Other entries can transfer, update progress or be removed concurrently.
+struct UpdateGuard<'a>(&'a Shared);
+
+impl Drop for UpdateGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut queue) = self.0.lock() {
+            queue.updating = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Updated {
+    pub subtitles: usize,
+    pub chapters: usize,
+}
+
+/// A local image candidate. Never use the remote URL from the download
+/// catalog when rendering offline content.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Poster(String);
+
+impl Poster {
+    pub fn uri(&self) -> &str {
+        &self.0
+    }
+
+    fn for_entry(entry: &Entry, root: &Path, host: &Path) -> Option<Self> {
+        if entry.state != State::Complete || entry.episode.cover.is_none() {
+            return None;
+        }
+        let path = host_path(&storage::offline::cover_path(entry), root, host).ok()?;
+        url::Url::from_file_path(path)
+            .ok()
+            .map(|url| Self(url.into()))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Row {
+    pub key: Key,
+    pub title: String,
+    pub cover: Option<Poster>,
+    pub quality: Option<VideoQuality>,
+    pub order: (u32, u32),
+    pub group: GroupKey,
+    pub state: State,
+    pub progress: Progress,
+    pub duration_ms: u64,
+    pub position_ms: u64,
+}
+
+pub struct Snapshot {
+    pub rows: Vec<Row>,
+    pub hidden_complete: Vec<Row>,
+    pub notice: Option<String>,
+}
+
+pub struct OfflinePlayback {
+    pub cover: Option<Poster>,
+    pub detail: VideoDetail,
+    pub media: LocalMedia,
+    pub metadata: Metadata,
+    pub position_ms: u64,
+}
+
+fn failure(message: &str) -> RequestError {
+    RequestError::Retryable(message.into())
+}
+
+fn safe_error(message: String) -> String {
+    if message.contains("://")
+        || message.contains("SESSDATA")
+        || message.contains("access_key")
+        || message.contains("bili_jct")
+        || message.len() > 512
+    {
+        "离线操作失败，请检查网络、可用空间和内容访问权限后重试。".into()
+    } else {
+        message
+    }
+}
+
+fn queue_error(message: String) -> RequestError {
+    failure(&safe_error(message))
+}
+
+impl Shared {
+    fn start_update(&self, key: &Key) -> Result<(Entry, UpdateGuard<'_>), RequestError> {
+        let mut queue = self.lock()?;
+        if !queue.foreground || queue.shutdown {
+            return Err(failure("请在前台更新离线信息。"));
+        }
+        if queue.updating.is_some() {
+            return Err(failure("已有更新正在进行，请稍后重试。"));
+        }
+        let entry = Scheduler::refresh_entries(queue.store.as_ref(), std::slice::from_ref(key))
+            .pop()
+            .ok_or_else(|| failure("任务尚未完成或已删除。"))?;
+        queue.updating = Some(key.clone());
+        Ok((entry, UpdateGuard(self)))
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Queue>, RequestError> {
+        self.state
+            .lock()
+            .map_err(|_| failure("离线队列暂时不可用。"))
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if let Ok(mut queue) = self.shared.state.lock() {
+            queue.foreground = false;
+            let _ = pause_all(&mut queue);
+            queue.shutdown = true;
+        }
+        self.shared.wake.notify_all();
+    }
+}
+
+fn pause_all(queue: &mut Queue) -> Result<(), String> {
+    queue.scheduler.set_paused(queue.store.as_mut(), true)
+}
+
+// Android may bind-mount the same files under /data/data and /data/user/… .
+// Storage uses the canonical directory. Hand the host its own spelling of it.
+fn host_path(path: &Path, canonical: &Path, host: &Path) -> Result<PathBuf, RequestError> {
+    let invalid = || failure("离线文件不在本机下载目录中。");
+    let relative = path.strip_prefix(canonical).map_err(|_| invalid())?;
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(invalid());
+    }
+    Ok(host.join(relative))
+}
+
+impl Downloads {
+    pub fn open(app: Application) -> Result<Self, RequestError> {
+        let root = app.offline().default_path().map_err(queue_error)?;
+        let root = app
+            .offline()
+            .prepare_directory(&root)
+            .map_err(|_| failure("无法创建应用私有离线目录。"))?;
+        let store = app.offline().open_queue().map_err(queue_error)?;
+        if store
+            .entries()
+            .iter()
+            .any(|entry| !entry.directory().starts_with(root.join("giligili-cache")))
+        {
+            return Err(failure("离线索引引用了应用私有目录以外的位置。"));
+        }
+        let mut queue = Queue {
+            store,
+            scheduler: Scheduler::default(),
+            foreground: false,
+            shutdown: false,
+            notice: None,
+            updating: None,
+        };
+        pause_all(&mut queue).map_err(queue_error)?;
+        let shared = Arc::new(Shared {
+            state: Mutex::new(queue),
+            wake: Condvar::new(),
+        });
+        let worker = shared.clone();
+        let remote = app.clone();
+        thread::Builder::new()
+            .name("lab-download".into())
+            .spawn(move || run(worker, remote))
+            .map_err(|_| failure("无法启动离线工作线程。"))?;
+        Ok(Self(Arc::new(Owner { shared, app, root })))
+    }
+
+    pub fn snapshot(&self, search: &str) -> Result<Snapshot, RequestError> {
+        let search = Query::new(search);
+        let host = storage::offline::media_root().map_err(queue_error)?;
+        let media = self.0.root.join("giligili-cache");
+        let queue = self.0.shared.lock()?;
+        let mut rows = Vec::new();
+        let mut hidden_complete = Vec::new();
+        for entry in queue.store.entries() {
+            let target = if search.matches(entry) {
+                &mut rows
+            } else if entry.state == State::Complete {
+                &mut hidden_complete
+            } else {
+                continue;
+            };
+            target.push(Row {
+                key: entry.key(),
+                title: if entry.episode.title.is_empty()
+                    || entry.episode.title == entry.episode.video_title
+                {
+                    entry.episode.video_title.clone()
+                } else {
+                    format!("{} · {}", entry.episode.title, entry.episode.video_title)
+                },
+                cover: Poster::for_entry(entry, &media, &host),
+                quality: match entry.options {
+                    Options::Video { video, .. } => VideoQuality::from_code(video),
+                    Options::Audio { .. } => None,
+                },
+                order: entry.episode_order(),
+                group: entry.group_key(),
+                state: match &entry.state {
+                    State::Failed(message) => State::Failed(safe_error(message.clone())),
+                    State::DeleteFailed(message) => {
+                        State::DeleteFailed(safe_error(message.clone()))
+                    }
+                    state => state.clone(),
+                },
+                progress: entry.progress,
+                duration_ms: entry.episode.duration_ms,
+                position_ms: entry.position_ms,
+            });
+        }
+        Ok(Snapshot {
+            rows,
+            hidden_complete,
+            notice: queue.notice.clone(),
+        })
+    }
+
+    pub fn set_foreground(&self, foreground: bool) -> Result<(), RequestError> {
+        let mut queue = self.0.shared.lock()?;
+        queue.foreground = foreground;
+        if !foreground {
+            pause_all(&mut queue).map_err(queue_error)?;
+        }
+        drop(queue);
+        self.0.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Result<(), RequestError> {
+        let mut queue = self.0.shared.lock()?;
+        if !paused && !queue.foreground {
+            return Err(failure("请返回应用前台后继续下载。"));
+        }
+        let Queue {
+            scheduler, store, ..
+        } = &mut *queue;
+        scheduler
+            .set_paused(store.as_mut(), paused)
+            .map_err(queue_error)?;
+        drop(queue);
+        self.0.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn pause(&self, key: &Key) -> Result<(), RequestError> {
+        let mut queue = self.0.shared.lock()?;
+        let Some(mut entry) = queue.store.get(key).cloned() else {
+            return Err(failure("离线任务不存在。"));
+        };
+        if entry.state == State::Downloading {
+            let Queue {
+                scheduler, store, ..
+            } = &mut *queue;
+            scheduler
+                .activate(store.as_mut(), key)
+                .map_err(queue_error)?;
+        } else if entry.state == State::Queued {
+            entry.state = State::Paused;
+            queue.store.replace(entry).map_err(queue_error)?;
+        }
+        Ok(())
+    }
+
+    pub fn resume(&self, key: &Key) -> Result<(), RequestError> {
+        let mut queue = self.0.shared.lock()?;
+        if !queue.foreground {
+            return Err(failure("请返回应用前台后继续下载。"));
+        }
+        let state = queue
+            .store
+            .get(key)
+            .map(|entry| entry.state.clone())
+            .ok_or_else(|| failure("离线任务不存在。"))?;
+        let Queue {
+            scheduler, store, ..
+        } = &mut *queue;
+        match state {
+            State::Paused | State::Failed(_) | State::Queued => {
+                scheduler
+                    .activate(store.as_mut(), key)
+                    .map_err(queue_error)?;
+            }
+            State::Downloading => {}
+            State::Complete => {
+                return Err(failure("此任务已完成。"));
+            }
+            State::Removing | State::DeleteFailed(_) => {
+                return Err(failure("请先完成任务删除。"));
+            }
+        }
+        drop(queue);
+        self.0.shared.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn remove(&self, key: &Key) -> Result<(), RequestError> {
+        let mut queue = self.0.shared.lock()?;
+        if queue.updating.as_ref() == Some(key) {
+            return Err(failure("正在更新这条视频的离线数据，请稍后再试。"));
+        }
+        let Queue {
+            scheduler, store, ..
+        } = &mut *queue;
+        scheduler.remove(store.as_mut(), key).map_err(queue_error)?;
+        Ok(())
+    }
+
+    pub fn update_play_info(&self, key: &Key) -> Result<Updated, RequestError> {
+        if key.kind != app_core::offline::Kind::Video {
+            return Err(RequestError::Unavailable(
+                "仅音频任务不下载字幕和分段。".into(),
+            ));
+        }
+        let (entry, _guard) = self.0.shared.start_update(key)?;
+        self.0
+            .app
+            .refresh_download(&entry, UpdateKind::PlayInfo)
+            .map_err(|_| failure("字幕和分段信息未能完整更新，原有内容已保留。"))?;
+        let metadata = self
+            .0
+            .app
+            .offline()
+            .metadata(&entry)
+            .map_err(|_| failure("无法读取更新后的离线信息。"))?;
+        Ok(Updated {
+            subtitles: metadata.subtitles.len(),
+            chapters: metadata.chapters.len(),
+        })
+    }
+
+    pub fn local(&self, key: &Key, remember: bool) -> Result<OfflinePlayback, RequestError> {
+        let entry = {
+            let queue = self.0.shared.lock()?;
+            queue
+                .store
+                .get(key)
+                .filter(|entry| entry.state == State::Complete)
+                .cloned()
+                .ok_or_else(|| failure("离线任务尚未完成。"))?
+        };
+        let mut media = self
+            .0
+            .app
+            .offline()
+            .media(&entry)
+            .map_err(|_| failure("离线媒体缺失或损坏，请删除后重新下载。"))?;
+        let host = self.0.app.offline().default_path().map_err(queue_error)?;
+        let adapt = |path: &mut PathBuf| -> Result<(), RequestError> {
+            *path = host_path(path, &self.0.root, &host)?;
+            Ok(())
+        };
+        match &mut media.tracks {
+            LocalTracks::Video { parts, audio } => {
+                for (part, _) in parts {
+                    adapt(part)?;
+                }
+                if let Some(track) = audio {
+                    adapt(track)?;
+                }
+            }
+            LocalTracks::Audio(path) => adapt(path)?,
+        }
+        let metadata = self
+            .0
+            .app
+            .offline()
+            .metadata(&entry)
+            .map_err(|_| failure("无法读取离线播放信息。"))?;
+        Ok(OfflinePlayback {
+            cover: Poster::for_entry(&entry, &self.0.root, &host),
+            detail: entry.episode.local_detail(),
+            media,
+            metadata,
+            position_ms: if crate::history::recording(remember).is_some() {
+                entry.position_ms
+            } else {
+                0
+            },
+        })
+    }
+
+    pub fn danmaku(&self, key: &Key) -> Option<app_core::danmaku::Segment> {
+        let entry = {
+            let queue = self.0.shared.lock().ok()?;
+            queue
+                .store
+                .get(key)
+                .filter(|entry| entry.state == State::Complete)?
+                .clone()
+        };
+        let bytes = self.0.app.offline().danmaku(&entry).ok()?;
+        if bytes.len() > 16 * 1024 * 1024 {
+            return None;
+        }
+        self.0.app.danmaku().decode_danmaku_segment(&bytes).ok()
+    }
+
+    /// Device downloads have their own progress, independent of the
+    /// account-scoped history. Reject any late writes from older players.
+    pub fn clear_positions(&self) -> Result<(), RequestError> {
+        let mut queue = self.0.shared.lock()?;
+        crate::history::invalidate();
+        Scheduler::clear_positions(queue.store.as_mut()).map_err(queue_error)
+    }
+
+    pub fn save_position(
+        &self,
+        key: &Key,
+        position_ms: u64,
+        recording: crate::history::Recording,
+    ) -> Result<(), RequestError> {
+        recording.check()?;
+        let mut queue = self.0.shared.lock()?;
+        recording.check()?;
+        Scheduler::save_position(queue.store.as_mut(), key, position_ms).map_err(queue_error)?;
+        Ok(())
+    }
+}
+
+fn run(shared: Arc<Shared>, app: Application) {
+    loop {
+        let (entry, cancelled) = {
+            let Ok(mut queue) = shared.state.lock() else {
+                return;
+            };
+            loop {
+                if queue.shutdown {
+                    return;
+                }
+                if queue.foreground {
+                    let Queue {
+                        scheduler, store, ..
+                    } = &mut *queue;
+                    match scheduler.start(store.as_mut()) {
+                        Ok(Some(job)) => break job,
+                        Ok(None) => {}
+                        Err(message) => {
+                            queue.notice = Some(safe_error(message));
+                            queue.foreground = false;
+                        }
+                    }
+                }
+                let Ok(next) = shared.wake.wait(queue) else {
+                    return;
+                };
+                queue = next;
+            }
+        };
+        let key = entry.key();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.download_offline(&entry, None, &cancelled, |progress| {
+                if let Ok(mut queue) = shared.state.lock() {
+                    queue.store.progress(&key, progress);
+                }
+            })
+        }))
+        .unwrap_or_else(|_| Err("离线工作线程意外终止，请重试。".into()))
+        .map_err(safe_error);
+        let Ok(mut queue) = shared.state.lock() else {
+            return;
+        };
+        let Queue {
+            scheduler, store, ..
+        } = &mut *queue;
+        if let Err(message) = scheduler.finish(store.as_mut(), &key, result) {
+            queue.notice = Some(safe_error(message));
+            queue.foreground = false;
+        }
+        if cancelled.load(Ordering::Relaxed) && queue.shutdown {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::accounts::Identity;
+    use app_core::{download::Episode, links::Bvid, offline::Kind};
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    fn episode() -> Episode {
+        Episode {
+            bvid: Bvid::parse("BV1B7411m7LV").unwrap(),
+            aid: None,
+            cid: NonZeroU64::new(41).unwrap(),
+            part: NonZeroU32::MIN,
+            episode_id: None,
+            video_title: "video".into(),
+            title: "part".into(),
+            cover: None,
+            duration_ms: 10000,
+            group: None,
+        }
+    }
+
+    #[test]
+    fn posters_require_completed_private_entries_and_do_not_reuse_the_remote_url() {
+        let root = Path::new("/data/data/test/媒体");
+        let host = Path::new("/data/user/0/test/媒体/giligili-cache");
+        let canonical = root.join("giligili-cache");
+        let mut ep = episode();
+        ep.cover = Some("https://invalid.example/artwork".into());
+        let mut entry = Entry::new(
+            ep,
+            Options::Video {
+                video: 16,
+                audio: None,
+                play_info: true,
+            },
+            Identity::Guest,
+            root.to_path_buf(),
+        );
+        assert!(Poster::for_entry(&entry, &canonical, host).is_none());
+        entry.state = State::Complete;
+        assert!(Poster::for_entry(&entry, Path::new("/other"), host).is_none());
+        let poster = Poster::for_entry(&entry, &canonical, host).unwrap();
+        let local = url::Url::parse(poster.uri())
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        assert_eq!(local, host.join("BV1B7411m7LV/41/cover.img"));
+        entry.episode.cover = None;
+        assert!(Poster::for_entry(&entry, &canonical, host).is_none());
+    }
+
+    #[test]
+    fn metadata_update_reserves_only_completed_foreground_entries_and_releases_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = storage::offline::Queue::open(dir.path()).unwrap();
+        store
+            .enqueue(
+                vec![episode()],
+                Options::Video {
+                    video: 16,
+                    audio: None,
+                    play_info: false,
+                },
+                Identity::Guest,
+                dir.path(),
+            )
+            .unwrap();
+        let mut entry = store.entries()[0].clone();
+        let key = entry.key();
+        let shared = Shared {
+            state: Mutex::new(Queue {
+                store: Box::new(store),
+                scheduler: Scheduler::default(),
+                foreground: true,
+                shutdown: false,
+                notice: None,
+                updating: None,
+            }),
+            wake: Condvar::new(),
+        };
+        assert!(shared.start_update(&key).is_err());
+        entry.state = State::Complete;
+        entry.position_ms = 1350;
+        {
+            let mut queue = shared.lock().unwrap();
+            queue.store.replace(entry).unwrap();
+            queue.foreground = false;
+        }
+        assert!(shared.start_update(&key).is_err());
+        shared.lock().unwrap().foreground = true;
+        let (_, guard) = shared.start_update(&key).unwrap();
+        assert!(shared.start_update(&key).is_err());
+        assert_eq!(shared.lock().unwrap().updating.as_ref(), Some(&key));
+        drop(guard);
+        let (saved, _guard) = shared.start_update(&key).unwrap();
+        assert_eq!(saved.position_ms, 1350);
+    }
+
+    #[test]
+    fn bulk_resume_preserves_order_and_does_not_retry_failures_or_completed_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = storage::offline::Queue::open(dir.path()).unwrap();
+        let episodes = (1..=4)
+            .map(|n| {
+                let mut item = episode();
+                item.cid = NonZeroU64::new(n).unwrap();
+                item
+            })
+            .collect();
+        store
+            .enqueue(
+                episodes,
+                Options::Video {
+                    video: 16,
+                    audio: None,
+                    play_info: false,
+                },
+                Identity::Guest,
+                dir.path(),
+            )
+            .unwrap();
+        let mut scheduler = Scheduler::default();
+        let mut failed = store.entries()[1].clone();
+        failed.state = State::Failed("error".into());
+        store.replace(failed).unwrap();
+        let mut completed = store.entries()[2].clone();
+        completed.state = State::Complete;
+        completed.position_ms = 870;
+        store.replace(completed).unwrap();
+        let (active, stop) = scheduler.start(&mut store).unwrap().unwrap();
+        scheduler.set_paused(&mut store, true).unwrap();
+        assert!(stop.load(Ordering::Relaxed));
+        scheduler.set_paused(&mut store, false).unwrap();
+        assert!(scheduler.start(&mut store).unwrap().is_none());
+        scheduler
+            .finish(&mut store, &active.key(), Err("stopped".into()))
+            .unwrap();
+        assert_eq!(store.entries()[0].state, State::Queued);
+        assert!(matches!(store.entries()[1].state, State::Failed(_)));
+        assert_eq!(store.entries()[2].state, State::Complete);
+        assert_eq!(store.entries()[3].state, State::Queued);
+        assert_eq!(store.entries()[2].position_ms, 870);
+        Scheduler::clear_positions(&mut store).unwrap();
+        assert_eq!(store.entries()[2].state, State::Complete);
+        assert_eq!(store.entries()[2].position_ms, 0);
+        let (first, _) = scheduler.start(&mut store).unwrap().unwrap();
+        assert_eq!(first.key(), active.key());
+    }
+
+    #[test]
+    fn private_mount_alias_is_mapped_without_accepting_other_files() {
+        let canonical = Path::new("/data/data/org.test/files/lab");
+        let host = Path::new("/data/user/0/org.test/files/lab");
+        assert_eq!(
+            host_path(&canonical.join("video/part"), canonical, host).unwrap(),
+            host.join("video/part")
+        );
+        assert!(host_path(&canonical.join("../other"), canonical, host).is_err());
+        assert!(
+            host_path(
+                Path::new("/data/data/org.test/files/lab2/video"),
+                canonical,
+                host
+            )
+            .is_err()
+        );
+        assert!(host_path(canonical, canonical, host).is_err());
+    }
+
+    #[test]
+    fn leaving_foreground_cancels_active_and_persists_all_tasks_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = storage::offline::Queue::open(dir.path()).unwrap();
+        let mut second = episode();
+        second.cid = NonZeroU64::new(42).unwrap();
+        store
+            .enqueue(
+                vec![episode(), second],
+                Options::Video {
+                    video: 64,
+                    audio: None,
+                    play_info: true,
+                },
+                Identity::Guest,
+                dir.path(),
+            )
+            .unwrap();
+        let mut queue = Queue {
+            store: Box::new(store),
+            scheduler: Scheduler::default(),
+            foreground: true,
+            shutdown: false,
+            notice: None,
+            updating: None,
+        };
+        let (_, cancelled) = queue
+            .scheduler
+            .start(queue.store.as_mut())
+            .unwrap()
+            .unwrap();
+        pause_all(&mut queue).unwrap();
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(
+            queue
+                .store
+                .entries()
+                .iter()
+                .all(|entry| entry.state == State::Paused)
+        );
+        drop(queue);
+        let store = storage::offline::Queue::open(dir.path()).unwrap();
+        assert_eq!(store.entries().len(), 2);
+        assert!(
+            store
+                .entries()
+                .iter()
+                .all(|entry| entry.state == State::Paused)
+        );
+    }
+
+    #[test]
+    fn explicit_resume_uses_scheduler_and_removal_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = storage::offline::Queue::open(dir.path()).unwrap();
+        store
+            .enqueue(
+                vec![episode()],
+                Options::Video {
+                    video: 64,
+                    audio: None,
+                    play_info: true,
+                },
+                Identity::Guest,
+                dir.path(),
+            )
+            .unwrap();
+        let key = Key {
+            bvid: episode().bvid,
+            cid: episode().cid,
+            kind: Kind::Video,
+        };
+        let mut queue = Queue {
+            store: Box::new(store),
+            scheduler: Scheduler::default(),
+            foreground: false,
+            shutdown: false,
+            notice: None,
+            updating: None,
+        };
+        pause_all(&mut queue).unwrap();
+        queue
+            .scheduler
+            .activate(queue.store.as_mut(), &key)
+            .unwrap();
+        let (_, cancelled) = queue
+            .scheduler
+            .start(queue.store.as_mut())
+            .unwrap()
+            .unwrap();
+        assert!(
+            queue
+                .scheduler
+                .start(queue.store.as_mut())
+                .unwrap()
+                .is_none()
+        );
+        queue.scheduler.remove(queue.store.as_mut(), &key).unwrap();
+        assert!(cancelled.load(Ordering::Relaxed));
+        queue
+            .scheduler
+            .finish(queue.store.as_mut(), &key, Err("stopped".into()))
+            .unwrap();
+        assert!(queue.store.entries().is_empty());
+        drop(queue);
+        let store = storage::offline::Queue::open(dir.path()).unwrap();
+        assert!(store.entries().is_empty());
+    }
+}

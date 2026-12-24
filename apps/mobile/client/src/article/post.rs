@@ -1,0 +1,507 @@
+//! Adapt desktop dynamic details to the native reader. Preserve the ownership
+//! of the outer post's discussion while showing the original text and media.
+use app_core::{
+    article::ArticleImage,
+    dynamics::{Media, Post, Segment},
+};
+
+use super::*;
+
+fn span(segment: Segment) -> ArticleSpan {
+    let mut span = ArticleSpan::default();
+    match segment {
+        Segment::Text(s) => span.text = s,
+        Segment::Emoji { token, url } => {
+            span.text = token;
+            span.emoji = url;
+        }
+        Segment::Mention(person) => {
+            span.text = format!("@{}", person.name.trim_start_matches('@'));
+            span.link = Some(LinkTarget::user_home(person.id));
+        }
+        Segment::Topic(topic) => {
+            span.text = format!("#{}#", topic.name.trim_matches('#'));
+            span.link = Some(topic.url());
+        }
+        Segment::Link { label, url } => {
+            span.text = label;
+            span.link = Some(url);
+        }
+        Segment::Lottery { label, url } => {
+            span.text = label;
+            span.link = url;
+        }
+    }
+    span
+}
+
+fn text(kind: TextKind, value: String, link: Option<Url>) -> ArticleBlock {
+    ArticleBlock::Text {
+        kind,
+        spans: vec![ArticleSpan {
+            text: value,
+            link,
+            ..Default::default()
+        }],
+    }
+}
+
+#[derive(Default)]
+struct Parts {
+    blocks: Vec<ArticleBlock>,
+    media: Vec<Media>,
+    originals: Vec<DynamicId>,
+}
+
+impl Parts {
+    fn append(&mut self, post: Post, depth: usize) -> Result<(), RequestError> {
+        if depth > 0 {
+            let name = post.author.as_ref().map_or("原动态", |a| a.name.as_str());
+            self.blocks.push(ArticleBlock::Rule);
+            self.blocks.push(text(
+                TextKind::Quote,
+                format!("转发自  {name}"),
+                Some(post.id.url()),
+            ));
+            self.originals.push(post.id);
+            if !post.title.is_empty() {
+                self.blocks.push(text(TextKind::Heading, post.title, None));
+            }
+        }
+        if post.commercial {
+            self.blocks
+                .push(text(TextKind::Quote, "含推广内容".into(), None));
+        }
+        if let Some(reason) = post.folded.filter(|s| !s.is_empty()) {
+            self.blocks.push(text(TextKind::Quote, reason, None));
+            return Ok(());
+        }
+        if !post.body.is_empty() {
+            if post.body.len() > MAX_RUNS {
+                return Err(unavailable());
+            }
+            self.blocks.push(ArticleBlock::Text {
+                kind: TextKind::Paragraph,
+                spans: post.body.into_iter().map(span).collect(),
+            });
+        }
+        if post.full_text_in_opus {
+            self.blocks.push(text(
+                TextKind::Heading,
+                "打开完整图文  ›".into(),
+                Some(post.id.url()),
+            ));
+        }
+        if let Some(caption) = post.caption.filter(|s| !s.is_empty()) {
+            self.blocks.push(text(TextKind::Quote, caption, None));
+        }
+        if let Some(vote) = post.vote_title.filter(|s| !s.is_empty()) {
+            self.blocks
+                .push(text(TextKind::Quote, format!("投票  ·  {vote}"), None));
+        }
+        if let Some(reservation) = post.reservation {
+            let time = reservation
+                .time
+                .map_or_else(String::new, |t| format!("  {t}"));
+            self.blocks.push(text(
+                TextKind::Quote,
+                format!("预约  ·  {}{time}", reservation.title),
+                None,
+            ));
+        }
+        for image in post.pictures {
+            self.blocks.push(ArticleBlock::Image(ArticleImage {
+                still: image.url,
+                motion: None,
+                size: Some((image.width, image.height)),
+            }));
+        }
+        if let Some(media) = post.media {
+            self.media.push(media);
+        }
+        if depth < 2
+            && let Some(original) = post.original
+        {
+            self.append(*original, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Body, RequestError> {
+        let mut body = if self.blocks.is_empty() {
+            Body::default()
+        } else {
+            Body::prepare(self.blocks)?
+        };
+        for link in &mut body.references {
+            if let Target::Reading(source) = &mut link.target
+                && let Kind::Article(ArticleSource::Opus(id)) = source.kind
+                && self.originals.contains(&DynamicId(id))
+            {
+                *source = source.as_post();
+            }
+        }
+        for media in self.media {
+            let target = media
+                .target
+                .as_ref()
+                .filter(|url| url.as_str().len() <= 4096)
+                .and_then(|url| LinkTarget::parse(url.as_str()))
+                .and_then(Target::from_link);
+            let label = media.label.chars().take(256).collect::<String>();
+            let Some(target) = target else {
+                if !label.is_empty() {
+                    body.paragraph(
+                        TextKind::Quote,
+                        vec![ArticleSpan {
+                            text: label,
+                            ..Default::default()
+                        }],
+                    );
+                }
+                continue;
+            };
+            if body.references.len() >= MAX_LINKS || body.blocks.len() >= MAX_BLOCKS {
+                break;
+            }
+            let label = if label.trim().is_empty() {
+                "相关内容".into()
+            } else {
+                label
+            };
+            let cover = media
+                .cover
+                .as_deref()
+                .and_then(image_source)
+                .and_then(|url| crate::catalog::cover_url(Some(&url), 480, false));
+            let reference = body.references.len();
+            body.references.push(Reference { label, target });
+            body.blocks.push(Block::Media { reference, cover });
+        }
+        if body.blocks.is_empty() || body.blocks.len() > MAX_BLOCKS {
+            return Err(unavailable());
+        }
+        Ok(body)
+    }
+}
+
+pub(super) fn document(
+    source: Source,
+    mut post: Post,
+    identity: Identity,
+) -> Result<Document, RequestError> {
+    if let Kind::Post(DetailTarget::Dynamic(requested)) = source.kind
+        && post.id != requested
+    {
+        return Err(unavailable());
+    }
+    let author = post.author.take();
+    let title = if post.title.is_empty() {
+        author.as_ref().map_or_else(
+            || source.label().to_owned(),
+            |user| format!("{}的{}", user.name, source.label()),
+        )
+    } else {
+        std::mem::take(&mut post.title)
+    };
+    let topic = post
+        .comment_subject
+        .filter(|_| !post.comments_closed)
+        .map(|subject| Topic::main(subject, identity));
+    let published = (!post.published.is_empty()).then(|| std::mem::take(&mut post.published));
+    let comments = Some(post.stats.comments);
+    let likes = Some(post.stats.likes);
+    let mut parts = Parts::default();
+    parts.append(post, 0)?;
+    let body = parts.finish()?;
+    Ok(Document {
+        source,
+        title,
+        author,
+        published,
+        comments,
+        likes,
+        topic,
+        body,
+    })
+}
+
+/// Bounded by both document count and an estimate of the Rust allocations.
+/// Only the active grid (or one of the limited back-stack grids) owns a cache.
+/// Its documents never go to a serialized snapshot.
+#[derive(Default)]
+pub struct PostCache {
+    entries: std::collections::VecDeque<(Arc<Document>, usize)>,
+    bytes: usize,
+}
+
+const MAX_PREPARED_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PREPARED_POSTS: usize = 96;
+const MAX_PREPARED_ITEM: usize = 96 * 1024;
+
+fn weight(document: &Document) -> usize {
+    use std::mem::size_of;
+    let b = &document.body;
+    let mut total = size_of::<Document>()
+        + document.title.capacity()
+        + document.published.as_ref().map_or(0, String::capacity)
+        + document.author.as_ref().map_or(0, |p| {
+            p.name.capacity() + p.avatar.as_ref().map_or(0, String::capacity)
+        });
+    total += b.blocks.capacity() * size_of::<Block>()
+        + b.references.capacity() * size_of::<Reference>()
+        + b.images.capacity() * size_of::<Image>()
+        + b.headings.capacity() * size_of::<(usize, String)>();
+    for block in &b.blocks {
+        total += match block {
+            Block::Paragraph(_, runs) => {
+                runs.capacity() * size_of::<Run>()
+                    + runs
+                        .iter()
+                        .map(|r| {
+                            r.span.text.capacity()
+                                + r.span.emoji.as_ref().map_or(0, String::capacity)
+                        })
+                        .sum::<usize>()
+            }
+            Block::Media { cover, .. } => cover.as_ref().map_or(0, String::capacity),
+            _ => 0,
+        };
+    }
+    total
+        + b.images
+            .iter()
+            .map(|item| item.url.capacity())
+            .sum::<usize>()
+        + b.headings.iter().map(|(_, s)| s.capacity()).sum::<usize>()
+        + b.references
+            .iter()
+            .map(|r| r.label.capacity() + 64)
+            .sum::<usize>()
+}
+
+impl PostCache {
+    pub fn insert(&mut self, doc: Arc<Document>) {
+        let size = weight(&doc);
+        if size > MAX_PREPARED_ITEM {
+            return;
+        }
+        while self.entries.len() >= MAX_PREPARED_POSTS || self.bytes + size > MAX_PREPARED_BYTES {
+            let Some((_, old)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old);
+        }
+        self.bytes += size;
+        self.entries.push_back((doc, size));
+    }
+
+    pub fn get(&self, source: Source) -> Option<Arc<Document>> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(doc, _)| doc.source == source)
+            .map(|(doc, _)| doc.clone())
+    }
+}
+
+fn post_cover(post: &Post) -> Option<String> {
+    post.pictures
+        .first()
+        .and_then(|p| image_source(&p.url))
+        .or_else(|| post.media.as_ref()?.cover.as_deref().and_then(image_source))
+}
+
+fn summary(post: &Post) -> Option<String> {
+    let body = if !post.title.trim().is_empty() {
+        post.title.chars().take(150).collect::<String>()
+    } else {
+        post.body
+            .iter()
+            .flat_map(|part| part.text().chars())
+            .take(150)
+            .collect()
+    };
+    if body.trim().is_empty() {
+        return post
+            .media
+            .as_ref()
+            .map(|media| media.label.chars().take(150).collect());
+    }
+    Some(body.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+pub fn post_card(post: Post, identity: Identity, show_author: bool) -> crate::catalog::Card {
+    let source = Source::post(post.id);
+    let cover = post_cover(&post).or_else(|| post.original.as_deref().and_then(post_cover));
+    let title = summary(&post)
+        .or_else(|| post.original.as_deref().and_then(summary))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "查看动态".to_owned());
+    let badge = if post.pinned {
+        "置顶"
+    } else if post.original.is_some() {
+        "转发"
+    } else if post.commercial {
+        "推广"
+    } else if post.full_text_in_opus {
+        "长文"
+    } else if matches!(
+        post.media.as_ref().map(|m| &m.kind),
+        Some(app_core::dynamics::MediaKind::Video { .. })
+    ) {
+        "视频动态"
+    } else {
+        "动态"
+    };
+    let owner = if show_author {
+        post.author.as_ref().map_or_else(
+            || post.published.clone(),
+            |p| format!("{}   ·   {}", p.name, post.published),
+        )
+    } else {
+        format!("{}   ·   {} 赞", post.published, post.stats.likes)
+    };
+    let prepared = document(source, post, identity)
+        .ok()
+        .filter(|d| weight(d) <= MAX_PREPARED_ITEM)
+        .map(Arc::new);
+    crate::catalog::Card {
+        target: Target::Reading(source),
+        title,
+        owner,
+        cover,
+        badge: Some(badge.to_owned()),
+        document: prepared,
+        progress: None,
+        duration: None,
+        views: None,
+        owner_id: None,
+        danmaku: None,
+        history_key: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::dynamics::MediaKind;
+    use std::num::NonZeroU64;
+
+    fn sample(index: u64, bytes: usize) -> Arc<Document> {
+        Arc::new(Document {
+            source: Source::post(DynamicId(NonZeroU64::new(index).unwrap())),
+            title: "x".repeat(bytes),
+            author: None,
+            published: None,
+            topic: None,
+            likes: None,
+            comments: None,
+            body: Body::default(),
+        })
+    }
+
+    #[test]
+    fn retained_post_estimates_obey_count_and_byte_limits() {
+        let mut store = PostCache::default();
+        let first = sample(1, 128);
+        for i in 1..=100 {
+            store.insert(sample(i, 128));
+        }
+        assert_eq!(store.entries.len(), MAX_PREPARED_POSTS);
+        assert!(store.get(first.source).is_none());
+        for i in 101..=200 {
+            store.insert(sample(i, 70000));
+        }
+        assert!(store.bytes <= MAX_PREPARED_BYTES);
+        assert!(store.entries.len() < MAX_PREPARED_POSTS);
+        assert!(store.get(sample(200, 1).source).is_some());
+        let oversized = sample(201, MAX_PREPARED_ITEM);
+        store.insert(oversized.clone());
+        assert!(store.get(oversized.source).is_none());
+    }
+
+    #[test]
+    fn transient_document_is_never_part_of_a_serialized_card() {
+        let doc = sample(7, 128);
+        let card = crate::catalog::Card {
+            target: Target::Reading(doc.source),
+            title: "test".into(),
+            owner: String::new(),
+            cover: None,
+            views: None,
+            progress: None,
+            badge: None,
+            duration: None,
+            document: Some(doc),
+            owner_id: None,
+            danmaku: None,
+            history_key: None,
+        };
+        let encoded = serde_json::to_string(&card).unwrap();
+        assert!(!encoded.contains("document") && !encoded.contains("xxxxx"));
+        let decoded: crate::catalog::Card = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.document.is_none());
+    }
+
+    #[test]
+    fn regular_opus_share_album_and_activity_remain_distinct() {
+        for (link, key) in [
+            ("https://www.bilibili.com/opus/12", "opus/12"),
+            ("https://t.bilibili.com/12", "post/12"),
+            ("https://t.bilibili.com/12?type=2", "album/12"),
+            ("https://www.bilibili.com/dynamic/12", "post/12"),
+        ] {
+            assert_eq!(
+                Source::from_url(&Url::parse(link).unwrap()).unwrap().key(),
+                key
+            );
+        }
+        let source = Source::from_url(
+            &Url::parse("https://www.bilibili.com/opus/12?comment_root_id=7").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(source.as_post().key(), "post/12");
+        assert_eq!(source.anchor.unwrap().id.get(), 7);
+        assert!(Source::from_url(&Url::parse("https://user@t.bilibili.com/12").unwrap()).is_none());
+    }
+
+    #[test]
+    fn post_keeps_author_link_video_start_and_formatted_text() {
+        let media = Media {
+            owner: None,
+            label: "片段".into(),
+            target: Some("https://www.bilibili.com/video/av123?t=42".parse().unwrap()),
+            cover: Some("https://example.com/no.png".into()),
+            kind: MediaKind::Other,
+        };
+        let parts = Parts {
+            media: vec![media],
+            originals: vec![],
+            blocks: vec![ArticleBlock::Text {
+                kind: TextKind::Paragraph,
+                spans: vec![
+                    span(Segment::Mention(Person {
+                        id: NonZeroU64::MIN,
+                        name: "作者".into(),
+                        avatar: None,
+                    })),
+                    span(Segment::Text("测试".into())),
+                ],
+            }],
+        };
+        let body = parts.finish().unwrap();
+        assert_eq!(body.references.len(), 2);
+        assert!(matches!(body.references[0].target, Target::Creator(_)));
+        assert!(
+            matches!(&body.references[1].target,Target::Online(link) if link.start.is_some_and(|duration|duration.as_secs()==42))
+        );
+        assert!(matches!(
+            body.blocks[1],
+            Block::Media {
+                cover: None,
+                reference: 1
+            }
+        ));
+    }
+}
