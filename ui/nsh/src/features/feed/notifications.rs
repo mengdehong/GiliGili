@@ -9,7 +9,8 @@ use app_core::messages::{NoticeCursor, NoticeKind, Notification, UnreadCounts};
 
 #[derive(Clone, Copy)]
 pub(super) struct Badges {
-    counts: Signal<UnreadCounts>,
+    incoming: Signal<UnreadCounts>,
+    counts: Memo<UnreadCounts>,
     pub(super) total: Memo<u64>,
     request: Task,
 }
@@ -23,8 +24,10 @@ fn unread_total(counts: UnreadCounts) -> u64 {
 
 impl Badges {
     pub(super) fn new(shell: Shell) -> Self {
-        let counts = signal_with(UnreadCounts::default(), SignalEquals::Never);
+        let incoming = signal(UnreadCounts::default());
+        let counts = computed(move || shell.preferences.with(|p| p.badges.visible(incoming.get())));
         let badges = Self {
+            incoming,
             counts,
             total: computed(move || unread_total(counts.get())),
             request: Task::new(),
@@ -33,7 +36,7 @@ impl Badges {
             effect(move || {
                 let _ = shell.identity_epoch.get();
                 badges.request.cancel();
-                counts.set(UnreadCounts::default());
+                incoming.set(UnreadCounts::default());
                 if lifecycle() == Lifecycle::Active {
                     badges.refresh(shell);
                 }
@@ -53,7 +56,7 @@ impl Badges {
                 client.unread()
             },
             move |result| match result {
-                Ok(counts) => self.counts.set(counts),
+                Ok(counts) => self.incoming.set(counts),
                 Err(error) => log::warn!("notification badges: {}", error.diagnostic()),
             },
         );

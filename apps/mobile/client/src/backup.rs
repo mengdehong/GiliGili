@@ -138,6 +138,7 @@ pub fn reset(current: &Preferences) -> Preferences {
         history_mode: current.history_mode,
         watch_sync: current.watch_sync,
         system_media: current.system_media,
+        badges: current.badges,
         video: current.video.clone(),
         comments: app_core::comments::Preferences {
             record_sent: current.comments.record_sent,

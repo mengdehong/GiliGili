@@ -16,6 +16,7 @@ pub(super) enum Detail {
     Navigation,
     Typeface,
     Cloud,
+    Badges,
     Inbox,
     Keywords,
     Network,
@@ -37,6 +38,7 @@ impl Detail {
             Self::Video => ("settings-feed", "视频过滤"),
             Self::Typeface => ("settings-danmaku-style", "弹幕字号与样式"),
             Self::Cloud => ("settings-cloud", "云端屏蔽规则"),
+            Self::Badges => ("settings-badges", "未读红点标记"),
             Self::Inbox => ("settings-inbox", ui_model::messages::ACCOUNT_SETTINGS),
             Self::Keywords => ("settings-message-words", ui_model::messages::KEYWORDS),
             Self::Cdn => ("settings-cdn", "CDN 测速"),
@@ -58,7 +60,7 @@ impl Detail {
             Self::Navigation | Self::Personal => Category::Appearance,
             Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
-            Self::Inbox | Self::Keywords => Category::Accounts,
+            Self::Badges | Self::Inbox | Self::Keywords => Category::Accounts,
             Self::Network | Self::Cdn | Self::Cache | Self::Backup => Category::Data,
             Self::Diagnostics => Category::Privacy,
         }
@@ -68,6 +70,13 @@ impl Detail {
         use Setting::*;
         match self {
             Self::Blacklist => blocks::GROUPS,
+            Self::Badges => {
+                use app_core::messages::NoticeKind::*;
+                &[(
+                    "本机通知计数",
+                    &[Badge(Reply), Badge(Mention), Badge(Like), Badge(System)],
+                )]
+            }
             Self::Inbox => messages::INBOX,
             Self::Keywords => messages::WORDS,
             Self::Cloud => &[
@@ -209,9 +218,25 @@ impl Detail {
             Self::Navigation => p.navigation.home_start.label().into(),
             Self::Network => network::proxy_name(&p.network.proxy).into(),
             Self::Cdn => "延迟与速率".into(),
-            Self::Cache => Setting::CacheLimit.value(p),
+            Self::Badges => {
+                use app_core::messages::NoticeKind;
+                use ui_model::messages::badge::BadgeSource;
+                let enabled = NoticeKind::ALL
+                    .into_iter()
+                    .filter(|&kind| BadgeSource::Notice(kind).enabled(p.badges))
+                    .count();
+                if enabled == NoticeKind::ALL.len() {
+                    "全部开启".into()
+                } else if enabled == 0 {
+                    "全部关闭".into()
+                } else {
+                    format!("已开启 {enabled} 项")
+                }
+            }
+            Self::Cache if p.network.cache_max_bytes == 0 => "HTTP 缓存已停用".into(),
+            Self::Cache => format!("上限 {}", Setting::CacheLimit.value(p)),
             Self::Blacklist => "屏蔽的 UP 主".into(),
-            Self::Backup => "WebDAV".into(),
+            Self::Backup => "本机文件与 WebDAV".into(),
             Self::Personal => p.appearance.source.label().into(),
             Self::Diagnostics => env!("CARGO_PKG_VERSION").into(),
             Self::Sponsor => if p.sponsor.enabled() {
@@ -286,6 +311,7 @@ impl Editor {
                 Detail::Navigation => "navigation-settings",
                 Detail::Typeface => "danmaku-settings",
                 Detail::Cloud => "cloud-settings",
+                Detail::Badges => "badge-settings",
                 Detail::Inbox => "inbox-settings",
                 Detail::Keywords => "message-words-settings",
                 Detail::Cache => "cache-settings",

@@ -53,6 +53,7 @@ pub(super) enum Setting {
     EndBehavior,
     Skip,
     Credits(PgcKind),
+    Badge(app_core::messages::NoticeKind),
     Message(messages::Item),
     CloudSync,
     CloudRefresh,
@@ -244,6 +245,16 @@ impl Setting {
             Self::WatchSync => ("settings-watch-sync", "同步观看进度到哔哩哔哩"),
             Self::EndBehavior => ("settings-end-behavior", "播完后"),
             Self::Skip => ("settings-skip", "快进与快退步长"),
+            Self::Badge(kind) => {
+                use app_core::messages::NoticeKind;
+                let id = match kind {
+                    NoticeKind::Reply => "settings-badge-reply",
+                    NoticeKind::Mention => "settings-badge-mention",
+                    NoticeKind::Like => "settings-badge-like",
+                    NoticeKind::System => "settings-badge-system",
+                };
+                (id, kind.label())
+            }
             Self::Message(item) => item.info(),
             Self::CloudSync => ("settings-cloud-enabled", "同步主账号的屏蔽规则"),
             Self::CloudRefresh => ("settings-cloud-refresh", "刷新云端规则"),
@@ -344,6 +355,7 @@ impl Setting {
             Self::PrivateTitle => "不记进度时始终隐藏标题。下次播放生效。",
             Self::TrackButtons => "没有播放队列时使用快进快退。",
             Self::EndBehavior => "「跟随来源」仅在队列中连播。",
+            Self::More(Detail::Badges) => "仅影响本机侧栏和消息页的计数，不会修改账号的提醒设置。",
             Self::Message(item) => item.help(),
             Self::CloudSync => "播放时同时使用本机与哔哩哔哩的规则。关闭后仅使用本机规则。",
             Self::CloudCopy => "支持复制关键词和兼容的正则。账号屏蔽的用户仅在云端生效。",
@@ -492,6 +504,12 @@ impl Setting {
             Self::SponsorEnabled => toggle(p.sponsor.enabled(), |p, enabled| {
                 p.sponsor.set_enabled(enabled)
             }),
+            Self::Badge(kind) => {
+                let badge = ui_model::messages::badge::BadgeSource::Notice(kind);
+                toggle(badge.enabled(p.badges), move |p, enabled| {
+                    *badge.flag(&mut p.badges) = enabled
+                })
+            }
             Self::Message(messages::Item::Toggle(_)) => Switch(false, None),
             Self::Message(_) | Self::Space(_) => Link(String::new()),
             Self::SponsorMinimum => Link(format!("{} 秒", p.sponsor.minimum())),

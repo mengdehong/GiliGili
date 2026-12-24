@@ -37,6 +37,7 @@ impl Hit {
             Setting::ClearSearch => "清空搜索历史 删除记录",
             Setting::Remember => "无痕 隐私",
             Setting::WatchSync => "历史 跨端 云端 续播 记录",
+            Setting::More(Detail::Badges) | Setting::Badge(_) => "消息 未读 红点 标记 计数",
             Setting::ManageAccounts => "登录 用途 游客",
             Setting::More(Detail::Video) => "视频过滤规则 屏蔽",
             Setting::Quality => "分辨率 HDR 4K 8K 杜比",

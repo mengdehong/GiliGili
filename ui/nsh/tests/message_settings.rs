@@ -9,6 +9,14 @@ fn guests_reach_the_main_account_without_seeing_unavailable_preferences() -> Res
     ui.wait_for("id:settings-account")?;
     ui.press("id:settings-account")?;
     ui.wait_for("id:settings-space-privacy")?;
+    ui.press("id:settings-badges")?;
+    ui.wait_for("id:badge-settings")?;
+    ui.press("id:settings-badge-like")?;
+    ui.wait_for("text:已保存")?;
+    let saved = mobile_client::preferences::Preferences::load().map_err(|_| "badge settings")?;
+    assert!(!saved.badges.like && saved.badges.reply && saved.badges.system);
+    key(&mut ui, "back")?;
+    ui.wait_for("id:settings-badges >> text:已开启 3 项")?;
     ui.press("id:settings-space-privacy")?;
     ui.wait_for("id:account-back")?;
     ui.press("id:account-back")?;

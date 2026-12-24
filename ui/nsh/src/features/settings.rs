@@ -256,7 +256,14 @@ impl Category {
             Self::Accounts => &[
                 ("账号与用途", &[ManageAccounts]),
                 ("记录与同步", &[WatchSync]),
-                ("消息", &[More(Detail::Inbox), More(Detail::Keywords)]),
+                (
+                    "消息",
+                    &[
+                        More(Detail::Badges),
+                        More(Detail::Inbox),
+                        More(Detail::Keywords),
+                    ],
+                ),
                 (
                     "个人空间",
                     &[
@@ -765,6 +772,7 @@ impl Editor {
                     }
                     Setting::CdnVideo => self.cdn.title(self.shell),
                     Setting::CdnStart => self.cdn.label().into(),
+                    Setting::More(Detail::Backup) if self.shell.tv => "WebDAV".into(),
                     Setting::CacheUsage => self.network.summary(),
                     Setting::OfflineMedia => self.network.media_summary(),
                     Setting::CloudRefresh | Setting::More(Detail::Cloud) => {
