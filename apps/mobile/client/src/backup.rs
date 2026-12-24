@@ -8,6 +8,7 @@ pub use app_core::backup::MAX_MOBILE_SETTINGS_BYTES as MAX_BYTES;
 const PORTABLE: &[&str] = &[
     "appearance",
     "navigation",
+    "shortcuts",
     "card_density",
     "sidebars",
     "grid_widths",
