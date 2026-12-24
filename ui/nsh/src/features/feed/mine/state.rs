@@ -7,6 +7,14 @@ use mobile_client::{
 use std::time::Duration;
 
 const LIMIT: usize = 10;
+fn preserve_parts(previous: &[Card], fresh: &mut [Card]) {
+    let position = |item: &Card| {
+        previous.iter().position(|old|matches!((&old.target,&item.target),(Target::Online(a),Target::Online(b)) if a.id==b.id && a.part==b.part))
+    };
+    if previous.len() == fresh.len() && fresh.iter().all(|item| position(item).is_some()) {
+        fresh.sort_by_key(position);
+    }
+}
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct User {
@@ -64,8 +72,12 @@ impl State {
                 Vec::new()
             }
         };
-        let cards = cards.into_iter().take(LIMIT).collect();
-        self.rows[rail as usize].set(Rc::new(cards));
+        let mut cards: Vec<_> = cards.into_iter().take(LIMIT).collect();
+        let rows = self.rows[rail as usize];
+        if rail == Rail::History && self.offsets.get()[rail as usize] > 0. {
+            rows.with_untracked(|old| preserve_parts(old, &mut cards));
+        }
+        rows.set(Rc::new(cards));
     }
     pub(super) fn playable(self) -> bool {
         self.rows[Rail::Later as usize].with(|cards| {
@@ -270,4 +282,92 @@ fn offline_card(row: downloads::Row) -> Option<Card> {
         post: None,
         badge: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::links::{VideoId, VideoLink};
+    use nsh_core::platform::Os;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::{Headless, windowed_root};
+
+    #[component]
+    fn Profile() -> impl IntoElement {
+        let state = State::new();
+        state.user.set(User {
+            id: Some(NonZeroU64::MIN),
+            name: "特别长的名字".repeat(30),
+            avatar: None,
+            level: Some(5),
+        });
+        view()
+            .size_full()
+            .child(header(state.user, true, move |entry, base, _| {
+                base.test_id(&entry.id()).on_press(move || state.reset(1))
+            }))
+    }
+
+    #[test]
+    fn long_account_name_keeps_space_and_settings_visible_at_320dp() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(windowed_root::<Profile>());
+        cfg.environment.os = Os::Android;
+        cfg.viewport = Size {
+            width: px(320.),
+            height: px(600.),
+        };
+        let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+        ui.first_render()?;
+        assert!(ui.shows("LV5  ·  切换账号"));
+        for id in [
+            "id:mine-account",
+            "id:mine-space",
+            "id:mine-favorites",
+            "id:mine-settings",
+        ] {
+            let cell = ui.screen().layout(id)?.ok_or(id)?;
+            assert!(!cell.clipped && !cell.hidden, "{id}");
+            assert!(cell.bounds.size.width.0 >= 42.);
+        }
+        ui.press("id:mine-account")?;
+        assert!(!ui.shows("LV5  ·  切换账号") && ui.screen().id("id:mine-space").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn return_updates_timestamps_without_moving_a_scrolled_part() {
+        let make = |part, seconds| {
+            let at = Duration::from_secs(seconds);
+            Card {
+                target: Target::Online(VideoLink {
+                    id: VideoId::Av(NonZeroU64::MIN),
+                    part: std::num::NonZeroU32::new(part),
+                    start: Some(at),
+                }),
+                title: part.to_string(),
+                owner: String::new(),
+                owner_id: None,
+                cover: None,
+                danmaku: None,
+                views: None,
+                badge: None,
+                document: None,
+                post: None,
+                history_key: None,
+                duration: Some(Duration::from_secs(600)),
+                progress: Some(Progress::Elapsed(at)),
+            }
+        };
+        let old = [make(1, 1), make(2, 3)];
+        let mut updated = [make(2, 80), make(1, 1)];
+        preserve_parts(&old, &mut updated);
+        assert_eq!(updated[1].title, "2");
+        assert_eq!(
+            updated[1].progress,
+            Some(Progress::Elapsed(Duration::from_secs(80)))
+        );
+        let mut changed = [make(3, 80), make(1, 1)];
+        preserve_parts(&old, &mut changed);
+        assert_eq!(changed[0].title, "3");
+    }
 }

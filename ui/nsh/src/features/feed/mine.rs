@@ -68,6 +68,110 @@ impl Entry {
     }
 }
 
+fn header(
+    user: Signal<state::User>,
+    secure: bool,
+    button: impl Fn(Entry, View, &'static str) -> View + Copy + 'static,
+) -> View {
+    let signed_in = move || user.with(|profile| profile.id.is_some());
+    view()
+        .w_full()
+        .h(px(68.))
+        .flex_row()
+        .items_center()
+        .px(px(8.))
+        .child(if secure {
+            button(
+                Account,
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(64.))
+                    .flex_row()
+                    .items_center()
+                    .px(px(4.))
+                    .gap(px(8.))
+                    .child(dynamic(move || {
+                        rich::avatar(user.get().avatar.as_deref(), 42.).into_element()
+                    }))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.))
+                            .child(
+                                label(
+                                    move || {
+                                        user.with(|profile| {
+                                            if profile.name.is_empty() {
+                                                "账号".into()
+                                            } else {
+                                                profile.name.clone()
+                                            }
+                                        })
+                                    },
+                                    16.,
+                                    tokens::INK,
+                                )
+                                .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(when(signed_in, move || {
+                                label(
+                                    move || {
+                                        user.with(|profile| {
+                                            profile.level.map_or_else(
+                                                || "切换账号".to_owned(),
+                                                |level| format!("LV{level}  ·  切换账号"),
+                                            )
+                                        })
+                                    },
+                                    11.,
+                                    MUTED,
+                                )
+                            })),
+                    ),
+                "登录或管理账号",
+            )
+        } else {
+            view()
+                .flex_1()
+                .pl(px(6.))
+                .child(label("我的", 19., tokens::INK).font_weight(FontWeight::MEDIUM))
+        })
+        .child(when(signed_in, move || {
+            button(
+                Space,
+                view()
+                    .min_w(px(44.))
+                    .h(px(44.))
+                    .items_center()
+                    .justify_center()
+                    .child(label("空间", 13., MUTED)),
+                "个人空间",
+            )
+        }))
+        .child(secure.then(|| {
+            button(
+                Favorites,
+                view()
+                    .size(px(44.))
+                    .items_center()
+                    .justify_center()
+                    .child(icon(SAVE, 20., || rgb(PRIMARY))),
+                "收藏夹",
+            )
+        }))
+        .child(button(
+            Settings,
+            view()
+                .size(px(44.))
+                .items_center()
+                .justify_center()
+                .child(icon(SETTINGS, 20., || rgb(PRIMARY))),
+            "设置",
+        ))
+}
+
 impl Browser {
     pub(super) fn mine_start(self) -> Focus {
         Focus::Mine(if self.shell.secure_storage {
@@ -133,113 +237,6 @@ impl Browser {
         )
     }
 
-    fn mine_header(self) -> View {
-        let user = self.mine_state.user;
-        let signed_in = move || user.with(|profile| profile.id.is_some());
-        view()
-            .w_full()
-            .h(px(68.))
-            .flex_row()
-            .items_center()
-            .px(px(8.))
-            .child(if self.shell.secure_storage {
-                self.mine_button(
-                    Account,
-                    view()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(64.))
-                        .flex_row()
-                        .items_center()
-                        .px(px(4.))
-                        .gap(px(8.))
-                        .child(dynamic(move || {
-                            rich::avatar(user.get().avatar.as_deref(), 42.).into_element()
-                        }))
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(3.))
-                                .child(
-                                    label(
-                                        move || {
-                                            user.with(|profile| {
-                                                if profile.name.is_empty() {
-                                                    "账号".into()
-                                                } else {
-                                                    profile.name.clone()
-                                                }
-                                            })
-                                        },
-                                        16.,
-                                        tokens::INK,
-                                    )
-                                    .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(when(signed_in, move || {
-                                    label(
-                                        move || {
-                                            user.with(|profile| {
-                                                profile.level.map_or_else(
-                                                    || "切换账号".to_owned(),
-                                                    |level| format!("LV{level}  ·  切换账号"),
-                                                )
-                                            })
-                                        },
-                                        11.,
-                                        MUTED,
-                                    )
-                                })),
-                        ),
-                    "登录或管理账号",
-                    || false,
-                )
-            } else {
-                view()
-                    .flex_1()
-                    .pl(px(6.))
-                    .child(label("我的", 19., tokens::INK).font_weight(FontWeight::MEDIUM))
-            })
-            .child(when(signed_in, move || {
-                self.mine_button(
-                    Space,
-                    view()
-                        .min_w(px(44.))
-                        .h(px(44.))
-                        .items_center()
-                        .justify_center()
-                        .child(label("空间", 13., MUTED)),
-                    "个人空间",
-                    || false,
-                )
-            }))
-            .child(self.shell.secure_storage.then(|| {
-                self.mine_button(
-                    Favorites,
-                    view()
-                        .size(px(44.))
-                        .items_center()
-                        .justify_center()
-                        .child(icon(SAVE, 20., || rgb(PRIMARY))),
-                    "收藏夹",
-                    || false,
-                )
-            }))
-            .child(
-                self.mine_button(
-                    Settings,
-                    view()
-                        .size(px(44.))
-                        .items_center()
-                        .justify_center()
-                        .child(icon(SETTINGS, 20., || rgb(PRIMARY))),
-                    "设置",
-                    || false,
-                ),
-            )
-    }
-
     pub(super) fn mine(self) -> View {
         let state = self.mine_state;
         state.observe(self);
@@ -256,7 +253,13 @@ impl Browser {
                     view()
                         .w_full()
                         .pb(px(18.))
-                        .child(self.mine_header())
+                        .child(header(
+                            state.user,
+                            shell.secure_storage,
+                            move |entry, base, title| {
+                                self.mine_button(entry, base, title, || false)
+                            },
+                        ))
                         .child(self.mine_section(Rail::History))
                         .child(shell.secure_storage.then(|| self.mine_section(Rail::Later)))
                         .child(self.reactions())

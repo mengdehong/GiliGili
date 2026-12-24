@@ -75,5 +75,52 @@ fn mine_fits_a_narrow_window_and_restores_keyboard_focus() -> Result<(), String>
     expect(&mut ui, "id:downloads-search")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:mine-history")?;
+    ui.press("id:rail-home")?;
+    for n in 1..=12 {
+        let bvid = app_core::links::Bvid::from_aid(std::num::NonZeroU64::new(n).unwrap()).unwrap();
+        mobile_client::saved::set(
+            app_core::VideoCard {
+                bvid,
+                title: format!("本机{n}{}", "长标题".repeat(26)),
+                owner: "作者".repeat(32),
+                owner_id: None,
+                cover: None,
+                duration: Some(std::time::Duration::from_secs(247)),
+                views: None,
+            },
+            app_core::accounts::Identity::Guest,
+            true,
+        )
+        .map_err(|_| "save guest entry")?;
+    }
+    ui.press("id:nav-mine")?;
+    expect(&mut ui, "id:mine-saved-0")?;
+    let tile = ui.screen().layout("id:mine-saved-0")?.ok_or("first tile")?;
+    assert!(!tile.clipped && !tile.hidden);
+    assert!((125.0..136.0).contains(&tile.bounds.size.width.0));
+    assert!(ui.shows("04:07"));
+    assert!(ui.screen().id("id:mine-saved-10").is_err());
+    ui.drag(
+        "id:mine-strip-saved",
+        nsh_core::prelude::point(px(-130.), px(0.)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    ui.wait_until(
+        "third thumbnail visible",
+        std::time::Duration::from_secs(2),
+        |screen| {
+            screen
+                .layout("id:mine-saved-2")
+                .ok()
+                .flatten()
+                .is_some_and(|r| !r.clipped && !r.hidden)
+        },
+    )?;
+    ui.press("id:mine-history")?;
+    expect(&mut ui, "id:library-section-0")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:mine-strip-saved")?;
+    let tile = ui.screen().layout("id:mine-saved-0")?.ok_or("first tile")?;
+    assert!(tile.clipped || tile.hidden || tile.bounds.origin.x.0 < 0.);
     Ok(())
 }
