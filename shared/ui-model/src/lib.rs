@@ -11,6 +11,7 @@ pub mod navigation;
 pub mod notes;
 pub mod playlist;
 pub mod qr;
+pub mod settings;
 pub mod shortcuts;
 pub mod shutdown;
 pub mod space;
