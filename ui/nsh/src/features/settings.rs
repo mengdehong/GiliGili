@@ -1,9 +1,14 @@
+mod details;
 pub(crate) mod feed;
+mod fields;
 mod large_screen;
 mod navigation;
 mod phone;
 mod rules;
 mod search;
+
+use details::{Detail, TextEdit};
+use fields::{Field, Setting};
 
 use app_core::history::SearchHint;
 use app_core::segments::{PgcKind, Policy};
@@ -42,6 +47,7 @@ enum Category {
     Privacy,
     Content,
     Accounts,
+    Detail(Detail),
 }
 
 type Group = (&'static str, &'static [Setting]);
@@ -64,12 +70,14 @@ impl Category {
             Self::Privacy => "记录与隐私",
             Self::Content => "内容",
             Self::Accounts => "账号",
+            Self::Detail(page) => page.info().1,
         }
     }
 
     fn groups(self, phone: bool) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Detail(page) => page.groups(),
             Self::Playback => &[
                 ("播放与画质", &[Autoplay, Muted, Quality]),
                 ("播放与交互", &[Rate, Hold, Skip]),
@@ -83,7 +91,7 @@ impl Category {
                 ),
             ],
             Self::Appearance if phone => &[("外观与导航", &[Navigation, Feed, Density])],
-            Self::Appearance => &[("排版与布局", &[Navigation, Density])],
+            Self::Appearance => &[("排版与布局", &[More(details::Detail::Navigation), Density])],
             Self::Danmaku => &[
                 ("弹幕与屏蔽", &[Comment(Control::Enabled), Rules]),
                 (
@@ -137,7 +145,7 @@ impl Category {
                         Search(Some(SearchHint::Default)),
                     ],
                 ),
-                ("屏蔽与过滤", &[Feed]),
+                ("屏蔽与过滤", &[More(details::Detail::Video), Hidden]),
             ],
             Self::Accounts => &[("账号与用途", &[ManageAccounts])],
         }
@@ -150,384 +158,11 @@ impl Category {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Setting {
-    Muted,
-    Autoplay,
-    Comment(Control),
-    Rate,
-    Hold,
-    Quality,
-    Remember,
-    EndBehavior,
-    Skip,
-    Credits(PgcKind),
-    SubtitlePolicy,
-    CaptionPosition,
-    CaptionScale,
-    Rules,
-    Feed,
-    Navigation,
-    Density,
-    ManageAccounts,
-    Shortcuts,
-    Source,
-    Keep,
-    Search(Option<SearchHint>),
-}
-
-impl Setting {
-    fn id(self) -> &'static str {
-        match self {
-            Self::Source => "settings-source",
-            Self::Keep => "settings-keep",
-            Self::Search(None) => "settings-search-record",
-            Self::Search(Some(SearchHint::Suggestions)) => "settings-search-suggestions",
-            Self::Search(Some(SearchHint::Hot)) => "settings-search-hot",
-            Self::Search(Some(SearchHint::Discovery)) => "settings-search-discovery",
-            Self::Search(Some(SearchHint::Default)) => "settings-search-default",
-            Self::ManageAccounts => "settings-manage-accounts",
-            Self::Shortcuts => "settings-shortcuts",
-            Self::Muted => "settings-muted",
-            Self::Autoplay => "settings-autoplay",
-            Self::Comment(control) => comment_setting(control).0,
-            Self::Rate => "settings-rate",
-            Self::Hold => "settings-hold",
-            Self::Quality => "settings-quality",
-            Self::Remember => "settings-remember",
-            Self::EndBehavior => "settings-end-behavior",
-            Self::Skip => "settings-skip",
-            Self::Credits(PgcKind::Opening) => "settings-opening",
-            Self::Credits(PgcKind::Ending) => "settings-ending",
-            Self::SubtitlePolicy => "settings-subtitles",
-            Self::CaptionPosition => "settings-caption-position",
-            Self::CaptionScale => "settings-caption-scale",
-            Self::Rules => "settings-comment-rules",
-            Self::Feed => "settings-feed",
-            Self::Navigation => "settings-navigation",
-            Self::Density => "settings-density",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Source => "首页推荐来源",
-            Self::Keep => "刷新时保留已加载的推荐",
-            Self::Search(None) => "记录搜索历史",
-            Self::Search(Some(SearchHint::Suggestions)) => "搜索联想",
-            Self::Search(Some(SearchHint::Hot)) => "热搜",
-            Self::Search(Some(SearchHint::Discovery)) => "搜索发现",
-            Self::Search(Some(SearchHint::Default)) => "默认搜索词",
-            Self::ManageAccounts => "账号管理",
-            Self::Shortcuts => "键盘快捷键",
-            Self::Muted => "默认静音",
-            Self::Autoplay => "自动播放",
-            Self::Comment(control) => control.label(),
-            Self::Rate => "播放倍速",
-            Self::Hold => "长按临时倍速",
-            Self::Quality => "默认清晰度",
-            Self::Remember => "本机观看和搜索记录",
-            Self::EndBehavior => "播完后",
-            Self::Skip => "快进与快退步长",
-            Self::Credits(kind) => kind.label(),
-            Self::SubtitlePolicy => "默认字幕",
-            Self::CaptionPosition => "字幕位置",
-            Self::CaptionScale => "字幕大小",
-            Self::Rules => "弹幕屏蔽词",
-            Self::Feed => "首页推荐与过滤",
-            Self::Navigation => "首页与导航",
-            Self::Density => "卡片密度",
-        }
-    }
-
-    /// Helper description adapted to the active [`InputMode`] so touch phones
-    /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
-    fn description(self, input: InputMode) -> &'static str {
-        match self {
-            Self::Source => "自动模式下，推荐账号有 App 凭据时使用 App 端，否则使用 Web 端。",
-            Self::Search(None) => "选择「本次不记」或「始终不记」时暂停保存，已有记录保留。",
-            Self::Search(Some(SearchHint::Suggestions)) => {
-                "仅在搜索页打开联想后，才会向哔哩哔哩发送输入中的关键词。"
-            }
-            Self::Comment(control) => comment_setting(control).1,
-            Self::Hold => match input {
-                InputMode::Touch => "长按画面加速，松开恢复。",
-                InputMode::PointerKeyboard => "按住画面或右方向键加速，松开恢复。",
-                InputMode::DpadRemote => "按住遥控器右方向键加速，松开恢复。",
-                InputMode::SiriRemote => "按住遥控器右侧加速，松开恢复。",
-            },
-            Self::Quality => "可用清晰度取决于片源和账号权限。",
-            Self::Remember => {
-                "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
-            }
-            Self::EndBehavior => "「跟随来源」仅在队列中连播。",
-            Self::Credits(PgcKind::Opening) => "片头片尾使用官方标记，跳过后可拖回重看。",
-            Self::SubtitlePolicy => {
-                "优先人工字幕。「仅静音 AI」只在静音且没有人工字幕时启用 AI 字幕。"
-            }
-            Self::Rules => "仅本机生效，在线和离线点播共用。",
-            _ => "",
-        }
-    }
-
-    fn choices(self) -> Vec<String> {
-        match self {
-            Self::Source => app_core::feed::preferences::FeedPrefs::SOURCES
-                .iter()
-                .map(|(_, text)| (*text).to_owned())
-                .collect(),
-            Self::Comment(control) => control.labels(),
-            Self::Credits(_) => Policy::ALL.map(|p| p.label().to_owned()).to_vec(),
-            Self::Density => CardDensity::ALL.map(|d| d.label().to_owned()).to_vec(),
-            Self::Remember => HistoryMode::ALL
-                .map(|mode| mode.label().to_owned())
-                .to_vec(),
-            Self::EndBehavior => END_BEHAVIORS
-                .iter()
-                .map(|(_, label)| (*label).into())
-                .collect(),
-            Self::ManageAccounts
-            | Self::Shortcuts
-            | Self::Rules
-            | Self::Feed
-            | Self::Navigation => vec![],
-            Self::Hold => HOLD_RATES
-                .iter()
-                .map(|r| match r {
-                    HoldRate::Fixed(rate) => format!("{}×", f64::from(*rate) / 100.),
-                    HoldRate::Double => "当前速度的两倍，最高 4×".to_owned(),
-                })
-                .collect(),
-            Self::Rate => RATES
-                .iter()
-                .map(|rate| format!("{:.2}×", f64::from(*rate) / 100.))
-                .collect(),
-            Self::Quality => QUALITIES
-                .iter()
-                .map(|quality| quality.label().to_owned())
-                .collect(),
-            Self::SubtitlePolicy => SubtitlePolicy::ALL
-                .iter()
-                .map(|(_, label)| (*label).to_owned())
-                .collect(),
-            Self::CaptionPosition => CaptionPosition::ALL
-                .iter()
-                .map(|p| p.label().into())
-                .collect(),
-            Self::CaptionScale => CAPTION_SCALES.iter().map(|s| format!("{s}%")).collect(),
-            Self::Skip => SKIP_SECONDS
-                .iter()
-                .map(|seconds| format!("{seconds} 秒"))
-                .collect(),
-            _ => vec!["关闭".into(), "开启".into()],
-        }
-    }
-
-    fn selected(self, prefs: &Preferences) -> usize {
-        match self {
-            Self::Source => app_core::feed::preferences::FeedPrefs::SOURCES
-                .iter()
-                .position(|(source, _)| *source == prefs.feed.source)
-                .unwrap_or_default(),
-            Self::Keep => usize::from(prefs.feed.keep_on_refresh),
-            Self::Search(hint) => usize::from(prefs.search.is_some_and(|o| o.get(hint))),
-            Self::Muted => usize::from(prefs.muted),
-            Self::Autoplay => usize::from(prefs.autoplay),
-            Self::Comment(control) => control.selected(&prefs.danmaku),
-            Self::Credits(kind) => {
-                let policy = prefs.segments().for_pgc(kind);
-                Policy::ALL
-                    .iter()
-                    .position(|&p| p == policy)
-                    .unwrap_or_default()
-            }
-            Self::ManageAccounts
-            | Self::Shortcuts
-            | Self::Rules
-            | Self::Feed
-            | Self::Navigation => 0,
-            Self::Remember => prefs.history_mode as usize,
-            Self::Density => prefs.card_density as usize,
-            Self::EndBehavior => END_BEHAVIORS
-                .iter()
-                .position(|(value, _)| *value == prefs.end_behavior)
-                .unwrap_or_default(),
-            Self::Hold => HOLD_RATES
-                .iter()
-                .position(|v| *v == prefs.hold_rate)
-                .unwrap_or(3),
-            Self::Rate => RATES
-                .iter()
-                .position(|rate| *rate == prefs.rate_percent)
-                .unwrap_or(2),
-            Self::SubtitlePolicy => SubtitlePolicy::ALL
-                .iter()
-                .position(|(v, _)| *v == prefs.subtitle_policy)
-                .unwrap_or(0),
-            Self::CaptionPosition => CaptionPosition::ALL
-                .iter()
-                .position(|&p| p == prefs.caption_position)
-                .unwrap_or(0),
-            Self::CaptionScale => CAPTION_SCALES
-                .iter()
-                .position(|&s| s == prefs.caption_scale)
-                .unwrap_or(1),
-            Self::Skip => SKIP_SECONDS
-                .iter()
-                .position(|seconds| *seconds == prefs.skip_seconds)
-                .unwrap_or(1),
-            Self::Quality => QUALITIES
-                .iter()
-                .position(|quality| *quality == prefs.quality)
-                .unwrap_or(0),
-        }
-    }
-
-    fn value(self, prefs: &Preferences) -> String {
-        match self {
-            Self::ManageAccounts => "登录与分场景设置".into(),
-            Self::Shortcuts => "查看".into(),
-            Self::Quality => prefs.quality.label().to_owned(),
-            Self::Hold if prefs.hold_rate == HoldRate::Double => "当前 2×，最高 4×".into(),
-            Self::Feed => feed::source_label(&prefs.feed).into(),
-            Self::Navigation => prefs.navigation.home_start.label().into(),
-            Self::Rules => format!("{} 条", prefs.danmaku.rules().len()),
-            Self::Comment(control) => control.value(&prefs.danmaku),
-            _ => self
-                .choices()
-                .get(self.selected(prefs))
-                .cloned()
-                .unwrap_or_default(),
-        }
-    }
-
-    fn apply(self, prefs: &Preferences, choice: usize) -> Preferences {
-        let mut prefs = prefs.clone();
-        match self {
-            Self::Source => {
-                if let Some((source, _)) =
-                    app_core::feed::preferences::FeedPrefs::SOURCES.get(choice)
-                {
-                    prefs.feed.source = *source;
-                }
-            }
-            Self::Keep => prefs.feed.keep_on_refresh = choice != 0,
-            Self::Search(_) => {}
-            Self::Muted => prefs.muted = choice != 0,
-            Self::Autoplay => prefs.autoplay = choice != 0,
-            Self::Comment(control) => control.apply(&mut prefs.danmaku, choice),
-            Self::Credits(kind) => {
-                if let Some(&policy) = Policy::ALL.get(choice) {
-                    match kind {
-                        PgcKind::Opening => prefs.opening = policy,
-                        PgcKind::Ending => prefs.ending = policy,
-                    }
-                }
-            }
-            Self::Density => {
-                if let Some(&density) = CardDensity::ALL.get(choice) {
-                    prefs.card_density = density;
-                }
-            }
-            Self::ManageAccounts
-            | Self::Shortcuts
-            | Self::Rules
-            | Self::Feed
-            | Self::Navigation => {}
-            Self::Remember => {
-                if let Some(&mode) = HistoryMode::ALL.get(choice) {
-                    prefs.history_mode = mode;
-                }
-            }
-            Self::EndBehavior => {
-                if let Some(&(behavior, _)) = END_BEHAVIORS.get(choice) {
-                    prefs.end_behavior = behavior;
-                }
-            }
-            Self::Hold => {
-                if let Some(value) = HOLD_RATES.get(choice) {
-                    prefs.hold_rate = *value;
-                }
-            }
-            Self::Rate => {
-                if let Some(value) = RATES.get(choice) {
-                    prefs.rate_percent = *value;
-                }
-            }
-            Self::Quality => {
-                if let Some(value) = QUALITIES.get(choice) {
-                    prefs.quality = *value;
-                }
-            }
-            Self::SubtitlePolicy => {
-                if let Some((policy, _)) = SubtitlePolicy::ALL.get(choice) {
-                    prefs.subtitle_policy = *policy;
-                }
-            }
-            Self::CaptionPosition => {
-                if let Some(value) = CaptionPosition::ALL.get(choice) {
-                    prefs.caption_position = *value;
-                }
-            }
-            Self::CaptionScale => {
-                if let Some(value) = CAPTION_SCALES.get(choice) {
-                    prefs.caption_scale = *value;
-                }
-            }
-            Self::Skip => {
-                if let Some(value) = SKIP_SECONDS.get(choice) {
-                    prefs.skip_seconds = *value;
-                }
-            }
-        }
-        prefs
-    }
-
-    fn toggle(self) -> bool {
-        match self {
-            Self::Keep | Self::Search(_) | Self::Muted | Self::Autoplay => true,
-            Self::Comment(control) => control.toggle(),
-            _ => false,
-        }
-    }
-}
-
-fn comment_setting(control: Control) -> (&'static str, &'static str) {
-    match control {
-        Control::Enabled => ("settings-danmaku", ""),
-        Control::Style => ("settings-dm-style", "同时调整字号、字重、描边和行距。"),
-        Control::Opacity => ("settings-dm-opacity", ""),
-        Control::Area => ("settings-dm-area", "从画面顶部起算，另留字幕区域。"),
-        Control::Subjects => ("settings-dm-subjects", "下载在线遮罩会额外消耗流量。"),
-        Control::Duration => ("settings-dm-duration", "时长越长，滚动越慢。"),
-        Control::FixedDuration => ("settings-dm-fixed-duration", ""),
-        Control::FixedSpeed => ("settings-dm-speed", "长弹幕会停留更久。"),
-        Control::Merge => (
-            "settings-dm-merge",
-            "合并 5 秒内的相同内容，保留自己发送的弹幕。",
-        ),
-        Control::Convert => ("settings-dm-convert", ""),
-        Control::Massive => ("settings-dm-massive", "轨道不足时允许滚动弹幕重叠。"),
-        Control::Weight => ("settings-dm-weight", "等级越高，保留的弹幕越少。"),
-        Control::Scroll => ("settings-dm-scroll", "包含反向滚动。"),
-        Control::Top => ("settings-dm-top", ""),
-        Control::Bottom => ("settings-dm-bottom", ""),
-        Control::Colored => ("settings-dm-colored", ""),
-    }
-}
-
-const QUALITIES: [VideoQualityPreference; 5] = [
-    VideoQualityPreference::Automatic,
-    VideoQualityPreference::Fixed(VideoQuality::P1080),
-    VideoQualityPreference::Fixed(VideoQuality::P720),
-    VideoQualityPreference::Fixed(VideoQuality::P480),
-    VideoQualityPreference::Fixed(VideoQuality::P360),
-];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusArea {
     Back,
     Search,
+    Parent,
     Category(large_screen::Section),
     Tab(Category),
     Item(Setting),
@@ -545,6 +180,10 @@ struct Editor {
     viewing: Stored<Category>,
     anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
     search: search::Search,
+    offset: Stored<Points>,
+    origin: Stored<Option<(Category, Points)>>,
+    restore: Task,
+    text: TextEdit,
     highlight: Signal<Option<Setting>>,
     account_open: Signal<bool>,
     shortcuts_open: Signal<bool>,
@@ -571,6 +210,10 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         viewing: stored(Category::Playback),
         anchors: stored(Default::default()),
         search: search::Search::new(),
+        offset: stored(px(0.)),
+        origin: stored(None),
+        restore: Task::new(),
+        text: TextEdit::new(),
         highlight: signal(None),
         account_open: signal(false),
         shortcuts_open: signal(false),
@@ -682,6 +325,7 @@ pub(super) fn page(
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
                         || editor.shortcuts_open.get()
+                        || editor.text.setting.get().is_some()
                         || editor.search.open.get()
                         || editor.picker.get().is_some()
                         || editor.rules.open.get()
@@ -761,6 +405,13 @@ pub(super) fn page(
                 editor.account_open.set(false)
             })
         }))
+        .child(dynamic(move || {
+            editor
+                .text
+                .setting
+                .get()
+                .map(|setting| untracked(|| editor.text_dialog(setting)))
+        }))
         .child(when(editor.search.open, move || editor.search_view()))
         .child(when(editor.rules.open, move || editor.rules.view()))
         .child(when(editor.feed_open, move || {
@@ -809,11 +460,7 @@ impl Editor {
         let focused = move || self.focused(FocusArea::Item(setting));
         let anchor = element_ref();
         self.anchors.with(|refs| refs.insert(setting.id(), anchor));
-        let title = if self.shell.family == UiFamily::Phone && setting == Setting::Navigation {
-            "启动时打开"
-        } else {
-            setting.title()
-        };
+        let title = setting.title();
         let unavailable = matches!(setting, Setting::Search(_))
             && self
                 .shell
@@ -830,7 +477,8 @@ impl Editor {
             self.focus_item(setting);
             self.activate(setting);
         };
-        let row = if setting.toggle() {
+        let field = self.shell.preferences.with_untracked(|p| setting.field(p));
+        let row = if matches!(field, Field::Switch(..)) {
             switch_row(
                 ctx,
                 None,
@@ -840,21 +488,19 @@ impl Editor {
                 move || {
                     self.shell
                         .preferences
-                        .with(|prefs| setting.selected(prefs) == 1)
+                        .with(|prefs| setting.field(prefs).selected() == 1)
                 },
                 move || !unavailable && !self.busy.get(),
                 press,
             )
         } else {
-            let value = move || self.shell.preferences.with(|prefs| setting.value(prefs));
-            let selector = !matches!(
-                setting,
-                Setting::ManageAccounts
-                    | Setting::Shortcuts
-                    | Setting::Rules
-                    | Setting::Navigation
-                    | Setting::Feed
-            );
+            let value = move || {
+                self.shell.preferences.with(|prefs| match setting {
+                    Setting::Order(group) => group.summary(prefs, self.shell),
+                    _ => setting.value(prefs),
+                })
+            };
+            let selector = matches!(field, Field::Menu { .. });
             let mut trailing = value_indicator(ctx, value, selector);
             if selector && self.shell.family == UiFamily::LargeScreen {
                 trailing = trailing.element_ref(&anchor);
@@ -886,7 +532,13 @@ impl Editor {
                 }
             })
             .element_ref(&target)
-            .child(row.test_id(setting.id()))
+            .child(row.test_id(
+                if setting == Setting::Navigation && self.shell.family == UiFamily::Phone {
+                    "settings-navigation"
+                } else {
+                    setting.id()
+                },
+            ))
             .children(show_divider.then(|| {
                 if self.shell.family == UiFamily::LargeScreen {
                     crate::kit::controls::divider()
@@ -903,6 +555,7 @@ impl Editor {
             && self.picker.get().is_none()
             && !self.shortcuts_open.get()
             && !self.search.open.get()
+            && self.text.setting.get().is_none()
     }
 
     fn focus_item(self, setting: Setting) {
@@ -911,6 +564,10 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.text.setting.get_untracked().is_some() {
+            self.close_text();
+            return;
+        }
         if self.search.open.get_untracked() {
             self.close_search();
             return;
@@ -929,6 +586,8 @@ impl Editor {
             self.rules.back();
         } else if self.picker.get_untracked().is_some() {
             self.picker.set(None);
+        } else if let Category::Detail(detail) = self.category.get_untracked() {
+            self.leave_detail(detail);
         } else {
             close();
         }
@@ -970,6 +629,18 @@ impl Editor {
     fn activate(self, setting: Setting) {
         if self.busy.get_untracked() {
             return;
+        }
+        match setting {
+            Setting::More(detail) => return self.select(Category::Detail(detail)),
+            Setting::Order(group) => return self.open_order(group),
+            Setting::Width(side) => return self.open_width(side),
+            Setting::Filter(_) => return self.edit_text(setting),
+            Setting::Hidden => {
+                self.feed.show_hidden();
+                self.feed_open.set(true);
+                return;
+            }
+            _ => {}
         }
         if let Setting::Search(hint) = setting {
             let Some(options) = self.shell.preferences.with_untracked(|p| p.search) else {
@@ -1014,45 +685,45 @@ impl Editor {
             return;
         }
         let prefs = self.shell.preferences.get_untracked();
-        if setting.toggle() {
-            self.persist(setting.apply(&prefs, 1 - setting.selected(&prefs)));
-        } else {
-            self.choice.set(setting.selected(&prefs));
-            self.picker.set(Some(setting));
+        match setting.field(&prefs) {
+            Field::Switch(checked, _) => self.persist(setting.apply(&prefs, usize::from(!checked))),
+            Field::Menu { selected, .. } => {
+                self.choice.set(selected);
+                self.picker.set(Some(setting));
+            }
+            Field::Link(_) => {}
         }
     }
 
     fn adjust(self, setting: Setting, forward: bool) {
-        if matches!(setting, Setting::Search(_)) {
-            return self.activate(setting);
-        }
-        if matches!(
-            setting,
-            Setting::Rules
-                | Setting::Feed
-                | Setting::Navigation
-                | Setting::Remember
-                | Setting::ManageAccounts
-                | Setting::Shortcuts
-        ) {
+        let prefs = self.shell.preferences.get_untracked();
+        let field = setting.field(&prefs);
+        if matches!(field, Field::Link(_)) || setting == Setting::Remember {
             if forward {
                 self.activate(setting);
             }
             return;
         }
-        let prefs = self.shell.preferences.get_untracked();
-        let count = setting.choices().len();
-        let current = setting.selected(&prefs);
-        let choice = if forward {
-            (current + 1) % count
-        } else {
-            (current + count - 1) % count
-        };
-        self.persist(setting.apply(&prefs, choice));
+        if matches!(field, Field::Switch(..)) {
+            return self.activate(setting);
+        }
+        let count = field.count();
+        let current = field.selected();
+        if count > 0 {
+            let choice = if forward {
+                (current + 1) % count
+            } else {
+                (current + count - 1) % count
+            };
+            self.persist(setting.apply(&prefs, choice));
+        }
     }
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
+        if let Some(setting) = self.text.setting.get_untracked() {
+            return self.text_key(setting, key);
+        }
         if self.search.open.get_untracked() {
             self.search_key(key);
             return;
@@ -1077,7 +748,10 @@ impl Editor {
             return;
         }
         if let Some(setting) = self.picker.get_untracked() {
-            let count = setting.choices().len();
+            let count = self
+                .shell
+                .preferences
+                .with_untracked(|p| setting.field(p).count());
             let selected = self.choice.get_untracked();
             match key {
                 "up" | "left" => self.choice.set(selected.saturating_sub(1)),
@@ -1139,7 +813,12 @@ impl Editor {
 
     fn dialog(self, setting: Setting) -> View {
         let ctx = self.shell.ui_ctx;
-        let labels = setting.choices();
+        let Field::Menu {
+            labels, selected, ..
+        } = self.shell.preferences.with_untracked(|p| setting.field(p))
+        else {
+            return view();
+        };
         let count = labels.len();
         let labels = stored(labels);
         let dismiss = move || {
@@ -1159,7 +838,7 @@ impl Editor {
                 caption,
                 "",
                 focused,
-                move || self.shell.preferences.with(|prefs| setting.selected(prefs)) == at.index(),
+                move || selected == at.index(),
                 false,
                 move || !self.busy.get(),
                 move || {
@@ -1272,9 +951,9 @@ mod tests {
         assert_eq!(private.rate_percent, original.rate_percent);
         assert_eq!(Setting::Skip.apply(&original, 99), original);
         for setting in Category::PHONE.into_iter().flat_map(|cat| cat.items(true)) {
-            for choice in 0..setting.choices().len() {
+            for choice in 0..setting.field(&original).count() {
                 let edited = setting.apply(&original, choice);
-                assert_eq!(setting.selected(&edited), choice);
+                assert_eq!(setting.field(&edited).selected(), choice);
                 assert_eq!(edited.clone().normalized(), edited);
             }
         }

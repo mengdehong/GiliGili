@@ -87,7 +87,24 @@ fn split_tablet_keeps_categories_viewing_tabs_and_bounded_choice_panel() -> Resu
             .accessibility_state("id:settings-search")?
             .selected
     );
-    ui.press("id:settings-content")?;
+    key(&mut ui, "ok")?;
+    ui.wait_for("id:settings-query")?;
+    ui.type_text("id:settings-query", "标题正则")?;
+    ui.press("id:find-settings-title-pattern")?;
+    ui.wait_for("id:feed-settings")?;
+    ui.press("id:settings-title-pattern")?;
+    ui.type_text("id:feed-input", "[")?;
+    ui.submit("id:feed-input")?;
+    ui.wait_for("text:正则表达式无效，请修改后再试")?;
+    ui.clear("id:feed-input")?;
+    ui.type_text("id:feed-input", "^test")?;
+    ui.submit("id:feed-input")?;
+    ui.wait_for("text:已设置")?;
+    key(&mut ui, "back")?;
+    ui.wait_for("text:1 条规则")?;
+    key(&mut ui, "ok")?;
+    ui.wait_for("id:feed-settings")?;
+    ui.press("id:settings-parent")?;
     ui.wait_for("id:settings-feed")?;
     ui.press("id:settings-cat-1")?;
     ui.wait_for("id:settings-density")?;

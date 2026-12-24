@@ -22,7 +22,7 @@ pub(crate) fn source(prefs: &FeedPrefs, session: Option<&app_core::accounts::Ses
 
 pub const MAX_INPUT: u32 = 240;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextField {
     Titles,
     Categories,

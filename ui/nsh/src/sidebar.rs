@@ -4,7 +4,7 @@ use nsh_core::{TouchEvent, TouchPhase};
 use policy::UiContext;
 use ui_model::design;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sidebar {
     Navigation,
     Detail,
@@ -12,8 +12,6 @@ pub(crate) enum Sidebar {
 }
 
 impl Sidebar {
-    pub(crate) const ALL: [Self; 3] = [Self::Navigation, Self::Detail, Self::Fullscreen];
-
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Navigation => "导航栏宽度",
@@ -235,6 +233,7 @@ pub(crate) fn width_handle(
         })
         .child(
             view()
+                .test_id("resize-grip")
                 .w(px(3.))
                 .h(px(42.))
                 .rounded_full()

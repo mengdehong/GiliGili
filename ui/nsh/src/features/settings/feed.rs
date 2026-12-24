@@ -62,7 +62,11 @@ impl Entry {
     }
 }
 
-fn hint(field: TextField) -> &'static str {
+pub(super) fn detail(field: TextField, prefs: &FeedPrefs) -> String {
+    Entry::Text(field).row(prefs).detail
+}
+
+pub(super) fn hint(field: TextField) -> &'static str {
     match field {
         TextField::Titles => "屏蔽含这些词的标题。逗号分隔，留空清除。",
         TextField::Categories => "仅 App 推荐、热门和榜单。逗号分隔，留空清除。",
@@ -94,6 +98,7 @@ pub(super) struct Panel {
     picker: Picker,
     owner: Owner,
     step: Stored<Step>,
+    standalone: Stored<bool>,
     creators: Stored<Vec<(NonZeroU64, String)>>,
     field: Signal<Option<TextField>>,
     draft: Signal<String>,
@@ -110,6 +115,7 @@ impl Panel {
             picker: Picker::for_shell(shell),
             owner: Owner::current(),
             step: stored(Step::Main),
+            standalone: stored(false),
             creators: stored(Vec::new()),
             field: signal(None),
             draft: signal(String::new()),
@@ -120,7 +126,20 @@ impl Panel {
         }
     }
 
+    pub(super) fn show_hidden(self) {
+        self.standalone.replace(true);
+        self.step.replace(Step::Hidden(0));
+        self.picker.set(
+            "屏蔽的 UP 主",
+            vec![Choice::new("正在读取…", "", false)],
+            None,
+        );
+        self.error.set(None);
+        self.load_hidden(0);
+    }
+
     pub(super) fn show(self, focus: usize) {
+        self.standalone.replace(false);
         self.step.replace(Step::Main);
         self.creators.with(Vec::clear);
         self.field.set(None);
@@ -256,6 +275,8 @@ impl Panel {
                         ],
                         Some(0),
                     );
+                } else if self.standalone.get() {
+                    return;
                 } else {
                     self.show(origin);
                 }
@@ -303,6 +324,7 @@ impl Panel {
             self.error.set(None);
             match self.step.get() {
                 Step::Sources => self.show(0),
+                Step::Hidden(_) if self.standalone.get() => close(),
                 Step::Hidden(origin) => self.show(origin),
                 Step::Restore(origin, i) => self.hidden_list(origin, i),
                 Step::Main => close(),

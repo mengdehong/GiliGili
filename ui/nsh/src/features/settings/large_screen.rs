@@ -34,6 +34,7 @@ impl Section {
     }
     pub(super) fn for_category(cat: Category) -> Self {
         match cat {
+            Category::Detail(page) => Self::for_category(page.parent()),
             Category::Accounts => Self::Accounts,
             Category::Appearance => Self::Appearance,
             Category::Content => Self::Content,
@@ -54,8 +55,22 @@ impl Section {
 
 impl Editor {
     pub(super) fn select(self, cat: Category) {
-        if Section::for_category(cat) == Section::Viewing {
-            self.viewing.replace(cat);
+        self.restore.cancel();
+        self.highlight.set(None);
+        if let Category::Detail(page) = cat {
+            self.origin.replace(
+                (self.category.get_untracked() == page.parent())
+                    .then(|| (page.parent(), self.offset.get())),
+            );
+        } else {
+            self.origin.replace(None);
+        }
+        let root = match cat {
+            Category::Detail(d) => d.parent(),
+            _ => cat,
+        };
+        if Section::for_category(root) == Section::Viewing {
+            self.viewing.replace(root);
         }
         self.category.set(cat);
         self.message.set(String::new());
@@ -151,11 +166,25 @@ impl Editor {
                         })
                     })
                     .child(when(
-                        move || Section::for_category(self.category.get()) == Section::Viewing,
+                        move || {
+                            self.category.with(|&cat| {
+                                !matches!(cat, Category::Detail(_))
+                                    && Section::for_category(cat) == Section::Viewing
+                            })
+                        },
                         move || self.viewing_tabs(),
                     ))
+                    .child(dynamic(move || {
+                        let Category::Detail(page) = self.category.get() else {
+                            return None;
+                        };
+                        Some(self.detail_header(page))
+                    }))
                     .child(
                         scroll()
+                            .on_scroll(move |e: &ScrollEvent| {
+                                self.offset.replace(e.offset.y);
+                            })
                             .element_ref(&self.list)
                             .flex_1()
                             .on_scroll_drag_start(move |_: &Point<Points>| {
@@ -172,6 +201,19 @@ impl Editor {
 
     pub(super) fn large_key(self, key: &str, focus: FocusArea) -> bool {
         match (focus, key) {
+            (FocusArea::Parent, "ok" | "left") => {
+                if let Category::Detail(page) = self.category.get_untracked() {
+                    self.leave_detail(page)
+                }
+            }
+            (FocusArea::Parent, "up") => self.focus.set(FocusArea::Category(
+                Section::for_category(self.category.get_untracked()),
+            )),
+            (FocusArea::Parent, "down") => {
+                if let Some(first) = self.category.get_untracked().items(false).next() {
+                    self.focus_item(first)
+                }
+            }
             (FocusArea::Search, "ok" | "down") => self.open_search(),
             (FocusArea::Search, "left") => self.focus.set(FocusArea::Category(Section::System)),
             (FocusArea::Category(section), "left" | "right") => {
@@ -195,6 +237,11 @@ impl Editor {
             (FocusArea::Back, "right" | "down") => self.focus.set(FocusArea::Category(
                 Section::for_category(self.category.get_untracked()),
             )),
+            (FocusArea::Category(_), "down")
+                if matches!(self.category.get_untracked(), Category::Detail(_)) =>
+            {
+                self.focus.set(FocusArea::Parent)
+            }
             (FocusArea::Category(Section::Viewing), "down") => self
                 .focus
                 .set(FocusArea::Tab(self.category.get_untracked())),
@@ -220,7 +267,9 @@ impl Editor {
             (FocusArea::Item(index), "up" | "down" | "pageUp" | "pageDown") => {
                 let category = self.category.get_untracked();
                 let section = Section::for_category(category);
-                let above = if section == Section::Viewing {
+                let above = if matches!(category, Category::Detail(_)) {
+                    FocusArea::Parent
+                } else if section == Section::Viewing {
                     FocusArea::Tab(category)
                 } else {
                     FocusArea::Category(section)

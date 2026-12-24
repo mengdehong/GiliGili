@@ -21,11 +21,11 @@ impl Hit {
 
     fn matches(self, query: &str) -> bool {
         let aliases = match self.setting {
-            Setting::Navigation => "启动页 首页 导航栏 侧栏宽度",
+            Setting::More(Detail::Navigation) => "启动页 首页 导航栏 侧栏宽度",
             Setting::Rules => "正则 关键词",
             Setting::Remember => "无痕 隐私",
             Setting::ManageAccounts => "登录 用途 游客",
-            Setting::Feed => "关键词 正则 推荐来源 屏蔽 UP 主",
+            Setting::More(Detail::Video) => "视频过滤规则 屏蔽",
             Setting::Quality => "分辨率",
             Setting::Hold => "加速",
             _ => "",
@@ -70,7 +70,7 @@ impl Editor {
     fn find(self, term: &str) {
         let q = term.trim().to_lowercase();
         let mut hits = Vec::new();
-        for page in [
+        let mut pages = vec![
             Category::Accounts,
             Category::Appearance,
             Category::Playback,
@@ -78,12 +78,19 @@ impl Editor {
             Category::Subtitles,
             Category::Content,
             Category::Privacy,
-        ] {
+        ];
+        let mut i = 0;
+        while i < pages.len() {
+            let page = pages[i];
+            i += 1;
             if page == Category::Accounts && !self.shell.secure_storage {
                 continue;
             }
             for &(group, settings) in page.groups(false) {
                 for &setting in settings {
+                    if let Setting::More(detail) = setting {
+                        pages.push(Category::Detail(detail));
+                    }
                     let hit = Hit {
                         page,
                         group,

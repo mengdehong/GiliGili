@@ -11,14 +11,31 @@ use crate::{
 use mobile_client::{catalog::Home, preferences::navigation::Navigation};
 use ui_model::navigation::Placement;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
     Tabs,
     Rail,
 }
 
 impl Group {
-    fn title(self) -> &'static str {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Tabs => "settings-home-tabs",
+            Self::Rail => "settings-rail-order",
+        }
+    }
+
+    pub(super) fn summary(self, prefs: &Preferences, shell: Shell) -> String {
+        format!(
+            "显示 {} 个",
+            self.entries(&prefs.navigation, shell)
+                .iter()
+                .filter(|item| item.visible)
+                .count()
+        )
+    }
+
+    pub(super) fn title(self) -> &'static str {
         match self {
             Self::Tabs => "首页栏目",
             Self::Rail => "导航栏入口",
@@ -65,7 +82,6 @@ impl Group {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    Main,
     Start,
     Order(Group),
     Restore(Group),
@@ -173,7 +189,7 @@ fn widths(side: Sidebar, current: Option<u16>, tv: bool) -> Vec<Option<u16>> {
     options
 }
 
-fn width_label(side: Sidebar, width: Option<u16>) -> String {
+pub(super) fn width_label(side: Sidebar, width: Option<u16>) -> String {
     match width {
         None if side == Sidebar::Navigation => "仅图标".into(),
         None => "自动".into(),
@@ -184,14 +200,15 @@ fn width_label(side: Sidebar, width: Option<u16>) -> String {
 impl Editor {
     pub(super) fn open_navigation(self) {
         self.message.set(String::new());
-        self.show_navigation(
-            if self.shell.family == UiFamily::Phone {
-                Step::Start
-            } else {
-                Step::Main
-            },
-            0,
-        );
+        self.show_navigation(Step::Start, 0);
+    }
+
+    pub(super) fn open_width(self, side: Sidebar) {
+        self.show_navigation(Step::Width(side), 0)
+    }
+
+    pub(super) fn open_order(self, group: Group) {
+        self.show_navigation(Step::Order(group), 0)
     }
 
     fn show_navigation(self, step: Step, focus: usize) {
@@ -202,35 +219,6 @@ impl Editor {
             let nav = &prefs.navigation;
             let picker = panel.picker;
             match step {
-                Step::Main => {
-                    let mut items = vec![
-                        Choice::new("启动时打开", nav.home_start.label(), false),
-                        Choice::new(
-                            Group::Tabs.title(),
-                            format!("显示 {} 个", nav.tabs().count()),
-                            false,
-                        ),
-                    ];
-                    if !phone {
-                        let rail = nav
-                            .primary()
-                            .filter(|&item| item == Primary::Account || self.shell.supports(item))
-                            .count();
-                        items.push(Choice::new(
-                            Group::Rail.title(),
-                            format!("显示 {rail} 个"),
-                            false,
-                        ));
-                        items.extend(Sidebar::ALL.map(|side| {
-                            Choice::new(
-                                side.title(),
-                                width_label(side, side.value(prefs.sidebars)),
-                                false,
-                            )
-                        }));
-                    }
-                    picker.set("首页与导航", items, Some(focus));
-                }
                 Step::Width(side) => {
                     let current = side.value(prefs.sidebars);
                     let choices = widths(side, current, self.shell.tv)
@@ -284,15 +272,10 @@ impl Editor {
             self.message.set(String::new());
         }
         match panel.step.get_untracked() {
-            Some(Step::Main) | None => {
+            Some(Step::Start | Step::Order(_) | Step::Width(_)) | None => {
                 panel.reveal.cancel();
                 panel.step.set(None);
             }
-            Some(Step::Start) if self.shell.family == UiFamily::Phone => panel.step.set(None),
-            Some(Step::Start) => self.show_navigation(Step::Main, 0),
-            Some(Step::Width(side)) => self.show_navigation(Step::Main, 3 + side as usize),
-            Some(Step::Order(Group::Tabs)) => self.show_navigation(Step::Main, 1),
-            Some(Step::Order(Group::Rail)) => self.show_navigation(Step::Main, 2),
             Some(Step::Restore(group)) => {
                 self.show_navigation(Step::Order(group), panel.focus.get_untracked())
             }
@@ -310,21 +293,6 @@ impl Editor {
         let mut prefs = self.shell.preferences.get_untracked();
         let nav = &mut prefs.navigation;
         match step {
-            Step::Main => {
-                let next = match index {
-                    0 => Step::Start,
-                    1 => Step::Order(Group::Tabs),
-                    2 if !phone => Step::Order(Group::Rail),
-                    3.. if !phone => {
-                        let Some(&side) = Sidebar::ALL.get(index - 3) else {
-                            return;
-                        };
-                        Step::Width(side)
-                    }
-                    _ => return,
-                };
-                return self.show_navigation(next, 0);
-            }
             Step::Start => {
                 let Some(tab) = start_choices(nav, phone).get(index).copied() else {
                     return;
@@ -430,7 +398,11 @@ impl Editor {
         let ctx = self.shell.ui_ctx;
         let panel = self.navigation;
         view()
-            .test_id("navigation-settings")
+            .test_id(if self.shell.family == UiFamily::Phone {
+                "navigation-settings"
+            } else {
+                "navigation-picker"
+            })
             .absolute()
             .inset_0()
             .child(dynamic(move || match panel.step.get() {
