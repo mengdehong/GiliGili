@@ -12,6 +12,10 @@ use mobile_client::preferences::subtitles::CaptionStyle;
 pub(super) enum Setting {
     Muted,
     Autoplay,
+    PauseDisconnect,
+    SystemControls,
+    PrivateTitle,
+    TrackButtons,
     Comment(Control),
     Rate,
     Rates,
@@ -199,6 +203,10 @@ impl Setting {
             Self::Binding(action, id) => (id, keyboard::title(action)),
             Self::Muted => ("settings-muted", "默认静音"),
             Self::Autoplay => ("settings-autoplay", "自动播放"),
+            Self::PauseDisconnect => ("settings-pause-disconnect", "音频设备断开时自动暂停"),
+            Self::SystemControls => ("settings-system-media", "接入系统媒体控制"),
+            Self::PrivateTitle => ("settings-private-title", "隐藏锁屏和通知中的标题"),
+            Self::TrackButtons => ("settings-track-buttons", "媒体键「上一曲 / 下一曲」"),
             Self::Comment(control) => (comment_setting(control).0, control.label()),
             Self::Rate => ("settings-rate", "播放倍速"),
             Self::Rates => ("settings-rates", "自定义倍速列表"),
@@ -312,7 +320,9 @@ impl Setting {
             Self::CdnStart => "最多测试 4 条线路，每条读取不超过 256 KiB 的视频数据。",
             Self::CacheUsage => "点击刷新用量，不含离线下载和系统图片缓存。",
             Self::ClearCache => "清理请求与页面缓存，保留下载和个人数据。",
-            Self::OfflineMedia => "统计已下载的音视频数据，包含未完成的任务。可在下载管理中清空离线进度。",
+            Self::OfflineMedia => {
+                "统计已下载的音视频数据，包含未完成的任务。可在下载管理中清空离线进度。"
+            }
             Self::LocalHistory => "查看或清空当前观看记录账号在本机的历史和续播位置。",
             Self::CopyInfo => "仅复制上方环境信息，不含账号、播放记录或网络地址。",
             Self::Export => {
@@ -325,6 +335,11 @@ impl Setting {
             Self::Remember => {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
             }
+            Self::SystemControls => {
+                "关闭后不在系统中显示播放状态。主动开启后台音频时仍保留播放通知。"
+            }
+            Self::PrivateTitle => "不记进度时始终隐藏标题。下次播放生效。",
+            Self::TrackButtons => "没有播放队列时使用快进快退。",
             Self::EndBehavior => "「跟随来源」仅在队列中连播。",
             Self::Message(item) => item.help(),
             Self::CloudSync => "播放时同时使用本机与哔哩哔哩的规则。关闭后仅使用本机规则。",
@@ -435,6 +450,26 @@ impl Setting {
             Self::Search(hint) => Switch(p.search.is_some_and(|o| o.get(hint)), None),
             Self::Autoplay => toggle(p.autoplay, |p, b| p.autoplay = b),
             Self::Muted => toggle(p.muted, |p, b| p.muted = b),
+            Self::PauseDisconnect => toggle(p.system_media.pause_on_disconnect, |p, b| {
+                p.system_media.pause_on_disconnect = b
+            }),
+            Self::SystemControls => {
+                toggle(p.system_media.enabled, |p, b| p.system_media.enabled = b)
+            }
+            Self::PrivateTitle => toggle(p.system_media.hide_metadata, |p, b| {
+                p.system_media.hide_metadata = b
+            }),
+            Self::TrackButtons => {
+                use app_core::system_media::MediaTrackButtons;
+                choices(
+                    p.system_media.track_buttons,
+                    [
+                        (MediaTrackButtons::Episodes, "切换选集"),
+                        (MediaTrackButtons::Seek, "快进快退"),
+                    ],
+                    |p, v| p.system_media.track_buttons = v,
+                )
+            }
             Self::Comment(control) if control.toggle() => {
                 toggle(control.selected(&p.danmaku) == 1, move |p, b| {
                     control.apply(&mut p.danmaku, usize::from(b))

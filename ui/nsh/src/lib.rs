@@ -59,6 +59,10 @@ struct Platform {
     #[serde(default)]
     background_audio: bool,
     #[serde(default)]
+    system_media: bool,
+    #[serde(default)]
+    audio_disconnect: bool,
+    #[serde(default)]
     flv: bool,
     #[serde(default)]
     system_menu: bool,
@@ -100,6 +104,8 @@ struct Shell {
     offline: bool,
     online_audio: bool,
     background_audio: bool,
+    system_media: bool,
+    audio_disconnect: bool,
     flv: bool,
     system_menu: bool,
     pip: bool,
@@ -201,12 +207,23 @@ impl Shell {
 
     // The host exports this string to system media controls. Never reuse
     // the in-app label for a session without local recording.
-    fn media_title(self, hide: bool, title: impl FnOnce() -> String) -> String {
-        if hide || !self.preferences.with_untracked(|p| p.remember()) {
-            "GiliGili".into()
-        } else {
-            title()
-        }
+    fn media_options(
+        self,
+        source: &mut Value,
+        records_progress: bool,
+        title: impl FnOnce() -> String,
+    ) {
+        let (publish, media, step) = self.preferences.with_untracked(|p| {
+            (
+                p.publish_media_title(records_progress),
+                p.system_media,
+                p.skip_seconds,
+            )
+        });
+        source["title"] = Value::String(if publish { title() } else { "GiliGili".into() });
+        source["systemMedia"] = media.enabled.into();
+        source["pauseOnDisconnect"] = media.pause_on_disconnect.into();
+        source["skipSeconds"] = step.into();
     }
 
     fn supports(self, item: Primary) -> bool {
@@ -467,6 +484,8 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     offline,
                     online_audio,
                     background_audio,
+                    system_media,
+                    audio_disconnect,
                     flv,
                     system_menu,
                     pip,
@@ -516,6 +535,8 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     offline,
                     online_audio,
                     background_audio: background_audio && !tv,
+                    system_media,
+                    audio_disconnect,
                     flv,
                     system_menu,
                     pip,

@@ -113,6 +113,10 @@ impl Category {
                         More(Detail::Sponsor),
                     ],
                 ),
+                (
+                    "系统媒体控制",
+                    &[PauseDisconnect, SystemControls, PrivateTitle, TrackButtons],
+                ),
             ],
             Self::Appearance if phone => &[("外观与导航", &[Navigation, Feed, Density])],
             Self::Appearance => &[
@@ -301,6 +305,7 @@ struct Editor {
     messages: messages::Panel,
     keyboard: keyboard::Panel,
     visuals: Memo<mobile_client::preferences::appearance::Local>,
+    system_controls: Memo<bool>,
     backup: backup::Panel,
     cloud: cloud::Panel,
     confirm: Signal<Option<Confirm>>,
@@ -342,6 +347,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         messages: messages::Panel::new(shell),
         keyboard: keyboard::Panel::new(shell),
         visuals: computed(move || shell.preferences.with(|p| p.visuals)),
+        system_controls: computed(move || shell.preferences.with(|p| p.system_media.enabled)),
         backup: backup::Panel::new(),
         cloud: cloud::Panel::new(shell),
         confirm: signal(None),
@@ -597,6 +603,11 @@ impl Editor {
             | Setting::ManageAccounts => self.shell.secure_storage,
             Setting::Feedback | Setting::Repository => !self.shell.tv,
             Setting::CopyInfo => self.shell.clipboard,
+            Setting::PauseDisconnect => self.shell.audio_disconnect,
+            Setting::SystemControls => self.shell.system_media,
+            Setting::PrivateTitle | Setting::TrackButtons => {
+                self.shell.system_media && self.system_controls.get()
+            }
             Setting::OfflineMedia => self.shell.offline,
             Setting::Binding(action, _) => {
                 !self.shell.tv && super::shortcuts::available(self.shell, action)
@@ -643,7 +654,12 @@ impl Editor {
                 ))
         };
         if phone {
-            return group(cat.title(), &cat.items(true).collect::<Vec<_>>());
+            return group(
+                cat.title(),
+                &cat.items(true)
+                    .filter(|&item| self.visible(item))
+                    .collect::<Vec<_>>(),
+            );
         }
         match cat {
             Category::Detail(Detail::Typeface) => content = content.child(self.preview(false)),
@@ -1152,6 +1168,7 @@ impl Editor {
                 let items = Category::PHONE
                     .into_iter()
                     .flat_map(|cat| cat.items(true))
+                    .filter(|&item| self.visible(item))
                     .collect::<Vec<_>>();
                 self.move_item(item, key, &items, FocusArea::Back);
             }

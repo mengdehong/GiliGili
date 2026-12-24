@@ -524,12 +524,14 @@ impl Room {
             requested: play,
             ..Status::default()
         });
-        self.source.set(json!({
+        let mut props = json!({
             "id": id, "video": source.urls, "audio": [], "videoMimeType": source.mime,
             "referer": source.referer, "userAgent": shell.client.get().user_agent(),
-            "live": true, "title": shell.media_title(false, || self.title.get_untracked()), "playing": play,
+            "live": true, "playing": play,
             "muted": self.levels.muted.get_untracked(),
-        }));
+        });
+        shell.media_options(&mut props, true, || self.title.get_untracked());
+        self.source.set(props);
         log::info!(
             "live source id={id} format={} quality={}",
             format_label(format),

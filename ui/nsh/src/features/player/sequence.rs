@@ -1,6 +1,6 @@
 //! Explicit queue, local parts and PGC sections share player handoff and
 //! session guards. Permission and track resolution still run for each item.
-use app_core::pgc::SeasonLink;
+use app_core::{pgc::SeasonLink, system_media::EpisodeNeighbors};
 use mobile_client::{
     catalog::{Destination, Target},
     playlist::{Finish, Queue},
@@ -80,6 +80,31 @@ impl Player {
 
     pub(super) fn can_step(self, forward: bool) -> bool {
         self.has_neighbor(forward) || self.collection_neighbor(forward).is_some()
+    }
+
+    fn media_neighbors(self) -> EpisodeNeighbors {
+        EpisodeNeighbors {
+            previous: self.can_step(false),
+            next: self.can_step(true),
+        }
+    }
+
+    fn seek_tracks(self, neighbors: EpisodeNeighbors) -> bool {
+        let has_queue = self.playlist.queued() || neighbors.previous || neighbors.next;
+        self.shell
+            .preferences
+            .with_untracked(|p| p.system_media.track_buttons.seeks(has_queue))
+    }
+
+    pub(super) fn media_keys_seek(self) -> bool {
+        self.shell.system_media && self.seek_tracks(self.media_neighbors())
+    }
+
+    pub(super) fn media_navigation(self, source: &mut Value) {
+        let neighbors = self.media_neighbors();
+        source["hasPrevious"] = json!(neighbors.previous);
+        source["hasNext"] = json!(neighbors.next);
+        source["seekTrackKeys"] = json!(self.seek_tracks(neighbors));
     }
 
     pub(super) fn has_neighbor(self, forward: bool) -> bool {
@@ -289,8 +314,7 @@ impl Player {
         // Keep the same source ID, playhead and decoder.
         self.source.update(|source| {
             if source.is_object() {
-                source["hasPrevious"] = json!(self.has_neighbor(false));
-                source["hasNext"] = json!(self.has_neighbor(true));
+                self.media_navigation(source);
             }
         });
         self.message(format!("播放顺序 · {title}"));

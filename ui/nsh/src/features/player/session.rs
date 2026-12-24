@@ -444,21 +444,21 @@ impl Player {
             PlaybackAccess::Partial { available, .. } => Some(available),
             _ => clip.expected(&detail),
         };
-        let title = self
-            .shell
-            .media_title(!detail.records_progress(), || self.playback_title());
         let mut props = json!({
             "id": id, "video": source.video, "audio": source.audio,
             "expectedMs": expected.map_or(0, |d| d.as_millis() as u64),
             "preview": matches!(source.access, PlaybackAccess::Preview { .. }),
             "audioOnly": mode.audio_only(),
             "positionMs": source.position.as_millis() as u64,
-            "playing": playing, "speed": self.speed.get_untracked(), "title": title,
+            "playing": playing, "speed": self.speed.get_untracked(),
             "muted": self.levels.muted.get_untracked(),
             "limitMs": source.access.preview_limit().map_or(0, |d| d.as_millis() as u64)
         });
-        props["hasPrevious"] = json!(self.can_step(false));
-        props["hasNext"] = json!(self.can_step(true));
+        self.shell
+            .media_options(&mut props, detail.records_progress(), || {
+                self.playback_title()
+            });
+        self.media_navigation(&mut props);
         if let Some(kind) = self.offline {
             props["segments"] = json!(source.segments);
             log::info!(
@@ -1423,6 +1423,10 @@ impl Player {
             return true;
         }
         if self.reader_key(key) {
+            return true;
+        }
+        if matches!(key, "previous" | "next") && self.media_keys_seek() {
+            self.seek_step(key == "next");
             return true;
         }
         // Minimalist TV inline preview: OK enters fullscreen immediately; Down/Right return
