@@ -100,3 +100,37 @@ impl Geometry {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{DeviceKind, InputMode, Inset};
+    use nsh_core::prelude::{Size, px};
+
+    #[test]
+    fn standard_tablet_keeps_the_desktop_video_frame() {
+        let ctx = UiContext::from_metrics(
+            DeviceKind::Handheld,
+            InputMode::Touch,
+            Size {
+                width: px(1280.),
+                height: px(800.),
+            },
+            Inset::ZERO,
+            Some(800.),
+        );
+        let grid = Geometry::from_policy(
+            ctx,
+            false,
+            NavigationLayout::Sidebar,
+            7,
+            CardDensity::Standard,
+        );
+        assert_eq!(grid.columns, 4);
+        assert_eq!(grid.margin + ctx.rail_width(), 175.);
+        assert_eq!(grid.spacing, 6.);
+        assert_eq!(grid.width, 242.);
+        assert_eq!(grid.metrics.row_gap(), 14.);
+        assert!((grid.estimated - 218.5).abs() < 0.01);
+    }
+}
