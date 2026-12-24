@@ -58,6 +58,11 @@ pub fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
     (scale * (1. + 0.75 * growth), scale * (1. + growth))
 }
 
+pub fn resized_width(width: f32, minimum: f32, maximum: f32) -> (f32, bool) {
+    let fill = width >= maximum - 16_f32.min((maximum - minimum) / 2.);
+    (if fill { maximum } else { width.max(minimum) }, fill)
+}
+
 pub fn grid_columns(width: f32, minimum: f32, gap: f32) -> u16 {
     ((width + gap) / (minimum + gap)).floor().clamp(1., f32::from(u16::MAX)) as u16
 }

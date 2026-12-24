@@ -18,7 +18,7 @@ use crate::{
     shortcuts::ShortcutBindings,
 };
 use platform::desktop::{SidebarPrefs, WindowPrefs};
-pub use ui_model::grid::{CardDensity, DynamicsGrid};
+pub use ui_model::grid::{CardDensity, DynamicsGrid, GridKind};
 pub use ui_model::navigation::{NavigationLayout, Placement};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -652,14 +652,6 @@ impl Default for FeedWidth {
     fn default() -> Self {
         Self::fixed(Self::DEFAULT_WIDTH)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GridKind {
-    Home,
-    Live,
-    Posters,
-    Shared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

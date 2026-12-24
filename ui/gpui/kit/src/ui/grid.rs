@@ -80,12 +80,7 @@ impl CardGrid {
     }
 
     pub fn minimum_width(kind: GridKind, settings: &Settings) -> f32 {
-        let base = f32::from(settings.home_card_width);
-        match kind {
-            GridKind::Posters => (base * 0.75).max(f32::from(POSTER_WIDTH)) * settings.scale(),
-            GridKind::Live => base * 1.2 * settings.scale(),
-            GridKind::Home | GridKind::Shared => base * settings.scale(),
-        }
+        kind.minimum_width(settings.home_card_width) * settings.scale()
     }
 
     pub fn search_posters(width: f32, settings: &Settings) -> Self {

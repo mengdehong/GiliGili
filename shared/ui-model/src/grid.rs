@@ -38,6 +38,25 @@ impl CardDensity {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridKind {
+    Home,
+    Live,
+    Posters,
+    Shared,
+}
+
+impl GridKind {
+    pub fn minimum_width(self, base: u16) -> f32 {
+        let base = f32::from(base);
+        match self {
+            Self::Posters => (base * 0.75).max(170.),
+            Self::Live => base * 1.2,
+            Self::Home | Self::Shared => base,
+        }
+    }
+}
+
 pub struct DynamicsGrid {
     pub inner: f32,
     pub gap: f32,
