@@ -4,9 +4,14 @@ use app_core::{
     Application, RequestError, VideoDetail,
     accounts::{Identity, PlaybackAccount, Purpose},
     feed::Reader,
+    network::ReadContext,
     pgc::{FollowStatus, Season, SeasonEpisode, SeasonKind, SeasonLink},
-    pgc_browse::{AirDay, BrowseKind, CardPage, IndexCategory, IndexFilters, PgcCard},
+    pgc_browse::{
+        AirDay, BrowseKind, CardPage, FollowFilter, FollowLibrary, FollowResume, IndexCategory,
+        IndexFilters, PgcCard,
+    },
     streams::{CatalogRequest, StreamCatalog},
+    video::VideoIdentity,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -43,6 +48,58 @@ pub fn recommendations(
             .pgc_recommendations(kind, number, cookie.as_ref())?,
         number,
     )
+}
+
+#[derive(PartialEq, Eq)]
+pub struct RecentAnime {
+    pub id: NonZeroU64,
+    pub title: String,
+    pub cover: Option<String>,
+    pub badge: Option<String>,
+    pub progress: String,
+    pub resume: FollowResume,
+}
+
+pub fn recent_anime(app: &Application) -> Result<Vec<RecentAnime>, RequestError> {
+    let Some(identity) = VideoIdentity::selected(app)? else {
+        return Ok(vec![]);
+    };
+    let context = ReadContext::current();
+    let directory = app.season_directory();
+    let account = identity.account();
+    let Some(mut library) = FollowLibrary::load(
+        directory,
+        BrowseKind::Anime,
+        &account,
+        FollowFilter::Watching,
+        || context.cancelled(),
+    )?
+    else {
+        return Ok(vec![]);
+    };
+    let seasons = library.items.iter().map(|item| item.id).collect();
+    library.merge_history(FollowLibrary::watch_history(
+        directory,
+        account.cookie,
+        seasons,
+        || context.cancelled(),
+    ));
+    app.verify_reader(Purpose::Main, Identity::Saved(account.mid))?;
+    if let Some(error) = library.history_error {
+        return Err(error);
+    }
+    Ok(library
+        .continue_watching()
+        .into_iter()
+        .map(|item| RecentAnime {
+            id: item.id,
+            title: item.card.title.clone(),
+            cover: item.card.cover.clone(),
+            badge: item.card.badge.clone(),
+            progress: ui_model::format::compact_follow_details(item, BrowseKind::Anime),
+            resume: item.resume(account.mid),
+        })
+        .collect())
 }
 
 pub(crate) fn following(
@@ -266,6 +323,35 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn continuing_anime_uses_the_followers_progress_when_playback_uses_another_account() {
+        use app_core::{list::Progress, pgc::SeasonResume, pgc_browse::FollowPosition};
+        use std::time::Duration;
+
+        let mut info = season();
+        let mut second = season().sections.remove(0).episodes.remove(0);
+        second.id = NonZeroU64::MIN.saturating_add(1);
+        info.sections[0].episodes.push(second);
+        let main = NonZeroU64::MIN;
+        let playback = main.saturating_add(1);
+        info.resume = Some(SeasonResume {
+            account: Some(playback),
+            episode: NonZeroU64::MIN,
+            progress: Some(Progress::Elapsed(Duration::from_secs(30))),
+        });
+        let elapsed = Some(Duration::from_secs(70));
+        let resume = FollowResume {
+            account: main,
+            watch: None,
+            position: Some(FollowPosition {
+                episode: NonZeroU32::MIN.saturating_add(1),
+                elapsed,
+            }),
+        };
+        assert_eq!(resume.select(&mut info, Some(playback)), elapsed);
+        assert_eq!(info.selected, Some((0, 1)));
     }
 
     #[test]

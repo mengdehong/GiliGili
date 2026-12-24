@@ -1,6 +1,7 @@
 //! Preserve navigation state without retaining a view, decoder, task or signed stream.
 use std::{collections::VecDeque, num::NonZeroU64, rc::Rc};
 
+use app_core::pgc_browse::FollowResume;
 use mobile_client::playlist::Queue;
 
 use super::*;
@@ -38,6 +39,7 @@ pub(crate) struct ReturnPath {
     parents: VecDeque<Previous>,
     skip_progress: bool,
     start_audio: bool,
+    follow: Option<FollowResume>,
 }
 
 impl ReturnPath {
@@ -124,6 +126,21 @@ impl Navigation {
 
     pub fn start(self, target: Target) {
         self.begin(target, ReturnPath::default(), None);
+    }
+
+    pub fn resume_season(self, id: NonZeroU64, resume: FollowResume) {
+        self.begin(
+            Target::Series(SeasonLink::Season(id)),
+            ReturnPath {
+                follow: Some(resume),
+                ..Default::default()
+            },
+            None,
+        );
+    }
+
+    pub(super) fn take_follow(self) -> Option<FollowResume> {
+        self.path.with(|path| path.follow.take())
     }
 
     pub fn listen(self, target: Target) {

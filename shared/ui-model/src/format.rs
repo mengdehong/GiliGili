@@ -1,7 +1,29 @@
 //! Compact values on video cards and in library and player controls.
 use std::{borrow::Cow, time::Duration};
-use app_core::pgc_browse::BrowseKind;
+use app_core::pgc_browse::{BrowseKind, FollowedSeason};
 use chrono::{DateTime, Datelike, Local};
+
+pub fn episode_unit(kind: BrowseKind) -> &'static str {
+    match kind {
+        BrowseKind::Anime => "话",
+        BrowseKind::Film => "集",
+    }
+}
+
+pub fn compact_follow_details(item: &FollowedSeason, kind: BrowseKind) -> String {
+    let unit = episode_unit(kind);
+    if item.is_complete() {
+        return "已看完".into();
+    }
+    match (item.position(), item.total) {
+        (Some(position), Some(total)) => {
+            format!("第{}{unit} / 共{total}{unit}", position.episode)
+        }
+        (Some(position), None) => format!("第{}{unit}", position.episode),
+        (None, Some(total)) => format!("共{total}{unit}"),
+        (None, None) => String::new(),
+    }
+}
 
 pub fn compact_pgc_details(details: &[String], kind: BrowseKind) -> String {
     if let [detail] = details

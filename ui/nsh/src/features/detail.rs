@@ -204,6 +204,7 @@ pub(super) fn page(
     let request = Task::new();
     let loading = signal_with(None, SignalEquals::Never);
     let target = stored(link);
+    let follow = nav.take_follow();
     let load = move || {
         loading.set(None);
         let link = target.get();
@@ -216,7 +217,12 @@ pub(super) fn page(
                 Target::Online(link) | Target::Comment(link, _) => {
                     catalog::detail(app, link, remember)
                 }
-                Target::Series(link) => catalog::season(app, link, None, remember),
+                Target::Series(link) => match (link, follow) {
+                    (SeasonLink::Season(id), Some(resume)) => {
+                        catalog::resume_season(app, id, resume, remember)
+                    }
+                    _ => catalog::season(app, link, None, remember),
+                },
                 Target::Reading(_) | Target::Live(_) | Target::Creator(_) | Target::Social(_) => {
                     Err(RequestError::Unavailable("请从浏览页打开".into()))
                 }

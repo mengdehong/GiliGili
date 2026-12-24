@@ -18,6 +18,19 @@ fn follows_stay_account_bound_under_the_active_catalog() -> Result<(), String> {
         ui.press(home)?;
         ui.wait_for("id:channel-option-1")?;
         assert!(ui.shows(label) && ui.shows(index) && ui.shows("精选"));
+        if home == "id:rail-anime" {
+            ui.wait_for("text:精选推荐")?;
+            assert!(!ui.shows("继续追番"));
+            ui.press("id:anime-index")?;
+            assert!(
+                ui.screen()
+                    .accessibility_state("id:channel-option-3")?
+                    .selected
+            );
+            ui.press("id:channel-option-0")?;
+        } else {
+            assert!(!ui.shows("精选推荐"));
+        }
         assert!(ui.screen().id("id:channel-bar").is_err());
         assert!(ui.screen().id("id:home-tab-0").is_err());
         ui.drag(

@@ -1,4 +1,5 @@
 mod actions;
+mod anime;
 mod areas;
 mod card;
 mod channels;
@@ -90,6 +91,7 @@ enum Focus {
     Author(usize),
     Topics,
     Related(bool),
+    Anime(anime::Entry),
     Card(usize),
 }
 
@@ -101,7 +103,7 @@ struct Rows {
     documents: mobile_client::article::PostCache,
     items: Vec<Rc<Card>>,
     related: Option<Rc<Card>>,
-    related_focus: Option<bool>,
+    header_focus: Option<Focus>,
     keys: HashSet<String>,
     next: Option<Cursor>,
 }
@@ -345,6 +347,7 @@ pub(in crate::features) struct Browser {
     creator: creator::Header,
     social: social::Header,
     following: following::Following,
+    anime: anime::Featured,
     offset: Stored<f32>,
     away: Signal<bool>,
     restore: Task,
@@ -378,7 +381,7 @@ pub(in crate::features) struct Browser {
     anchor: Stored<usize>,
 }
 
-pub(crate) fn page(shell: Shell) -> View {
+fn browser(shell: Shell) -> Browser {
     let chrome = computed(move || {
         shell.preferences.with(|prefs| {
             Rc::new(Chrome::new(&prefs.navigation, shell.family, |item| {
@@ -391,7 +394,7 @@ pub(crate) fn page(shell: Shell) -> View {
     let route = signal(Browse::Home(start));
     let in_chart = computed(move || shell.family == UiFamily::Phone && route.with(chart));
     let grid_width = grid_width::GridResize::new(shell, route);
-    let b = Browser {
+    Browser {
         shell,
         route,
         rows: stored(Rows::default()),
@@ -412,6 +415,7 @@ pub(crate) fn page(shell: Shell) -> View {
         creator: creator::Header::new(),
         social: social::Header::new(),
         following: following::Following::new(),
+        anime: anime::Featured::new(),
         offset: stored(0.),
         away: signal(false),
         restore: Task::new(),
@@ -497,9 +501,17 @@ pub(crate) fn page(shell: Shell) -> View {
         banner: signal(None),
         banner_timeout: Task::new(),
         anchor: stored(0),
-    };
+    }
+}
+
+pub(crate) fn page(shell: Shell) -> View {
+    let b = browser(shell);
+    let chrome = b.chrome;
     if shell.family == UiFamily::LargeScreen {
         b.mine_state.observe_account(shell);
+    }
+    if shell.policy_untracked().is_tablet() {
+        b.anime.listen(b);
     }
     b.confirm.listen(b);
     b.history.listen(b);
@@ -605,7 +617,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 || b.sheet.get().is_some()
                 || b.search.get()
                 || b.away.get()
-                || in_chart.get()
+                || (shell.family == UiFamily::Phone && b.route.with(chart))
                 || (shell.family == UiFamily::LargeScreen && b.can_travel(false))
                 || !matches!(b.route.get(), Browse::Home(_))
         });
@@ -622,6 +634,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 b.search.set(false);
                 b.mine_focus.replace(None);
                 b.following.clear();
+                b.anime.clear();
                 b.previous.with(VecDeque::clear);
                 b.forward.with(VecDeque::clear);
                 if let Some(reset) = b.route.with_untracked(|r| {
@@ -826,6 +839,7 @@ impl Browser {
         self.confirm.cancel();
         self.history.reset();
         self.request.cancel();
+        self.anime.cancel();
         self.restore.cancel();
         self.rows.replace(Rows::default());
         self.count.set(0);
@@ -877,6 +891,7 @@ impl Browser {
             self.sections.load(self, route, refresh);
         }
         match route {
+            Browse::Home(Home::Anime) => self.anime.load(self, refresh),
             Browse::Creator(query) => self.creator.load(self.shell, query.at.uid, refresh),
             Browse::Social(query) => {
                 if self.shell.secure_storage && social::timeline(route) {
@@ -1099,8 +1114,8 @@ impl Browser {
 
     fn capture(self, route: Browse) -> SavedTab {
         let mut rows = self.rows.replace(Rows::default());
-        rows.related_focus = match self.focus.get_untracked() {
-            Focus::Related(more) => Some(more),
+        rows.header_focus = match self.focus.get_untracked() {
+            focus @ (Focus::Related(_) | Focus::Anime(_)) => Some(focus),
             _ => None,
         };
         let (first, last) = self.visible.get().unwrap_or((0, rows.items.len()));
@@ -1135,10 +1150,7 @@ impl Browser {
         let count = saved.rows.items.len();
         let anchor = saved.anchor.min(count.saturating_sub(1));
         self.history.identity.replace(saved.identity);
-        let focus = saved
-            .rows
-            .related_focus
-            .map_or(Focus::Card(anchor), Focus::Related);
+        let focus = saved.rows.header_focus.unwrap_or(Focus::Card(anchor));
         self.rows.replace(saved.rows);
         self.focus.set(focus);
         self.anchor.replace(anchor);
@@ -1646,6 +1658,7 @@ impl Browser {
             .then(|| self.sections.range(&route))
             .flatten();
         let has_related = self.rows.with(|r| r.related.is_some());
+        let anime = ctx.is_tablet() && route == Browse::Home(Home::Anime);
         let active_rail = navigation::destination(&route, self.shell.family);
         let nav = self.chrome.get_untracked();
         let rail_focus = match nav.focus(ctx, active_rail) {
@@ -1788,6 +1801,9 @@ impl Browser {
                 if has_related {
                     chrome.extend([Focus::Related(true), Focus::Related(false)]);
                 }
+                if anime {
+                    chrome.extend(self.anime.entries());
+                }
                 tab_move(current, key == "tab", n, &chrome)
             }
             (_, "search")
@@ -1817,6 +1833,10 @@ impl Browser {
             (Focus::Card(i), "up") if i < columns && section.is_some() => {
                 Focus::Section(section.map_or(0, |s| s.0))
             }
+            (Focus::Anime(entry), "ok") => return self.anime.open(self, entry),
+            (Focus::Anime(entry), _) => self.anime.step(entry, key, rail_focus),
+            (Focus::Tool(_) | Focus::Filter(_), "down") if anime => self.anime.entries()[0],
+            (Focus::Card(i), "up") if i < columns && anime => Focus::Anime(anime::Entry::Index),
             (Focus::Tool(_) | Focus::Filter(_), "down") if section.is_some() => {
                 Focus::Section(section.map_or(0, |s| s.0))
             }
@@ -2004,7 +2024,10 @@ impl Browser {
             (Focus::Card(i), _) if n > 0 => Focus::Card(grid_move(i, n, columns, key)),
             _ => return,
         };
-        if matches!(next, Focus::Popular(_) | Focus::Related(_)) {
+        if matches!(
+            next,
+            Focus::Popular(_) | Focus::Related(_) | Focus::Anime(_)
+        ) {
             self.list.scroll_to_offset(px(0.), false);
         }
         if let Focus::Card(i) = current {
@@ -2228,10 +2251,10 @@ impl Browser {
     }
 
     fn grid(self, directory: bool, posts: bool) -> View {
-        self.grid_with_header(directory, posts, false)
+        self.grid_with_header(directory, posts, GridHeader::None)
     }
 
-    fn grid_with_header(self, directory: bool, posts: bool, related: bool) -> View {
+    fn grid_with_header(self, directory: bool, posts: bool, header: GridHeader) -> View {
         use crate::kit::status::Notice;
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(Focus::Card(0));
@@ -2315,7 +2338,9 @@ impl Browser {
                 move || self.route.get() == Browse::Home(Home::Popular) && self.count.get() > 0,
                 move || self.popular_entries(),
             ))
-        } else if related {
+        } else if header == GridHeader::Anime {
+            items.header(self.anime.header(self))
+        } else if header == GridHeader::Related {
             items.header(dynamic(move || {
                 self.revision.get();
                 self.rows
@@ -2358,12 +2383,12 @@ impl Browser {
                     ))
             })
         }));
-        view().flex_1().child(items).child(when(
+        let empty = when(
             move || self.count.get() == 0,
             move || {
                 view()
-                    .absolute()
-                    .inset_0()
+                    .when(header == GridHeader::Anime, |v| v.h(px(180.)))
+                    .when(header != GridHeader::Anime, |v| v.absolute().inset_0())
                     .bg(rgb(tokens::BG))
                     .child(when(
                         move || {
@@ -2488,8 +2513,20 @@ impl Browser {
                             .into_element()
                     }))
             },
-        ))
+        );
+        if header == GridHeader::Anime {
+            view().flex_1().child(items.empty(empty))
+        } else {
+            view().flex_1().child(items).child(empty)
+        }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GridHeader {
+    None,
+    Related,
+    Anime,
 }
 
 fn tab_move(current: Focus, forward: bool, count: usize, chrome: &[Focus]) -> Focus {

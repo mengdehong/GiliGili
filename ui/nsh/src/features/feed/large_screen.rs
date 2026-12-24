@@ -47,9 +47,16 @@ impl Browser {
     pub(super) fn large_workspace(self) -> View {
         let ctx = self.shell.ui_ctx;
         let route = self.route;
-        let related = computed(move || {
+        let header = computed(move || {
+            if ctx.get().is_tablet() && route.get() == Browse::Home(Home::Anime) {
+                return GridHeader::Anime;
+            }
             self.revision.get();
-            self.count.get() > 0 && self.rows.with(|rows| rows.related.is_some())
+            if self.count.get() > 0 && self.rows.with(|rows| rows.related.is_some()) {
+                GridHeader::Related
+            } else {
+                GridHeader::None
+            }
         });
         let content =
             view()
@@ -97,7 +104,7 @@ impl Browser {
                                                     self.grid_with_header(
                                                         false,
                                                         false,
-                                                        related.get(),
+                                                        header.get(),
                                                     )
                                                 })
                                             }),

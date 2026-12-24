@@ -645,6 +645,30 @@ pub fn season(
     remember: bool,
 ) -> Result<Detail, RequestError> {
     let info = series::detail(app, target)?;
+    season_detail(app, info, target, start, remember)
+}
+
+pub fn resume_season(
+    app: &Application,
+    id: NonZeroU64,
+    resume: app_core::pgc_browse::FollowResume,
+    remember: bool,
+) -> Result<Detail, RequestError> {
+    app.verify_reader(Purpose::Main, Identity::Saved(resume.account))?;
+    let account = app.playback_account()?;
+    let target = SeasonLink::Season(id);
+    let mut info = app.seasons().playback_season(target, &account)?;
+    let start = resume.select(&mut info, account.uid);
+    season_detail(app, info, target, start, remember)
+}
+
+fn season_detail(
+    app: &Application,
+    info: Season,
+    target: SeasonLink,
+    start: Option<Duration>,
+    remember: bool,
+) -> Result<Detail, RequestError> {
     let episode = match target {
         SeasonLink::Episode(id) => series::episode(&info, id)?,
         _ => series::selected(&info)
