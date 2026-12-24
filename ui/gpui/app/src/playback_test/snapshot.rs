@@ -1,7 +1,8 @@
 use std::{io, time::Instant};
+use app_core::links::LinkTarget;
 use gpui::{Bounds, Pixels, MouseButton, ScrollHandle, point, px};
-use super::{click_button, key, playlist_frame as frame};
-use gpui_kit::{AsyncWindowContext, Result};
+use super::{MainView, Route, click, click_button, key, playlist_frame as frame};
+use gpui_kit::{AsyncWindowContext, Result, WeakEntity};
 use ui_kit::gallery::probe::Item;
 
 pub(super) fn signed_in_browsing(cx: &mut AsyncWindowContext) -> Result<()> {
@@ -20,6 +21,50 @@ pub(super) fn signed_in_browsing(cx: &mut AsyncWindowContext) -> Result<()> {
     })?
     .map_err(io::Error::other)?;
     Ok(())
+}
+
+pub(super) fn cover(item: &Item<LinkTarget>) -> Result<Bounds<Pixels>> {
+    item.bounds
+        .get(1)
+        .copied()
+        .filter(|b| b.size.width > px(80.) && b.size.height > px(60.))
+        .ok_or_else(|| io::Error::other("没有找到视频卡片封面").into())
+}
+
+pub(super) fn visible_video<'a>(
+    items: &'a [Item<LinkTarget>],
+    scroll: &ScrollHandle,
+) -> Result<&'a Item<LinkTarget>> {
+    items
+        .iter()
+        .find(|item| {
+            matches!(item.target, LinkTarget::Video(_))
+                && cover(item).is_ok_and(|area| scroll.bounds().contains(&area.center()))
+        })
+        .ok_or_else(|| io::Error::other("未找到可点击的视频卡片").into())
+}
+
+pub(super) async fn open_and_return(
+    main: &WeakEntity<MainView>,
+    item: &Item<LinkTarget>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    click(cover(item)?.center(), cx)?;
+    frame(cx).await?;
+    let opened = main.update_in(cx, |main, window, cx| {
+        let (LinkTarget::Video(link), Route::Detail { view, .. }) =
+            (&item.target, main.history.current())
+        else {
+            return false;
+        };
+        let correct = view.read(cx).sampled_video() == Some(&link.id);
+        main.travel(-1, window, cx);
+        correct
+    })?;
+    if !opened {
+        return Err(io::Error::other("卡片打开了错误的视频").into());
+    }
+    settle(cx).await
 }
 
 pub(super) fn active<T>(items: &[Item<T>]) -> Result<&Item<T>> {

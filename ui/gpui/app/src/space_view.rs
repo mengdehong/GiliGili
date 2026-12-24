@@ -1,4 +1,7 @@
+mod grid;
 mod render;
+
+use grid::{DisplayProfile, GridPage};
 
 use ui_core::space::has_uploads;
 use ui_core::network::{Priority, ReadExecutor};
@@ -107,7 +110,7 @@ struct Content {
     collection: Option<(CollectionId, String)>,
     keyword: String,
     cursors: Vec<Option<Cursor>>,
-    data: Read<ContentPage>,
+    data: Read<GridPage>,
     playlist: PlaylistPreparation,
 }
 
@@ -151,7 +154,7 @@ impl Content {
         }
     }
 
-    fn playlist_page(&self) -> Option<&ContentPage> {
+    fn playlist_page(&self) -> Option<&GridPage> {
         let Read::Ready(page) = &self.data else {
             return None;
         };
@@ -256,10 +259,15 @@ struct ReactionRail {
 }
 
 impl ReactionRail {
-    fn append(&mut self, current: &mut ContentPage, page: ContentPage) {
+    fn append(&mut self, current: &mut GridPage, page: GridPage) {
         if self.seen.is_empty() {
-            self.seen
-                .extend(current.items.iter().filter_map(video_link).map(|link| link.id.clone()));
+            self.seen.extend(
+                current
+                    .items
+                    .iter()
+                    .filter_map(|item| video_link(item))
+                    .map(|link| link.id.clone()),
+            );
         }
         let start = current.items.len();
         current.items.extend(
@@ -281,7 +289,7 @@ pub struct SpaceView {
     accounts: Option<(Entity<ui_account::AccountView>, Subscription)>,
     viewer: Option<NonZeroU64>,
     account_revision: u64,
-    profile: Load<Profile>,
+    profile: Load<DisplayProfile>,
     dynamic_count: Option<u64>,
     emotes: Read<HashMap<String, String>>,
     mine_checked: Option<std::time::Instant>,
@@ -584,14 +592,19 @@ impl SpaceView {
                             if errors.is_empty() {
                                 profile.write_at(api.snapshots(), revision, &expanded);
                             }
-                            (expanded.previews, expanded.banner, errors)
+                            let expanded = DisplayProfile::new(expanded, Mode::Mine);
+                            (expanded.previews, expanded.info.banner, errors)
                         });
-                        Ok((value, previews))
+                        Ok((DisplayProfile::new(value, Mode::Mine), previews))
                     })
                 });
                 (details, stats)
             });
-            (cached, dynamic_count, requests)
+            (
+                cached.map(|profile| DisplayProfile::new(profile, Mode::Mine)),
+                dynamic_count,
+                requests,
+            )
         });
         self.profile_request = Some(cx.spawn_in(window, async move |view, cx| {
             let (cached, dynamic_count, requests) = load.await;
@@ -620,7 +633,7 @@ impl SpaceView {
                     let mut response = response;
                     if let (Load::Ready(current), Ok(next)) = (&mut view.profile, &mut response) {
                         std::mem::swap(&mut next.previews, &mut current.previews);
-                        next.banner = current.banner.take();
+                        next.info.banner = current.info.banner.take();
                     }
                     view.finish_profile(response, window, cx);
                 });
@@ -647,7 +660,7 @@ impl SpaceView {
                 view.profile_request = None;
                 if let Load::Ready(profile) = &mut view.profile {
                     if let Some((previews, banner, mut errors)) = expanded {
-                        profile.banner = banner;
+                        profile.info.banner = banner;
                         profile.previews = previews;
                         for (kind, rail) in REACTIONS.into_iter().zip(&mut view.rails) {
                             rail.seen.clear();
@@ -687,7 +700,9 @@ impl SpaceView {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Background, async move {
-                    current_client(api, Some(uid))?.content(uid, kind, "", cursor.as_ref())
+                    current_client(api, Some(uid))?
+                        .content(uid, kind, "", cursor.as_ref())
+                        .map(|page| GridPage::new(SpaceTab::Home, kind, true, page))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -730,7 +745,11 @@ impl SpaceView {
         self.profile_request = Some(cx.spawn_in(window, async move |view, cx| {
             let response = cx
                 .background_executor()
-                .spawn_read(Priority::Interactive, async move { client?.profile(uid) })
+                .spawn_read(Priority::Interactive, async move {
+                    client?
+                        .profile(uid)
+                        .map(|profile| DisplayProfile::new(profile, Mode::User))
+                })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.profile_request = None;
@@ -742,7 +761,7 @@ impl SpaceView {
 
     fn finish_profile(
         &mut self,
-        response: Result<Profile, RequestError>,
+        response: Result<DisplayProfile, RequestError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -757,7 +776,7 @@ impl SpaceView {
         cx.notify();
     }
 
-    fn install_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
+    fn install_profile(&mut self, profile: DisplayProfile, window: &mut Window, cx: &mut Context<Self>) {
         let initial = !matches!(self.profile, Load::Ready(_));
         if self.mode == Mode::User {
             let relations = self.relations.get_or_insert_with(|| {
@@ -1025,13 +1044,17 @@ impl SpaceView {
             }
         }
         let cursor = content.cursors.last().cloned().flatten();
+        let (tab, kind) = (content.tab, content.kind);
+        let recent = self.mode == Mode::Mine && REACTIONS.contains(&kind);
         content.playlist = PlaylistPreparation::Idle;
         let task = cx.spawn(async move |view, cx| {
             let response = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
                     let client = current_client(api, viewer)?;
-                    source.fetch(&client, uid, cursor.as_ref())
+                    source
+                        .fetch(&client, uid, cursor.as_ref())
+                        .map(|page| GridPage::new(tab, kind, recent, page))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -1083,8 +1106,8 @@ impl SpaceView {
         let Some(page) = content.playlist_page() else {
             return;
         };
-        let first = (content.cursors.len() == 1)
-            .then(|| (video_entries(&page.items).collect::<Vec<_>>(), page.next.clone()));
+        let first =
+            (content.cursors.len() == 1).then(|| (page.videos().collect::<Vec<_>>(), page.next.clone()));
         let source = content.source();
         let uid = self.link.uid;
         let viewer = self.viewer;
@@ -1279,8 +1302,8 @@ fn video_link(item: &ContentItem) -> Option<&VideoLink> {
     }
 }
 
-fn video_entries(items: &[ContentItem]) -> impl Iterator<Item = Episode> + '_ {
-    items.iter().filter_map(|item| {
+fn video_entries<'a>(items: impl IntoIterator<Item = &'a ContentItem>) -> impl Iterator<Item = Episode> {
+    items.into_iter().filter_map(|item| {
         Some(Episode {
             cover: item.image.clone(),
             link: video_link(item)?.clone(),
@@ -1351,11 +1374,52 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "nsh")]
+    #[test]
+    fn upload_grid_keeps_mixed_items_and_the_playlist_in_the_same_order() {
+        let mut video = reaction_item(2);
+        video.title = "[支持] 原始投稿标题".into();
+        video.video_metadata = Some(app_core::space::content::VideoMetadata {
+            creator: Some("作者".into()),
+            duration: Some(std::time::Duration::from_secs(61)),
+            views: None,
+            published_at: None,
+        });
+        let article = ContentItem { target: ItemTarget::None, ..reaction_item(1) };
+        let page = ContentPage::numbered(vec![article, video.clone(), reaction_item(3)], 1, true);
+        let grid = GridPage::new(SpaceTab::Uploads, ContentKind::AllUploads, false, page);
+        assert!(grid.items[0].tile.is_none());
+        let tile = grid.items[1].tile.as_ref().unwrap();
+        assert_eq!(tile.title.text, video.title);
+        assert!(tile.owner.text.is_empty());
+        assert_eq!(grid.next, Some(Cursor::next(1, None)));
+        let playlist: Vec<_> = grid.videos().collect();
+        assert_eq!(playlist.len(), 2);
+        assert_eq!(playlist[0].title, video.title);
+        assert_eq!(playlist[0].duration, Some(std::time::Duration::from_secs(61)));
+        assert_eq!(playlist[1].title, "3");
+        let recent = GridPage::new(
+            SpaceTab::Home,
+            ContentKind::RecentLikes,
+            true,
+            ContentPage::numbered(vec![video], 1, false),
+        );
+        assert_eq!(recent.items[0].tile.as_ref().unwrap().owner.text, "作者");
+    }
+
     #[test]
     fn reactions_keep_each_video_once_and_stop_on_a_repeated_page() {
         let mut rail = ReactionRail::default();
-        let mut page = ContentPage::numbered((1..=20).map(reaction_item).collect(), 1, true);
-        let more = |number| ContentPage::numbered((20..=39).map(reaction_item).collect(), number, true);
+        let batch = |ids: std::ops::RangeInclusive<u64>, number| {
+            GridPage::new(
+                SpaceTab::Home,
+                ContentKind::RecentLikes,
+                true,
+                ContentPage::numbered(ids.map(reaction_item).collect(), number, true),
+            )
+        };
+        let mut page = batch(1..=20, 1);
+        let more = |number| batch(20..=39, number);
         rail.append(&mut page, more(2));
         assert_eq!(page.items.len(), 39);
         assert_eq!(page.items[20].title, "21");

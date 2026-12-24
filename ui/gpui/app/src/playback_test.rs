@@ -3,7 +3,9 @@ mod journey;
 mod related;
 mod search;
 mod snapshot;
+mod space;
 pub(crate) use journey::track_cover;
+pub(crate) use space::track_pager;
 use std::{
     io,
     path::PathBuf,
@@ -24,6 +26,7 @@ pub enum Input {
     Online(Bvid),
     Home(Option<Bvid>),
     Search,
+    Space(Bvid),
     Related(Bvid),
     Finished(Bvid),
     RelatedSeason(app_core::pgc::SeasonLink),
@@ -36,6 +39,7 @@ async fn measure(
     report: impl Fn(Sample) -> bool,
 ) -> gpui_kit::Result<()> {
     match input {
+        Input::Space(id) => return space::run(main, id, cx).await,
         Input::Search => return search::run(main, cx).await,
         Input::Home(None) => return home::run(main, cx).await,
         Input::Home(Some(id)) => return home::preview(main, id, cx).await,
@@ -107,6 +111,7 @@ pub fn run(
         Input::Journey(..) => !cfg!(target_os = "macos"),
         #[cfg(target_os = "linux")]
         Input::Search
+        | Input::Space(_)
         | Input::Home(None)
         | Input::Related(_)
         | Input::Finished(_)

@@ -41,6 +41,9 @@ fn main() -> Result<()> {
         } else if let Ok(mode) = env::var("GILIGILI_TEST_CARDS") {
             match mode.as_str() {
                 "search" => Input::Search,
+                "space" => {
+                    Input::Space(input.to_str().and_then(Bvid::parse).ok_or("空间测试需要 BV 号")?)
+                }
                 "home" if input == "home" => Input::Home(None),
                 "home" => {
                     Input::Home(Some(input.to_str().and_then(Bvid::parse).ok_or("预览测试需要 BV 号")?))
@@ -59,10 +62,14 @@ fn main() -> Result<()> {
         return worker(input);
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if let Some(flag @ ("--search" | "--home" | "--related" | "--finished")) =
+    if let Some(flag @ ("--search" | "--space" | "--home" | "--related" | "--finished")) =
         args.first().map(String::as_str)
     {
         let (mode, input) = match (flag, &args[1..]) {
+            ("--space", [id]) => {
+                Bvid::parse(id).ok_or("空间测试需要 BV 号")?;
+                (CardTest::Space, id.as_str())
+            }
             ("--search", []) => (CardTest::Search, "search"),
             ("--home", []) => (CardTest::Home, "home"),
             ("--home", [id]) => {
@@ -79,7 +86,7 @@ fn main() -> Result<()> {
             }
             _ => {
                 return Err(
-                    "用法：--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
+                    "用法：--space BV号、--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
                         .into(),
                 );
             }
@@ -125,6 +132,7 @@ enum Mode {
 
 #[derive(Clone, Copy)]
 enum CardTest {
+    Space,
     Search,
     Home,
     Related,
@@ -208,6 +216,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
                 CardTest::Finished => "finished",
                 CardTest::Home => "home",
                 CardTest::Search => "search",
+                CardTest::Space => "space",
             },
         );
     }
@@ -249,12 +258,14 @@ fn worker(input: Input) -> Result<()> {
         }
         Input::Online(id) | Input::Related(id) | Input::Finished(id) => id.to_string(),
         Input::RelatedSeason(link) => link.address(),
+        Input::Space(id) => id.to_string(),
         Input::Search => "search".into(),
         Input::Home(id) => id.as_ref().map_or_else(|| "home".into(), ToString::to_string),
     };
     let purposes: &[Purpose] = match input {
         Input::Related(_) | Input::Search => &[Purpose::Recommendations],
         Input::RelatedSeason(_) => &[Purpose::Playback],
+        Input::Space(_) => &[Purpose::Main, Purpose::Recommendations],
         Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],
     };
@@ -460,7 +471,7 @@ impl RecommendationProfile {
             let account = AccountSelection::read(&db, purpose, AccountScope::SavedOnly)?;
             let session = account
                 .session
-                .ok_or_else(|| format!("未设置{}账号", purpose.label()))?;
+                .ok_or_else(|| format!("未配置{}的登录身份", purpose.label()))?;
             let mid = session.account().mid;
             if let Some(existing) = accounts.iter_mut().find(|a| a.session.account().mid == mid) {
                 existing.purposes.push(purpose);
@@ -477,7 +488,7 @@ impl RecommendationProfile {
                     buvid: account.buvid,
                 });
             }
-            println!("{}账号已验证", purpose.label());
+            println!("已验证{}的登录状态", purpose.label());
         }
         Ok(Self(accounts))
     }

@@ -4,13 +4,12 @@ use std::{
 };
 
 use app_core::links::LinkTarget;
-use gpui_kit::{
-    AsyncWindowContext, Bounds, Entity, Pixels, Result, ScrollHandle, WeakEntity, point, px, size,
-};
+use gpui_kit::{AsyncWindowContext, Entity, Result, ScrollHandle, WeakEntity, point, px, size};
 use ui_core::preferences::AppearanceMode;
 use ui_search::SearchView;
 
-use super::{MainView, Route, click, key, playlist_frame as frame, snapshot};
+use super::{MainView, key, playlist_frame as frame, snapshot};
+use snapshot::{cover, visible_video};
 
 type Grid = ui_kit::gallery::probe::Grid<LinkTarget>;
 type Item = ui_kit::gallery::probe::Item<LinkTarget>;
@@ -34,7 +33,7 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
     let scroll = search
         .read_with(cx, |view, _| view.results_scroll().cloned())
         .ok_or_else(|| io::Error::other("搜索结果没有滚动区域"))?;
-    let first = visible(&original, &scroll)?;
+    let first = visible_video(&original, &scroll)?;
     key("right", cx)?;
     frame(cx).await?;
     key("right", cx)?;
@@ -58,25 +57,10 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
     .await?;
     snapshot::scroll_list(&scroll, position, cx).await?;
     let scrolled = compare(&search, "search-scroll", cx).await?;
-    let item = visible(&scrolled, &scroll)?;
+    let item = visible_video(&scrolled, &scroll)?;
     let visit = main.read_with(cx, |main, _| main.history.current_visit_id())?;
     let offset = scroll.offset();
-    click(cover(item)?.center(), cx)?;
-    frame(cx).await?;
-    let opened = main.update_in(cx, |main, window, cx| {
-        let (LinkTarget::Video(link), Route::Detail { view, .. }) =
-            (&item.target, main.history.current())
-        else {
-            return false;
-        };
-        let correct = view.read(cx).sampled_video() == Some(&link.id);
-        main.travel(-1, window, cx);
-        correct
-    })?;
-    if !opened {
-        return Err(io::Error::other("搜索卡片打开了错误的视频").into());
-    }
-    snapshot::settle(cx).await?;
+    snapshot::open_and_return(&main, item, cx).await?;
     let search = main
         .read_with(cx, |main, _| main.current_search().cloned())?
         .ok_or_else(|| io::Error::other("历史返回后未恢复搜索结果"))?;
@@ -112,24 +96,6 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
         return Err(io::Error::other("搜索卡片未使用壁纸配色").into());
     }
     Ok(())
-}
-
-fn cover(item: &Item) -> Result<Bounds<Pixels>> {
-    item.bounds
-        .get(1)
-        .copied()
-        .filter(|b| b.size.width > px(80.) && b.size.height > px(60.))
-        .ok_or_else(|| io::Error::other("没有找到搜索结果封面").into())
-}
-
-fn visible<'a>(items: &'a [Item], scroll: &ScrollHandle) -> Result<&'a Item> {
-    items
-        .iter()
-        .find(|item| {
-            matches!(item.target, LinkTarget::Video(_))
-                && cover(item).is_ok_and(|area| scroll.bounds().contains(&area.center()))
-        })
-        .ok_or_else(|| io::Error::other("未找到可点击的搜索视频").into())
 }
 
 async fn restore_session(

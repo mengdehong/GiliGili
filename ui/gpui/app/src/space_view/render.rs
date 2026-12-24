@@ -40,7 +40,7 @@ use ui_kit::{
 use ui_core::space::upload_sections;
 use super::{
     AccountSection, FeedTab, Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage,
-    SpaceView, search_label,
+    SpaceView, grid, search_label,
 };
 
 const AVATAR_SIZE: f32 = 56.;
@@ -99,7 +99,7 @@ impl Render for SpaceView {
 }
 
 impl SpaceView {
-    fn profile_page(&self, profile: &Profile, window: &Window, cx: &Context<Self>) -> Div {
+    fn profile_page(&self, profile: &grid::DisplayProfile, window: &Window, cx: &Context<Self>) -> Div {
         if self.mode == Mode::Mine
             && let Panel::Content(content) = &self.panel
             && content.tab == SpaceTab::Home
@@ -749,7 +749,13 @@ impl SpaceView {
         (header, Some(div().child(section)))
     }
 
-    fn home(&self, profile: &Profile, own: bool, window: &Window, cx: &Context<Self>) -> Div {
+    fn home(
+        &self,
+        profile: &grid::DisplayProfile,
+        own: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         div()
             .flex()
             .flex_col()
@@ -758,11 +764,7 @@ impl SpaceView {
             .children(profile.previews.iter().map(|(kind, page)| {
                 let items = &page.items;
                 let kind = *kind;
-                let tab = profile
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.sections.contains(&kind))
-                    .map_or(SpaceTab::Home, |tab| tab.kind);
+                let tab = grid::preview_tab(profile, kind);
                 let all = Button::new(("space-view-all", kind as usize))
                     .ghost()
                     .small()
@@ -1092,9 +1094,11 @@ impl SpaceView {
             })
             .child(results)
             .when(next || number > 1, |panel| {
+                let pager = self.flow().justify_center();
+                #[cfg(feature = "playback-test")]
+                let pager = crate::playback_test::track_pager(pager, number);
                 panel.child(
-                    self.flow()
-                        .justify_center()
+                    pager
                         .child(
                             Button::new("space-prev")
                                 .label("上一页")
@@ -1116,7 +1120,7 @@ impl SpaceView {
         &self,
         tab: SpaceTab,
         kind: ContentKind,
-        items: &[ContentItem],
+        items: &[grid::Item],
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -1132,8 +1136,7 @@ impl SpaceView {
             self.layout.grid
         };
         let width = grid.width;
-        let recent = self.mode == Mode::Mine
-            && matches!(kind, ContentKind::RecentCoins | ContentKind::RecentLikes);
+        let recent = self.mode == Mode::Mine && super::REACTIONS.contains(&kind);
         let cover_height = px((width * 9. / 16.).min(200. * self.layout.scale));
         let now = Local::now();
         let tile = VideoTile::feed(width, self.layout.scale, window);
@@ -1155,8 +1158,16 @@ impl SpaceView {
                     },
                 )
                 .children(items.iter().enumerate().map(|(index, item)| {
+                    #[cfg(feature = "nsh")]
+                    let presentation = item.grid_card(cx);
+                    let item = &item.card;
                     let target = item.target.clone();
-                    let title = item.title.clone();
+                    let (title, author) = (item.title.as_str(), grid::creator(item, recent));
+                    #[cfg(feature = "nsh")]
+                    let (title, author) = presentation.map_or((title, author), |card| {
+                        (card.title.text.as_str(), card.owner.text.as_str())
+                    });
+                    let title = title.to_owned();
                     let clickable = !matches!(target, ItemTarget::None);
                     let collection = matches!(target, ItemTarget::Collection(_));
                     let share = share_card(kind, item);
@@ -1173,9 +1184,7 @@ impl SpaceView {
                         }
                         _ => None,
                     };
-                    let upload_video = matches!(kind, ContentKind::Videos | ContentKind::ChargingVideos)
-                        || (tab == SpaceTab::Uploads
-                            && matches!(&target, ItemTarget::Link(LinkTarget::Video(_))));
+                    let upload_video = grid::upload_video(tab, kind, item);
                     let page_menu = match &target {
                         ItemTarget::Link(
                             link_target @ (LinkTarget::Page(url) | LinkTarget::Short(url)),
@@ -1201,7 +1210,26 @@ impl SpaceView {
                     } else {
                         title.clone().into_any_element()
                     };
-                    let content = div()
+                    let content = div();
+                    #[cfg(feature = "playback-test")]
+                    let content = match &target {
+                        ItemTarget::Link(link @ LinkTarget::Video(_)) if upload_video || recent => {
+                            ui_kit::gallery::probe::Grid::track(
+                                content,
+                                link,
+                                Some(self.link.uid),
+                                self.palette.has_wallpaper(),
+                                false,
+                                #[cfg(feature = "nsh")]
+                                presentation.is_some(),
+                                #[cfg(not(feature = "nsh"))]
+                                false,
+                                cx,
+                            )
+                        }
+                        _ => content,
+                    };
+                    let content = content
                         .id(("space-item-content", index))
                         .text_color(rgb(self.palette.ink))
                         .when(clickable, |card| {
@@ -1225,18 +1253,17 @@ impl SpaceView {
                                 }))
                         });
                     if upload_video || recent {
+                        #[cfg(feature = "nsh")]
+                        let tile = presentation
+                            .map_or(tile, |card| tile.with_grid_style(card, self.layout.scale, window));
                         let metadata = item.video_metadata.as_ref();
                         let cover =
                             tile.cover(item.image.as_deref(), None, metadata.and_then(|m| m.duration));
                         let later = video.as_ref().map(|video| video.later(cx).overlay(tile.scale));
                         let menu = video.map(VideoCardMenu::menu).or(page_menu);
-                        let creator = metadata
-                            .filter(|_| recent)
-                            .and_then(|m| m.creator.clone())
-                            .unwrap_or_default();
                         let details = tile.video_metadata_at(
                             self.palette,
-                            creator,
+                            author.to_owned(),
                             metadata.and_then(|m| m.views),
                             metadata.and_then(|m| m.published_at).map(|date| (date, now)),
                             menu.as_ref(),
