@@ -1,4 +1,5 @@
 mod large_screen;
+pub(super) mod space;
 mod state;
 use crate::policy::UiFamily;
 mod strips;
@@ -222,7 +223,11 @@ impl Browser {
             Space => {
                 if let Some(uid) = state.user.with_untracked(|user| user.id) {
                     self.mine_focus.replace(Some(Focus::Mine(Space)));
-                    self.open(Target::Creator(uid.into()));
+                    if self.shell.policy_untracked().is_tablet() {
+                        self.go(self.space.start(uid));
+                    } else {
+                        self.open(Target::Creator(uid.into()));
+                    }
                 }
             }
             Section(rail) => state.reaction.set(rail),

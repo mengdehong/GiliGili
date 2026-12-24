@@ -73,7 +73,15 @@ impl Browser {
                 .child(self.sections.bar(self))
                 .child(when(
                     move || matches!(route.get(), Browse::Creator(_)),
-                    move || self.creator.view(self),
+                    move || {
+                        dynamic(move || {
+                            if self.route.with(mine::space::own) {
+                                self.space.header(self)
+                            } else {
+                                self.creator.view(self)
+                            }
+                        })
+                    },
                 ))
                 .child(when(
                     move || matches!(route.get(), Browse::Social(_)),
@@ -101,9 +109,16 @@ impl Browser {
                                             )
                                             .otherwise(move || {
                                                 dynamic(move || {
+                                                    if let Some((uid, section)) =
+                                                        route.with(mine::space::account)
+                                                    {
+                                                        return untracked(|| {
+                                                            self.space.account(self, uid, section)
+                                                        });
+                                                    }
                                                     self.grid_with_header(
-                                                        false,
-                                                        false,
+                                                        route.with(social::directory),
+                                                        route.with(social::posts),
                                                         header.get(),
                                                     )
                                                 })

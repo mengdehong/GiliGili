@@ -37,9 +37,10 @@ use ui_kit::{
     },
 };
 
+use ui_core::space::upload_sections;
 use super::{
-    AccountSection, FeedTab, has_uploads, Content, Mode, Panel, PlaylistPreparation, SpaceEvent,
-    SpaceSubpage, SpaceView, search_label,
+    AccountSection, FeedTab, Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage,
+    SpaceView, search_label,
 };
 
 const AVATAR_SIZE: f32 = 56.;
@@ -1434,23 +1435,6 @@ impl SpaceView {
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
         ui::caption(self.palette).text_sm().child(text.into())
     }
-}
-
-fn upload_sections(sections: &[ContentKind]) -> Vec<ContentKind> {
-    if sections.len() < 2 {
-        return Vec::new();
-    }
-    let mut sections = sections.to_vec();
-    if has_uploads(&sections) {
-        sections.insert(0, ContentKind::AllUploads);
-        sections.sort_by_key(|kind| match kind {
-            ContentKind::AllUploads => 0,
-            ContentKind::Videos => 1,
-            ContentKind::Articles => 2,
-            _ => 3,
-        });
-    }
-    sections
 }
 
 fn live_target(room: NonZeroU64) -> Option<LinkTarget> {

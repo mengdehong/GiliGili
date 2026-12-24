@@ -12,4 +12,5 @@ pub mod playlist;
 pub mod qr;
 pub mod shortcuts;
 pub mod shutdown;
+pub mod space;
 pub mod statistics;

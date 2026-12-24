@@ -138,7 +138,7 @@ impl Rows {
         // layout repeatedly issue reads in search of a visible entry.
         self.paused = !added
             && self.items.len() < MAX_CARDS
-            && (matches!(page.next, Some(Cursor::Social(_)))
+            && (matches!(page.next, Some(Cursor::Social(_) | Cursor::Uploads(_)))
                 || (empty
                     && matches!(page.next, Some(Cursor::Recommendation(_) | Cursor::Page(_)))))
             && page.next != self.next;
@@ -345,6 +345,7 @@ pub(in crate::features) struct Browser {
     previous: Stored<VecDeque<Origin>>,
     forward: Stored<VecDeque<Origin>>,
     creator: creator::Header,
+    space: mine::space::Space,
     social: social::Header,
     following: following::Following,
     anime: anime::Featured,
@@ -413,6 +414,7 @@ fn browser(shell: Shell) -> Browser {
         previous: stored(VecDeque::new()),
         forward: stored(VecDeque::new()),
         creator: creator::Header::new(),
+        space: mine::space::Space::new(),
         social: social::Header::new(),
         following: following::Following::new(),
         anime: anime::Featured::new(),
@@ -633,6 +635,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 b.tabs.with(|tabs| tabs.social = None);
                 b.search.set(false);
                 b.mine_focus.replace(None);
+                b.space.clear();
                 b.following.clear();
                 b.anime.clear();
                 b.previous.with(VecDeque::clear);
@@ -640,6 +643,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 if let Some(reset) = b.route.with_untracked(|r| {
                     social::reset_account(r, shell.secure_storage)
                         .or_else(|| library::reset_account(r))
+                        .or_else(|| mine::space::own(r).then_some(Browse::Mine))
                 }) {
                     b.route.set(reset);
                 }
@@ -731,6 +735,9 @@ pub(crate) fn page(shell: Shell) -> View {
                     let content = match sheet {
                         Sheet::Find => b.find().into_element(),
                         Sheet::Library => library::page(b).into_element(),
+                        Sheet::Space if b.route.with(mine::space::own) => {
+                            b.space.menu(b).into_element()
+                        }
                         Sheet::Space => creator::more(b).into_element(),
                         Sheet::Social => social::more(b).into_element(),
                         Sheet::Areas => areas::page(b).into_element(),
@@ -858,7 +865,7 @@ impl Browser {
         let changed = |route: &Browse| match route.tab() {
             _ if dynamics
                 && (matches!(route, Browse::Social(_))
-                    || matches!(route,Browse::Creator(q) if q.at.shelf==mobile_client::creator::Shelf::Posts)) =>
+                    || matches!(route, Browse::Creator(q) if q.at.shelf.posts())) =>
             {
                 true
             }
@@ -892,6 +899,7 @@ impl Browser {
         }
         match route {
             Browse::Home(Home::Anime) => self.anime.load(self, refresh),
+            Browse::Creator(query) if query.mine => self.space.load(self, query.at.uid, refresh),
             Browse::Creator(query) => self.creator.load(self.shell, query.at.uid, refresh),
             Browse::Social(query) => {
                 if self.shell.secure_storage && social::timeline(route) {
@@ -925,6 +933,12 @@ impl Browser {
         if !append {
             self.history.cancel_update();
             self.load_header(&route, mode == Load::Refresh);
+            if mine::space::account(&route).is_some() {
+                if mode == Load::Refresh {
+                    self.space.refresh_account();
+                }
+                return;
+            }
         }
         self.error.set(None);
         self.locked.set(false);
@@ -1222,6 +1236,7 @@ impl Browser {
                         filters::select(self, q, index);
                     }
                 }
+                Browse::Creator(q) if q.mine => self.space.swipe(self, &q, swipe),
                 Browse::Creator(q) => {
                     if let Some(index) = swipe.index(
                         if self.shell.family == UiFamily::LargeScreen {
@@ -1357,6 +1372,7 @@ impl Browser {
         match &mut route {
             Browse::Creator(q) if matches!(q.at.shelf, mobile_client::creator::Shelf::List(_)) => {
                 q.caption = title_for(Target::Creator(q.at));
+                q.mine = matches!(&old, Browse::Creator(parent) if parent.mine && parent.at.uid == q.at.uid);
             }
             Browse::Social(q) => {
                 if q.title.is_empty()
@@ -1640,6 +1656,7 @@ impl Browser {
                 filters::index(query.category),
                 filters::last(ctx, query.category),
             )),
+            Browse::Creator(q) if q.mine => Some(self.space.controls(self, q)),
             Browse::Creator(q) => Some(self.creator.controls(q.at.shelf, self.shell.family)),
             Browse::Social(_)
                 if self.shell.family == UiFamily::LargeScreen && social::topics(&route) =>
@@ -1991,7 +2008,11 @@ impl Browser {
                 } else if let Some(tab) = route.tab() {
                     channels::activate(self, tab, i);
                 } else if matches!(route, Browse::Creator(_)) {
-                    self.creator.activate(self, i);
+                    if mine::space::own(&route) {
+                        self.space.activate(self, i);
+                    } else {
+                        self.creator.activate(self, i);
+                    }
                 } else if matches!(route, Browse::Social(_)) {
                     social::activate(self, i);
                 }
@@ -2474,6 +2495,10 @@ impl Browser {
                                 Browse::Creator(q) if !q.keyword.is_empty() => {
                                     "此栏目没有匹配结果".into()
                                 }
+                                Browse::Creator(q) if q.mine && q.at.shelf.posts() => {
+                                    "暂无动态".into()
+                                }
+                                Browse::Creator(q) if q.mine => "暂无内容".into(),
                                 Browse::Creator(q) => {
                                     format!("{}中暂无可查看的内容", q.at.shelf.label())
                                 }

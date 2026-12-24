@@ -258,6 +258,7 @@ pub(super) fn destination(route: &Browse, family: UiFamily) -> Primary {
     }
     match route {
         Browse::Mine => Primary::Mine,
+        Browse::Creator(q) if q.mine => Primary::Mine,
         Browse::Home(_) | Browse::Channel(_) => Primary::Home,
         Browse::Search(_) | Browse::Creator(_) => Primary::Search,
         Browse::History(_) | Browse::Library(..) | Browse::Saved(_) => Primary::History,

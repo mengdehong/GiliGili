@@ -1,5 +1,6 @@
 mod render;
 
+use ui_core::space::has_uploads;
 use ui_core::network::{Priority, ReadExecutor};
 use ui_dynamics::{DynamicsView, DynamicsEvent, Screen, FeedTab, compose::ResolveComposerChrome};
 
@@ -65,12 +66,6 @@ pub enum SpaceSubpage {
     },
     Medals,
     Account(AccountSection),
-}
-
-fn has_uploads(sections: &[ContentKind]) -> bool {
-    sections
-        .iter()
-        .any(|kind| matches!(kind, ContentKind::Videos | ContentKind::Articles))
 }
 
 impl SpaceSubpage {

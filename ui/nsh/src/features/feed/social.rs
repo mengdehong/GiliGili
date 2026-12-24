@@ -89,10 +89,12 @@ pub(super) fn filtered(route: &Browse) -> bool {
 
 pub(super) fn posts(route: &Browse) -> bool {
     matches!(route, Browse::Social(q) if !q.stream.directory())
+        || matches!(route, Browse::Creator(q) if q.mine && q.at.shelf.posts())
 }
 
 pub(super) fn directory(route: &Browse) -> bool {
     matches!(route, Browse::Social(q) if q.stream.directory())
+        || matches!(route, Browse::Creator(q) if q.mine && q.at.shelf.directory())
 }
 
 pub(super) fn directory_height(ctx: UiContext) -> f32 {
@@ -106,8 +108,14 @@ pub(super) fn tile(
     focused: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let ctx = b.shell.ui_ctx;
-    let person =
-        move || read().is_some_and(|c| matches!(c.target, Target::Social(Link::Following(_))));
+    let person = move || {
+        read().is_some_and(|c| {
+            matches!(
+                c.target,
+                Target::Social(Link::Following(_)) | Target::Creator(_)
+            )
+        })
+    };
     let title = move || read().map_or_else(String::new, |c| c.title.clone());
     let base = view()
         .w_full()

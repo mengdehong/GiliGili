@@ -198,6 +198,7 @@ pub trait OwnSpaceSession: Send + Sync {
     fn profile(&self) -> Result<Profile, RequestError>;
     fn save_profile(&self, fields: &ProfileFields) -> Result<(), RequestError>;
     fn upload_avatar(&self, path: &Path) -> Result<(), RequestError>;
+    fn upload_avatar_bytes(&self, bytes: &[u8]) -> Result<(), RequestError>;
     fn privacy(&self) -> Result<Vec<PrivacySetting>, RequestError>;
     fn save_privacy(&self, settings: &[PrivacySetting]) -> Result<(), RequestError>;
     fn devices(&self) -> Result<Vec<LoginDevice>, RequestError>;

@@ -27,6 +27,7 @@ pub(super) struct User {
     pub following: Option<u64>,
     pub vip: bool,
     pub coins: Option<String>,
+    pub bcoins: Option<String>,
 }
 
 impl User {
@@ -36,6 +37,7 @@ impl User {
         }
         self.vip = badges.vip;
         self.coins = badges.coins;
+        self.bcoins = badges.bcoins;
     }
 }
 

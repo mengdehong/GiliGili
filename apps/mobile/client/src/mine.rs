@@ -33,6 +33,7 @@ pub struct Badges {
     pub avatar: Option<String>,
     pub vip: bool,
     pub coins: Option<String>,
+    pub bcoins: Option<String>,
 }
 
 impl From<app_core::space::account::ProfileSummary> for Badges {
@@ -45,6 +46,10 @@ impl From<app_core::space::account::ProfileSummary> for Badges {
                 Membership::Active { .. }
             ),
             coins: data.coin_balance.map(|v| v.to_string()),
+            bcoins: data
+                .bcoin_balance
+                .filter(|v| !v.is_zero())
+                .map(|v| v.to_string()),
         }
     }
 }

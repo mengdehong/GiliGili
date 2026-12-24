@@ -20,7 +20,9 @@ impl Browser {
             Browse::Library(mobile_client::library::Query::Favorites { .. }, _) => Some(1),
             Browse::Library(..) | Browse::Saved(_) | Browse::History(_) => Some(0),
             Browse::Creator(q)
-                if self.mine_state.user.with_untracked(|u| u.id) == Some(q.at.uid) =>
+                if q.mine
+                    || (!self.shell.policy_untracked().is_tablet()
+                        && self.mine_state.user.with_untracked(|u| u.id) == Some(q.at.uid)) =>
             {
                 Some(2)
             }
