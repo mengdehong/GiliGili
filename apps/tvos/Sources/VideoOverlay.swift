@@ -1,0 +1,708 @@
+import UIKit
+@preconcurrency import AVFoundation
+import CoreText
+
+private struct LabVideoViewport: Equatable, Sendable {
+    let rect: CGRect
+    let transform: CGAffineTransform
+}
+
+@MainActor
+final class LabVideoOverlay: UIView {
+    private let preparation = LabOverlayPreparation()
+    private var task: Task<Void, Never>?
+    private var maskTask: Task<Void, Never>?
+    private var subjectKey: Int64 = 0
+    private var viewport = LabVideoViewport(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: .identity)
+    private var subjectChanges: [Int: [Double]] = [:]
+    private var generation = 0
+    private var lastJSON = ""
+    private var preparedSize = CGSize.zero
+    private var preparedScale: CGFloat = 0
+    private var layout: LabOverlayLayout?
+    private var sessionID: Int64 = -1
+    private var player: AVPlayer?
+    private var observations: [NSKeyValueObservation] = []
+    private var notifications: [NSObjectProtocol] = []
+    private var active = true
+    private var danmakuEnabled = true
+    private var subtitlesEnabled = true
+    private var disposed = false
+    private var displayLink: CADisplayLink?
+    private lazy var displayTarget = LabOverlayDisplayTarget(self)
+    private var boundary: Any?
+    private var boundaryTime = Double.infinity
+    private var boundaryRevision = 0
+    private var nextChange = Double.infinity
+    private var lastPosition = 0.0
+    private var visible: [Int: LabOverlayGlyphLayer] = [:]
+    private var moving: [LabOverlayComment] = []
+    private var subtitle: LabOverlayGlyphLayer?
+    private var subtitleIndex: Int?
+    private var placement = "bottom"
+    private var controlsTop: CGFloat = 0
+    private var controlsBottom: CGFloat = 0
+
+    var isAnimating: Bool { displayLink != nil }
+    var visibleLayerCount: Int { visible.count + (subtitle == nil ? 0 : 1) }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        clipsToBounds = true
+        backgroundColor = .clear
+    }
+    required init?(coder: NSCoder) { nil }
+
+    deinit {
+        task?.cancel()
+        maskTask?.cancel()
+        displayLink?.invalidate()
+        if let boundary, let player { player.removeTimeObserver(boundary) }
+        for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func setTimeline(_ json: String) {
+        guard !disposed, json != lastJSON else { return }
+        lastJSON = json.utf8.count <= 2 * 1024 * 1024 ? json : ""
+        prepare()
+    }
+
+    func setViewport(_ rect: CGRect, transform: CGAffineTransform) {
+        let next = LabVideoViewport(rect: rect, transform: transform)
+        guard !disposed, viewport != next else { return }
+        viewport = next
+        guard subjectKey != 0 else { return }
+        maskTask?.cancel()
+        subjectChanges.removeAll()
+        if task == nil, preparedSize == bounds.size { updateSubjects() }
+    }
+
+    func setSubjects(_ key: Int64) {
+        guard !disposed, subjectKey != key else { return }
+        subjectKey = key
+        maskTask?.cancel()
+        maskTask = nil
+        if key == 0 {
+            subjectChanges.removeAll()
+            refresh()
+        } else if task == nil {
+            updateSubjects()
+        }
+    }
+
+    // Updating coverage must never recreate text or stop an active clock.
+    private func updateSubjects() {
+        guard let layout, subjectKey > 0 else { return }
+        let key = subjectKey
+        let crop = viewport
+        let token = generation
+        let size = preparedSize
+        let preparation = preparation
+        maskTask = Task { @MainActor [weak self] in
+            let changes = await preparation.occlusions(layout, size: size, key: key, crop: crop)
+            guard !Task.isCancelled, let self, !self.disposed, self.generation == token, self.subjectKey == key, self.viewport == crop else { return }
+            self.subjectChanges = changes
+            self.maskTask = nil
+            self.refresh()
+        }
+    }
+
+    func setSessionID(_ id: Int64) {
+        guard sessionID != id else { return }
+        sessionID = id
+        refresh()
+    }
+    func setCaptionLayout(position: String, top: CGFloat, bottom: CGFloat) {
+        placement = position
+        controlsTop = max(0, min(1, top))
+        controlsBottom = max(0, min(1, bottom))
+        if layout != nil { refresh() }
+    }
+    func setEnabled(danmaku: Bool, subtitles: Bool) {
+        guard danmakuEnabled != danmaku || subtitlesEnabled != subtitles else { return }
+        danmakuEnabled = danmaku
+        subtitlesEnabled = subtitles
+        refresh()
+    }
+    func setActive(_ value: Bool) {
+        guard active != value else { return }
+        active = value
+        refresh()
+    }
+
+    func attach(_ next: AVPlayer?) {
+        guard player !== next else { return }
+        cancelSchedule()
+        observations.removeAll()
+        for observer in notifications { NotificationCenter.default.removeObserver(observer) }
+        notifications.removeAll()
+        player = next
+        if let next {
+            observations.append(next.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.refresh() }
+            })
+            observations.append(next.observe(\.rate, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.refresh() }
+            })
+            if let item = next.currentItem {
+                notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemTimeJumped, object: item, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.refresh() }
+                })
+            }
+        }
+        refresh()
+    }
+
+    func dispose() {
+        guard !disposed else { return }
+        attach(nil)
+        disposed = true
+        maskTask?.cancel()
+        maskTask = nil
+        subjectChanges.removeAll()
+        generation += 1
+        task?.cancel()
+        task = nil
+        lastJSON = ""
+        layout = nil
+        clearLayers()
+        let preparation = preparation
+        Task { await preparation.clear() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = max(1, min(2, traitCollection.displayScale))
+        if preparedSize != bounds.size || preparedScale != scale { prepare() }
+    }
+    override func didMoveToWindow() { super.didMoveToWindow(); refresh() }
+
+    private func prepare() {
+        generation += 1
+        let token = generation
+        let key = subjectKey
+        let crop = viewport
+        maskTask?.cancel()
+        maskTask = nil
+        task?.cancel()
+        task = nil
+        preparedSize = bounds.size
+        preparedScale = max(1, min(2, traitCollection.displayScale))
+        guard !disposed, !lastJSON.isEmpty, bounds.width > 0, bounds.height > 0 else {
+            layout = nil
+            subjectChanges.removeAll()
+            clearLayers()
+            cancelSchedule()
+            return
+        }
+        let json = lastJSON
+        let size = bounds.size
+        let preparation = preparation
+        task = Task { @MainActor [weak self] in
+            do {
+                let result = try await preparation.prepare(json, size: size)
+                let changes = await preparation.occlusions(result, size: size, key: key, crop: crop)
+                try Task.checkCancellation()
+                guard let self, self.generation == token, !self.disposed else { return }
+                self.task = nil
+                self.layout = result
+                self.subjectChanges = self.subjectKey == key && self.viewport == crop ? changes : [:]
+                self.clearLayers()
+                self.refresh()
+                if self.subjectKey != key || self.viewport != crop { self.updateSubjects() }
+            } catch {
+                guard let self, self.generation == token, !self.disposed else { return }
+                self.task = nil
+                self.layout = nil
+                self.subjectChanges.removeAll()
+                self.clearLayers()
+                self.cancelSchedule()
+            }
+        }
+    }
+
+    private func eligible() -> Bool {
+        guard !disposed, active, window != nil, let layout, layout.id == sessionID, sessionID >= 0 else { return false }
+        var ancestor: UIView? = self
+        while let view = ancestor {
+            if view.isHidden || view.alpha <= 0 { return false }
+            ancestor = view.superview
+        }
+        return true
+    }
+
+    private func position() -> Double {
+        let time = (player?.currentTime().seconds ?? 0) * 1000
+        return time.isFinite ? max(0, time) : 0
+    }
+
+    private func refresh() {
+        guard eligible(), let player, let layout else { cancelSchedule(); clearLayers(); return }
+        let now = position()
+        lastPosition = now
+        nextChange = .infinity
+        var cue: LabOverlayCue?
+        var cueIndex: Int?
+        if subtitlesEnabled {
+            for (index, candidate) in layout.subtitles.enumerated() {
+                if candidate.start > now { nextChange = min(nextChange, candidate.start); continue }
+                if candidate.end <= now { continue }
+                nextChange = min(nextChange, candidate.end)
+                if cue == nil { cue = candidate; cueIndex = index }
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        var subtitleFrame = CGRect.null
+        let stageHeight = superview?.bounds.height ?? frame.maxY
+        let upper = max(0, controlsTop * stageHeight - frame.minY)
+        let lower = max(0, controlsBottom * stageHeight - (stageHeight - frame.maxY))
+        if let cue {
+            let height = cue.glyph.height
+            let y: CGFloat
+            switch placement {
+            case "top": y = bounds.height * 0.05
+            case "raised": y = bounds.height * 0.78 - height
+            default: y = bounds.height - max(20, bounds.height * 0.05) - height
+            }
+            subtitleFrame = CGRect(x: (bounds.width - cue.glyph.width) / 2,
+                                   y: max(0, min(bounds.height - lower - height, max(y, upper))),
+                                   width: cue.glyph.width, height: height)
+            if subtitleIndex != cueIndex {
+                subtitle?.removeFromSuperlayer()
+                let layer = LabOverlayGlyphLayer(cue.glyph, subtitle: true, scale: preparedScale)
+                self.layer.addSublayer(layer)
+                subtitle = layer
+                subtitleIndex = cueIndex
+            }
+            subtitle?.frame = subtitleFrame
+        } else {
+            subtitle?.removeFromSuperlayer()
+            subtitle = nil
+            subtitleIndex = nil
+        }
+        var keep: Set<Int> = []
+        moving.removeAll(keepingCapacity: true)
+        var bytes = 0.0
+        if danmakuEnabled {
+            for comment in layout.comments {
+                if comment.start > now { nextChange = min(nextChange, comment.start); continue }
+                if comment.end <= now { continue }
+                nextChange = min(nextChange, comment.end)
+                let frame = comment.frame(now: now)
+                if frame.minY < upper || frame.maxY > bounds.height - lower { continue }
+                // Reserve the whole lane. A moving glyph can cross the
+                // subtitle between refreshes without a new boundary event.
+                if !subtitleFrame.isNull && frame.minY < subtitleFrame.maxY && frame.maxY > subtitleFrame.minY { continue }
+                let cost = Double(comment.glyph.width * comment.glyph.height * preparedScale * preparedScale * 4)
+                guard keep.count < 64, bytes + cost <= 16 * 1024 * 1024 else { continue }
+                bytes += cost
+                keep.insert(comment.id)
+                let layer: LabOverlayGlyphLayer
+                if let existing = visible[comment.id] { layer = existing }
+                else {
+                    layer = LabOverlayGlyphLayer(comment.glyph, subtitle: false, scale: preparedScale)
+                    self.layer.insertSublayer(layer, below: subtitle)
+                    visible[comment.id] = layer
+                }
+                var hidden = false
+                if let changes = subjectChanges[comment.id] {
+                    for change in changes {
+                        if change > now { nextChange = min(nextChange, change); break }
+                        hidden.toggle()
+                    }
+                }
+                layer.opacity = hidden ? 0 : layout.opacity
+                if !hidden {
+                    layer.frame = frame
+                    if comment.velocity != 0 { moving.append(comment) }
+                }
+            }
+        }
+        for id in Array(visible.keys) where !keep.contains(id) { visible.removeValue(forKey: id)?.removeFromSuperlayer() }
+        CATransaction.commit()
+        schedule(playing: player.timeControlStatus == .playing)
+    }
+
+    fileprivate func frameTick() {
+        guard eligible(), let player, player.timeControlStatus == .playing, layout != nil else { refresh(); return }
+        let now = position()
+        if now >= nextChange || now < lastPosition - 100 { refresh(); return }
+        lastPosition = now
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for comment in moving { visible[comment.id]?.frame = comment.frame(now: now) }
+        CATransaction.commit()
+    }
+
+    private func schedule(playing: Bool) {
+        guard playing, let player else { cancelSchedule(); return }
+        if !moving.isEmpty {
+            if let boundary { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
+            boundaryTime = .infinity
+            if displayLink == nil {
+                let link = CADisplayLink(target: displayTarget, selector: #selector(LabOverlayDisplayTarget.tick(_:)))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                link.add(to: .main, forMode: .common)
+                displayLink = link
+            }
+        } else {
+            displayLink?.invalidate()
+            displayLink = nil
+            guard nextChange.isFinite else {
+                if let boundary { player.removeTimeObserver(boundary); self.boundary = nil; boundaryRevision += 1 }
+                boundaryTime = .infinity
+                return
+            }
+            if boundary == nil || boundaryTime != nextChange {
+                if let boundary { player.removeTimeObserver(boundary) }
+                boundaryTime = nextChange
+                boundaryRevision += 1
+                let revision = boundaryRevision
+                let time = CMTime(seconds: nextChange / 1000, preferredTimescale: 60000)
+                boundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: .main) { [weak self, weak player] in
+                    Task { @MainActor in
+                        guard let self, let player, self.player === player, self.boundaryRevision == revision else { return }
+                        if let boundary = self.boundary { player.removeTimeObserver(boundary) }
+                        self.boundary = nil
+                        self.boundaryTime = .infinity
+                        self.refresh()
+                    }
+                }
+            }
+        }
+    }
+
+    private func cancelSchedule() {
+        boundaryRevision += 1
+        displayLink?.invalidate()
+        displayLink = nil
+        if let boundary, let player { player.removeTimeObserver(boundary) }
+        boundary = nil
+        boundaryTime = .infinity
+    }
+
+    private func clearLayers() {
+        for layer in visible.values { layer.removeFromSuperlayer() }
+        visible.removeAll(keepingCapacity: false)
+        moving.removeAll(keepingCapacity: false)
+        subtitle?.removeFromSuperlayer()
+        subtitle = nil
+        subtitleIndex = nil
+    }
+}
+
+@MainActor
+private final class LabOverlayDisplayTarget: NSObject {
+    weak var overlay: LabVideoOverlay?
+    init(_ overlay: LabVideoOverlay) { self.overlay = overlay }
+    @objc func tick(_ link: CADisplayLink) { overlay?.frameTick() }
+}
+
+private struct LabOverlayTextLine {
+    let line: CTLine
+    let outline: CTLine
+    let width: CGFloat
+    let ascent: CGFloat
+}
+
+private struct LabOverlayGlyph {
+    let lines: [LabOverlayTextLine]
+    let width: CGFloat
+    let height: CGFloat
+    let lineHeight: CGFloat
+}
+
+private struct LabOverlayComment {
+    let id: Int
+    let start: Double
+    let end: Double
+    let y: CGFloat
+    let left: CGFloat
+    let velocity: CGFloat
+    let glyph: LabOverlayGlyph
+
+    func frame(now: Double) -> CGRect {
+        let x = left + CGFloat(now - start) * velocity
+        return CGRect(x: x, y: y, width: glyph.width, height: glyph.height)
+    }
+}
+
+private struct LabOverlayCue {
+    let start: Double
+    let end: Double
+    let glyph: LabOverlayGlyph
+}
+
+private struct LabOverlayLayout: @unchecked Sendable {
+    let id: Int64
+    let opacity: Float
+    let comments: [LabOverlayComment]
+    let subtitles: [LabOverlayCue]
+}
+
+private actor LabOverlayPreparation {
+    private struct Style: Decodable {
+        let scale, weight, lineHeight, outline, area, opacity, scrollMs, fixedMs: Int
+        let fixedSpeed, massive: Bool
+    }
+
+    private struct Timeline: Decodable {
+        let id: Int64
+        let danmaku: [Comment]
+        let subtitles: [Cue]
+        let captionScale: Int
+        let style: Style?
+        enum CodingKeys: CodingKey { case id, danmaku, subtitles, captionScale, style }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(Int64.self, forKey: .id)
+            danmaku = Array(try values.decodeIfPresent([Comment].self, forKey: .danmaku)?.prefix(800) ?? [])
+            subtitles = Array(try values.decodeIfPresent([Cue].self, forKey: .subtitles)?.prefix(400) ?? [])
+            style = try values.decodeIfPresent(Style.self, forKey: .style)
+            captionScale = try values.decodeIfPresent(Int.self, forKey: .captionScale) ?? 100
+        }
+    }
+    private struct Comment: Decodable {
+        let timeMs: Int64
+        let text: String
+        let mode: String
+        let color: UInt32
+        let own: Bool
+        enum CodingKeys: CodingKey { case timeMs, text, mode, color, own }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            timeMs = max(0, try values.decode(Int64.self, forKey: .timeMs))
+            text = String(try values.decode(String.self, forKey: .text).prefix(240))
+                .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+            mode = try values.decodeIfPresent(String.self, forKey: .mode) ?? "scroll"
+            own = try values.decodeIfPresent(Bool.self, forKey: .own) ?? false
+            color = try values.decodeIfPresent(UInt32.self, forKey: .color) ?? 0xffffff
+        }
+    }
+    private struct Cue: Decodable {
+        let startMs: Int64
+        let endMs: Int64
+        let text: String
+    }
+    private var cachedJSON = ""
+    private var cachedTimeline: Timeline?
+
+    func clear() { cachedJSON = ""; cachedTimeline = nil }
+
+    // V4 in apps/mobile/overlay/src/subjects.rs transforms the visible rectangle into source coordinates.
+    // Only the comments crossing the subject need a list of opacity changes.
+    func occlusions(_ layout: LabOverlayLayout, size: CGSize, key: Int64, crop: LabVideoViewport) -> [Int: [Double]] {
+        guard key > 0, !layout.comments.isEmpty, size.width > 0, size.height > 0, !Task.isCancelled else { return [:] }
+        let header = 10
+        var batch = [Double](repeating: 0, count: header + layout.comments.count * 32)
+        batch[0] = 4
+        batch[1] = Double(key)
+        batch[2] = Double(crop.rect.minX)
+        batch[3] = Double(crop.rect.minY)
+        batch[4] = Double(crop.rect.width)
+        batch[5] = Double(crop.rect.height)
+        batch[6] = Double(crop.transform.a)
+        batch[7] = Double(crop.transform.b)
+        batch[8] = Double(crop.transform.c)
+        batch[9] = Double(crop.transform.d)
+        for (index, item) in layout.comments.enumerated() {
+            let offset = header + 32 * index
+            batch[offset] = item.start
+            batch[offset + 1] = item.end
+            batch[offset + 2] = Double(item.left / size.width)
+            batch[offset + 3] = Double(item.velocity / size.width)
+            batch[offset + 4] = Double(item.glyph.width / size.width)
+            batch[offset + 5] = Double(item.y / size.height)
+            batch[offset + 6] = Double((item.y + item.glyph.height) / size.height)
+        }
+        let valid = batch.withUnsafeMutableBufferPointer { lab_plan_comments($0.baseAddress, $0.count) }
+        guard valid != 0, !Task.isCancelled else { return [:] }
+        var result: [Int: [Double]] = [:]
+        for (index, item) in layout.comments.enumerated() {
+            let offset = header + 32 * index
+            let count = Int(batch[offset])
+            if count > 0 { result[item.id] = Array(batch[(offset + 1)...(offset + count)]) }
+        }
+        return result
+    }
+
+    func prepare(_ json: String, size: CGSize) throws -> LabOverlayLayout {
+        try Task.checkCancellation()
+        let timeline: Timeline
+        if json == cachedJSON, let cachedTimeline { timeline = cachedTimeline }
+        else {
+            let decoded = try JSONDecoder().decode(Timeline.self, from: Data(json.utf8))
+            try Task.checkCancellation()
+            cachedJSON = json
+            cachedTimeline = decoded
+            timeline = decoded
+        }
+        let style = timeline.style
+        let base = max(22, min(36, size.height / 22))
+        let fontSize = base * CGFloat(max(60, min(180, style?.scale ?? 100))) / 100
+        let defaultFont = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
+        let weight: UIFont.Weight
+        switch style?.weight ?? 600 {
+        case 0..<450: weight = .regular
+        case 450..<550: weight = .medium
+        case 550..<650: weight = .semibold
+        default: weight = .bold
+        }
+        let traits = [kCTFontWeightTrait as String: weight.rawValue]
+        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontTraitsAttribute as String: traits] as CFDictionary)
+        let font = CTFontCreateCopyWithAttributes(defaultFont, fontSize, nil, descriptor)
+        let scale = CGFloat(max(80, min(140, timeline.captionScale))) / 100
+        let subtitleFont = CTFontCreateUIFontForLanguage(.system, base * 1.1 * scale, nil) ?? defaultFont
+        var subtitles: [LabOverlayCue] = []
+        for cue in timeline.subtitles.sorted(by: { $0.startMs < $1.startMs }) {
+            try Task.checkCancellation()
+            guard cue.endMs > max(0, cue.startMs), !cue.text.isEmpty else { continue }
+            let glyph = makeGlyph(String(cue.text.prefix(1000)), font: subtitleFont, color: 0xffffff,
+                                  width: size.width * 0.9, multiline: true)
+            subtitles.append(LabOverlayCue(start: Double(max(0, cue.startMs)), end: Double(cue.endMs), glyph: glyph))
+        }
+        let comments = try prepareComments(timeline, font: font, size: size,
+            captionHeight: subtitles.map(\.glyph.height).max() ?? 0)
+        let opacity = Float(max(0, min(100, style?.opacity ?? 100))) / 100
+        return LabOverlayLayout(id: timeline.id, opacity: opacity, comments: comments, subtitles: subtitles)
+    }
+
+    private func prepareComments(_ timeline: Timeline, font: CTFont, size: CGSize,
+                                 captionHeight: CGFloat) throws -> [LabOverlayComment] {
+        let style = timeline.style
+        if timeline.danmaku.isEmpty || style?.opacity == 0 { return [] }
+        let fontSize = CTFontGetSize(font)
+        let lane = fontSize * CGFloat(max(10, min(30, style?.lineHeight ?? 16))) / 10
+        let area = size.height * CGFloat(max(10, min(100, style?.area ?? 50))) / 100
+        let available = captionHeight == 0 ? size.height : size.height - captionHeight - max(20, size.height * 0.05)
+        let stroke = 7.0 * Double(max(0, min(50, style?.outline ?? 15))) / 15
+        // See apps/mobile/overlay for the one-batch-per-window placement contract.
+        var batch: [Double] = [1, Double(size.width), Double(max(1, min(area, available))), Double(lane),
+            Double(style?.scrollMs ?? 7000), Double(style?.fixedMs ?? 4000),
+            style?.fixedSpeed == true ? 1 : 0, style?.massive == true ? 1 : 0]
+        batch.reserveCapacity(8 + timeline.danmaku.count * 4)
+        var measured: [(start: Double, glyph: LabOverlayGlyph)] = []
+        let ordered = timeline.danmaku.enumerated().sorted {
+            ($0.element.timeMs, $0.offset) < ($1.element.timeMs, $1.offset)
+        }
+        for (_, comment) in ordered {
+            try Task.checkCancellation()
+            guard !comment.text.isEmpty else { continue }
+            let glyph = makeGlyph(comment.text, font: font, color: comment.color,
+                                  width: size.width * 1.5, multiline: false, stroke: stroke)
+            guard !glyph.lines.isEmpty else { continue }
+            let mode: Double
+            switch comment.mode {
+            case "reverse": mode = 1
+            case "top": mode = 2
+            case "bottom": mode = 3
+            default: mode = 0
+            }
+            batch[3] = max(batch[3], Double(glyph.height))
+            batch.append(Double(comment.timeMs))
+            batch.append(Double(glyph.width))
+            batch.append(mode)
+            batch.append(comment.own ? 1 : 0)
+            measured.append((Double(comment.timeMs), glyph))
+        }
+        try Task.checkCancellation()
+        let valid = batch.withUnsafeMutableBufferPointer { lab_plan_comments($0.baseAddress, $0.count) }
+        guard valid != 0 else { return [] }
+        var comments: [LabOverlayComment] = []
+        for (index, item) in measured.enumerated() {
+            let i = 8 + index * 4
+            guard batch[i + 1] >= 0 else { continue }
+            comments.append(LabOverlayComment(id: index, start: item.start, end: item.start + batch[i + 3],
+                y: CGFloat(batch[i + 1]), left: CGFloat(batch[i]), velocity: CGFloat(batch[i + 2]), glyph: item.glyph))
+        }
+        return comments
+    }
+
+    private func makeGlyph(_ text: String, font: CTFont, color: UInt32, width: CGFloat,
+                           multiline: Bool, stroke: Double = 7) -> LabOverlayGlyph {
+        let ink = CGColor(red: CGFloat((color >> 16) & 255) / 255, green: CGFloat((color >> 8) & 255) / 255,
+                          blue: CGFloat(color & 255) / 255, alpha: 1)
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): ink,
+        ]
+        let luminance = 299 * ((color >> 16) & 255) + 587 * ((color >> 8) & 255) + 114 * (color & 255)
+        var contour = attributes
+        contour[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = CGColor(gray: luminance < 72_000 ? 1 : 0, alpha: 0.96)
+        contour[NSAttributedString.Key(kCTStrokeWidthAttributeName as String)] = stroke
+        let outline = CTTypesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: contour) as CFAttributedString)
+        let attributed = NSAttributedString(string: text, attributes: attributes)
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed as CFAttributedString)
+        var result: [LabOverlayTextLine] = []
+        var offset = 0
+        repeat {
+            let count = multiline ? CTTypesetterSuggestLineBreak(typesetter, offset, Double(width)) : attributed.length
+            if count <= 0 { break }
+            func makeLine(_ setter: CTTypesetter, _ style: [NSAttributedString.Key: Any]) -> CTLine {
+                let line = CTTypesetterCreateLine(setter, CFRange(location: offset, length: count))
+                if multiline || CTLineGetTypographicBounds(line, nil, nil, nil) <= Double(width) { return line }
+                let token = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: style) as CFAttributedString)
+                return CTLineCreateTruncatedLine(line, Double(width), .end, token) ?? line
+            }
+            let line = makeLine(typesetter, attributes)
+            var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+            let measured = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            result.append(LabOverlayTextLine(line: line, outline: makeLine(outline, contour), width: min(width, max(1, measured)), ascent: ascent))
+            offset += count
+        } while multiline && offset < attributed.length && result.count < 3
+        let lineHeight = ceil(CTFontGetSize(font) * 1.35)
+        return LabOverlayGlyph(lines: result, width: ceil((result.map(\.width).max() ?? 1) + 16),
+                               height: lineHeight * CGFloat(max(1, result.count)) + 8, lineHeight: lineHeight)
+    }
+}
+
+private final class LabOverlayGlyphLayer: CALayer {
+    private let glyph: LabOverlayGlyph?
+    private let subtitle: Bool
+
+    init(_ glyph: LabOverlayGlyph, subtitle: Bool, scale: CGFloat) {
+        self.glyph = glyph
+        self.subtitle = subtitle
+        super.init()
+        contentsScale = scale
+        drawsAsynchronously = true
+        bounds = CGRect(x: 0, y: 0, width: glyph.width, height: glyph.height)
+        setNeedsDisplay()
+    }
+    override init(layer: Any) {
+        let original = layer as? LabOverlayGlyphLayer
+        glyph = original?.glyph
+        subtitle = original?.subtitle ?? false
+        super.init(layer: layer)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(in context: CGContext) {
+        guard let glyph else { return }
+        context.setShouldAntialias(true)
+        if subtitle {
+            context.setFillColor(CGColor(gray: 0, alpha: 0.7))
+            context.addPath(CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil))
+            context.fillPath()
+        }
+        context.textMatrix = .identity
+        context.translateBy(x: 0, y: bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        for (index, line) in glyph.lines.enumerated() {
+            // A single negative stroke width overpaints narrow CJK stems.
+            // Draw the contour first, then refill at the exact same baseline.
+            let point = CGPoint(x: subtitle ? (glyph.width - line.width) / 2 : 8,
+                                y: bounds.height - 4 - line.ascent - CGFloat(index) * glyph.lineHeight)
+            context.setLineJoin(.round)
+            context.textPosition = point
+            CTLineDraw(line.outline, context)
+            context.textPosition = point
+            CTLineDraw(line.line, context)
+        }
+    }
+}

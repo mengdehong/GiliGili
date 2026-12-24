@@ -1,0 +1,158 @@
+import UIKit
+
+@main
+final class LabApplication: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+        configurationForConnecting session: UISceneSession,
+        options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = LabScene.self
+        return configuration
+    }
+}
+
+final class LabScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = LabWindow(windowScene: scene)
+        window.rootViewController = LabController()
+        self.window = window
+        window.makeKeyAndVisible()
+    }
+}
+
+final class LabWindow: UIWindow {
+    override func sendEvent(_ event: UIEvent) {
+        guard let presses = event as? UIPressesEvent,
+              let controller = rootViewController as? LabController,
+              !controller.editingText else {
+            super.sendEvent(event)
+            return
+        }
+        var handled = false
+        for press in presses.allPresses {
+            let key: String
+            switch press.type {
+            case .upArrow: key = "up"
+            case .downArrow: key = "down"
+            case .leftArrow: key = "left"
+            case .rightArrow: key = "right"
+            case .select: key = "ok"
+            case .menu where controller.handlesBack: key = "back"
+            case .playPause: key = "toggle"
+            default: continue
+            }
+            if press.phase == .began { controller.route(key) }
+            if key == "right" || key == "ok" {
+                if press.phase == .ended { controller.route(key == "right" ? "rightUp" : "okUp") }
+                if press.phase == .cancelled { controller.route("cancelKeys") }
+            }
+            handled = true
+        }
+        if !handled { super.sendEvent(event) }
+    }
+}
+
+final class LabController: UIViewController {
+    private var host: UnsafeMutableRawPointer?
+    #if targetEnvironment(simulator) && LAB_TESTS
+    private var testInput: DispatchSourceFileSystemObject?
+    private weak var testField: UITextField?
+    #endif
+    var handlesBack = false
+    var editingText = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        host = directory.path.withCString { lab_install(Unmanaged.passUnretained(view).toOpaque(), $0) }
+        for direction: UISwipeGestureRecognizer.Direction in [.left, .right, .up, .down] {
+            let gesture = UISwipeGestureRecognizer(target: self, action: #selector(swipe(_:)))
+            gesture.direction = direction
+            view.addGestureRecognizer(gesture)
+        }
+        #if targetEnvironment(simulator) && LAB_TESTS
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("remote.keys")
+        if FileManager.default.createFile(atPath: file.path, contents: nil) {
+            let fd = open(file.path, O_EVTONLY)
+            if fd >= 0 {
+                let inputs = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+                inputs.setEventHandler { [weak self] in
+                    guard let value = try? String(contentsOf: file, encoding: .utf8), value.count < 128 else { return }
+                    if value.hasPrefix("text "), let field = self?.testField, field.isEditing {
+                        field.text = String(value.dropFirst(5)).trimmingCharacters(in: .newlines)
+                        field.sendActions(for: .editingChanged)
+                        _ = field.delegate?.textFieldShouldReturn?(field)
+                        return
+                    }
+                    for key in value.split(whereSeparator: { $0.isWhitespace }) {
+                        if key == "okDown" { self?.route("ok") }
+                        if key == "rightDown" { self?.route("right") }
+                        if ["up","down","left","right","ok","back","toggle","play","pause","menu","search","rightUp","okUp","cancelKeys"].contains(String(key)) {
+                            self?.route(String(key))
+                            if key == "right" { self?.route("rightUp") }
+                            if key == "ok" { self?.route("okUp") }
+                        }
+                    }
+                }
+                inputs.setCancelHandler { close(fd) }
+                inputs.resume()
+                testInput = inputs
+            }
+        }
+        #endif
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(beginText(_:)), name: UITextField.textDidBeginEditingNotification, object: nil)
+        center.addObserver(self, selector: #selector(endText), name: UITextField.textDidEndEditingNotification, object: nil)
+        center.addObserver(self, selector: #selector(backState(_:)), name: .labBackState, object: nil)
+        center.addObserver(self, selector: #selector(cancelKeys), name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    @objc private func beginText(_ note: Notification) {
+        cancelKeys()
+        editingText = true
+        #if targetEnvironment(simulator) && LAB_TESTS
+        testField = note.object as? UITextField
+        #endif
+    }
+    @objc private func endText() { editingText = false }
+    @objc private func cancelKeys() { route("cancelKeys") }
+    @objc private func backState(_ note: Notification) { handlesBack = note.object as? Bool ?? false }
+
+    @objc private func swipe(_ gesture: UISwipeGestureRecognizer) {
+        guard !editingText && gesture.state == .ended else { return }
+        switch gesture.direction {
+        case .left: route("left")
+        case .right: route("right"); route("rightUp")
+        case .up: route("up")
+        case .down: route("down")
+        default: break
+        }
+    }
+
+    func route(_ key: String) {
+        key.withCString { lab_key(host, $0) }
+    }
+
+    deinit {
+        #if targetEnvironment(simulator) && LAB_TESTS
+        testInput?.cancel()
+        #endif
+        lab_close(host)
+    }
+}
+
+extension Notification.Name {
+    static let labBackState = Notification.Name("GiliGiliLabBackState")
+}
+
+@_cdecl("lab_back_state")
+func setLabBackState(_ active: Bool) {
+    DispatchQueue.main.async {
+        NotificationCenter.default.post(name: .labBackState, object: active)
+    }
+}

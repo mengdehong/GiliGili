@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+LAB=${LAB_APPLE_ROOT:-$ROOT/.lab}
+NSH=$(cat scripts/mobile/nsh.rev)
+NSH_DIR=${LAB_NSH_DIR:-$ROOT/.lab/build/sources/nsh}
+RUST=1.100.0
+APP=io.github.giligili.lab.tv
+SIM=$LAB/runtime/Devices
+WORK=$LAB/build/tvos/project
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $(uname -sm) == 'Darwin arm64' ]] || fail 'tvOS packaging requires an Apple Silicon Mac with Xcode'
+[[ "$LAB" = /* && "$LAB" != / && "$LAB" != "$HOME" ]] || fail 'Specify a dedicated absolute directory'
+export RUSTUP_HOME="$LAB/toolchains/rustup" CARGO_HOME="$LAB/toolchains/cargo" CARGO_TARGET_DIR="$LAB/build/tvos/target"
+export HOME="$LAB/runtime/home" TMPDIR="$LAB/tmp"
+export RUSTUP_TOOLCHAIN=$RUST CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" TVOS_DEPLOYMENT_TARGET=18.0
+export GIT_TERMINAL_PROMPT=0 CARGO_PROFILE_DEV_STRIP=none
+BIN="$RUSTUP_HOME/toolchains/$RUST-aarch64-apple-darwin/bin"
+export PATH="$BIN:/opt/homebrew/bin:$PATH"
+mkdir -p "$HOME" "$TMPDIR" "$SIM" "$WORK/.lab/build/sources"
+
+verify() {
+    [[ -f "$NSH_DIR/Cargo.toml" ]] || fail 'Run scripts/mobile/tvos setup'
+    [[ $(git -C "$NSH_DIR" rev-parse HEAD) == "$NSH" ]] || fail "Expected NSH $NSH"
+}
+
+setup() {
+    xcodebuild -version
+    xcrun --sdk appletvsimulator --show-sdk-version
+    if [[ ! -d "$NSH_DIR/.git" ]]; then
+        git init -q "$NSH_DIR"
+        git -C "$NSH_DIR" remote add origin https://github.com/longbridge/nsh.git
+    fi
+    if [[ $(git -C "$NSH_DIR" rev-parse --verify -q HEAD) != "$NSH" ]]; then
+        [[ -z $(git -C "$NSH_DIR" status --porcelain) ]] || fail "NSH checkout has local changes: $NSH_DIR"
+        if ! git -C "$NSH_DIR" cat-file -e "$NSH^{commit}" 2>/dev/null; then
+            git -C "$NSH_DIR" fetch --depth=1 origin "$NSH"
+        fi
+        git -C "$NSH_DIR" checkout -q --detach "$NSH"
+    fi
+    verify
+    if [[ ! -x "$BIN/cargo" ]]; then
+        rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
+    fi
+    rustup target add --toolchain "$RUST" aarch64-apple-tvos-sim aarch64-apple-tvos
+    cargo --version
+}
+
+stage() {
+    verify
+    local staging stamp
+    local -a patches=("$ROOT/patches/nsh/core-test-id.patch" "$ROOT"/patches/nsh/tvos*.patch)
+    stamp=$({ echo "$NSH"; cat "${patches[@]}"; } | shasum -a 256 | cut -d' ' -f1)
+    if [[ ! -f "$WORK/.lab/build/sources/nsh-runtime/.lab-rev" || $(cat "$WORK/.lab/build/sources/nsh-runtime/.lab-rev") != "$stamp" ]]; then
+        staging=$(mktemp -d "$LAB/tmp/nsh.XXXXXX")
+        git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staging"
+        (cd "$staging" && git apply --no-index "${patches[@]}")
+        # A removed patch may restore a file with the archive's old mtime.
+        find "$staging/crates" -type f -exec touch {} +
+        echo "$stamp" >"$staging/.lab-rev"
+        if [[ -e "$WORK/.lab/build/sources/nsh-runtime" ]]; then
+            mv "$WORK/.lab/build/sources/nsh-runtime" "$staging.old"
+        fi
+        mv "$staging" "$WORK/.lab/build/sources/nsh-runtime"
+    fi
+    cp Cargo.toml Cargo.lock clippy.toml "$WORK/"
+    # Replace the trees together. Deleted source files must not survive
+    # between builds. TemporaryDirectory only removes its own private backup.
+    python3 - "$ROOT" "$WORK" <<'PYTHON'
+from pathlib import Path
+import filecmp, shutil, sys, tempfile
+root, work = map(Path, sys.argv[1:])
+# Cargo checks modification times. Tar and restored snapshots can supply a
+# changed dependency with an older timestamp than the last build artifact.
+marker = work / ".content-staged"
+trusted = marker.is_file()
+def stage_file(src, target):
+    previous = work / Path(src).relative_to(root)
+    if trusted and previous.is_file() and filecmp.cmp(src, previous, shallow=False):
+        return shutil.copy2(previous, target)
+    return shutil.copy(src, target)
+with tempfile.TemporaryDirectory(dir=work, prefix=".stage-") as temp:
+    tmp = Path(temp)
+    trees = ("apps/android", "apps/mobile", "apps/tvos", "ui/nsh", "shared", "assets")
+    ignore = shutil.ignore_patterns("dist", "target", ".gradle", "__pycache__", "local.properties")
+    def skip_outputs(directory, names):
+        skipped = ignore(directory, names)
+        if Path(directory).is_relative_to(root / "apps/android"):
+            skipped.add("build")
+        return skipped
+    for name in trees:
+        shutil.copytree(root / name, tmp / name, copy_function=stage_file,
+                        ignore=skip_outputs)
+    for name in trees:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        if (work / name).exists():
+            (work / name).rename(tmp / (name + ".old"))
+        (tmp / name).rename(work / name)
+marker.touch()
+PYTHON
+
+}
+
+bundle_path() {
+    printf '%s/dist/GiliGiliLab-tvos-%s-%s.app\n' "$ROOT" "$1" "$2"
+}
+
+build() {
+    local variant=$1 target=$2 sdk triple platform swift release="" bundle
+    local -a opts
+    case "$target" in
+        simulator) sdk=appletvsimulator; triple=aarch64-apple-tvos-sim; platform=AppleTVSimulator; swift=arm64-apple-tvos18.0-simulator;;
+        device) sdk=appletvos; triple=aarch64-apple-tvos; platform=AppleTVOS; swift=arm64-apple-tvos18.0;;
+        *) fail 'Use simulator or device';;
+    esac
+    case "$variant" in
+        release) release=--release; opts=(-O);;
+        debug) opts=(-Onone -D LAB_TESTS);;
+        *) fail 'Use debug or release';;
+    esac
+    stage
+    SDKROOT=$(xcrun --sdk "$sdk" --show-sdk-path)
+    export SDKROOT
+    (cd "$WORK/apps/mobile" && cargo build -p giligili-tvos --target "$triple" --locked $release)
+    bundle=$(bundle_path "$variant" "$target")
+    mkdir -p "$bundle"
+    plutil -replace CFBundleSupportedPlatforms.0 -string "$platform" -o "$bundle/Info.plist" apps/tvos/Info.plist
+    xcrun --sdk "$sdk" swiftc -target "$swift" -swift-version 5 "${opts[@]}" -parse-as-library \
+        -import-objc-header apps/tvos/Bridge.h apps/tvos/Sources/*.swift "$CARGO_TARGET_DIR/$triple/$variant/libgili_tv.a" \
+        -framework SystemConfiguration -framework Security -framework CoreFoundation -framework Network \
+        -framework CoreText -framework ImageIO -framework IOSurface -framework UIKit -framework QuartzCore \
+        -framework CoreGraphics -framework Foundation -lobjc -liconv -Xlinker -dead_strip -o "$bundle/GiliGiliLab"
+    apps/tvos/Brand/build "$sdk" "$bundle"
+    if [[ "$target" == simulator ]]; then
+        codesign --force --sign - --timestamp=none "$bundle"
+        codesign --verify --strict "$bundle"
+    else
+        echo 'Device app requires a development certificate and provisioning profile before installation.'
+    fi
+    ditto -c -k --keepParent "$bundle" "$bundle.zip"
+    shasum -a 256 "$bundle.zip"
+}
+
+simctl() { xcrun simctl --set "$SIM" "$@"; }
+
+boot() {
+    local runtime id
+    if [[ ! -s "$LAB/runtime/tv-id" ]]; then
+        runtime=$(simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and "tvOS" in r["identifier"]))')
+        simctl create 'GiliGili Lab tvOS' "${LAB_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime" >"$LAB/runtime/tv-id"
+    fi
+    id=$(cat "$LAB/runtime/tv-id")
+    simctl bootstatus "$id" -b
+}
+
+install() {
+    boot
+    local id
+    id=$(cat "$LAB/runtime/tv-id")
+    simctl install "$id" "$(bundle_path "$1" simulator)"
+    simctl launch --terminate-running-process "$id" "$APP"
+}
+
+output_test() (
+    # An isolated, silent tvOS 26+ simulator control for host audio failures.
+    command -v ffmpeg >/dev/null || fail 'Install ffmpeg with libx264 for output-test'
+    local out bundle id executable=OutputTest app=io.github.giligili.lab.output
+    out=$(mktemp -d "$TMPDIR/output.XXXXXX")
+    bundle="$out/$executable.app"
+    mkdir "$bundle"
+    plutil -replace CFBundleIdentifier -string "$app" -o "$bundle/Info.plist" apps/tvos/Info.plist
+    for key in CFBundleExecutable CFBundleName CFBundleDisplayName; do
+        plutil -replace "$key" -string "$executable" "$bundle/Info.plist"
+    done
+    plutil -replace MinimumOSVersion -string 26.0 "$bundle/Info.plist"
+    ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 \
+        -f lavfi -i anullsrc=r=48000:cl=stereo -t 2.5 -c:v libx264 -threads 2 -c:a aac "$bundle/both.mp4"
+    ffmpeg -nostdin -loglevel error -i "$bundle/both.mp4" -map 0:v -c copy "$bundle/video.mp4"
+    SDKROOT=$(xcrun --sdk appletvsimulator --show-sdk-path)
+    export SDKROOT
+    xcrun --sdk appletvsimulator swiftc -target arm64-apple-tvos26.0-simulator -swift-version 5 \
+        -warnings-as-errors -parse-as-library apps/tvos/Tests/OutputTest.swift -o "$bundle/$executable"
+    codesign --force --sign - --timestamp=none "$bundle"
+    boot
+    id=$(cat "$LAB/runtime/tv-id")
+    simctl install "$id" "$bundle"
+    trap 'simctl uninstall "$id" "$app" >/dev/null 2>&1 || true' EXIT
+    simctl launch --terminate-running-process --stderr="$out/results" "$id" "$app"
+    for _ in {1..40}; do
+        if grep -Eq '^\[output\].* result=|Terminating app due to' "$out/results" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    grep '^\[output\]' "$out/results" || fail 'No response from output control'
+    grep -q '^\[output\] result=passed$' "$out/results"
+)
+
+media_tests() {
+    local out
+    out=$(mktemp -d "$TMPDIR/media.XXXXXX")
+    xcrun --sdk macosx swiftc -swift-version 5 -warnings-as-errors -parse-as-library \
+        apps/tvos/Sources/MediaRelay.swift apps/tvos/Sources/Playlist.swift apps/tvos/Sources/IndexedVideo.swift apps/tvos/Sources/PlaybackAudio.swift \
+        apps/tvos/Tests/MediaTests.swift -o "$out/MediaTests"
+    "$out/MediaTests"
+    unlink "$out/MediaTests"
+    rmdir "$out"
+}
+
+ui_tests() (
+    local variant=$1 runtime id bundle
+    [[ $variant == debug || $variant == release ]] || fail 'Use debug or release'
+    bundle=$(bundle_path "$variant" simulator)
+    [[ -f "$bundle/GiliGiliLab" ]] || fail 'Build the simulator app first'
+    # xcodebuild does not discover the private simctl set. Only target
+    # the disposable simulator returned by this invocation.
+    runtime=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print(next(r["identifier"] for r in reversed(json.load(sys.stdin)["runtimes"]) if r["isAvailable"] and "tvOS" in r["identifier"]))')
+    id=$(xcrun simctl create "GiliGili NSH UI $(uuidgen)" "${LAB_TV_MODEL:-com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4th-generation-1080p}" "$runtime")
+    [[ $id =~ ^[A-Fa-f0-9-]{36}$ ]] || fail 'No simulator created'
+    trap 'xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id"' EXIT
+    xcrun simctl bootstatus "$id" -b
+    xcrun simctl install "$id" "$bundle"
+    apps/tvos/UITests/run "$id" "$LAB/build/tvos/UITestBuild"
+)
+
+case "${1:-help}" in
+    setup) setup;;
+    output-test) output_test;;
+    media-test) media_tests;;
+    ui-test) ui_tests "${2:-debug}";;
+    build) build "${2:-debug}" "${3:-simulator}";;
+    check)
+        stage
+        cd "$WORK/apps/mobile"
+        for triple in aarch64-apple-tvos aarch64-apple-tvos-sim; do
+            if [[ "$triple" = *-sim ]]; then
+                SDKROOT=$(xcrun --sdk appletvsimulator --show-sdk-path)
+            else
+                SDKROOT=$(xcrun --sdk appletvos --show-sdk-path)
+            fi
+            export SDKROOT
+            cargo clippy --locked --target "$triple" --no-deps -p giligili-tvos -p native-overlay -- -D warnings
+        done
+        ;;
+    boot) boot;;
+    install) install "${2:-debug}";;
+    stop) simctl shutdown "$(cat "$LAB/runtime/tv-id")";;
+    *) echo 'scripts/mobile/tvos setup | build [debug|release] [simulator|device] | check | media-test | output-test | ui-test [debug|release] | boot | install [debug|release] | stop';;
+esac
