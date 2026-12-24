@@ -62,7 +62,12 @@ impl Browser {
                                 move || library::bar(self, false),
                             ))
                             .child(when(
-                                move || route.with(|r| channels::controls(r).is_some()),
+                                move || {
+                                    route.with(|r| {
+                                        r.tab().and_then(Primary::channel).is_none()
+                                            && channels::controls(r).is_some()
+                                    })
+                                },
                                 move || channels::bar(self),
                             ))
                             .child(when(
@@ -156,6 +161,9 @@ impl Browser {
                                 let page = route.get();
                                 let merged = inline.get();
                                 untracked(|| match page {
+                                    _ if page.tab().and_then(Primary::channel).is_some() => {
+                                        channels::large_toolbar(self).into_element()
+                                    }
                                     Browse::Home(_) | Browse::Channel(_) => {
                                         self.tab_strip(self.home_tabs).into_element()
                                     }

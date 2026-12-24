@@ -20,7 +20,7 @@ impl Editor {
         let hint = move || match (ctx.get().is_remote(), group) {
             (true, _) => "左右键移位，确认键切换显示",
             (false, Group::Tabs) => "至少保留一个栏目",
-            (false, Group::Rail) => "首页和设置固定在两端，搜索位于顶部",
+            (false, Group::Rail) => "首页固定在顶部，设置和我的固定在底部",
         };
 
         let header = view()

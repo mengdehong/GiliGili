@@ -44,7 +44,7 @@ impl Group {
                     item: Item::Link(e.item),
                     visible: e.visible,
                     can_toggle: e.item.can_hide(),
-                    startup: false,
+                    startup: e.item.section() == Some(nav.home_start),
                 })
                 .collect(),
         }
@@ -152,7 +152,7 @@ fn start_choices(nav: &Navigation, phone: bool) -> Vec<Home> {
     if phone {
         Home::ALL.to_vec()
     } else {
-        nav.tabs().collect()
+        nav.start_choices().collect()
     }
 }
 
@@ -189,7 +189,7 @@ impl Editor {
                     if !phone {
                         let rail = nav
                             .primary()
-                            .filter(|&item| self.shell.supports(item))
+                            .filter(|&item| item == Primary::Account || self.shell.supports(item))
                             .count();
                         items.push(Choice::new(
                             Group::Rail.title(),
@@ -282,7 +282,7 @@ impl Editor {
                 let Some(tab) = start_choices(nav, phone).get(index).copied() else {
                     return;
                 };
-                if !nav.tabs().any(|t| t == tab) {
+                if !nav.start_choices().any(|t| t == tab) {
                     nav.toggle_home(tab);
                 }
                 nav.home_start = tab;

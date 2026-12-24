@@ -26,6 +26,8 @@ impl Browser {
     }
     pub(super) fn can_travel(self, forward: bool) -> bool {
         self.route.get();
+        self.shell.identity_epoch.get();
+        self.chrome.get();
         let stack = if forward { self.forward } else { self.previous };
         stack.with(|s| !s.is_empty())
     }
@@ -53,7 +55,7 @@ impl Browser {
         self.reset();
         let route = &entry.grid.route;
         self.route.set(route.clone());
-        self.tabs.with(|tabs| tabs.take(route));
+        self.tabs.with(|tabs| tabs.enter(route, self.shell.family));
         if entry.grid.rows.items.is_empty() {
             self.fetch(Load::Open);
         } else {

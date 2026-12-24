@@ -20,13 +20,15 @@ impl Browser {
         id: app_core::links::Bvid,
         state: mobile_client::saved::State,
     ) {
-        self.previous.with(|origins| {
-            for entry in origins {
-                if matches!(entry.grid.route, Browse::Saved(_)) {
-                    entry.grid.rows = Rows::default();
+        for pages in [self.previous, self.forward] {
+            pages.with(|origins| {
+                for entry in origins {
+                    if matches!(entry.grid.route, Browse::Saved(_)) {
+                        entry.grid.rows = Rows::default();
+                    }
                 }
-            }
-        });
+            });
+        }
         if !matches!(self.route.get_untracked(), Browse::Saved(_))
             || self.history.identity.get() != Some(state.identity)
         {
@@ -43,14 +45,16 @@ impl Browser {
 
     pub(super) fn creator_changed(self, change: crate::library::CreatorChange) {
         self.tabs
-            .with(|tabs| tabs.saved.retain(|t| !t.route.filters_creators()));
-        self.previous.with(|origins| {
-            for entry in origins {
-                if entry.grid.route.filters_creators() {
-                    entry.grid.rows = Rows::default();
+            .with(|tabs| tabs.retain(|r| !r.filters_creators()));
+        for pages in [self.previous, self.forward] {
+            pages.with(|origins| {
+                for entry in origins {
+                    if entry.grid.route.filters_creators() {
+                        entry.grid.rows = Rows::default();
+                    }
                 }
-            }
-        });
+            });
+        }
         if !self.route.with_untracked(Browse::filters_creators) {
             return;
         }

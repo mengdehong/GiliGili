@@ -83,7 +83,7 @@ enum Focus {
     Card(usize),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Rows {
     issue: Option<app_core::feed::WeeklyIssue>,
     order: Option<mobile_client::social::Order>,
@@ -142,6 +142,7 @@ struct Origin {
     video: Option<detail::ReturnPath>,
 }
 
+#[derive(Clone)]
 struct SavedTab {
     identity: Option<app_core::accounts::Identity>,
     route: Browse,
@@ -213,9 +214,51 @@ struct Tabs {
     last_feed: Home,
     social: Option<mobile_client::social::Filter>,
     saved: VecDeque<SavedTab>,
+    workspaces: [Option<SavedTab>; 3],
 }
 
 impl Tabs {
+    fn workspace(route: &Browse) -> Option<usize> {
+        Some(match route.tab()? {
+            Home::Anime => 1,
+            Home::Film => 2,
+            _ => 0,
+        })
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Browse) -> bool) {
+        self.saved.retain(|entry| keep(&entry.route));
+        for slot in &mut self.workspaces {
+            if slot.as_ref().is_some_and(|entry| !keep(&entry.route)) {
+                *slot = None;
+            }
+        }
+    }
+
+    fn restore_section(&self, item: Primary, home: Home) -> Browse {
+        let root = Browse::Home(item.section().unwrap_or(home));
+        Self::workspace(&root)
+            .and_then(|index| self.workspaces[index].as_ref())
+            .map(|page| page.route.clone())
+            .unwrap_or(root)
+    }
+
+    fn enter(&mut self, route: &Browse, family: UiFamily) -> Option<SavedTab> {
+        if family == UiFamily::Phone {
+            return self.take(route);
+        }
+        let index = Self::workspace(route)?;
+        if index == 0
+            && let Some(tab) = route.tab()
+        {
+            self.active = Tab::Feed(tab);
+            self.last_feed = tab;
+        }
+        self.workspaces[index]
+            .take()
+            .filter(|saved| saved.route == *route && !saved.rows.items.is_empty())
+    }
+
     fn stash(&mut self, entry: SavedTab) {
         self.saved.retain(|page| page.route != entry.route);
         if entry.rows.items.is_empty() {
@@ -312,6 +355,7 @@ pub(crate) fn page(shell: Shell) -> View {
         })
     });
     let start = chrome.with_untracked(|c| c.start);
+    let home = chrome.with_untracked(|c| c.home);
     let route = signal(Browse::Home(start));
     let in_chart = computed(move || shell.family == UiFamily::Phone && route.with(chart));
     let b = Browser {
@@ -319,8 +363,8 @@ pub(crate) fn page(shell: Shell) -> View {
         route,
         rows: stored(Rows::default()),
         tabs: stored(Tabs {
-            active: Tab::Feed(start),
-            last_feed: start,
+            active: Tab::Feed(home),
+            last_feed: home,
             ..Default::default()
         }),
         home_tabs: ScrollableTabs::new(),
@@ -458,7 +502,7 @@ pub(crate) fn page(shell: Shell) -> View {
             if mode.replace(next) != next {
                 // Avoid restoring a cached home page from another recording
                 // policy. Keep the currently visible grid and its focus.
-                b.tabs.with(|tabs| tabs.saved.clear());
+                b.tabs.with(|tabs| tabs.retain(|_| false));
                 b.notify(format!("本机观看和搜索记录 · {}", next.label()));
             }
         }
@@ -487,6 +531,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 || b.search.get()
                 || b.away.get()
                 || in_chart.get()
+                || (shell.family == UiFamily::LargeScreen && b.can_travel(false))
                 || !matches!(b.route.get(), Browse::Home(_))
         });
         effect(move || host_post("lab.canBack", Value::Bool(can_back.get())));
@@ -495,8 +540,10 @@ pub(crate) fn page(shell: Shell) -> View {
         if shell.identity_epoch.get() > 0 {
             untracked(|| {
                 shell.saved.set(None);
-                b.tabs.with(|tabs| tabs.saved.clear());
+                b.tabs.with(|tabs| tabs.retain(|_| false));
                 b.tabs.with(|tabs| tabs.social = None);
+                b.search.set(false);
+                b.mine_focus.replace(None);
                 b.following.clear();
                 b.previous.with(VecDeque::clear);
                 b.forward.with(VecDeque::clear);
@@ -725,8 +772,7 @@ impl Browser {
             }
             _ => false,
         };
-        self.tabs
-            .with(|tabs| tabs.saved.retain(|saved| !changed(&saved.route)));
+        self.tabs.with(|tabs| tabs.retain(|route| !changed(route)));
         for pages in [self.previous, self.forward] {
             pages.with(|stack| {
                 for origin in stack {
@@ -946,7 +992,7 @@ impl Browser {
         } else {
             first
         };
-        SavedTab {
+        let saved = SavedTab {
             identity: self.history.identity.get(),
             route,
             rows,
@@ -954,7 +1000,14 @@ impl Browser {
             first,
             anchor,
             offset: self.offset.get(),
+        };
+        if self.shell.family == UiFamily::LargeScreen
+            && let Some(index) = Tabs::workspace(&saved.route)
+        {
+            self.tabs
+                .with(|tabs| tabs.workspaces[index] = Some(saved.clone()));
         }
+        saved
     }
 
     fn recall(self, saved: SavedTab) {
@@ -1000,6 +1053,9 @@ impl Browser {
             return;
         }
         let route = self.route.get_untracked();
+        if self.shell.family == UiFamily::LargeScreen && channels::large_swipe(self, swipe) {
+            return;
+        }
         if self.shell.family == UiFamily::Phone && chart(&route) {
             if swipe == Swipe::Previous
                 && x <= self.shell.policy_untracked().overscan_padding().left + 24.
@@ -1099,7 +1155,7 @@ impl Browser {
             self.tabs.with(|tabs| tabs.social = Some(*filter));
         }
         if (self.shell.family == UiFamily::Phone || !matches!(route, Browse::Live(..)))
-            && let Some(saved) = self.tabs.with(|tabs| tabs.take(&route))
+            && let Some(saved) = self.tabs.with(|tabs| tabs.enter(&route, self.shell.family))
         {
             self.load_header(&route, false);
             self.recall(saved);
@@ -1256,9 +1312,9 @@ impl Browser {
         } else if let Browse::Channel(channel) = self.route.get_untracked() {
             self.go(Browse::Home(channel.tab()));
         } else if self.shell.family == UiFamily::Phone
-            && self
-                .route
-                .with_untracked(|r| navigation::destination(r) == Primary::History)
+            && self.route.with_untracked(|r| {
+                navigation::destination(r, self.shell.family) == Primary::History
+            })
         {
             self.go(Browse::Mine);
         } else if self.shell.family == UiFamily::Phone
@@ -1407,7 +1463,7 @@ impl Browser {
             Browse::Social(_) => social::phone_index(&route).map(|i| (i, 2)),
             _ => library::focus_range(self, &route).or_else(|| channels::focus_range(self, &route)),
         };
-        let active_rail = navigation::destination(&route);
+        let active_rail = navigation::destination(&route, self.shell.family);
         let nav = self.chrome.get_untracked();
         let rail_focus = match nav.focus(ctx, active_rail) {
             Focus::Tool(_) if !geo.bottom => nav
@@ -1421,7 +1477,7 @@ impl Browser {
         let timeline = self.shell.family == UiFamily::Phone && social::timeline(&route);
         let timeline_tab = social::phone_index(&route).filter(|_| timeline);
         let authors = if social::timeline(&route) && !self.locked.get_untracked() {
-            self.following.last()
+            self.following.last(self.shell.family)
         } else {
             None
         };
@@ -1799,6 +1855,7 @@ impl Browser {
         self.shell.family == UiFamily::LargeScreen
             && self.route.with(|r| match r {
                 Browse::Search(_) | Browse::Social(_) => true,
+                _ if r.tab().and_then(Primary::channel).is_some() => true,
                 _ => {
                     library::controls(r, self.shell.secure_storage).is_some()
                         && self.shell.policy().content_width() >= 680.
@@ -1950,6 +2007,8 @@ impl Browser {
         .content_padding_y(move || {
             px(if posts {
                 0.
+            } else if self.shell.family == UiFamily::LargeScreen {
+                geo.get().margin
             } else if geo.get().compact {
                 10.
             } else {
@@ -1957,7 +2016,13 @@ impl Browser {
             })
         })
         .column_gap(move || px(geo.get().spacing))
-        .row_gap(move || px(geo.get().spacing))
+        .row_gap(move || {
+            px(if self.shell.family == UiFamily::LargeScreen && !posts {
+                ui_model::design::ROW_GAP
+            } else {
+                geo.get().spacing
+            })
+        })
         .key_at(move |i| self.rows.with(|r| r.items.get(i).map(|c| c.target.key())))
         .on_viewable_items_change(move |v: &ViewableItems| {
             // List visibility follows layout. A successful response by
@@ -2234,6 +2299,57 @@ mod tests {
             items: vec![card],
             next: Some(Cursor::Page(NonZeroU32::new(2).unwrap())),
         }
+    }
+
+    #[test]
+    fn desktop_channels_keep_separate_routes_and_reading_positions() {
+        let mut tabs = Tabs::default();
+        let home = Browse::Home(Home::Popular);
+        let anime = Browse::Channel(Channel::Schedule {
+            day: 4,
+            label: "周四".into(),
+        });
+        let film = Browse::Home(Home::Film);
+        for (i, route) in [home.clone(), anime.clone(), film.clone()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut rows = Rows::default();
+            rows.append(sample_page(i as u64 + 1));
+            let slot = Tabs::workspace(&route).unwrap();
+            tabs.workspaces[slot] = Some(SavedTab {
+                route,
+                rows,
+                geometry: Geometry::from_policy(
+                    test_ctx(1280., 800., false),
+                    false,
+                    NavigationLayout::Sidebar,
+                    9,
+                    CardDensity::ALL[1],
+                ),
+                first: 0,
+                anchor: 0,
+                identity: None,
+                offset: 100. * i as f32,
+            });
+        }
+        for (item, route, expected) in [
+            (Primary::Film, film, 200.),
+            (Primary::Anime, anime, 100.),
+            (Primary::Home, home, 0.),
+        ] {
+            assert!(tabs.restore_section(item, Home::Recommended) == route);
+            assert_eq!(navigation::destination(&route, UiFamily::LargeScreen), item);
+            assert_eq!(
+                navigation::destination(&route, UiFamily::Phone),
+                Primary::Home
+            );
+            assert_eq!(
+                tabs.enter(&route, UiFamily::LargeScreen).unwrap().offset,
+                expected
+            );
+        }
+        assert_eq!(tabs.active, Tab::Feed(Home::Popular));
     }
 
     #[test]

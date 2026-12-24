@@ -12,6 +12,7 @@ use ui_model::navigation::NavigationLayout;
 #[derive(PartialEq, Eq)]
 pub(super) struct Chrome {
     pub(super) start: Home,
+    pub(super) home: Home,
     pub(super) layout: NavigationLayout,
     pub(super) primary: Vec<Primary>,
     pub(super) tabs: Vec<Tab>,
@@ -29,14 +30,8 @@ impl Chrome {
                 prefs.tabs().map(Tab::Feed).collect(),
                 prefs
                     .primary()
-                    .filter(|&item| supported(item) || item == Primary::Account)
-                    .map(|item| {
-                        if item == Primary::Account {
-                            Primary::Mine
-                        } else {
-                            item
-                        }
-                    })
+                    .filter(|&item| item != Primary::Account && supported(item))
+                    .chain([Primary::Mine])
                     .collect(),
             )
         } else {
@@ -45,12 +40,14 @@ impl Chrome {
                 vec![Primary::Home, Primary::Social, Primary::Mine],
             )
         };
+        let start = if !desktop && CHARTS.contains(&prefs.home_start) {
+            Home::Popular
+        } else {
+            prefs.home_start
+        };
         Self {
-            start: if !desktop && CHARTS.contains(&prefs.home_start) {
-                Home::Popular
-            } else {
-                prefs.home_start
-            },
+            start,
+            home: if desktop { prefs.home_tab() } else { start },
             layout: prefs.layout,
             primary,
             tabs,
@@ -69,20 +66,17 @@ impl Chrome {
     /// Group side-rail destinations into Primary Browse (top) and System Utilities
     /// (bottom), preserving user order within each group.
     pub(super) fn side_rail_groups(&self) -> (Vec<Primary>, Vec<Primary>) {
-        let mut browse = Vec::new();
-        let mut utility = Vec::new();
-        for &item in &self.primary {
-            if matches!(
-                item,
-                Primary::Downloads | Primary::Account | Primary::Settings | Primary::Mine
-            ) {
-                utility.push(item);
-            } else {
-                browse.push(item);
-            }
+        let mut split = self.primary.len();
+        while split > 0
+            && matches!(
+                self.primary[split - 1],
+                Primary::Downloads | Primary::Settings | Primary::Mine
+            )
+        {
+            split -= 1;
         }
-        utility.sort_by_key(|item| *item == Primary::Mine);
-        (browse, utility)
+        let (browse, utility) = self.primary.split_at(split);
+        (browse.to_vec(), utility.to_vec())
     }
 
     pub(super) fn focus(&self, ctx: crate::policy::UiContext, item: Primary) -> Focus {
@@ -125,6 +119,11 @@ impl Chrome {
     }
 
     fn visible(&self, route: &Browse) -> bool {
+        if !self.tabs.contains(&Tab::Live)
+            && let Some(item) = route.tab().and_then(Primary::channel)
+        {
+            return self.primary.contains(&item);
+        }
         route
             .tab()
             .map(Tab::Feed)
@@ -147,7 +146,12 @@ fn primary(ctx: UiContext, item: Primary) -> Primary {
     }
 }
 
-pub(super) fn destination(route: &Browse) -> Primary {
+pub(super) fn destination(route: &Browse, family: UiFamily) -> Primary {
+    if family == UiFamily::LargeScreen
+        && let Some(item) = route.tab().and_then(Primary::channel)
+    {
+        return item;
+    }
     match route {
         Browse::Mine => Primary::Mine,
         Browse::Home(_) | Browse::Channel(_) => Primary::Home,
@@ -164,6 +168,8 @@ pub(super) fn short_label(item: Primary) -> &'static str {
         Primary::Search => "搜索",
         Primary::History => "历史",
         Primary::Live => "直播",
+        Primary::Anime => "番剧",
+        Primary::Film => "影视",
         Primary::Social => "动态",
         Primary::Mine => "我的",
         Primary::Downloads => "离线",
@@ -177,7 +183,9 @@ pub(super) fn rail_icon(item: Primary) -> (&'static str, &'static str) {
         Primary::Home => (HOME, "rail-home"),
         Primary::Search => (SEARCH, "rail-search"),
         Primary::History => (HISTORY, "rail-history"),
-        Primary::Live => (LIVE, "rail-live"),
+        Primary::Live => (BROADCAST, "rail-live"),
+        Primary::Anime => (ANIME, "rail-anime"),
+        Primary::Film => (FILM, "rail-film"),
         Primary::Social => (SOCIAL, "rail-social"),
         Primary::Mine => (PROFILE, "nav-mine"),
         Primary::Downloads => (DOWNLOAD, "rail-downloads"),
@@ -189,18 +197,18 @@ pub(super) fn rail_icon(item: Primary) -> (&'static str, &'static str) {
 impl Browser {
     pub(super) fn reconcile_navigation(self, nav: &Chrome) {
         if !self.route.with_untracked(|r| nav.visible(r)) {
-            self.home(Tab::Feed(nav.start));
+            self.home(Tab::Feed(nav.home));
         }
         self.tabs.with(|tabs| {
-            tabs.saved.retain(|saved| nav.visible(&saved.route));
+            tabs.retain(|r| nav.visible(r));
             if !nav
                 .tabs
                 .contains(&nav.primary_tab(Tab::Feed(tabs.last_feed)))
             {
-                tabs.last_feed = nav.start;
+                tabs.last_feed = nav.home;
             }
             if !nav.tabs.contains(&nav.primary_tab(tabs.active)) {
-                tabs.active = Tab::Feed(nav.start);
+                tabs.active = Tab::Feed(nav.home);
             }
         });
         for pages in [self.previous, self.forward] {
@@ -214,7 +222,7 @@ impl Browser {
                 let tab = self
                     .route
                     .with_untracked(Tab::of)
-                    .unwrap_or(Tab::Feed(nav.start));
+                    .unwrap_or(Tab::Feed(nav.home));
                 self.focus.set(Focus::Tool(tool(tab)));
             }
             _ => {}
@@ -224,7 +232,19 @@ impl Browser {
     pub(super) fn select_rail(self, item: Primary) {
         match item {
             Primary::Mine => self.go(Browse::Mine),
-            Primary::Home => self.home(self.tabs.with(|tabs| tabs.active)),
+            Primary::Home if self.shell.family == UiFamily::Phone => {
+                self.home(self.tabs.with(|tabs| tabs.active))
+            }
+            Primary::Home | Primary::Anime | Primary::Film => {
+                let current = self.route.get_untracked();
+                let route = if destination(&current, self.shell.family) == item {
+                    current
+                } else {
+                    let home = self.chrome.with_untracked(|c| c.home);
+                    self.tabs.with(|tabs| tabs.restore_section(item, home))
+                };
+                self.go(route)
+            }
             Primary::Search => self.search.set(true),
             Primary::History => self.go(Browse::History(String::new())),
             Primary::Live if matches!(self.route.get_untracked(), Browse::Live(..)) => {
@@ -268,8 +288,10 @@ impl Browser {
                             let (glyph, id) = rail_icon(item);
                             let focused = move || self.focused(Focus::Rail(item));
                             let active = move || {
-                                self.route
-                                    .with(|route| primary(ctx.get(), destination(route)) == item)
+                                self.route.with(|route| {
+                                    primary(ctx.get(), destination(route, self.shell.family))
+                                        == item
+                                })
                             };
                             let tint = move || {
                                 rgb(if active() {
@@ -311,7 +333,9 @@ impl Browser {
         let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
         let count = (browse_items.len() + utility_items.len()) as f32;
         let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
-        let button = ui_model::design::RAIL_BUTTON * if policy.is_tv() { 1.2 } else { 1. };
+        let natural = ui_model::design::RAIL_BUTTON * if policy.is_tv() { 1.2 } else { 1. };
+        let button = ((policy.content_height() - policy.top_bar_height() - 39.) / count)
+            .clamp(if policy.is_tv() { 40. } else { 36. }, natural);
         let measured = signal(policy.content_height());
         let spacing = computed(move || {
             let room = measured.get() - button * count - 1.;
@@ -328,7 +352,7 @@ impl Browser {
             let focused = move || self.focused(Focus::Rail(item));
             let active = move || {
                 self.route
-                    .with(|route| primary(ctx.get(), destination(route)) == item)
+                    .with(|route| primary(ctx.get(), destination(route, self.shell.family)) == item)
             };
             let base = view()
                 .test_id(id)
@@ -364,13 +388,6 @@ impl Browser {
             .border_r_1()
             .border_color(tokens::hairline())
             .pl(move || px(ctx.get().overscan_padding().left))
-            .pt(move || {
-                px(if self.shell.family == UiFamily::Phone {
-                    ctx.get().overscan_padding().top
-                } else {
-                    0.
-                })
-            })
             .pb(move || px(ctx.get().overscan_padding().bottom))
             .child(
                 scroll()
@@ -697,8 +714,10 @@ mod tests {
                 Primary::Home,
                 Primary::Social,
                 Primary::Live,
-                Primary::Mine,
-                Primary::Settings
+                Primary::Anime,
+                Primary::Film,
+                Primary::Settings,
+                Primary::Mine
             ]
         );
         let tv = ctx(DeviceKind::AndroidTv, 960., 540., Some(540.));
@@ -732,7 +751,7 @@ mod tests {
         let custom = desktop(&prefs);
         assert!(custom.uses_rail(full) && custom.uses_rail(split));
         assert_eq!(custom.primary, default.primary);
-        assert_eq!(custom.primary.len(), 7);
+        assert_eq!(custom.primary.len(), 9);
     }
 
     #[test]

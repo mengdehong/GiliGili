@@ -225,7 +225,7 @@ pub(super) fn document(
 /// Bounded by both document count and an estimate of the Rust allocations.
 /// Only the active grid (or one of the limited back-stack grids) owns a cache.
 /// Its documents never go to a serialized snapshot.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct PostCache {
     entries: std::collections::VecDeque<(Arc<Document>, usize)>,
     bytes: usize,
