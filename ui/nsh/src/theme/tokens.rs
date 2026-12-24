@@ -119,9 +119,9 @@ pub mod player {
     pub const COVER_BADGE: u32 = 0x0d1014;
     pub const COVER_BADGE_ALPHA: f32 = 0.82;
     /// Deep edge opacity for top/bottom video scrims so white text stays crisp over white frames.
-    pub const HUD_BAR_ALPHA: f32 = 0.88;
+    pub const HUD_BAR_ALPHA: f32 = 0.83;
     /// Smooth mid-stop opacity for multi-layer top/bottom player scrims.
-    pub const HUD_SCRIM_MID_ALPHA: f32 = 0.48;
+    pub const HUD_SCRIM_MID_ALPHA: f32 = 0.43;
     /// High-opacity surface alpha for Phone/Portrait Bottom Sheets so background never bleeds through.
     pub const SHEET_OPAQUE_ALPHA: f32 = 0.98;
     /// High-opacity surface alpha for TV/Landscape Right Drawers.
@@ -134,37 +134,10 @@ pub mod player {
     pub const HEATMAP_ALPHA: f32 = 0.22;
     /// Subtle bottom cover gradient scrim alpha for duration badge legibility on bright thumbnails.
     pub const COVER_SCRIM_ALPHA: f32 = 0.68;
-    /// Obsidian glass resting HUD pill fill (`rgba(15, 18, 22, 0.62)`).
-    /// Stays razor-sharp over both dark video frames and bright burned-in subtitles.
-    pub const HUD_PILL_BG: u32 = 0x0f1216;
-    pub const HUD_PILL_ALPHA: f32 = 0.62;
-    pub const HUD_PILL_BORDER_ALPHA: f32 = 0.14;
-    pub const HUD_PILL_HOVER_ALPHA: f32 = 0.84;
-    pub const HUD_PILL_ACTIVE_ALPHA: f32 = 0.18;
     /// Floating circular overlay button fill (`rgba(15, 18, 22, 0.76)`).
     pub const FLOATING_BTN_BG: u32 = 0x0f1216;
     pub const FLOATING_BTN_ALPHA: f32 = 0.76;
     pub const FLOATING_BTN_BORDER_ALPHA: f32 = 0.14;
-
-    /// Obsidian glass resting HUD pill background (`rgba(15, 18, 22, 0.62)`).
-    pub fn hud_pill_bg() -> Rgba {
-        rgb(HUD_PILL_BG).opacity(HUD_PILL_ALPHA)
-    }
-
-    /// Subtle white rim for obsidian glass HUD pills (`rgba(255, 255, 255, 0.14)`).
-    pub fn hud_pill_border() -> Rgba {
-        rgb(0xffffff).opacity(HUD_PILL_BORDER_ALPHA)
-    }
-
-    /// Hover fill for obsidian glass HUD pills.
-    pub fn hud_pill_hover() -> Rgba {
-        rgb(super::POPOVER).opacity(HUD_PILL_HOVER_ALPHA)
-    }
-
-    /// Active borderless HUD pill background (`rgba(ACCENT, 0.18)`).
-    pub fn hud_pill_active_bg() -> Rgba {
-        rgb(super::ACCENT).opacity(HUD_PILL_ACTIVE_ALPHA)
-    }
 
     /// Translucent obsidian fill for floating overlay buttons (`rgba(15, 18, 22, 0.76)`).
     pub fn floating_btn_bg() -> Rgba {
@@ -342,9 +315,6 @@ mod tests {
             assert!(player::SHEET_OPAQUE_ALPHA >= 0.98);
             assert!(player::TV_DRAWER_ALPHA >= 0.95);
             assert!(player::HEATMAP_ALPHA <= 0.25);
-            assert!(player::HUD_PILL_BG == BG);
-            assert!(player::HUD_PILL_ALPHA >= 0.60 && player::HUD_PILL_ALPHA <= 0.70);
-            assert!(player::HUD_PILL_BORDER_ALPHA >= 0.12 && player::HUD_PILL_BORDER_ALPHA <= 0.18);
         }
         assert!(icons::LOCK.contains("viewBox=\"0 0 24 24\""));
         assert!(icons::UNLOCK.contains("viewBox=\"0 0 24 24\""));

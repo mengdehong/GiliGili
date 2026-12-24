@@ -519,7 +519,7 @@ impl UiContext {
 
     /// Whether the inline/fullscreen HUD has room for +/-15s skip buttons.
     pub fn player_shows_skip_buttons(&self, stage_width: f32) -> bool {
-        !self.is_phone() && stage_width >= 560.
+        !self.is_phone() && stage_width >= 680.
     }
 
     pub(crate) fn playback_panel_insets(&self) -> Inset {

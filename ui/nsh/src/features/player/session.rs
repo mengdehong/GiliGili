@@ -982,6 +982,7 @@ impl Player {
             tv: policy.is_tv(),
             phone: policy.is_phone(),
             small: !policy.player_shows_skip_buttons(stage_w),
+            compact: stage_w < COMPACT_WIDTH,
             offline: self.offline.is_some(),
             audio_only: self.mode.get_untracked().audio_only(),
             background_audio: self.shell.background_audio,

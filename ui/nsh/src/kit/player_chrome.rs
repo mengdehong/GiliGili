@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use crate::{
     kit::{
         controls::{inset_divider, switch_row},
-        focus::{focus_border_width, reveal_focused, shows_focus},
+        focus::{focus_border_width, focus_ring_only, reveal_focused, shows_focus},
         sheet::{SheetConfig, SheetPresentation, adaptive_sheet, sheet_row},
     },
     policy::UiContext,
@@ -100,8 +100,42 @@ pub fn hud_bar_container(ctx: Memo<UiContext>, fullscreen: bool) -> View {
         })
 }
 
-/// Consistent circular translucent obsidian overlay button (`rgba(15,18,22,0.76)` with
-/// subtle `rgba(255,255,255,0.14)` ring) used for floating Back, Lock, and Rotate controls.
+fn hud_target(
+    ctx: Memo<UiContext>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let size = move || {
+        px(ControlScale::for_distance(ctx.get().distance)
+            .button
+            .max(44.))
+    };
+    focus_ring_only(
+        view()
+            .min_w(size)
+            .h(size)
+            .flex_none()
+            .items_center()
+            .justify_center(),
+        ctx,
+        focused,
+        tokens::radius::SM,
+    )
+    .bg(move || {
+        if shows_focus(ctx.get(), focused()) {
+            rgb(tokens::FOCUS_SURFACE)
+        } else {
+            tokens::transparent()
+        }
+    })
+    .hover(|s| s.bg(rgb(0xffffff).opacity(0.13)))
+    .active(|s| s.opacity(0.72))
+    .role(AccessibilityRole::Button)
+    .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
+    .on_press(on_press)
+}
+
 pub fn floating_pill_button(
     ctx: Memo<UiContext>,
     glyph: &'static str,
@@ -109,47 +143,9 @@ pub fn floating_pill_button(
     focused: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    view()
-        .size(move || px(ControlScale::for_distance(ctx.get().distance).button))
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else {
-                tokens::player::floating_btn_bg()
-            }
-        })
-        .border(move || {
-            px(if shows_focus(ctx.get(), focused()) {
-                focus_border_width(ctx.get())
-            } else {
-                1.
-            })
-        })
-        .border_color(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else {
-                tokens::player::floating_btn_border()
-            }
-        })
-        .hover(|s| s.bg(tokens::player::floating_btn_hover()))
-        .active(|s| s.opacity(0.75))
-        .role(AccessibilityRole::Button)
-        .label(name)
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-        .on_press(on_press)
-        .child(dynamic(move || {
-            let size = ControlScale::for_distance(ctx.get().distance).icon;
-            icon(glyph, size, || rgb(tokens::player::INK))
-        }))
+    hud_icon_button(ctx, glyph, name, focused, || false, on_press)
 }
 
-/// Floating translucent Back pill rendered on the video scrim (used on Tablet & Phone
-/// Detail inline players so titles never print twice).
 pub fn floating_back_button(
     ctx: Memo<UiContext>,
     focused: impl Fn() -> bool + Copy + 'static,
@@ -158,11 +154,6 @@ pub fn floating_back_button(
     floating_pill_button(ctx, BACK, "返回", focused, on_press).test_id("player-floating-back")
 }
 
-/// Unified obsidian glass VOD + Live HUD icon button.
-///
-/// Resting: `HUD_PILL_BG` (`rgba(15,18,22,0.62)`) + subtle `1px` `hud_pill_border()`.
-/// Active: crisp `ACCENT` ink + soft accent tint.
-/// Focused (TV/keyboard): `FOCUS_SURFACE` lift + crisp `FOCUS_RING`.
 pub fn hud_icon_button(
     ctx: Memo<UiContext>,
     glyph: &'static str,
@@ -171,55 +162,28 @@ pub fn hud_icon_button(
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    view()
-        .size(move || px(ControlScale::for_distance(ctx.get().distance).button))
-        .flex_none()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border(move || {
-            px(if shows_focus(ctx.get(), focused()) {
-                focus_border_width(ctx.get())
-            } else {
-                1.
-            })
-        })
-        .border_color(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else {
-                tokens::player::hud_pill_border()
-            }
-        })
-        .bg(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else if active() {
-                tokens::player::hud_pill_active_bg()
-            } else {
-                tokens::player::hud_pill_bg()
-            }
-        })
-        .hover(|s| s.bg(tokens::player::hud_pill_hover()))
-        .active(|s| s.opacity(0.74))
-        .role(AccessibilityRole::Button)
+    hud_target(ctx, focused, active, on_press)
         .label(name)
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-        .on_press(on_press)
         .child(dynamic(move || {
             let size = ControlScale::for_distance(ctx.get().distance).icon;
-            icon(glyph, size, move || {
-                rgb(if shows_focus(ctx.get(), focused()) || active() {
-                    tokens::ACCENT
-                } else {
-                    tokens::player::INK
+            view()
+                .size(px(size + 10.))
+                .items_center()
+                .justify_center()
+                .rounded(px(tokens::radius::SM))
+                .bg(move || {
+                    if active() {
+                        rgb(tokens::ACCENT).opacity(0.16)
+                    } else {
+                        tokens::transparent()
+                    }
                 })
-            })
+                .child(icon(glyph, size, move || {
+                    rgb(if active() { tokens::ACCENT } else { 0xffffff })
+                }))
         }))
 }
 
-/// Unified obsidian glass VOD + Live HUD text chip (e.g. `1080P`, `1.25×`, `选集`, `弹幕`, `更多`).
 pub fn hud_chip(
     ctx: Memo<UiContext>,
     caption: impl IntoReactive<SharedString>,
@@ -229,59 +193,13 @@ pub fn hud_chip(
 ) -> View {
     let caption = caption.into_reactive();
     let label_a11y = caption.clone();
-    view()
-        .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
-        .px(move || {
-            px(if ctx.get().is_tv() {
-                tokens::space::LG
-            } else {
-                tokens::space::MD
-            })
-        })
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border(move || {
-            px(if shows_focus(ctx.get(), focused()) {
-                focus_border_width(ctx.get())
-            } else {
-                1.
-            })
-        })
-        .border_color(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else {
-                tokens::player::hud_pill_border()
-            }
-        })
-        .bg(move || {
-            if shows_focus(ctx.get(), focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else if active() {
-                tokens::player::hud_pill_active_bg()
-            } else {
-                tokens::player::hud_pill_bg()
-            }
-        })
-        .hover(|s| s.bg(tokens::player::hud_pill_hover()))
-        .active(|s| s.opacity(0.74))
-        .role(AccessibilityRole::Button)
+    hud_target(ctx, focused, active, on_press)
+        .px(move || px(if ctx.get().is_tv() { 8. } else { 3. }))
         .label(move || label_a11y.get())
-        .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-        .on_press(on_press)
         .child(
             text(caption)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(move || {
-                    rgb(if shows_focus(ctx.get(), focused()) || active() {
-                        tokens::ACCENT
-                    } else {
-                        tokens::player::INK
-                    })
-                })
+                .text_color(move || rgb(if active() { tokens::ACCENT } else { 0xffffff }))
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         )
@@ -332,9 +250,15 @@ pub fn status_overlay(
             .label(caption)
             .h(move || px(ControlScale::for_distance(ctx.get().distance).pill_height))
             .px(px(tokens::space::XL))
-            .rounded_full()
-            .bg(rgb(tokens::FOCUS_SURFACE))
-            .border(move || px(focus_border_width(ctx.get())))
+            .rounded(px(tokens::radius::SM))
+            .bg(rgb(tokens::ACCENT).opacity(0.13))
+            .border(move || {
+                px(if ctx.get().shows_focus_ring() {
+                    focus_border_width(ctx.get())
+                } else {
+                    0.
+                })
+            })
             .border_color(rgb(tokens::FOCUS_RING))
             .items_center()
             .justify_center()

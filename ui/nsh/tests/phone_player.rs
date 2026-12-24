@@ -9,7 +9,7 @@ use serde_json::json;
 
 #[test]
 #[ignore = "uses public video metadata"]
-fn portrait_playback_controls_share_one_row_and_preserve_touch_targets() -> Result<(), String> {
+fn portrait_timeline_spans_above_one_row_of_touch_targets() -> Result<(), String> {
     let (_dir, mut ui) = guest_with_device(false, true, false, false, Some(320))?;
     ui.set_viewport(Size {
         width: px(320.),
@@ -33,11 +33,14 @@ fn portrait_playback_controls_share_one_row_and_preserve_touch_targets() -> Resu
         ui.wait_for("id:player-progress")?;
         let s = ui.screen();
         let stage = s.layout("id:player-stage")?.ok_or("stage")?.bounds;
+        let track = s.layout("id:player-progress")?.ok_or("progress")?;
+        assert!(!track.hidden && !track.clipped);
+        assert!(track.bounds.size.width.0 >= width - 24.);
+        assert!(track.bounds.size.height.0 >= 44.);
         let mut edge = stage.origin.x.0;
         for name in [
             "id:player-play",
             "id:player-time",
-            "id:player-progress",
             "id:player-danmaku",
             "id:player-tracks",
             "id:player-fullscreen",
@@ -51,6 +54,7 @@ fn portrait_playback_controls_share_one_row_and_preserve_touch_targets() -> Resu
                 b
             );
             assert!(b.origin.x.0 >= edge - 0.1, "{name}");
+            assert!(b.origin.y.0 >= track.bounds.origin.y.0 + track.bounds.size.height.0 - 0.1);
             edge = b.origin.x.0 + b.size.width.0;
             assert!(
                 (b.origin.y.0 + b.size.height.0 - stage.origin.y.0 - stage.size.height.0).abs()
@@ -58,7 +62,7 @@ fn portrait_playback_controls_share_one_row_and_preserve_touch_targets() -> Resu
                 "{name}"
             );
         }
-        assert!((edge - width).abs() < 1.);
+        assert!((edge - (width - 4.)).abs() < 1.);
         ui.clear_commands();
         ui.drag(
             "id:player-progress",

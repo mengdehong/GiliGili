@@ -172,14 +172,14 @@ enum Tool {
     Play,
     Rewind,
     Forward,
-    Sound,
     Episodes,
     Related,
     Comments,
     Danmaku,
-    Subtitles,
     Video,
     Rate,
+    Subtitles,
+    Sound,
     More,
     Expand,
     Fit,
@@ -196,14 +196,14 @@ impl Tool {
         Self::Play,
         Self::Rewind,
         Self::Forward,
-        Self::Sound,
         Self::Episodes,
         Self::Related,
         Self::Comments,
         Self::Danmaku,
-        Self::Subtitles,
         Self::Video,
         Self::Rate,
+        Self::Subtitles,
+        Self::Sound,
         Self::More,
         Self::Expand,
         Self::Fit,
@@ -216,8 +216,11 @@ impl Tool {
     ];
 }
 
-#[derive(Clone, Copy, Default)]
+const COMPACT_WIDTH: f32 = 540.;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Toolbar {
+    compact: bool,
     tv: bool,
     phone: bool,
     small: bool,
@@ -242,41 +245,19 @@ impl Toolbar {
             Tool::Comments => return self.full && !self.phone && self.has_comments,
             _ => {}
         }
-        if self.tv {
-            // TV slim bar: 6-7 focused items, zero touch-only lock shield or +/-15s buttons.
-            return match tool {
-                Tool::Play | Tool::Rate | Tool::More => true,
-                Tool::Video => !self.offline,
-                Tool::Danmaku => !self.audio_only,
-                Tool::Sound => self.audio_only,
-                Tool::Expand => !self.full,
-                _ => false,
-            };
-        }
-        if self.phone && !self.full {
-            // Portrait Phone minimal inline HUD: 5 bottom controls + top-right PiP / More.
-            return match tool {
-                Tool::Play | Tool::Expand | Tool::More => true,
-                Tool::Danmaku => !self.audio_only,
-                Tool::Video => !self.offline,
-                Tool::Rate => self.offline || self.audio_only,
-                Tool::Sound => self.audio_only,
-                Tool::Picture => self.pip && !self.audio_only,
-                Tool::Background => self.background_audio && self.audio_only,
-                _ => false,
-            };
-        }
-        // Tablet inline/fullscreen and Phone Landscape fullscreen.
         match tool {
-            Tool::Play | Tool::Sound | Tool::Rate | Tool::Expand | Tool::More => true,
-            Tool::Rewind | Tool::Forward => !self.phone && !self.small,
+            Tool::Play | Tool::More => true,
+            Tool::Expand => !self.tv || !self.full,
+            Tool::Sound => !self.compact || self.audio_only,
+            Tool::Rate => !self.compact || self.offline || self.audio_only || self.tv,
+            Tool::Rewind | Tool::Forward => !self.tv && !self.phone && !self.small,
             Tool::Video => !self.offline,
             Tool::Danmaku => !self.audio_only,
-            Tool::Subtitles => !self.audio_only && !self.small,
-            Tool::Picture => self.pip && !self.audio_only,
-            Tool::Background => self.background_audio && self.audio_only,
-            Tool::Rotate => self.rotate && self.full && !self.audio_only,
-            Tool::Lock => self.full && !self.audio_only,
+            Tool::Subtitles => !self.audio_only && !self.compact,
+            Tool::Picture => !self.tv && self.pip && !self.audio_only,
+            Tool::Background => !self.tv && self.background_audio && self.audio_only,
+            Tool::Rotate => !self.tv && self.rotate && self.full && !self.audio_only,
+            Tool::Lock => !self.tv && self.full && !self.audio_only,
             _ => false,
         }
     }
@@ -512,14 +493,8 @@ impl Player {
             .on_layout(move |bounds: &Bounds<Points>| {
                 width.set(bounds.size.width.0);
                 height.set(bounds.size.height.0.max(1.));
-                if !self
-                    .shell
-                    .policy_untracked()
-                    .player_shows_skip_buttons(bounds.size.width.0)
-                    && matches!(
-                        self.tool.get_untracked(),
-                        Some(Tool::Rewind | Tool::Forward)
-                    )
+                if let Some(tool) = self.tool.get_untracked()
+                    && !self.toolbar().visible(tool)
                 {
                     self.tool.set(Some(Tool::Play));
                 }
@@ -708,16 +683,16 @@ mod tests {
             has_comments: true,
             ..Toolbar::default()
         };
-        assert_eq!(bar.step(Some(Tool::Sound), true), Some(Tool::Related));
+        assert_eq!(bar.step(Some(Tool::Forward), true), Some(Tool::Related));
         assert_eq!(bar.step(Some(Tool::Related), true), Some(Tool::Comments));
         bar.has_episodes = true;
-        assert_eq!(bar.step(Some(Tool::Sound), true), Some(Tool::Episodes));
+        assert_eq!(bar.step(Some(Tool::Forward), true), Some(Tool::Episodes));
         assert_eq!(bar.step(Some(Tool::Episodes), true), Some(Tool::Comments));
         bar.phone = true;
         assert_eq!(bar.step(Some(Tool::Episodes), true), Some(Tool::Danmaku));
         bar.phone = false;
         bar.full = false;
-        assert_eq!(bar.step(Some(Tool::Sound), true), Some(Tool::Danmaku));
+        assert_eq!(bar.step(Some(Tool::Forward), true), Some(Tool::Danmaku));
     }
 
     #[test]
@@ -744,13 +719,16 @@ mod tests {
             .into_iter()
             .filter(|&t| tv_full.visible(t))
             .count();
-        assert_eq!(count, 7);
+        assert!(tv_full.visible(Tool::Sound));
+        assert!(tv_full.visible(Tool::Subtitles));
+        assert_eq!(count, 9);
     }
 
     #[test]
     fn phone_inline_toolbar_has_minimal_five_bottom_controls_plus_more() {
         let phone = Toolbar {
             phone: true,
+            compact: true,
             full: false,
             pip: true,
             ..Toolbar::default()
@@ -760,6 +738,8 @@ mod tests {
         assert!(phone.visible(Tool::Video));
         assert!(phone.visible(Tool::Expand));
         assert!(phone.visible(Tool::More));
+        assert!(!phone.visible(Tool::Rate));
+        assert!(!phone.visible(Tool::Subtitles));
         assert!(phone.visible(Tool::Picture));
         assert!(!phone.visible(Tool::Rewind));
         assert!(!phone.visible(Tool::Forward));
