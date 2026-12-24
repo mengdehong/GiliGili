@@ -8,8 +8,13 @@ fn tablet_previews_custom_danmaku_and_separate_caption_sizes() -> Result<(), Str
     let (_root, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;
+    ui.press("id:settings-viewing")?;
     ui.press("id:settings-cat-3")?;
     ui.wait_for("id:caption-preview")?;
+    assert!(!Preferences::load().map_err(|_| "subtitles")?.drag_captions);
+    ui.press("id:settings-drag-captions")?;
+    ui.wait_for("text:已保存")?;
+    assert!(Preferences::load().map_err(|_| "subtitles")?.drag_captions);
     ui.press("id:settings-caption-fullscreen-scale")?;
     ui.press("id:setting-choice-3")?;
     ui.wait_for("id:settings-caption-fullscreen-scale >> text:120%")?;

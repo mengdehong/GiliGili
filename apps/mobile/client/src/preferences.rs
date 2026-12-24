@@ -36,6 +36,7 @@ pub enum CaptionPosition {
     Bottom,
     Raised,
     Top,
+    Custom(u8),
 }
 
 impl CaptionPosition {
@@ -46,6 +47,20 @@ impl CaptionPosition {
             Self::Bottom => "底部",
             Self::Raised => "上移",
             Self::Top => "顶部",
+            Self::Custom(_) => "自定义",
+        }
+    }
+
+    pub fn choices(self) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .chain(matches!(self, Self::Custom(_)).then_some(self))
+    }
+
+    pub fn fraction(self) -> Option<f32> {
+        match self {
+            Self::Custom(percent) => Some(f32::from(percent.min(100)) / 100.),
+            _ => None,
         }
     }
 }
@@ -256,6 +271,7 @@ pub struct Preferences {
     pub danmaku: crate::comments::Comments,
     pub subtitle_policy: SubtitlePolicy,
     pub caption_position: CaptionPosition,
+    pub drag_captions: bool,
     pub caption_scale: u16,
     pub fullscreen_caption_scale: Option<u16>,
     pub caption_style: subtitles::CaptionStyle,
@@ -311,6 +327,7 @@ impl Default for Preferences {
             danmaku: crate::comments::Comments::default(),
             subtitle_policy: SubtitlePolicy::default(),
             caption_position: CaptionPosition::default(),
+            drag_captions: player.subtitles.draggable,
             caption_scale: 100,
             fullscreen_caption_scale: None,
             caption_style: Default::default(),
@@ -464,6 +481,9 @@ impl Preferences {
 
     pub fn normalized(mut self) -> Self {
         self.card_widths.normalize();
+        if matches!(self.caption_position, CaptionPosition::Custom(101..)) {
+            self.caption_position = CaptionPosition::default();
+        }
         for (buffer, default) in [
             (&mut self.vod_buffer, Buffer::VOD),
             (&mut self.live_buffer, Buffer::LIVE),
@@ -584,6 +604,7 @@ impl Preferences {
             danmaku: field(&map, "danmaku", default.danmaku),
             subtitle_policy: field(&map, "subtitle_policy", default.subtitle_policy),
             caption_position: field(&map, "caption_position", default.caption_position),
+            drag_captions: field(&map, "drag_captions", default.drag_captions),
             caption_scale: field(&map, "caption_scale", default.caption_scale),
             fullscreen_caption_scale: field(&map, "fullscreen_caption_scale", None),
             caption_style: field(&map, "caption_style", default.caption_style),

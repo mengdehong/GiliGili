@@ -140,6 +140,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         stage.setBackgroundColor(Color.BLACK);
         output = new VideoOutput(stage);
         overlay = new VideoOverlay(this.context);
+        overlay.onCaptionBounds(bounds -> events.emit("captionBounds", bounds));
         stage.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         stage.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {
@@ -195,7 +196,9 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                 if (value instanceof Map<?, ?> params) {
                     overlay.setCaptionLayout(String.valueOf(params.get("position")),
                             params.get("top") instanceof Number top ? top.floatValue() : 0,
-                            params.get("bottom") instanceof Number bottom ? bottom.floatValue() : 0);
+                            params.get("bottom") instanceof Number bottom ? bottom.floatValue() : 0,
+                            params.get("custom") instanceof Number fraction ? fraction.floatValue() : Float.NaN,
+                            Boolean.TRUE.equals(params.get("draggable")));
                 }
                 return;
             }

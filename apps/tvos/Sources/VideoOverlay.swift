@@ -42,6 +42,16 @@ final class GiliGiliVideoOverlay: UIView {
     private var subtitle: GiliGiliOverlayGlyphLayer?
     private var subtitleIndex: Int?
     private var placement = "bottom"
+    private var customPosition: CGFloat?
+    private var draggable = false
+    private struct CaptionHit: Equatable {
+        let id: Int64
+        let rect: CGRect
+        let start: CGFloat
+        let travel: CGFloat
+    }
+    private var lastHit: CaptionHit?
+    var captionBounds: (([String: Any]) -> Void)?
     private var controlsTop: CGFloat = 0
     private var controlsBottom: CGFloat = 0
 
@@ -117,8 +127,10 @@ final class GiliGiliVideoOverlay: UIView {
         sessionID = id
         refresh()
     }
-    func setCaptionLayout(position: String, top: CGFloat, bottom: CGFloat) {
+    func setCaptionLayout(position: String, top: CGFloat, bottom: CGFloat, custom: CGFloat?, draggable: Bool) {
         placement = position
+        self.draggable = draggable
+        customPosition = custom.flatMap { (0...1).contains($0) ? $0 : nil }
         controlsTop = max(0, min(1, top))
         controlsBottom = max(0, min(1, bottom))
         if layout != nil { refresh() }
@@ -273,10 +285,14 @@ final class GiliGiliVideoOverlay: UIView {
         if let cue {
             let height = cue.glyph.height
             let y: CGFloat
-            switch placement {
-            case "top": y = bounds.height * 0.05 + layout.captionMargin
-            case "raised": y = bounds.height * 0.78 - height - layout.captionMargin
-            default: y = bounds.height - max(20, bounds.height * 0.05) - height - layout.captionMargin
+            if let customPosition {
+                y = layout.captionMargin + max(0, bounds.height - height - 2 * layout.captionMargin) * customPosition
+            } else {
+                switch placement {
+                case "top": y = bounds.height * 0.05 + layout.captionMargin
+                case "raised": y = bounds.height * 0.78 - height - layout.captionMargin
+                default: y = bounds.height - max(20, bounds.height * 0.05) - height - layout.captionMargin
+                }
             }
             subtitleFrame = CGRect(x: (bounds.width - cue.glyph.width) / 2,
                                    y: max(0, min(bounds.height - lower - height, max(y, upper))),
@@ -294,6 +310,7 @@ final class GiliGiliVideoOverlay: UIView {
             subtitle = nil
             subtitleIndex = nil
         }
+        publishCaption(subtitleFrame, margin: layout.captionMargin)
         var keep: Set<Int> = []
         moving.removeAll(keepingCapacity: true)
         var bytes = 0.0
@@ -396,7 +413,33 @@ final class GiliGiliVideoOverlay: UIView {
         boundaryTime = .infinity
     }
 
+    private func publishCaption(_ glyph: CGRect, margin: CGFloat) {
+        let travel = bounds.height - glyph.height - margin * 2
+        guard draggable, !glyph.isNull, travel > 1, let stage = superview,
+              stage.bounds.width > 0, stage.bounds.height > 0 else {
+            if let hit = lastHit {
+                lastHit = nil
+                captionBounds?(["id": hit.id])
+            }
+            return
+        }
+        let rect = convert(glyph, to: stage).intersection(stage.bounds)
+        guard !rect.isEmpty else {
+            publishCaption(.null, margin: 0)
+            return
+        }
+        let hit = CaptionHit(id: sessionID,
+                             rect: rect.applying(CGAffineTransform(scaleX: 1 / stage.bounds.width, y: 1 / stage.bounds.height)),
+                             start: max(0, min(1, (glyph.minY - margin) / travel)),
+                             travel: travel / stage.bounds.height)
+        guard hit != lastHit else { return }
+        lastHit = hit
+        captionBounds?(["id": hit.id, "rect": [hit.rect.minX, hit.rect.minY, hit.rect.maxX, hit.rect.maxY],
+                        "start": hit.start, "travel": hit.travel])
+    }
+
     private func clearLayers() {
+        publishCaption(.null, margin: 0)
         for layer in visible.values { layer.removeFromSuperlayer() }
         visible.removeAll(keepingCapacity: false)
         moving.removeAll(keepingCapacity: false)

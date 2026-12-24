@@ -85,6 +85,7 @@ pub unsafe extern "C" fn giligili_install(
         "offline": false,
         "audio_disconnect": true,
         "playback_tuning": true,
+        "caption_drag": true,
         "clipboard": !TV,
         "system_menu": TV,
         "fullscreen_input": TV,

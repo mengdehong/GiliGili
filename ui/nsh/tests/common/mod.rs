@@ -133,7 +133,7 @@ pub fn guest_with_device(
     };
     cfg.support_dir = Some(dir.join("runtime"));
     cfg.data_dir = Some(dir.join("state"));
-    let launch = json!({"tv":tv, "smallest_width_dp":smallest_width_dp, "can_rotate":false, "online_audio":true, "system_media":true, "audio_disconnect":true,"playback_tuning":true, "background_audio":!tv, "pip":pip, "secure_storage":secure_storage, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
+    let launch = json!({"tv":tv, "smallest_width_dp":smallest_width_dp, "can_rotate":false, "online_audio":true, "system_media":true, "audio_disconnect":true,"playback_tuning":true,"caption_drag":true, "background_audio":!tv, "pip":pip, "secure_storage":secure_storage, "system_menu":true, "offline":offline, "incoming":true,"clipboard":true,
         "files":dir.join("files"),"cache":dir.join("cache")});
     cfg.host
         .send("giligili.environment", launch)

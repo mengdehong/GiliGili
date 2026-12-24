@@ -158,19 +158,30 @@ public final class OverlayTest {
                 float original = lower.getTranslationY();
                 float height = ((ViewGroup) overlay.getParent()).getHeight();
                 float bars = height - overlay.getBottom();
-                overlay.setCaptionLayout("bottom", 0, (bars + 140) / height);
+                var events = new ArrayList<java.util.Map<String, Object>>();
+                overlay.onCaptionBounds(events::add);
+                overlay.setCaptionLayout("bottom", 0, 0, 0.5f, true);
+                require(Math.abs(lower.getTranslationY() + lower.getHeight() / 2f - overlay.getHeight() / 2f) < 1,
+                        "custom position follows the picture, not the letterbox");
+                require(events.size() == 1 && events.get(0).get("rect") instanceof java.util.List<?> rect
+                        && rect.size() == 4 && Math.abs((float) rect.get(1) * height - overlay.getTop()
+                        - lower.getTranslationY()) < 1, "caption hit area follows the paused glyph");
+                overlay.setCaptionLayout("bottom", 0, 0, 0.5f, true);
+                require(events.size() == 1, "unchanged caption bounds stay idle");
+                overlay.setCaptionLayout("bottom", 0, (bars + 140) / height, Float.NaN, false);
+                require(events.size() == 2 && !events.get(1).containsKey("rect"), "disabling drag clears caption bounds");
                 require(lower.getTranslationY() + lower.getHeight() * lower.getScaleY() <= overlay.getHeight() - 139,
                         "paused caption clears measured controls in the picture, excluding letterbox");
-                overlay.setCaptionLayout("raised", 0, 0);
+                overlay.setCaptionLayout("raised", 0, 0, Float.NaN, false);
                 require(lower.getTranslationY() < original, "raised caption clears embedded text area");
-                overlay.setCaptionLayout("top", (overlay.getTop() + 85) / height, 0);
+                overlay.setCaptionLayout("top", (overlay.getTop() + 85) / height, 0, Float.NaN, false);
                 require(Math.abs(lower.getTranslationY() - 85) < 1, "top caption stays below toolbar");
-                overlay.setCaptionLayout("bottom", 0, 0);
+                overlay.setCaptionLayout("bottom", 0, 0, Float.NaN, false);
                 require(Math.abs(original - lower.getTranslationY()) < 1 && upper.getAlpha() == 1,
                         "removing controls restores both layers");
                 require(overlay.metrics().clockUpdates() == ticks && overlay.metrics().planReady(),
                         "placement changes need neither a clock tick nor a new timeline");
-                overlay.setCaptionLayout("top", 0, 0);
+                overlay.setCaptionLayout("top", 0, 0, Float.NaN, false);
                 JSONObject style = new JSONObject().put("opacity", 0).put("outline", 0).put("weight", 700)
                         .put("sideMargin", 8).put("bottomMargin", 10);
                 JSONObject cue = new JSONObject().put("startMs", 0).put("endMs", 4000).put("text", "字幕");

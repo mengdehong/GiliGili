@@ -16,6 +16,9 @@ import androidx.media3.common.Player;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -96,6 +99,11 @@ public final class VideoOverlay extends ViewGroup {
     private Cue currentCue;
     private String placement = "bottom";
     private float insetTop, insetBottom;
+    private float customPosition = Float.NaN;
+    private Consumer<Map<String, Object>> captionBounds;
+    private boolean draggable;
+    private CaptionHit lastHit;
+    private record CaptionHit(long id, float left, float top, float right, float bottom, float start, float travel) {}
     private long sessionId = -1, lastPosition = -1, subtitleBoundary = Long.MAX_VALUE, layerBytes;
     private int cursor;
     private boolean active = true, danmakuEnabled = true, subtitlesEnabled = true;
@@ -216,8 +224,14 @@ public final class VideoOverlay extends ViewGroup {
         if (value && plan == null) requestPlan(); else tick();
     }
 
-    public void setCaptionLayout(String position, float top, float bottom) {
+    void onCaptionBounds(Consumer<Map<String, Object>> listener) {
+        captionBounds = listener;
+    }
+
+    public void setCaptionLayout(String position, float top, float bottom, float custom, boolean draggable) {
         if (released) return;
+        this.draggable = draggable;
+        customPosition = custom >= 0 && custom <= 1 ? custom : Float.NaN;
         placement = position;
         insetTop = Float.isFinite(top) ? Math.max(0, Math.min(1, top)) : 0;
         insetBottom = Float.isFinite(bottom) ? Math.max(0, Math.min(1, bottom)) : 0;
@@ -603,7 +617,8 @@ public final class VideoOverlay extends ViewGroup {
             float bottom = Math.max(0, h - clearBottom());
             float scale = Math.max(.6f, Math.min(1f, (h - top - bottom) / subtitle.boxHeight));
             float height = subtitle.boxHeight * scale;
-            float target = switch (placement) {
+            float travel = Math.max(0, h - height - 2 * plan.caption.margin);
+            float target = Float.isFinite(customPosition) ? plan.caption.margin + travel * customPosition : switch (placement) {
                 case "top" -> h * .05f + plan.caption.margin;
                 case "raised" -> h * .78f - height - plan.caption.margin;
                 default -> h - plan.subtitleLane * currentCue.lines.length - plan.subtitleSize * .23f - subtitle.baseline - plan.caption.margin;
@@ -614,8 +629,31 @@ public final class VideoOverlay extends ViewGroup {
             subtitle.setScaleX(scale);
             subtitle.setScaleY(scale);
             subtitle.setTranslationY(Math.min(limit, Math.max(target, top)));
-        }
+            if (draggable && travel > 1 && getParent() instanceof View stage
+                    && stage.getWidth() > 0 && stage.getHeight() > 0) {
+                float x = getLeft() + subtitle.getTranslationX() + subtitle.boxWidth * (1 - scale) / 2;
+                float y = getTop() + subtitle.getTranslationY();
+                float start = (subtitle.getTranslationY() - plan.caption.margin) / travel;
+                publishHit(new CaptionHit(plan.id, Math.max(0, x / stage.getWidth()),
+                        Math.max(0, y / stage.getHeight()),
+                        Math.min(1, (x + subtitle.boxWidth * scale) / stage.getWidth()),
+                        Math.min(1, (y + height) / stage.getHeight()),
+                        Math.max(0, Math.min(1, start)), travel / stage.getHeight()));
+            } else publishHit(null);
+        } else publishHit(null);
         for (Active item : visible) maskBehindCaption(item.glyph);
+    }
+
+    private void publishHit(CaptionHit hit) {
+        if (released || captionBounds == null || java.util.Objects.equals(hit, lastHit)) return;
+        CaptionHit previous = lastHit;
+        lastHit = hit;
+        if (hit == null) {
+            captionBounds.accept(Map.of("id", previous.id));
+        } else {
+            captionBounds.accept(Map.of("id", hit.id, "rect", List.of(hit.left, hit.top, hit.right, hit.bottom),
+                    "start", hit.start, "travel", hit.travel));
+        }
     }
 
     private float stageHeight() {
@@ -645,6 +683,7 @@ public final class VideoOverlay extends ViewGroup {
         for (int i = visible.size() - 1; i >= 0; i--) retire(i);
         if (subtitle != null) subtitle.clear();
         currentCue = null;
+        publishHit(null);
         subtitleBoundary = 0;
         lastPosition = -1;
     }

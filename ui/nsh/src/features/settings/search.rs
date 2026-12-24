@@ -45,6 +45,7 @@ impl Hit {
             Setting::PreferredCodec => "解码 HEVC AVC AV1 H264 H265",
             Setting::CheckVisibility => "评论 回复 发布后防吞检测",
             Setting::VolumeBalance => "响度 音量增益",
+            Setting::DragCaptions => "拖拽字幕 字幕位置",
             Setting::ProgressStyle => "底部进度条 细线 隐藏",
             Setting::EnterFullscreen => "默认全屏 自动全屏",
             Setting::VodDuration | Setting::LiveDuration => "预读时间 网络卡顿",

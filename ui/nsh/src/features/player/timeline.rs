@@ -280,9 +280,12 @@ impl Player {
     pub(super) fn end_sample(self) {
         if let Some(drag) = self.guide.gesture.replace(None)
             && drag.mode == Mode::Vertical
-            && let Some(level) = drag.level
         {
-            level.cancel(self);
+            match drag.vertical {
+                Some(Vertical::Level(level)) => level.cancel(self),
+                Some(Vertical::Caption(_)) => self.caption_preview.set(None),
+                None => {}
+            }
         }
         if self.scrub.get_untracked().is_none() {
             return;
@@ -329,13 +332,16 @@ impl Player {
             self.end_sample();
             self.levels.clear();
             let width = bar.unwrap_or_else(|| self.width.get_untracked()).max(1.);
-            let level = if bar.is_none() {
-                self.start_level(point.location.x.0 / width, height)
-            } else {
+            let vertical = if bar.is_some() {
                 None
+            } else if let Some(drag) = self.start_caption_drag(point.location, width, height) {
+                Some(Vertical::Caption(drag))
+            } else {
+                self.start_level(point.location.x.0 / width, height)
+                    .map(Vertical::Level)
             };
             guide.gesture.replace(Some(Gesture {
-                level,
+                vertical,
                 id: point.id,
                 x: point.page.x.0,
                 y: point.page.y.0,
@@ -360,15 +366,22 @@ impl Player {
         if gesture.mode != Mode::Pending {
             guide.moved.replace(true);
         }
-        if gesture.mode == Mode::Vertical
-            && let Some(level) = gesture.level
-        {
-            level.update(self, point.page.y.0 - gesture.y);
+        if gesture.mode == Mode::Vertical {
+            let dy = point.page.y.0 - gesture.y;
+            match gesture.vertical {
+                Some(Vertical::Level(level)) => level.update(self, dy),
+                Some(Vertical::Caption(drag)) => drag.update(self, dy),
+                None => {}
+            }
         }
         if event.phase == TouchPhase::End {
             guide.gesture.replace(None);
-            if gesture.mode == Mode::Vertical && gesture.level.is_some() {
-                self.levels.finish();
+            if gesture.mode == Mode::Vertical {
+                match gesture.vertical {
+                    Some(Vertical::Level(_)) => self.levels.finish(),
+                    Some(Vertical::Caption(_)) => self.finish_caption_drag(),
+                    None => {}
+                }
             }
             self.end_sample();
             if let Some(target) = target {
@@ -553,8 +566,14 @@ enum Mode {
 }
 
 #[derive(Clone, Copy)]
+enum Vertical {
+    Level(levels::Drag),
+    Caption(caption_drag::Drag),
+}
+
+#[derive(Clone, Copy)]
 struct Gesture {
-    level: Option<levels::Drag>,
+    vertical: Option<Vertical>,
     id: u32,
     width: f32,
     x: f32,
@@ -628,7 +647,7 @@ mod tests {
 
     fn input(mode: Mode) -> Gesture {
         Gesture {
-            level: None,
+            vertical: None,
             id: 1,
             width: 1000.,
             x: 500.,

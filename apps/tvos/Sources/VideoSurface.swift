@@ -62,6 +62,7 @@ final class GiliGiliVideoSurface: UIView {
         videoLayer.videoGravity = .resize
         layer.addSublayer(videoLayer)
         addSubview(overlay)
+        overlay.captionBounds = { [weak self] in self?.emitEvent("captionBounds", $0) }
         let center = NotificationCenter.default
         notifications.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.suspend() }
@@ -209,7 +210,9 @@ final class GiliGiliVideoSurface: UIView {
             if let props = value as? [String: Any] {
                 overlay.setCaptionLayout(position: props["position"] as? String ?? "bottom",
                                          top: CGFloat((props["top"] as? NSNumber)?.doubleValue ?? 0),
-                                         bottom: CGFloat((props["bottom"] as? NSNumber)?.doubleValue ?? 0))
+                                         bottom: CGFloat((props["bottom"] as? NSNumber)?.doubleValue ?? 0),
+                                         custom: GiliGiliVideoSource.number(props["custom"]).map { CGFloat($0) },
+                                         draggable: props["draggable"] as? Bool ?? false)
             }
             return
         case "source": break

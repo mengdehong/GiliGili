@@ -27,6 +27,7 @@ const PORTABLE: &[&str] = &[
     "muted",
     "subtitle_policy",
     "caption_position",
+    "drag_captions",
     "caption_scale",
     "fullscreen_caption_scale",
     "caption_style",

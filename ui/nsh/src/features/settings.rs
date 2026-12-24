@@ -201,6 +201,7 @@ impl Category {
                         CaptionPosition,
                         CaptionScale,
                         FullscreenScale,
+                        DragCaptions,
                     ],
                 ),
                 (
@@ -632,6 +633,9 @@ impl Editor {
             | Setting::EnterFullscreen
             | Setting::ExitFullscreen
             | Setting::ProgressStyle => self.shell.policy_untracked().is_tablet(),
+            Setting::DragCaptions => {
+                self.shell.caption_drag && self.shell.policy_untracked().is_tablet()
+            }
             Setting::VolumeBalance
             | Setting::VodSize
             | Setting::VodDuration

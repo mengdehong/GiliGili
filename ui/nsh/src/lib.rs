@@ -65,6 +65,8 @@ struct Platform {
     #[serde(default)]
     playback_tuning: bool,
     #[serde(default)]
+    caption_drag: bool,
+    #[serde(default)]
     flv: bool,
     #[serde(default)]
     system_menu: bool,
@@ -109,6 +111,8 @@ struct Shell {
     system_media: bool,
     audio_disconnect: bool,
     playback_tuning: bool,
+    caption_drag: bool,
+    owner: Owner,
     flv: bool,
     system_menu: bool,
     pip: bool,
@@ -494,6 +498,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     system_media,
                     audio_disconnect,
                     playback_tuning,
+                    caption_drag,
                     flv,
                     system_menu,
                     pip,
@@ -536,6 +541,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                 let visible = computed(|| lifecycle() != Lifecycle::Background);
                 effect(move || guard.with(|client| client.0.set_visible(visible.get())));
                 let shell = Shell {
+                    owner: Owner::current(),
                     initial_page: stored(report_home.then_some("load")),
                     preferences,
                     sidebars,
@@ -546,6 +552,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     system_media,
                     audio_disconnect,
                     playback_tuning,
+                    caption_drag,
                     flv,
                     system_menu,
                     pip,

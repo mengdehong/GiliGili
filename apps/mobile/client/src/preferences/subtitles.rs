@@ -71,6 +71,24 @@ impl Scales {
     }
 }
 
+impl crate::Client {
+    pub async fn save_caption_position(&self, percent: u8) -> Result<(), app_core::RequestError> {
+        let state = self.preferences.clone();
+        self.write(move |_| {
+            let mut latest = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let position = super::CaptionPosition::Custom(percent.min(100));
+            if !latest.drag_captions || latest.caption_position == position {
+                return Ok(());
+            }
+            latest.caption_position = position;
+            latest.save()?;
+            *state.lock().unwrap_or_else(|e| e.into_inner()) = latest;
+            Ok(())
+        })
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

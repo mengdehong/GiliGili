@@ -86,6 +86,8 @@ impl Player {
                     .as_ref()
                     .is_some_and(|t| t.intent == Intent::Advance),
             ),
+            caption_bounds: stored(None),
+            caption_preview: signal(None),
             captions: captions::State::new(
                 options.map(|s| s.subtitle.clone()).unwrap_or_default(),
                 returning.as_ref().map_or(0, |s| s.delay),
@@ -178,6 +180,7 @@ impl Player {
         effect(move || {
             if lifecycle() == Lifecycle::Background || p.shell.in_pip.get() {
                 p.on_start.with(|start| start.cancel());
+                p.end_sample();
                 p.credits.release();
             }
         });
@@ -427,6 +430,7 @@ impl Player {
         }
         let id = self.shell.next_session();
         self.id.replace(id);
+        self.caption_bounds.replace(None);
         self.pending_seek.replace(None);
         self.end_sample();
         self.access.set(source.access);
@@ -505,6 +509,10 @@ impl Player {
     }
 
     pub(super) fn status(self, event: &NativeEvent) {
+        if event.name.as_ref() == "captionBounds" {
+            self.caption_rect(&event.data);
+            return;
+        }
         if event.name.as_ref() == "backgroundUnavailable"
             && self.id.get() != 0
             && event.data.get("id").and_then(Value::as_i64) == Some(self.id.get())

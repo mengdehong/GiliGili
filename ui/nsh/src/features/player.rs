@@ -1,4 +1,5 @@
 mod audio;
+mod caption_drag;
 mod captions;
 mod chrome_touch;
 mod chrome_tv;
@@ -409,6 +410,8 @@ pub(super) struct Player {
     pub(super) order_changed: Signal<Option<Order>>,
     locator_open: Memo<bool>,
     captions: captions::State,
+    caption_bounds: Stored<Option<caption_drag::CaptionBounds>>,
+    caption_preview: Signal<Option<u8>>,
     layers: layers::Layers,
     reader: transcript::Reader,
     stall: Task,
@@ -597,9 +600,16 @@ impl Player {
                         } else {
                             0.
                         };
-                        let h = height.get();
+                        let h = height.get().max(1.);
+                        let position = self.captions.position.get();
+                        let custom = self.caption_preview.get()
+                            .map(CaptionPosition::Custom)
+                            .unwrap_or(position)
+                            .fraction();
                         json!({
-                            "position": self.captions.position.get(),
+                            "position": if custom.is_some() { CaptionPosition::Bottom } else { position },
+                            "custom": custom,
+                            "draggable": self.drag_captions(),
                             "top": top / h,
                             "bottom": bottom / h,
                         })

@@ -60,6 +60,18 @@ impl Editor {
                             CaptionPosition::Top => row.top(margin),
                             CaptionPosition::Raised => row.bottom(Percentage(margin.0 + 0.18)),
                             CaptionPosition::Bottom => row.bottom(margin),
+                            CaptionPosition::Custom(percent) => {
+                                let measured = signal(size * 1.2 + 6.);
+                                row.on_layout(move |bounds: &Bounds<Points>| {
+                                    measured.set(bounds.size.height.0)
+                                })
+                                .top(move || {
+                                    let height = if ctx.get().is_tv() { 156. } else { 118. };
+                                    let inset = height * f32::from(c.bottom_margin) / 100.;
+                                    let span = (height - measured.get() - 2. * inset).max(0.);
+                                    px(inset + span * f32::from(percent) / 100.)
+                                })
+                            }
                         };
                         row.px(Percentage(f32::from(c.side_margin) / 100.)).child(
                             view()

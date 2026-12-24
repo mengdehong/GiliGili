@@ -82,6 +82,7 @@ pub(super) enum Setting {
     CaptionOpacity,
     CaptionSide,
     CaptionInset,
+    DragCaptions,
     Rules,
     Feed,
     Navigation,
@@ -300,6 +301,7 @@ impl Setting {
             Self::CaptionOpacity => ("settings-caption-opacity", "字幕背景不透明度"),
             Self::CaptionSide => ("settings-caption-side", "字幕左右留白"),
             Self::CaptionInset => ("settings-caption-inset", "字幕上下留白"),
+            Self::DragCaptions => ("settings-drag-captions", "允许拖动字幕"),
             Self::Rules => ("settings-comment-rules", "弹幕屏蔽规则"),
             Self::Feed => ("settings-feed", "首页推荐与过滤"),
             Self::Navigation => ("settings-home-start", "启动时打开"),
@@ -319,6 +321,7 @@ impl Setting {
     /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
     pub(super) fn description(self, input: InputMode) -> &'static str {
         match self {
+            Self::DragCaptions => "在视频中上下拖动字幕，松手后保存为默认位置。",
             Self::VolumeBalance => "使用视频响度信息，减少切换视频时的音量落差。",
             Self::VodSize => "调大缓冲可能增加内存占用。",
             Self::LiveDuration => "缓冲时间越长，直播延迟可能越大。",
@@ -811,9 +814,10 @@ impl Setting {
             }),
             Self::CaptionPosition => choices(
                 p.caption_position,
-                CaptionPosition::ALL.map(|v| (v, v.label())),
+                p.caption_position.choices().map(|v| (v, v.label())),
                 |p, v| p.caption_position = v,
             ),
+            Self::DragCaptions => toggle(p.drag_captions, |p, v| p.drag_captions = v),
             Self::CaptionScale => choices(
                 p.caption_scale,
                 CAPTION_SCALES.map(|v| (v, format!("{v}%"))),

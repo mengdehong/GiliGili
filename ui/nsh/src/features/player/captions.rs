@@ -142,8 +142,12 @@ impl State {
                         .map(|ms| (offset_label(ms), Action::Delay(ms))),
                 );
             }
-            Panel::Position => choices
-                .extend(CaptionPosition::ALL.map(|p| (p.label().into(), Action::Position(p)))),
+            Panel::Position => choices.extend(
+                self.position
+                    .get_untracked()
+                    .choices()
+                    .map(|p| (p.label().into(), Action::Position(p))),
+            ),
             Panel::Size => {
                 choices.extend(CAPTION_SCALES.map(|s| (format!("{s}%"), Action::Size(s))))
             }
