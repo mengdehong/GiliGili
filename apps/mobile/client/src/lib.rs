@@ -1,5 +1,6 @@
 pub mod account;
 pub mod article;
+pub mod backup;
 pub mod captions;
 pub mod catalog;
 pub mod comments;
@@ -39,7 +40,7 @@ use app_core::{
     network::{Priority, ReadScope},
 };
 use async_channel::{Sender, bounded};
-use storage::{backup::WebDav, cache::Cache, offline::LocalFiles, snapshots::PageSnapshots};
+use storage::{backup::MobileWebDav, cache::Cache, offline::LocalFiles, snapshots::PageSnapshots};
 
 type Job = Box<dyn FnOnce(&Application) + Send>;
 
@@ -127,7 +128,7 @@ impl Client {
         let app = Application::new(
             adapter::connect(prefs, cache, adapter::MediaBudget::Compact).map_err(|_| failure())?,
             storage::Repositories,
-            WebDav,
+            MobileWebDav,
             LocalFiles,
         )
         .with_snapshots(PageSnapshots::open_or_memory());
