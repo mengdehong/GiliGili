@@ -1,4 +1,5 @@
 mod accounts;
+mod backup;
 mod details;
 pub(crate) mod feed;
 mod fields;
@@ -10,6 +11,7 @@ mod preview;
 mod rules;
 mod search;
 
+use backup::Confirm;
 use details::{Detail, TextEdit};
 use fields::{Field, Setting};
 
@@ -174,7 +176,14 @@ impl Category {
             Self::Privacy => &[
                 ("记录与隐私", &[Remember]),
                 ("操作", &[Shortcuts]),
-                ("网络与数据", &[More(Detail::Network), More(Detail::Cache)]),
+                (
+                    "网络与数据",
+                    &[
+                        More(Detail::Network),
+                        More(Detail::Cache),
+                        More(Detail::Backup),
+                    ],
+                ),
             ],
             Self::Content => &[
                 ("首页推荐", &[Source, Keep]),
@@ -245,6 +254,9 @@ struct Editor {
     anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
     accounts: accounts::Panel,
     network: network::Panel,
+    backup: backup::Panel,
+    confirm: Signal<Option<Confirm>>,
+    yes: Signal<bool>,
     search: search::Search,
     offset: Stored<Points>,
     origin: Stored<Option<(Category, Points)>>,
@@ -277,6 +289,9 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         anchors: stored(Default::default()),
         accounts: accounts::Panel::new(shell),
         network: network::Panel::new(),
+        backup: backup::Panel::new(),
+        confirm: signal(None),
+        yes: signal(false),
         search: search::Search::new(),
         offset: stored(px(0.)),
         origin: stored(None),
@@ -394,7 +409,7 @@ pub(super) fn page(
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
                         || editor.accounts.open.get()
-                        || editor.network.confirm.get()
+                        || editor.confirm.get().is_some()
                         || editor.shortcuts_open.get()
                         || editor.text.setting.get().is_some()
                         || editor.search.open.get()
@@ -432,7 +447,7 @@ pub(super) fn page(
                         .child(
                             text(move || {
                                 if editor.busy.get() {
-                                    "正在保存".to_owned()
+                                    "正在处理…".to_owned()
                                 } else {
                                     editor.message.get()
                                 }
@@ -468,7 +483,12 @@ pub(super) fn page(
             move || editor.navigation.open(),
             move || editor.navigation_view(),
         ))
-        .child(when(editor.network.confirm, move || editor.cache_dialog()))
+        .child(dynamic(move || {
+            editor
+                .confirm
+                .get()
+                .map(|action| editor.confirm_dialog(action))
+        }))
         .child(when(editor.accounts.open, move || editor.folder_view()))
         .child(when(editor.shortcuts_open, move || {
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
@@ -495,6 +515,7 @@ pub(super) fn page(
 impl Editor {
     fn visible(self, setting: Setting) -> bool {
         match setting {
+            Setting::Export | Setting::Import => !self.shell.tv,
             Setting::QuickFavorite
             | Setting::FavoriteFolder
             | Setting::RecordSent
@@ -594,6 +615,9 @@ impl Editor {
                 self.shell.preferences.with(|prefs| match setting {
                     Setting::ManageAccounts => self.accounts.name(),
                     Setting::CacheUsage => self.network.summary(),
+                    Setting::WebAddress | Setting::WebUser | Setting::WebPassword => {
+                        self.backup.summary(setting)
+                    }
                     Setting::FavoriteFolder => self.accounts.folder(prefs),
                     Setting::Order(group) => group.summary(prefs, self.shell),
                     _ => setting.value(prefs),
@@ -653,7 +677,7 @@ impl Editor {
             && self.focus.get() == area
             && self.picker.get().is_none()
             && !self.accounts.open.get()
-            && !self.network.confirm.get()
+            && self.confirm.get().is_none()
             && !self.shortcuts_open.get()
             && !self.search.open.get()
             && self.text.setting.get().is_none()
@@ -665,8 +689,8 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
-        if self.network.confirm.get_untracked() {
-            self.network.confirm.set(false);
+        if self.confirm.get_untracked().is_some() {
+            self.confirm_action(false);
             return;
         }
         if self.accounts.open.get_untracked() {
@@ -752,7 +776,15 @@ impl Editor {
                     .network
                     .enter(self.shell, Category::Detail(Detail::Cache));
             }
-            Setting::ClearCache => return self.network.ask(),
+            Setting::ClearCache => return self.ask(Confirm::Cache),
+            Setting::Reset => return self.ask(Confirm::Reset),
+            Setting::Import | Setting::Export => return self.document(setting),
+            Setting::WebCheck | Setting::WebUpload | Setting::WebRestore => {
+                return self.transfer(setting);
+            }
+            Setting::WebAddress | Setting::WebUser | Setting::WebPassword => {
+                return self.edit_text(setting);
+            }
             Setting::FavoriteFolder => return self.open_folders(),
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
@@ -846,8 +878,10 @@ impl Editor {
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
-        if self.network.confirm.get_untracked() {
-            return self.cache_key(key);
+        if self.confirm.get_untracked().is_some() {
+            return crate::kit::sheet::confirmation_key(key, self.yes, move |yes| {
+                self.confirm_action(yes)
+            });
         }
         if self.accounts.open.get_untracked() {
             return self.folder_key(key);

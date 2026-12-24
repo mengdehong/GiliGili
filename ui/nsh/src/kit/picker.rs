@@ -350,6 +350,7 @@ pub(crate) fn choice_panel(
 pub(crate) enum Prompt {
     Search(&'static str),
     Save(&'static str, u32, ElementRef),
+    Credential(&'static str, u32, ElementRef, bool),
     Episode(ElementRef),
     Seek(ElementRef),
     Duration(ElementRef),
@@ -391,10 +392,15 @@ pub(crate) fn filter_dialog(
             ReturnKeyType::Done,
             field,
         ),
-        Prompt::Save(title, max, field) => (title, max, "保存", DONE, ReturnKeyType::Done, field),
+        Prompt::Save(title, max, field) | Prompt::Credential(title, max, field, _) => {
+            (title, max, "保存", DONE, ReturnKeyType::Done, field)
+        }
     };
     let ctx = shell.ui_ctx;
-    let time = matches!(prompt, Prompt::Duration(_) | Prompt::Seek(_));
+    let exact = matches!(
+        prompt,
+        Prompt::Duration(_) | Prompt::Seek(_) | Prompt::Credential(..)
+    );
     let hint = hint.into_reactive();
     // A full-screen keyboard hides the dialog and its validation message.
     // Its title comes from the native text field placeholder.
@@ -452,8 +458,9 @@ pub(crate) fn filter_dialog(
                                 .auto_focus(auto_focus)
                                 .select_text_on_focus(true)
                                 // Android's decimal keyboard excludes the colon.
-                                .auto_correct(!time)
-                                .auto_capitalize(if time {
+                                .masked(matches!(prompt, Prompt::Credential(_, _, _, true)))
+                                .auto_correct(!exact)
+                                .auto_capitalize(if exact {
                                     nsh_core::AutoCapitalize::None
                                 } else {
                                     nsh_core::AutoCapitalize::Sentences

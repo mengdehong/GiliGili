@@ -26,7 +26,9 @@ import java.util.Map;
 
 public final class MainActivity extends Activity {
     private static native void prepareStorage(String files, String cache);
+    private record Retained(NshView app, SettingsDocument documents) {}
     private NshView app;
+    private SettingsDocument documents;
     private boolean fullscreen;
     private WindowRotation rotation;
     private Boolean canRotate;
@@ -49,8 +51,9 @@ public final class MainActivity extends Activity {
         DevActivity.edgeToEdge(this);
         rotation = new WindowRotation(this, state);
         Object retained = getLastNonConfigurationInstance();
-        if (retained instanceof NshView view) {
-            app = view;
+        if (retained instanceof Retained previous) {
+            app = previous.app();
+            documents = previous.documents();
             retainedView = true;
             if (state != null && state.getBoolean("secure")) {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -64,6 +67,7 @@ public final class MainActivity extends Activity {
         }
         // A cold restart has no retained player, even with saved window state.
         rotation.release();
+        documents = new SettingsDocument();
         app = new NshView(new MutableContextWrapper(this));
         app.useStandaloneLimits();
         app.ownSystemBars();
@@ -163,6 +167,7 @@ public final class MainActivity extends Activity {
         app.handle("giligili.homeVisible", (value, reply) -> {
             if (launchTiming != null && app != null) launchTiming.visible(this, app, value);
         });
+        app.handle("giligili.exportSettings", (value, reply) -> documents.create(this, value, reply));
         app.handle("giligili.codecs", (ignored, reply) -> {
             Thread t = new Thread(() -> reply.resolve(VideoCodecs.discover()), "giligili-codecs");
             t.start();
@@ -344,8 +349,16 @@ public final class MainActivity extends Activity {
         if (app == null || !app.handleBack()) super.onBackPressed();
     }
 
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request == SettingsDocument.CREATE) {
+            documents.finish(getApplicationContext().getContentResolver(), result, data);
+            return;
+        }
+        super.onActivityResult(request, result, data);
+    }
+
     @Override public Object onRetainNonConfigurationInstance() {
-        return app != null && app.canMove() ? app : null;
+        return app != null && app.canMove() ? new Retained(app, documents) : null;
     }
 
     @Override protected void onDestroy() {

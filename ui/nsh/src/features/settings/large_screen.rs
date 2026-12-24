@@ -72,6 +72,9 @@ impl Editor {
         if Section::for_category(root) == Section::Viewing {
             self.viewing.replace(root);
         }
+        if cat != Category::Detail(Detail::Backup) {
+            self.backup.clear();
+        }
         self.category.set(cat);
         self.network.enter(self.shell, cat);
         self.message.set(String::new());

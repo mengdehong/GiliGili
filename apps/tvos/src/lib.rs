@@ -1,6 +1,8 @@
 #![cfg(any(target_os = "ios", target_os = "tvos"))]
 
 mod credentials;
+#[cfg(target_os = "ios")]
+mod documents;
 mod video;
 pub use native_overlay::{giligili_plan_comments, picture::giligili_picture_size};
 
@@ -104,6 +106,11 @@ pub unsafe extern "C" fn giligili_install(
         }
         call.resolve(Value::Null);
     });
+    #[cfg(target_os = "ios")]
+    {
+        let id = std::ptr::from_ref(parent) as usize;
+        host.handle("giligili.exportSettings", move |call| documents::export(id, call));
+    }
     host.handle("giligili.secure", |call| {
         unsafe extern "C" {
             fn giligili_account_privacy(active: bool);
@@ -122,7 +129,8 @@ pub unsafe extern "C" fn giligili_install(
         .app_id(if TV { "io.github.giligili.tv" } else { "io.github.giligili.ios" })
         .appearance(Appearance::Dark)
         .capabilities_json(r#"{
-          "host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.finish","giligili.secure","giligili.canBack"],
+          "host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.finish","giligili.secure","giligili.exportSettings","giligili.canBack"],
+          "picker":true,
           "webview":{"hosts":[]},
           "openUrl":{"schemes":["https"]},
           "network":{"hosts":["hdslb.com","*.hdslb.com"]}

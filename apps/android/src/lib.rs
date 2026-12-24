@@ -44,7 +44,8 @@ pub extern "system" fn Java_com_longbridge_nsh_MainActivity_prepareStorage(
 
 fn root() -> nsh_core::element::Root {
     let mut capabilities = serde_json::json!({
-        "host": ["giligili.environment", "giligili.getEnvironment", "giligili.homeVisible", "giligili.codecs", "giligili.key", "giligili.keyUp", "giligili.shortcut", "giligili.fullscreen", "giligili.rotate", "giligili.canRotate", "giligili.secure", "giligili.finish", "giligili.pip", "giligili.pipMode"],
+        "host": ["giligili.environment", "giligili.getEnvironment", "giligili.homeVisible", "giligili.codecs", "giligili.key", "giligili.keyUp", "giligili.shortcut", "giligili.fullscreen", "giligili.rotate", "giligili.canRotate", "giligili.secure", "giligili.exportSettings", "giligili.finish", "giligili.pip", "giligili.pipMode"],
+        "picker": true,
         "clipboard": true,
         "webview": {"hosts": []},
         "openUrl": {"schemes": ["https"]},

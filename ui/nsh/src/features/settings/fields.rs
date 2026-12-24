@@ -28,6 +28,15 @@ pub(super) enum Setting {
     CacheUsage,
     CacheLimit,
     ClearCache,
+    Export,
+    Import,
+    Reset,
+    WebAddress,
+    WebUser,
+    WebPassword,
+    WebCheck,
+    WebUpload,
+    WebRestore,
     WatchSync,
     EndBehavior,
     Skip,
@@ -168,6 +177,15 @@ impl Setting {
             Self::CacheUsage => ("settings-cache-usage", "HTTP 缓存 / 页面缓存"),
             Self::CacheLimit => ("settings-cache-limit", "HTTP 缓存上限"),
             Self::ClearCache => ("settings-clear-cache", "清理缓存"),
+            Self::Export => ("settings-export", "导出设置"),
+            Self::Import => ("settings-import", "从文件恢复"),
+            Self::Reset => ("settings-reset", "恢复默认设置"),
+            Self::WebAddress => ("settings-webdav-address", "WebDAV 目录地址"),
+            Self::WebUser => ("settings-webdav-user", "用户名"),
+            Self::WebPassword => ("settings-webdav-password", "密码"),
+            Self::WebCheck => ("settings-webdav-check", "测试连接"),
+            Self::WebUpload => ("settings-webdav-upload", "上传设置"),
+            Self::WebRestore => ("settings-webdav-restore", "从 WebDAV 恢复"),
             Self::Remember => ("settings-remember", "本机观看和搜索记录"),
             Self::WatchSync => ("settings-watch-sync", "同步观看进度到哔哩哔哩"),
             Self::EndBehavior => ("settings-end-behavior", "播完后"),
@@ -234,6 +252,13 @@ impl Setting {
             Self::Proxy => "用于应用接口请求，不改变系统图片加载或原生播放器的网络设置。",
             Self::CacheUsage => "点击刷新用量，不含离线下载和系统图片缓存。",
             Self::ClearCache => "清理请求与页面缓存，保留下载和个人数据。",
+            Self::Export => {
+                "包含外观、导航、播放和屏蔽规则。文件为明文，不含账号、历史和网络配置。"
+            }
+            Self::Import => "选择 GiliGili 移动端导出的 JSON 文件，确认后生效。",
+            Self::Reset => "保留账号、记录与同步偏好、收藏夹关联和离线下载。",
+            Self::WebAddress => "填写完整目录地址。地址和凭据只用于本次操作，离开此页后清除。",
+            Self::WebUpload => "上传明文设置和过滤规则，使用独立的移动端备份文件。",
             Self::Remember => {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
             }
@@ -444,7 +469,16 @@ impl Setting {
                     |p, v| p.network.cache_max_bytes = v,
                 )
             }
-            Self::CacheUsage => Link(String::new()),
+            Self::Export
+            | Self::Import
+            | Self::WebAddress
+            | Self::WebUser
+            | Self::WebPassword
+            | Self::WebCheck
+            | Self::WebUpload
+            | Self::WebRestore
+            | Self::Reset
+            | Self::CacheUsage => Link(String::new()),
             Self::ClearCache => Link("清理".into()),
             Self::Remember => choices(
                 p.history_mode,

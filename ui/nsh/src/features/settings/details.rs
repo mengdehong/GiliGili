@@ -16,6 +16,7 @@ pub(super) enum Detail {
     Typeface,
     Network,
     Cache,
+    Backup,
 }
 
 impl Detail {
@@ -28,6 +29,7 @@ impl Detail {
             Self::Typeface => ("settings-danmaku-style", "弹幕字号与样式"),
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存管理"),
+            Self::Backup => ("settings-backup", "备份与恢复"),
             Self::Navigation => ("settings-navigation", "首页与导航"),
         }
     }
@@ -37,13 +39,28 @@ impl Detail {
             Self::Discussion | Self::Comments | Self::Posts | Self::Video => Category::Content,
             Self::Navigation => Category::Appearance,
             Self::Typeface => Category::Danmaku,
-            Self::Network | Self::Cache => Category::Privacy,
+            Self::Network | Self::Cache | Self::Backup => Category::Privacy,
         }
     }
 
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Backup => &[
+                ("本地文件", &[Export, Import]),
+                (
+                    "WebDAV",
+                    &[
+                        WebAddress,
+                        WebUser,
+                        WebPassword,
+                        WebCheck,
+                        WebUpload,
+                        WebRestore,
+                    ],
+                ),
+                ("重置", &[Reset]),
+            ],
             Self::Network => &[
                 ("接口请求", &[Proxy, Http2]),
                 ("网络重试", &[RetryCount, RetryDelay]),
@@ -157,6 +174,7 @@ impl Detail {
             Self::Navigation => p.navigation.home_start.label().into(),
             Self::Network => network::proxy_name(&p.network.proxy).into(),
             Self::Cache => Setting::CacheLimit.value(p),
+            Self::Backup => "WebDAV".into(),
             Self::Typeface => format!(
                 "{} / {}",
                 Control::WindowSize.value(&p.danmaku),
@@ -222,6 +240,7 @@ impl Editor {
                 Detail::Typeface => "danmaku-settings",
                 Detail::Cache => "cache-settings",
                 Detail::Network => "network-settings",
+                Detail::Backup => "backup-settings",
             })
             .flex_none()
             .w_full()
@@ -281,6 +300,8 @@ impl Editor {
             .shell
             .preferences
             .with_untracked(|prefs| match setting {
+                Setting::WebAddress => self.backup.address.get_untracked(),
+                Setting::WebUser => self.backup.user.get_untracked(),
                 Setting::Proxy => match &prefs.network.proxy {
                     app_core::network::ProxyMode::Manual(url) => url.to_string(),
                     _ => String::new(),
@@ -318,6 +339,19 @@ impl Editor {
         }
         let client = self.shell.client.get();
         let mut prefs = self.shell.preferences.get_untracked();
+        if matches!(
+            setting,
+            Setting::WebAddress | Setting::WebUser | Setting::WebPassword
+        ) {
+            match self.backup.input(setting, value) {
+                Ok(()) => {
+                    self.message.set(String::new());
+                    self.close_text();
+                }
+                Err(error) => self.text.error.set(error.into()),
+            }
+            return;
+        }
         if setting == Setting::Proxy {
             match value.parse() {
                 Ok(proxy) => {
@@ -386,6 +420,17 @@ impl Editor {
                 "多个词用逗号分隔，忽略大小写。留空可清除。",
                 MAX_INPUT,
             ),
+            Setting::WebAddress => (
+                "settings-webdav-address-input",
+                "如 https://example.org/dav/。HTTP 连接会明文传输凭据和文件。",
+                2048,
+            ),
+            Setting::WebUser => ("settings-webdav-user-input", "匿名访问可留空。", 256),
+            Setting::WebPassword => (
+                "settings-webdav-password-input",
+                "输入应用专用密码。留空可清除。",
+                512,
+            ),
             Setting::Proxy => (
                 "settings-proxy-input",
                 "输入地址和端口，如 http://127.0.0.1:7890。支持 HTTP、SOCKS5 和 SOCKS5H，不含账号密码。",
@@ -399,11 +444,22 @@ impl Editor {
             Setting::Filter(field) => ("feed-input", feed::hint(field), MAX_INPUT),
             _ => ("settings-input", "", MAX_INPUT),
         };
+        let prompt = match setting {
+            Setting::WebPassword => {
+                host_post("giligili.secure", Value::Bool(true));
+                cleanup(|| host_post("giligili.secure", Value::Bool(false)));
+                Prompt::Credential(setting.title(), limit, self.text.input, true)
+            }
+            Setting::WebAddress | Setting::WebUser | Setting::Proxy => {
+                Prompt::Credential(setting.title(), limit, self.text.input, false)
+            }
+            _ => Prompt::Save(setting.title(), limit, self.text.input),
+        };
         filter_dialog(
             self.shell,
             self.text.draft,
             id,
-            Prompt::Save(setting.title(), limit, self.text.input),
+            prompt,
             move || {
                 let error = self.text.error.get();
                 if self.busy.get() {

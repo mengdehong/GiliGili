@@ -5,6 +5,7 @@
 // Calls to this interface are serialized by UIKit's main actor.
 void *giligili_install(void *parent, const char *cache);
 void giligili_close(void *host);
+void giligili_export_result(int32_t result);
 void giligili_key(void *host, const char *key);
 void giligili_video_event(uint64_t id, const char *name, const uint8_t *json, size_t count);
 

@@ -58,6 +58,9 @@ final class GiliGiliWindow: UIWindow {
 
 final class GiliGiliController: UIViewController {
     private var host: UnsafeMutableRawPointer?
+    #if os(iOS)
+    let documents = SettingsDocument()
+    #endif
     #if targetEnvironment(simulator) && GILIGILI_TESTS
     private var testInput: DispatchSourceFileSystemObject?
     private weak var testField: UITextField?
