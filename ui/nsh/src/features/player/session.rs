@@ -122,6 +122,7 @@ impl Player {
             ),
             pending_seek: stored(None),
             credits: stored(credits::Credits::new(prefs.segments())),
+            triggers: popover::Triggers::new(),
             menu: signal(None),
             menu_labels: stored(Vec::new()),
             stream_actions: stored(Vec::new()),
@@ -1248,6 +1249,11 @@ impl Player {
             );
         }
         if let Some(menu) = self.menu.get_untracked() {
+            self.triggers.pin();
+            if menu == Menu::Sound && self.popover_tool(menu).is_some() {
+                self.volume_key(key);
+                return true;
+            }
             if menu == Menu::Time && self.time_key(key) {
                 return true;
             }
@@ -1583,6 +1589,18 @@ impl Player {
         } else {
             selected
         };
+        let popover = self.popover_tool(menu);
+        let first = if menu == Menu::Sound && popover.is_some() {
+            self.volume_row()
+        } else {
+            first
+        };
+        if let Some(tool) = popover
+            && self.shell.keys.get_untracked()
+            && self.tool.get_untracked().is_none()
+        {
+            self.tool.set(Some(tool));
+        }
         self.item.set(focus.unwrap_or(first).min(len - 1));
         self.menu.set(Some(menu));
         self.menu_reveal.start(async move {
@@ -1604,6 +1622,18 @@ impl Player {
     pub(super) fn choose(self, menu: Menu, index: usize) {
         if self.menu.get_untracked() != Some(menu) {
             return;
+        }
+        if self.popover_tool(menu).is_some() {
+            if menu == Menu::Speed {
+                if let Some(rate) = RATES.get(index) {
+                    self.item.set(index);
+                    self.apply_rate(*rate);
+                }
+                return;
+            }
+            if matches!(menu, Menu::Video | Menu::Caption(captions::Panel::Tracks)) {
+                self.triggers.parent.replace(index);
+            }
         }
         if !matches!(menu, Menu::Comments(_) | Menu::Time) {
             self.menu.set(None);

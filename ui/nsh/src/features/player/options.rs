@@ -3,7 +3,7 @@ use crate::kit::controls::switch_row;
 use crate::kit::sheet::{SheetConfig, adaptive_sheet, sheet_row};
 
 impl Player {
-    pub(super) fn popup_sheet(self, menu: Menu) -> View {
+    pub(super) fn popup_sheet(self, menu: Menu, tool: Option<Tool>) -> View {
         let ctx = self.shell.ui_ctx;
         let options = self.menu_labels;
         let selected = self.checked.get();
@@ -84,7 +84,14 @@ impl Player {
                         detail,
                         focused,
                         move || {
-                            !matches!(menu, Menu::Comments(None) | Menu::Time) && index == selected
+                            if menu == Menu::Speed && tool.is_some() {
+                                RATES
+                                    .get(index)
+                                    .is_some_and(|&r| f64::from(r) / 100. == self.speed.get())
+                            } else {
+                                !matches!(menu, Menu::Comments(None) | Menu::Time)
+                                    && index == selected
+                            }
                         },
                         control.is_some(),
                         true,
@@ -97,10 +104,22 @@ impl Player {
         .flex_1()
         .element_ref(&self.menu_list)
         .initial_scroll_index(self.item.get_untracked())
-        .content_padding(px(tokens::space::SM))
-        .row_gap(px(tokens::space::XS))
+        .content_padding(px(if tool.is_some() {
+            4.
+        } else {
+            tokens::space::SM
+        }))
+        .row_gap(px(if tool.is_some() {
+            0.
+        } else {
+            tokens::space::XS
+        }))
         .estimated_item_size(px(ctx.get_untracked().sheet_row_height()));
 
-        adaptive_sheet(ctx, config, dismiss, body)
+        if let Some(tool) = tool {
+            self.option_popover(menu, title, tool, body)
+        } else {
+            adaptive_sheet(ctx, config, dismiss, body)
+        }
     }
 }

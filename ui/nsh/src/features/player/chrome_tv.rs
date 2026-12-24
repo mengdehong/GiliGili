@@ -18,7 +18,10 @@ impl Player {
         let overlay_open = move || {
             self.drawer.get().is_some()
                 || self.more_open.get()
-                || self.menu.get().is_some()
+                || self
+                    .menu
+                    .get()
+                    .is_some_and(|m| self.popover_tool(m).is_none())
                 || self.statistics.visible.get()
                 || self.sleep_menu.showing()
         };

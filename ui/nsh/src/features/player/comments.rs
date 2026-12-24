@@ -14,6 +14,15 @@ impl Player {
     pub(super) fn menu_back(self, menu: Menu) {
         if menu == Menu::Time && self.close_time_action() {
             self.reveal();
+        } else if self.popover_tool(menu).is_some() && menu == Menu::Audio {
+            self.show_menu_at(Menu::Video, Some(self.triggers.parent.get()));
+        } else if self.popover_tool(menu).is_some()
+            && matches!(menu,Menu::Caption(c) if c!=captions::Panel::Tracks)
+        {
+            self.show_menu_at(
+                Menu::Caption(captions::Panel::Tracks),
+                Some(self.triggers.parent.get()),
+            );
         } else if menu == Menu::Order {
             self.show_menu_at(Menu::End, Some(self.end_labels().len().saturating_sub(1)));
         } else if let Menu::Comments(Some(c)) = menu {
@@ -22,6 +31,7 @@ impl Player {
                 Control::ALL.iter().position(|other| *other == c),
             );
         } else {
+            self.triggers.pin();
             self.menu.set(None);
             self.reveal();
         }

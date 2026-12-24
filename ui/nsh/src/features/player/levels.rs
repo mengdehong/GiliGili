@@ -129,7 +129,7 @@ impl Player {
         }
     }
 
-    fn set_level(self, level: u16) {
+    pub(super) fn set_level(self, level: u16) {
         if self.levels.set_level(level) {
             self.mute_changed();
         }

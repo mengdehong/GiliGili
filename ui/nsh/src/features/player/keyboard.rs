@@ -100,6 +100,10 @@ impl Player {
         let rate = f64::from(rate) / 100.;
         self.speed.set(rate);
         self.command("rate", json!(rate));
-        self.message(format!("播放速度 · {rate}×"));
+        if self.menu.get_untracked() != Some(Menu::Speed)
+            || self.popover_tool(Menu::Speed).is_none()
+        {
+            self.message(format!("播放速度 · {rate}×"));
+        }
     }
 }

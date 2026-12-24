@@ -13,6 +13,7 @@ mod levels;
 mod options;
 mod phone;
 mod picture;
+mod popover;
 mod recovery;
 mod sequence;
 pub(super) use sequence::Playlist;
@@ -416,6 +417,7 @@ pub(super) struct Player {
     stream_actions: Stored<Vec<audio::Item>>,
     checked: Stored<usize>,
     item: Signal<usize>,
+    triggers: popover::Triggers,
     menu_list: ElementRef,
     menu_reveal: Task,
     more_open: Signal<bool>,
@@ -626,7 +628,8 @@ impl Player {
             {
                 return Some(layer);
             }
-            Some(untracked(|| self.popup_sheet(menu)))
+            let tool = self.popover_tool(menu);
+            Some(untracked(|| self.popup_sheet(menu, tool)))
         })
     }
 }

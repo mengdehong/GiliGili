@@ -44,12 +44,18 @@ impl Player {
         )
     }
 
+    fn hud_focused(self, tool: Tool) -> bool {
+        self.tool.get() == Some(tool)
+            && (self.shell.family == UiFamily::Phone
+                || (self.menu.get().is_none() && !self.more_open.get()))
+    }
+
     pub(super) fn more_button(self) -> View {
         hud_icon_button(
             self.shell.ui_ctx,
             SETTINGS,
             "更多工具",
-            move || self.tool.get() == Some(Tool::More),
+            move || self.hud_focused(Tool::More),
             move || self.more_open.get(),
             move || self.hud_press(Tool::More),
         )
@@ -57,6 +63,17 @@ impl Player {
     }
 
     pub(super) fn hud_press(self, tool: Tool) {
+        if self.menu.get_untracked().and_then(|m| self.popover_tool(m)) == Some(tool)
+            && !matches!(tool, Tool::Sound | Tool::Danmaku)
+        {
+            let hovering = self.triggers.hover.get().is_some();
+            self.triggers.pin();
+            if !hovering {
+                self.menu.set(None);
+                self.reveal();
+            }
+            return;
+        }
         if self.shell.tv {
             self.tool.set(Some(tool));
         } else {
@@ -158,7 +175,7 @@ impl Player {
             ctx,
             glyph,
             name,
-            move || self.tool.get() == Some(tool),
+            move || self.hud_focused(tool),
             move || match tool {
                 Tool::Subtitles => self.captions.active.get().is_some(),
                 _ => false,
@@ -172,7 +189,7 @@ impl Player {
         let play = hud_action(
             self.shell.ui_ctx,
             move || HudAction::playback(playing.get()),
-            move || self.tool.get() == Some(Tool::Play),
+            move || self.hud_focused(Tool::Play),
             || false,
             move || self.hud_press(Tool::Play),
         )
@@ -244,21 +261,25 @@ impl Player {
             move || bar.get().visible(Tool::Danmaku),
             move || {
                 let enabled = move || self.danmaku.get().enabled();
-                hud_switch(
-                    ctx,
-                    move || HudAction::new(if enabled() { CHAT } else { CHAT_OFF }, "弹幕"),
-                    move || self.tool.get() == Some(Tool::Danmaku),
-                    enabled,
-                    move || self.hud_press(Tool::Danmaku),
+                self.menu_trigger(
+                    hud_switch(
+                        ctx,
+                        move || HudAction::new(if enabled() { CHAT } else { CHAT_OFF }, "弹幕"),
+                        move || self.hud_focused(Tool::Danmaku),
+                        enabled,
+                        move || self.hud_press(Tool::Danmaku),
+                    )
+                    .test_id("player-danmaku")
+                    .on_long_press(move || {
+                        if !tv {
+                            self.shell.note_touch_input();
+                            self.tool.set(None);
+                        }
+                        self.show_menu(Menu::Comments(None));
+                    }),
+                    Tool::Danmaku,
+                    Menu::Comments(None),
                 )
-                .test_id("player-danmaku")
-                .on_long_press(move || {
-                    if !tv {
-                        self.shell.note_touch_input();
-                        self.tool.set(None);
-                    }
-                    self.show_menu(Menu::Comments(None));
-                })
             },
         ))
         .child(when(
@@ -273,67 +294,85 @@ impl Player {
         .child(when(
             move || bar.get().visible(Tool::Video),
             move || {
-                hud_chip(
-                    ctx,
-                    move || {
-                        if self.audio_only() {
-                            "音频".into()
-                        } else {
-                            self.quality
-                                .get()
-                                .split_whitespace()
-                                .next()
-                                .unwrap_or("画质")
-                                .to_owned()
-                        }
-                    },
-                    move || self.tool.get() == Some(Tool::Video),
-                    || false,
-                    move || self.hud_press(Tool::Video),
+                self.menu_trigger(
+                    hud_chip(
+                        ctx,
+                        move || {
+                            if self.audio_only() {
+                                "音频".into()
+                            } else {
+                                self.quality
+                                    .get()
+                                    .split_whitespace()
+                                    .next()
+                                    .unwrap_or("画质")
+                                    .to_owned()
+                            }
+                        },
+                        move || self.hud_focused(Tool::Video),
+                        || false,
+                        move || self.hud_press(Tool::Video),
+                    )
+                    .max_w(px(if tv { 110. } else { 72. }))
+                    .test_id("player-tracks"),
+                    Tool::Video,
+                    Menu::Video,
                 )
-                .max_w(px(if tv { 110. } else { 72. }))
-                .test_id("player-tracks")
             },
         ))
         .child(when(
             move || bar.get().visible(Tool::Rate),
             move || {
-                hud_chip(
-                    ctx,
-                    move || format!("{}×", self.speed.get()),
-                    move || self.tool.get() == Some(Tool::Rate),
-                    || false,
-                    move || self.hud_press(Tool::Rate),
+                self.menu_trigger(
+                    hud_chip(
+                        ctx,
+                        move || format!("{}×", self.speed.get()),
+                        move || self.hud_focused(Tool::Rate),
+                        || false,
+                        move || self.hud_press(Tool::Rate),
+                    )
+                    .test_id("player-rate"),
+                    Tool::Rate,
+                    Menu::Speed,
                 )
-                .test_id("player-rate")
             },
         ))
         .child(when(
             move || bar.get().visible(Tool::Subtitles),
-            move || self.action_icon(Tool::Subtitles, SUBTITLE, "字幕", "player-captions"),
+            move || {
+                self.menu_trigger(
+                    self.action_icon(Tool::Subtitles, SUBTITLE, "字幕", "player-captions"),
+                    Tool::Subtitles,
+                    Menu::Caption(captions::Panel::Tracks),
+                )
+            },
         ))
         .child(when(
             move || bar.get().visible(Tool::Sound),
             move || {
                 let muted = computed(move || self.silent());
-                hud_switch(
-                    ctx,
-                    move || HudAction::audio(muted.get()),
-                    move || self.tool.get() == Some(Tool::Sound),
-                    move || muted.get(),
-                    move || self.hud_press(Tool::Sound),
+                self.menu_trigger(
+                    hud_switch(
+                        ctx,
+                        move || HudAction::audio(muted.get()),
+                        move || self.hud_focused(Tool::Sound),
+                        move || muted.get(),
+                        move || self.hud_press(Tool::Sound),
+                    )
+                    .bind_test_id(move || {
+                        if muted.get() {
+                            "player-unmute".to_owned()
+                        } else {
+                            "player-mute".to_owned()
+                        }
+                    })
+                    .on_long_press(move || {
+                        self.shell.note_touch_input();
+                        self.show_menu(Menu::Sound);
+                    }),
+                    Tool::Sound,
+                    Menu::Sound,
                 )
-                .bind_test_id(move || {
-                    if muted.get() {
-                        "player-unmute".to_owned()
-                    } else {
-                        "player-mute".to_owned()
-                    }
-                })
-                .on_long_press(move || {
-                    self.shell.note_touch_input();
-                    self.show_menu(Menu::Sound);
-                })
             },
         ))
         .child(when(
