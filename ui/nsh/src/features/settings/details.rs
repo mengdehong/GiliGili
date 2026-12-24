@@ -15,6 +15,8 @@ pub(super) enum Detail {
     Navigation,
     Typeface,
     Cloud,
+    Inbox,
+    Keywords,
     Network,
     Cache,
     Backup,
@@ -30,6 +32,8 @@ impl Detail {
             Self::Video => ("settings-feed", "视频过滤"),
             Self::Typeface => ("settings-danmaku-style", "弹幕字号与样式"),
             Self::Cloud => ("settings-cloud", "云端屏蔽规则"),
+            Self::Inbox => ("settings-inbox", ui_model::messages::ACCOUNT_SETTINGS),
+            Self::Keywords => ("settings-message-words", ui_model::messages::KEYWORDS),
             Self::Network => ("settings-network", "网络连接"),
             Self::Cache => ("settings-cache", "缓存管理"),
             Self::Backup => ("settings-backup", "备份与恢复"),
@@ -44,6 +48,7 @@ impl Detail {
             Self::Navigation => Category::Appearance,
             Self::Typeface | Self::Cloud => Category::Danmaku,
             Self::Sponsor => Category::Playback,
+            Self::Inbox | Self::Keywords => Category::Accounts,
             Self::Network | Self::Cache | Self::Backup => Category::Privacy,
         }
     }
@@ -51,6 +56,8 @@ impl Detail {
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
         match self {
+            Self::Inbox => messages::INBOX,
+            Self::Keywords => messages::WORDS,
             Self::Cloud => &[
                 ("主账号", &[CloudSync, CloudRefresh]),
                 ("管理规则", &[CloudCopy, CloudUpload, CloudRemove]),
@@ -191,7 +198,7 @@ impl Detail {
                 "未开启"
             }
             .into(),
-            Self::Cloud => String::new(),
+            Self::Cloud | Self::Inbox | Self::Keywords => String::new(),
             Self::Typeface => format!(
                 "{} / {}",
                 Control::WindowSize.value(&p.danmaku),
@@ -256,6 +263,8 @@ impl Editor {
                 Detail::Navigation => "navigation-settings",
                 Detail::Typeface => "danmaku-settings",
                 Detail::Cloud => "cloud-settings",
+                Detail::Inbox => "inbox-settings",
+                Detail::Keywords => "message-words-settings",
                 Detail::Cache => "cache-settings",
                 Detail::Network => "network-settings",
                 Detail::Backup => "backup-settings",
@@ -358,6 +367,9 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
+        if setting == Setting::Message(messages::Item::Add) {
+            return self.add_word(value);
+        }
         let client = self.shell.client.get();
         let mut prefs = self.shell.preferences.get_untracked();
         if matches!(
@@ -448,6 +460,11 @@ impl Editor {
 
     pub(super) fn text_dialog(self, setting: Setting) -> View {
         let (id, hint, limit) = match setting {
+            Setting::Message(messages::Item::Add) => (
+                "settings-message-word-input",
+                "添加到哔哩哔哩主账号，其他设备也会使用这个词。",
+                self.messages.limit(),
+            ),
             Setting::CommentWords | Setting::PostWords => (
                 "settings-words",
                 "多个词用逗号分隔，忽略大小写。留空可清除。",

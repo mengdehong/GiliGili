@@ -100,7 +100,7 @@ impl Editor {
             }
             for &(group, settings) in page.groups(false) {
                 for &setting in settings {
-                    if !self.visible(setting) {
+                    if !matches!(setting, Setting::Message(_)) && !self.visible(setting) {
                         continue;
                     }
                     if let Setting::More(detail) = setting {

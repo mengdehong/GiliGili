@@ -44,6 +44,18 @@ impl PageRail {
         }
     }
 
+    pub(in crate::features) fn open_space(
+        self,
+        uid: std::num::NonZeroU64,
+        section: mobile_client::creator::Section,
+    ) {
+        use mobile_client::creator::{Query, Shelf};
+        let Some(browser) = self.browser else { return };
+        let browser = browser.get();
+        browser.sheet.set(None);
+        browser.go(Browse::Creator(Query::mine(uid, Shelf::Account(section))));
+    }
+
     pub(in crate::features) fn content_width(self, ctx: UiContext) -> f32 {
         ctx.content_width()
             - if self.browser.is_some() {

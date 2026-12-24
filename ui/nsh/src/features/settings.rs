@@ -5,6 +5,7 @@ mod details;
 pub(crate) mod feed;
 mod fields;
 mod large_screen;
+mod messages;
 mod navigation;
 mod network;
 mod phone;
@@ -225,6 +226,15 @@ impl Category {
             Self::Accounts => &[
                 ("账号与用途", &[ManageAccounts]),
                 ("记录与同步", &[WatchSync]),
+                ("消息", &[More(Detail::Inbox), More(Detail::Keywords)]),
+                (
+                    "个人空间",
+                    &[
+                        Space(mobile_client::creator::Section::Profile),
+                        Space(mobile_client::creator::Section::Privacy),
+                        Space(mobile_client::creator::Section::Security),
+                    ],
+                ),
             ],
         }
     }
@@ -266,6 +276,7 @@ struct Editor {
     anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
     accounts: accounts::Panel,
     network: network::Panel,
+    messages: messages::Panel,
     backup: backup::Panel,
     cloud: cloud::Panel,
     confirm: Signal<Option<Confirm>>,
@@ -302,6 +313,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         anchors: stored(Default::default()),
         accounts: accounts::Panel::new(shell),
         network: network::Panel::new(),
+        messages: messages::Panel::new(shell),
         backup: backup::Panel::new(),
         cloud: cloud::Panel::new(shell),
         confirm: signal(None),
@@ -410,6 +422,7 @@ pub(super) fn page(
         true
     });
 
+    editor.observe_messages();
     let ctx = shell.ui_ctx;
 
     view()
@@ -423,6 +436,7 @@ pub(super) fn page(
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
                         || editor.accounts.open.get()
+                        || editor.messages.open.get().is_some()
                         || editor.cloud.open.get()
                         || editor.confirm.get().is_some()
                         || editor.shortcuts_open.get()
@@ -506,6 +520,10 @@ pub(super) fn page(
         }))
         .child(when(editor.accounts.open, move || editor.folder_view()))
         .child(when(editor.cloud.open, move || editor.cloud_view()))
+        .child(when(
+            move || editor.messages.open.get().is_some(),
+            move || editor.message_picker(),
+        ))
         .child(when(editor.shortcuts_open, move || {
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
         }))
@@ -538,6 +556,10 @@ impl Editor {
             | Setting::WatchSync
             | Setting::More(Detail::Cloud)
             | Setting::ManageAccounts => self.shell.secure_storage,
+            Setting::Message(item) => self.messages.available(item),
+            Setting::Space(_) => {
+                self.shell.secure_storage && self.shell.policy_untracked().is_tablet()
+            }
             _ => true,
         }
     }
@@ -620,9 +642,13 @@ impl Editor {
                 subtitle,
                 focused,
                 move || {
-                    self.shell
-                        .preferences
-                        .with(|prefs| setting.field(prefs).selected() == 1)
+                    if let Setting::Message(messages::Item::Toggle(key)) = setting {
+                        self.messages.checked(key)
+                    } else {
+                        self.shell
+                            .preferences
+                            .with(|prefs| setting.field(prefs).selected() == 1)
+                    }
                 },
                 move || !unavailable && !self.busy.get(),
                 press,
@@ -631,6 +657,21 @@ impl Editor {
             let value = move || {
                 self.shell.preferences.with(|prefs| match setting {
                     Setting::ManageAccounts => self.accounts.name(),
+                    Setting::Message(item) => self.messages.summary(item),
+                    Setting::More(Detail::Inbox | Detail::Keywords) => {
+                        if self.accounts.main().is_some() {
+                            "主账号".into()
+                        } else {
+                            "登录主账号".into()
+                        }
+                    }
+                    Setting::Space(_) => {
+                        if self.accounts.main().is_some() {
+                            "前往".into()
+                        } else {
+                            "登录主账号".into()
+                        }
+                    }
                     Setting::CacheUsage => self.network.summary(),
                     Setting::CloudRefresh | Setting::More(Detail::Cloud) => {
                         self.shell.cloud.summary()
@@ -710,6 +751,7 @@ impl Editor {
             && self.focus.get() == area
             && self.picker.get().is_none()
             && !self.accounts.open.get()
+            && self.messages.open.get().is_none()
             && !self.cloud.open.get()
             && self.confirm.get().is_none()
             && !self.shortcuts_open.get()
@@ -723,6 +765,9 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.messages.open.get_untracked().is_some() {
+            return self.message_back();
+        }
         if self.cloud.open.get_untracked() {
             return self.cloud_back();
         }
@@ -828,6 +873,15 @@ impl Editor {
             Setting::WebAddress | Setting::WebUser | Setting::WebPassword => {
                 return self.edit_text(setting);
             }
+            Setting::Message(item) => return self.message_item(item),
+            Setting::Space(section) => {
+                if let Some(uid) = self.accounts.main() {
+                    self.rail.open_space(uid, section);
+                } else {
+                    self.account_open.set(true);
+                }
+                return;
+            }
             Setting::FavoriteFolder => return self.open_folders(),
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
@@ -921,6 +975,9 @@ impl Editor {
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
+        if self.messages.open.get_untracked().is_some() {
+            return self.message_key(key);
+        }
         if self.cloud.open.get_untracked() {
             return self.cloud_key(key);
         }

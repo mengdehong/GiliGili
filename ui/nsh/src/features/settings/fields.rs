@@ -41,6 +41,7 @@ pub(super) enum Setting {
     EndBehavior,
     Skip,
     Credits(PgcKind),
+    Message(messages::Item),
     CloudSync,
     CloudRefresh,
     CloudCopy,
@@ -70,6 +71,7 @@ pub(super) enum Setting {
     AccentColor,
     FontSize,
     ManageAccounts,
+    Space(mobile_client::creator::Section),
     QuickFavorite,
     FavoriteFolder,
     Shortcuts,
@@ -112,6 +114,16 @@ impl Setting {
 
     fn info(self) -> (&'static str, &'static str) {
         match self {
+            Self::Space(section) => (
+                match section {
+                    mobile_client::creator::Section::Profile => "settings-space-profile",
+                    mobile_client::creator::Section::Security => "settings-space-security",
+                    mobile_client::creator::Section::Privacy => "settings-space-privacy",
+                    mobile_client::creator::Section::Coins => "settings-space-coins",
+                    mobile_client::creator::Section::Experience => "settings-space-experience",
+                },
+                section.label(),
+            ),
             Self::QuickFavorite => ("settings-quick-favorite", "快速收藏"),
             Self::FavoriteFolder => ("settings-favorite-folder", "默认收藏夹"),
             Self::VideoComments => ("settings-video-comments", "视频评论区"),
@@ -200,6 +212,7 @@ impl Setting {
             Self::WatchSync => ("settings-watch-sync", "同步观看进度到哔哩哔哩"),
             Self::EndBehavior => ("settings-end-behavior", "播完后"),
             Self::Skip => ("settings-skip", "快进与快退步长"),
+            Self::Message(item) => item.info(),
             Self::CloudSync => ("settings-cloud-enabled", "同步主账号的屏蔽规则"),
             Self::CloudRefresh => ("settings-cloud-refresh", "刷新云端规则"),
             Self::CloudCopy => ("settings-cloud-copy", "查看云端规则与复制到本机"),
@@ -283,6 +296,7 @@ impl Setting {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
             }
             Self::EndBehavior => "「跟随来源」仅在队列中连播。",
+            Self::Message(item) => item.help(),
             Self::CloudSync => "播放时同时使用本机与哔哩哔哩的规则。关闭后仅使用本机规则。",
             Self::CloudCopy => "支持复制关键词和兼容的正则。账号屏蔽的用户仅在云端生效。",
             Self::CloudUpload => "逐条选择并确认。不会自动上传本机规则。",
@@ -409,6 +423,8 @@ impl Setting {
             Self::SponsorEnabled => toggle(p.sponsor.enabled(), |p, enabled| {
                 p.sponsor.set_enabled(enabled)
             }),
+            Self::Message(messages::Item::Toggle(_)) => Switch(false, None),
+            Self::Message(_) | Self::Space(_) => Link(String::new()),
             Self::SponsorMinimum => Link(format!("{} 秒", p.sponsor.minimum())),
             Self::SponsorServer => Link(sponsor::address(p).into()),
             Self::SponsorCheck => Link(String::new()),

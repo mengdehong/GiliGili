@@ -26,7 +26,7 @@ impl Panel {
         }
     }
 
-    fn main(self) -> Option<NonZeroU64> {
+    pub(super) fn main(self) -> Option<NonZeroU64> {
         self.profile.with(|state| {
             let profile = state.as_ref()?.as_ref().ok()?;
             match profile.selected[Purpose::Main.index()].1 {
