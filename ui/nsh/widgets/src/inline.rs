@@ -1,6 +1,8 @@
 mod finished;
+mod grid;
 
 pub use finished::{Card, finished_cards};
+pub use grid::{GridCard, grid_cards};
 
 use std::collections::HashMap;
 

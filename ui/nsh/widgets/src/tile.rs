@@ -34,6 +34,68 @@ pub fn tile_caption(
         .child(metadata)
 }
 
+pub fn tile_owner(
+    owner: impl IntoReactive<SharedString>,
+    scale: impl Fn() -> f32 + 'static,
+    portrait: bool,
+    color: impl IntoReactive<AdaptiveColor>,
+) -> Text {
+    text(owner)
+        .number_of_lines(1)
+        .font_weight(if portrait {
+            FontWeight::NORMAL
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(color)
+        .text_size(move || px(12. * scale()))
+}
+
+pub fn tile_metadata(
+    gap: impl IntoReactive<Length>,
+    height: impl IntoReactive<Length>,
+    menu: impl IntoReactive<Length>,
+) -> View {
+    view().flex_row().items_center().gap(gap).h(height).pr(menu)
+}
+
+#[derive(Clone, Copy)]
+pub struct GridStyle {
+    pub title_size: f32,
+    pub title_line: f32,
+    pub title_weight: u16,
+    pub title_gap: f32,
+    pub metadata_height: f32,
+}
+
+impl GridStyle {
+    pub fn tile(
+        self,
+        cover: impl IntoElement,
+        title: impl IntoReactive<SharedString>,
+        owner: impl IntoReactive<SharedString>,
+        details: impl IntoElement,
+    ) -> View {
+        let metadata = tile_metadata(px(0.), px(self.metadata_height), px(0.))
+            .child(tile_owner(owner, || 1., false, rgb(0)).flex_1().min_w_0())
+            .child(details);
+        video_tile().child(cover).child(
+            tile_caption(
+                title,
+                move || TitleMetrics {
+                    size: self.title_size,
+                    line_height: self.title_line,
+                    single_line: false,
+                },
+                FontWeight(self.title_weight),
+                rgb(0),
+                metadata,
+            )
+            .mt(px(self.title_gap)),
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct FinishedStyle {
     pub max_width: f32,

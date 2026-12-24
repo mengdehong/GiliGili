@@ -5,4 +5,6 @@ mod tile;
 pub mod inline;
 
 pub use related::RelatedStyle;
-pub use tile::{FinishedStyle, TitleMetrics, tile_caption, video_tile};
+pub use tile::{
+    FinishedStyle, GridStyle, TitleMetrics, tile_caption, tile_metadata, tile_owner, video_tile,
+};

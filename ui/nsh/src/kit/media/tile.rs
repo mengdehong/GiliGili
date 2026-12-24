@@ -348,15 +348,12 @@ impl VideoTile {
         let owner = move || {
             dynamic(move || {
                 let portrait = geo.get().portrait;
-                text(move || data.get().owner.clone())
-                    .number_of_lines(1)
-                    .font_weight(if portrait {
-                        FontWeight::NORMAL
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(rgb(if portrait { tokens::MUTED } else { tokens::INK }))
-                    .text_size(move || px(12. * geo.get().scale))
+                ui_nsh_widgets::tile_owner(
+                    move || data.get().owner.clone(),
+                    move || geo.get().scale,
+                    portrait,
+                    rgb(if portrait { tokens::MUTED } else { tokens::INK }),
+                )
             })
         };
         ui_nsh_widgets::tile_caption(
@@ -374,45 +371,44 @@ impl VideoTile {
                     tokens::INK
                 })
             },
-            view()
-                .flex_row()
-                .items_center()
-                .gap(move || px(if geo.get().width < 210. { 2. } else { 4. }))
-                .h(move || px(meta_height()))
-                .pr(move || px(menu()))
-                .child(
-                    when(
-                        move || state.get().creator,
-                        move || {
-                            view()
-                                .flex_1()
-                                .min_w_0()
-                                .h(move || px(meta_height()))
-                                .justify_center()
-                                .role(AccessibilityRole::Button)
-                                .bind_test_id(move || format!("card-owner-{}", index()))
-                                .label(move || format!("打开 {} 的主页", data.get().owner))
-                                .tooltip(super::super::controls::icon_hint("打开 UP 主空间"))
-                                .on_press(creator)
-                                .hover(|v| v.bg(rgb(tokens::SELECTION)))
-                                .child(owner())
-                        },
-                    )
-                    .otherwise(move || view().flex_1().min_w_0().child(owner())),
-                )
-                .child(when(
-                    move || data.get().views.is_some(),
-                    move || metric(geo, EYE, tokens::MUTED, move || data.get().views),
-                ))
-                .child(when(
-                    move || date.with(Option::is_some),
+            ui_nsh_widgets::tile_metadata(
+                move || px(if geo.get().width < 210. { 2. } else { 4. }),
+                move || px(meta_height()),
+                move || px(menu()),
+            )
+            .child(
+                when(
+                    move || state.get().creator,
                     move || {
-                        text(move || date.get().unwrap_or_default())
-                            .number_of_lines(1)
-                            .text_color(rgb(tokens::MUTED))
-                            .text_size(move || px(geo.get().metadata))
+                        view()
+                            .flex_1()
+                            .min_w_0()
+                            .h(move || px(meta_height()))
+                            .justify_center()
+                            .role(AccessibilityRole::Button)
+                            .bind_test_id(move || format!("card-owner-{}", index()))
+                            .label(move || format!("打开 {} 的主页", data.get().owner))
+                            .tooltip(super::super::controls::icon_hint("打开 UP 主空间"))
+                            .on_press(creator)
+                            .hover(|v| v.bg(rgb(tokens::SELECTION)))
+                            .child(owner())
                     },
-                )),
+                )
+                .otherwise(move || view().flex_1().min_w_0().child(owner())),
+            )
+            .child(when(
+                move || data.get().views.is_some(),
+                move || metric(geo, EYE, tokens::MUTED, move || data.get().views),
+            ))
+            .child(when(
+                move || date.with(Option::is_some),
+                move || {
+                    text(move || date.get().unwrap_or_default())
+                        .number_of_lines(1)
+                        .text_color(rgb(tokens::MUTED))
+                        .text_size(move || px(geo.get().metadata))
+                },
+            )),
         )
         .mt(move || px(design::TITLE_GAP * geo.get().scale))
     }
