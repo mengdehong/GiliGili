@@ -6,6 +6,15 @@ use std::time::Duration;
 #[test]
 fn short_tv_rail_scrolls_to_the_last_account_entry() -> Result<(), String> {
     let (_root, mut ui) = guest_with_device(true, false, true, true, Some(540))?;
+    for edge in ["id:rail-home", "id:rail-account"] {
+        expect(&mut ui, edge)?;
+        assert!(
+            ui.screen()
+                .layout(edge)?
+                .is_some_and(|l| !l.hidden && !l.clipped),
+            "{edge}"
+        );
+    }
     ui.set_viewport(Size {
         width: px(800.),
         height: px(375.),
