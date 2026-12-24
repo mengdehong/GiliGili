@@ -10,6 +10,8 @@ macro_rules! icons {
 }
 
 icons!(
+    THUMB: "thumbs-up", COINS: "coins", STAR: "star", SHARE: "share-android",
+    PLUS: "plus", CHEVRON_UP: "nav-arrow-up", CHEVRON_DOWN: "nav-arrow-down",
     MEDIA_IMAGE: "media-image",
     HOME: "home-simple", HISTORY: "clock-rotate-right", SEARCH: "search", REFRESH: "refresh",
     BACK: "nav-arrow-left", CLOSE: "xmark", PLAY: "play", PAUSE: "pause", BIG: "expand",

@@ -1,6 +1,6 @@
 pub mod channels;
-pub mod engagement;
 mod clip;
+pub mod engagement;
 pub use clip::Clip;
 mod feed;
 mod local_history;

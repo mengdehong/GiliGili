@@ -71,8 +71,9 @@ impl Panel {
 
 impl Details {
     pub(super) fn show_notes(self) {
-        match self.notes.fetch.get_untracked() {
-            Fetch::Idle if self.notes.page.with_untracked(Option::is_none) => {
+        let Some(panel) = self.notes else { return };
+        match panel.fetch.get_untracked() {
+            Fetch::Idle if panel.page.with_untracked(Option::is_none) => {
                 self.load_notes(NonZeroU32::MIN)
             }
             Fetch::Failed(page, _) => self.load_notes(page),
@@ -81,7 +82,7 @@ impl Details {
     }
 
     fn load_notes(self, number: NonZeroU32) {
-        let panel = self.notes;
+        let Some(panel) = self.notes else { return };
         let detail = self.data.get();
         let Some(target) = detail.video.target().filter(|_| detail.is_upload()) else {
             return;
@@ -132,14 +133,15 @@ impl Details {
     }
 
     pub(super) fn choose_note(self, index: usize) {
-        let Some(page) = self.notes.page.get_untracked() else {
+        let Some(panel) = self.notes else { return };
+        let Some(page) = panel.page.get_untracked() else {
             return;
         };
         if let Some(note) = page.notes.get(index) {
-            self.notes.cancel();
+            panel.cancel();
             self.follow(Target::Reading(note.source.into()), index);
         } else if let Some((_, number)) = turn(&page, index)
-            && self.notes.fetch.get_untracked() != Fetch::Loading(number)
+            && panel.fetch.get_untracked() != Fetch::Loading(number)
         {
             self.focus.set(Focus::Row(index));
             self.load_notes(number);
@@ -147,12 +149,15 @@ impl Details {
     }
 
     pub(super) fn note_view(self) -> View {
+        let Some(panel) = self.notes else {
+            return view();
+        };
         view()
             .flex_1()
             .test_id("video-notes")
             .child(dynamic(move || {
-                let Some(page) = self.notes.page.get() else {
-                    return match self.notes.fetch.get() {
+                let Some(page) = panel.page.get() else {
+                    return match panel.fetch.get() {
                         Fetch::Failed(_, message) => {
                             notice(message, Some(("重试", move || self.show_notes())))
                         }
@@ -171,7 +176,7 @@ impl Details {
                     .flex_1()
                     .child(
                         view().flex_none().px(px(12.)).py(px(6.)).child(
-                            text(move || match self.notes.fetch.get() {
+                            text(move || match panel.fetch.get() {
                                 Fetch::Loading(n) => format!("正在加载第 {n} 页…"),
                                 Fetch::Failed(_, msg) => format!("翻页失败，可重新选择  ·  {msg}"),
                                 Fetch::Idle if empty => format!("第 {number} 页  ·  暂无笔记"),

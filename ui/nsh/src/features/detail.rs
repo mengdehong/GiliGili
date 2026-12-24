@@ -4,6 +4,7 @@ mod download;
 mod locator;
 mod navigation;
 mod notes;
+mod phone;
 mod queue;
 mod saved;
 
@@ -64,6 +65,7 @@ enum Focus {
     Download,
     Author,
     Tab(usize),
+    Phone(phone::Item),
     Row(usize),
 }
 
@@ -98,7 +100,8 @@ struct Details {
     related_state: Signal<RelatedState>,
     get_related: Task,
     discussion: Discussion,
-    notes: notes::Panel,
+    notes: Option<notes::Panel>,
+    phone: Option<phone::Panel>,
     links: rich::Links,
     saved: saved::Button,
 }
@@ -220,12 +223,33 @@ pub(super) fn page(
         }))
 }
 
+fn inline_layout(
+    mut policy: crate::policy::UiContext,
+    full: bool,
+    aspect: f32,
+    phone: bool,
+) -> Layout {
+    if phone && !full && keyboard_height().0 > policy.safe_area.bottom {
+        policy.safe_area.bottom = keyboard_height().0;
+        let mut layout = Layout::read(policy, false, aspect);
+        if !layout.two_pane {
+            layout.player_h = layout.player_h.min((layout.h - 164.).max(1.));
+        }
+        layout
+    } else {
+        Layout::read(policy, full, aspect)
+    }
+}
+
 impl Details {
     fn listen_for_shortcuts(self) {
         use ui_model::shortcuts::Shortcut;
 
         on_host_event("lab.shortcut", move |e| {
             let Some(key) = e.as_str() else { return };
+            if self.phone.is_some_and(|p| p.visible()) {
+                return;
+            }
             self.player.handle_shortcut(
                 key,
                 || self.links.visible() || self.discussion.in_replies() || self.saved.confirming(),
@@ -283,9 +307,16 @@ impl Details {
             move |target| nav.replace(target),
             related,
         );
+        let phone = (shell.phone_navigation && data.get().local().is_none())
+            .then(|| phone::Panel::new(shell));
         let layout = computed(move || {
             let policy = shell.policy();
-            let mut layout = Layout::read(policy, player.fills_window(), player.inline_aspect());
+            let mut layout = inline_layout(
+                policy,
+                player.fills_window(),
+                player.inline_aspect(),
+                phone.is_some(),
+            );
             if player.showing_story() {
                 layout.story(policy.is_tv())
             } else {
@@ -299,6 +330,9 @@ impl Details {
         });
         let queued = nav.playlist.queued();
         let tabs = computed(move || {
+            if phone.is_some() {
+                return Arc::<[Tab]>::from(phone::TABS);
+            }
             let has_chapters = player.chapter_count() > 0;
             let embeds_overview = shell.policy().detail_embeds_info_in_overview();
             Self::tabs_for(&data.get(), queued, has_chapters, embeds_overview)
@@ -333,15 +367,23 @@ impl Details {
             related,
             related_state: signal(RelatedState::Idle),
             get_related: Task::new(),
-            notes: notes::Panel::new(shell),
+            notes: phone.is_none().then(|| notes::Panel::new(shell)),
+            phone,
             discussion: Discussion::new(
                 shell,
-                mobile_client::replies::Topic::video(&data.get().video),
+                if phone.is_some() {
+                    mobile_client::replies::Topic::phone_video(&data.get().video)
+                } else {
+                    mobile_client::replies::Topic::video(&data.get().video)
+                },
                 links,
             ),
             links,
             saved: saved::Button::new(shell, data),
         };
+        if let Some(panel) = phone {
+            panel.bind(this);
+        }
         if this.player.has_episodes() {
             let tab = FullscreenDrawerTab::Episodes;
             let backing = this.drawer_backing_tab(tab);
@@ -378,6 +420,18 @@ impl Details {
             this.focus.set(Focus::Row(0));
             this.discussion.anchor.replace(Some(anchor));
             this.discussion.show();
+        } else if phone.is_some() {
+            this.tab.set(Tab::About);
+            if data
+                .get()
+                .video
+                .stats
+                .as_ref()
+                .and_then(|s| s.replies)
+                .is_none()
+            {
+                this.discussion.show();
+            }
         } else if nav.playlist.queued() {
             this.tab.set(Tab::Queue);
         } else if embeds_overview {
@@ -391,6 +445,14 @@ impl Details {
             let list = this.tabs.get();
             let current = this.tab.get_untracked();
             let active = list.iter().position(|&tab| tab == current);
+            if phone.is_some()
+                && matches!(
+                    current,
+                    Tab::Queue | Tab::Parts | Tab::Collection | Tab::Chapters | Tab::Seasons
+                )
+            {
+                return;
+            }
             if active.is_none()
                 && let Some(&first) = list.first()
             {
@@ -407,7 +469,7 @@ impl Details {
                 let embeds = this.shell.policy().detail_embeds_info_in_overview();
                 let tab = this.tab.get();
                 let wants_related = tab == Tab::Related
-                    || (embeds && tab == Tab::About)
+                    || ((phone.is_some() || embeds) && tab == Tab::About)
                     || player.drawer.get() == Some(FullscreenDrawerTab::Related)
                     || player.needs_recommendations();
                 if wants_related && this.related_state.get_untracked() == RelatedState::Idle {
@@ -583,19 +645,26 @@ impl Details {
     }
 
     fn switch(self, tab: Tab) {
+        if self.phone.is_some() && tab == Tab::Notes {
+            return;
+        }
         if tab == Tab::Chapters {
             self.player.retry_chapters();
         }
         if tab == Tab::Comments {
             if self.tab.get_untracked() == tab {
                 self.drawer_row(FullscreenDrawerTab::Comments).set(0);
-                self.discussion.toggle_sort(self.panel);
+                if self.phone.is_none() {
+                    self.discussion.toggle_sort(self.panel);
+                }
             } else {
                 self.discussion.show();
             }
         }
         if self.tab.get_untracked() != tab {
-            self.notes.cancel();
+            if let Some(notes) = self.notes {
+                notes.cancel();
+            }
             self.scroll.replace(ScrollEvent::default());
             self.tab.set(tab);
         }
@@ -605,6 +674,9 @@ impl Details {
     }
 
     fn back(self) {
+        if self.phone.is_some_and(|p| p.key(self, "back")) {
+            return;
+        }
         if self.locator.back() || self.links.key("back") {
             return;
         }
@@ -615,6 +687,10 @@ impl Details {
             return;
         }
         if self.player.back() {
+            return;
+        }
+        if self.phone.is_some() && !matches!(self.tab.get_untracked(), Tab::About | Tab::Comments) {
+            self.select_tab(0);
             return;
         }
         self.player.leave();
@@ -640,7 +716,7 @@ impl Details {
                     .map_or(detail.video.parts.len(), |s| s.len())
             }
             Tab::Comments => self.discussion.len(),
-            Tab::Notes => self.notes.count(),
+            Tab::Notes => self.notes.map_or(0, notes::Panel::count),
             Tab::About => 1,
             Tab::Collection => self
                 .data
@@ -863,6 +939,9 @@ impl Details {
             self.back();
             return;
         }
+        if self.phone.is_some_and(|p| p.key(self, key)) {
+            return;
+        }
         if self.locator_key(key) || self.links.key(key) {
             return;
         }
@@ -883,6 +962,11 @@ impl Details {
             return;
         }
         if self.discussion.key(key) {
+            return;
+        }
+        if let Some(panel) = self.phone
+            && self.phone_key(panel, step_key(key, false))
+        {
             return;
         }
         if matches!(key, "menu" | "search")
@@ -913,7 +997,7 @@ impl Details {
             .iter()
             .position(|t| *t == self.tab.get_untracked())
             .unwrap_or(0);
-        let has_save = self.data.get().is_upload();
+        let has_save = self.phone.is_none() && self.data.get().is_upload();
         let has_dl = self.can_download();
         let has_author = self.author().is_some();
         let g_cur = self.layout.get_untracked();
@@ -960,6 +1044,7 @@ impl Details {
             (Focus::Download, "left") if has_save => Focus::Save,
             (Focus::Download, "left") if tv_action_bar => Focus::Fullscreen,
             (Focus::Download, "left" | "up") => Focus::Player,
+            (Focus::Tab(_), "up") if self.phone.is_some() => Focus::Player,
             (Focus::Tab(_), "up") if tv_action_bar => Focus::Fullscreen,
             (Focus::Tab(_), "up") if has_save => Focus::Save,
             (Focus::Tab(_), "up") if self.shell.offline && self.data.get().series().is_some() => {
@@ -1072,6 +1157,7 @@ impl Details {
                     .size_full()
                     .accessibility_elements_hidden(move || {
                         self.links.visible()
+                            || self.phone.is_some_and(|p| p.visible())
                             || self.locator.visible()
                             || self.player.downloading.get()
                             || self.player.menu_open()
@@ -1144,6 +1230,7 @@ impl Details {
             .child(self.links.layer())
             .child(self.locator_layer())
             .child(when(self.player.downloading, move || download::page(self)))
+            .children(self.phone.map(|p| p.layer(self)))
     }
 
     /// Edge-to-edge chrome header bar with overscan-safe inner padding (Tablet & TV).
@@ -1482,7 +1569,14 @@ impl Details {
 
     fn sidebar(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let g = computed(move || Layout::read(ctx.get(), false, self.player.inline_aspect()));
+        let g = computed(move || {
+            inline_layout(
+                ctx.get(),
+                false,
+                self.player.inline_aspect(),
+                self.phone.is_some(),
+            )
+        });
         view()
             .accessibility_elements_hidden(move || self.player.fills_window())
             .absolute()
@@ -1521,7 +1615,9 @@ impl Details {
                     .accessibility_elements_hidden(move || {
                         self.discussion.in_replies() || self.player.reading()
                     })
-                    .child(
+                    .child(if self.phone.is_some() {
+                        self.phone_tabs()
+                    } else {
                         view()
                             .flex_none()
                             .w_full()
@@ -1569,8 +1665,25 @@ impl Details {
                                     self.shell.note_touch_input();
                                     self.select_tab(i);
                                 },
-                            )),
-                    )
+                            ))
+                    })
+                    .children(self.phone.map(|_| {
+                        when(
+                            move || !matches!(self.tab.get(), Tab::About | Tab::Comments),
+                            move || {
+                                view()
+                                    .h(px(38.))
+                                    .flex_row()
+                                    .items_center()
+                                    .px(px(12.))
+                                    .role(AccessibilityRole::Button)
+                                    .label("返回简介")
+                                    .on_press(move || self.select_tab(0))
+                                    .child(icon(BACK, 16., || rgb(tokens::MUTED)))
+                                    .child(label(self.tab.get().label(), 13., tokens::INK))
+                            },
+                        )
+                    }))
                     .child(dynamic(move || {
                         let tab = self.tab.get();
                         (matches!(tab, Tab::Parts | Tab::Collection | Tab::Seasons)
@@ -1582,8 +1695,16 @@ impl Details {
                             if !self.discussion.in_replies()
                                 && !self.player.reading()
                                 && !self.player.fills_window()
-                                && let Some(i) = swipe
-                                    .index(&self.tabs.get_untracked(), self.tab.get_untracked())
+                                && let Some(i) = swipe.index(
+                                    &self.tabs.get_untracked(),
+                                    if self.phone.is_some()
+                                        && self.tab.get_untracked() != Tab::Comments
+                                    {
+                                        Tab::About
+                                    } else {
+                                        self.tab.get_untracked()
+                                    },
+                                )
                             {
                                 self.select_tab(i);
                             }
@@ -1597,6 +1718,15 @@ impl Details {
                             Tab::Chapters => self.chapters().into_element(),
                             Tab::Related => self.related_list(false).into_element(),
                             Tab::Parts => self.parts_list().into_element(),
+                            Tab::Comments if self.phone.is_some() => self
+                                .discussion
+                                .phone_view(
+                                    self.panel,
+                                    move |index| self.focus.get() == Focus::Row(index),
+                                    move |index| self.choose(index),
+                                    move || self.phone_login(),
+                                )
+                                .into_element(),
                             Tab::Comments => self
                                 .discussion
                                 .view(
@@ -1606,13 +1736,27 @@ impl Details {
                                 )
                                 .into_element(),
                             Tab::Notes => self.note_view().into_element(),
-                            Tab::About => self.about(g).into_element(),
+                            Tab::About => {
+                                if let Some(panel) = self.phone {
+                                    self.phone_overview(panel).into_element()
+                                } else {
+                                    self.about(g).into_element()
+                                }
+                            }
                         })),
                     ),
             )
             .child(when(
                 move || !self.player.fills_window(),
-                move || self.discussion.replies(),
+                move || {
+                    if self.phone.is_some() {
+                        self.discussion
+                            .phone_replies(move || self.phone_login())
+                            .into_element()
+                    } else {
+                        self.discussion.replies().into_element()
+                    }
+                },
             ))
             .child(when(
                 move || self.player.reading(),

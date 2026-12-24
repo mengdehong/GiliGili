@@ -20,6 +20,7 @@ pub(super) struct Bookmark {
     pub sort: Sort,
     pub notes: Option<notes::Saved>,
     pub offset: f32,
+    pub expanded: bool,
     pub anchor: Option<app_core::links::CommentAnchor>,
 }
 
@@ -283,8 +284,9 @@ impl Details {
                 .related
                 .with_untracked(|rows| rows.iter().take(MAX_RELATED).cloned().collect()),
             sort: self.discussion.sort.get_untracked(),
-            notes: self.notes.save(),
+            notes: self.notes.and_then(notes::Panel::save),
             offset: self.scroll.get().offset.y.0,
+            expanded: self.about_expanded.get_untracked(),
             anchor: self.discussion.current_anchor(),
         };
         self.player.leave();
@@ -363,12 +365,15 @@ impl Details {
             self.related.set(resume.related);
         }
         self.tab.set(resume.tab);
+        self.about_expanded.set(resume.expanded);
         self.discussion.sort.set(resume.sort);
         self.focus.set(resume.focus);
         if let Some(drawer) = resume.drawer {
             self.drawer_row(drawer.tab).set(drawer.row);
         }
-        self.notes.restore(resume.notes);
+        if let Some(panel) = self.notes {
+            panel.restore(resume.notes);
+        }
         if resume.tab == Tab::Notes {
             self.show_notes();
         }
