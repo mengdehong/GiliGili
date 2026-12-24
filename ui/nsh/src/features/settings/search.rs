@@ -22,7 +22,7 @@ impl Hit {
     fn matches(self, query: &str) -> bool {
         let aliases = match self.setting {
             Setting::More(Detail::Navigation) => "启动页 首页 导航栏 侧栏宽度",
-            Setting::Rules => "正则 关键词",
+            Setting::Rules => "正则 关键词 UID 用户 黑名单",
             Setting::Remember => "无痕 隐私",
             Setting::ManageAccounts => "登录 用途 游客",
             Setting::More(Detail::Video) => "视频过滤规则 屏蔽",

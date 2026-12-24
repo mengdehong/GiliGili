@@ -1,7 +1,5 @@
 mod rules;
 
-use std::num::NonZeroU64;
-
 use gpui_kit::{
     AnyElement, App, Context, Entity, Subscription, Window,
     assets::IconName,
@@ -33,7 +31,7 @@ use super::{
     watching::{Detail, WatchRows},
 };
 
-const RULE_KINDS: [RuleKind; 3] = [RuleKind::Keyword, RuleKind::Regex, RuleKind::User];
+const RULE_KINDS: [RuleKind; 3] = RuleKind::ALL;
 const RULE_CHANGED: &str = "这条规则已更改，请重新选择。";
 pub(super) const RULES_TITLE: &str = "屏蔽规则";
 pub(super) const STYLE: &str = "弹幕样式";
@@ -419,8 +417,8 @@ impl SettingsView {
                     choice(
                         "edit-danmaku-rule-kind",
                         "编辑规则类型",
-                        RULE_KINDS.map(|kind| (kind, rule_kind_label(kind))),
-                        (draft.kind, rule_kind_label(draft.kind)),
+                        RULE_KINDS.map(|kind| (kind, kind.label())),
+                        (draft.kind, draft.kind.label()),
                         |view, kind, window, cx| {
                             if let Some(edit) = &mut view.danmaku_rule_editor.edit {
                                 edit.draft.set_kind(kind, window, cx);
@@ -468,7 +466,7 @@ impl SettingsView {
             self.rule_error(RULE_CHANGED, cx);
             return;
         }
-        let (kind, text) = rule_parts(rule);
+        let (kind, text) = rule.parts();
         let draft = RuleDraft::new(kind, text.into_owned(), window, cx);
         draft.input.update(cx, |input, cx| input.focus(window, cx));
         self.danmaku_rule_editor.error = None;
@@ -559,14 +557,6 @@ fn rule_icon(id: &'static str, icon: IconName, label: &'static str) -> Button {
     icon_button(id, icon, label).w(CONTROL_HEIGHT).h(CONTROL_HEIGHT)
 }
 
-fn rule_kind_label(kind: RuleKind) -> &'static str {
-    match kind {
-        RuleKind::Keyword => "关键词",
-        RuleKind::Regex => "正则",
-        RuleKind::User => "UID",
-    }
-}
-
 fn rule_placeholder(kind: RuleKind) -> &'static str {
     match kind {
         RuleKind::Keyword => "输入关键词，按 Enter 提交…",
@@ -575,26 +565,10 @@ fn rule_placeholder(kind: RuleKind) -> &'static str {
     }
 }
 
-fn rule_parts(rule: &Rule) -> (RuleKind, std::borrow::Cow<'_, str>) {
-    match rule {
-        Rule::Keyword(text) => (RuleKind::Keyword, text.into()),
-        Rule::Regex(pattern) => (RuleKind::Regex, pattern.into()),
-        Rule::User(uid) => (RuleKind::User, uid.to_string().into()),
-    }
-}
-
 fn parse_rule(kind: RuleKind, text: &str) -> Result<Rule, String> {
-    if text.is_empty() {
-        return Err("请输入规则内容。".into());
+    let rule = kind.draft(text)?;
+    if let Rule::Regex(pattern) = &rule {
+        Regex::new(pattern).map_err(|error| format!("正则表达式无效。{error}"))?;
     }
-    match kind {
-        RuleKind::Keyword => Ok(Rule::Keyword(text.into())),
-        RuleKind::Regex => Regex::new(text)
-            .map(|_| Rule::Regex(text.into()))
-            .map_err(|error| format!("正则表达式无效。{error}")),
-        RuleKind::User => text
-            .parse::<NonZeroU64>()
-            .map(Rule::User)
-            .map_err(|_| "请输入有效的用户 UID。".into()),
-    }
+    Ok(rule)
 }

@@ -63,7 +63,7 @@ impl Source {
 
     fn parts(&self, index: usize) -> (RuleKind, Cow<'_, str>) {
         match self {
-            Self::Local(rules) => super::rule_parts(&rules[index]),
+            Self::Local(rules) => rules[index].parts(),
             Self::Cloud(source) => match &source.data.rules[index].value {
                 BlockRule::Keyword(text) => (RuleKind::Keyword, text.into()),
                 BlockRule::Regex(text) => (RuleKind::Regex, text.into()),

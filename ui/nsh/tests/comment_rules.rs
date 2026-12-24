@@ -100,3 +100,28 @@ fn private_rule_edits_and_session_overrides() -> Result<(), &'static str> {
     expect(&mut ui, "text:100%")?;
     Ok(())
 }
+
+#[test]
+fn user_rules_require_a_positive_uid_and_round_trip_in_the_editor() -> Result<(), String> {
+    let (_private, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
+    rules(&mut ui)?;
+    ui.press("id:rule-mode")?;
+    ui.press("id:rule-mode")?;
+    ui.wait_for("id:rule-mode >> text:UID")?;
+    for value in ["0", "1a", "18446744073709551616"] {
+        submit(&mut ui, value)?;
+        ui.wait_for("text:请输入有效的用户 UID。")?;
+        assert!(ui.screen().id("id:rule-0").is_err());
+    }
+    submit(&mut ui, "100100")?;
+    ui.wait_for("id:rule-0 >> text:100100")?;
+    ui.press("id:rule-0")?;
+    ui.wait_for("id:rule-mode >> text:UID")?;
+    submit(&mut ui, "200200")?;
+    ui.wait_for("id:rule-0 >> text:200200")?;
+    let prefs = mobile_client::preferences::Preferences::load().map_err(|_| "load")?;
+    assert!(
+        matches!(prefs.danmaku.rules(), [mobile_client::comments::Rule::User(id)] if id.get()==200200)
+    );
+    Ok(())
+}

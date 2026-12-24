@@ -37,6 +37,45 @@ pub enum Rule {
     User(NonZeroU64),
 }
 
+impl RuleKind {
+    pub const ALL: [Self; 3] = [Self::Keyword, Self::Regex, Self::User];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keyword => "关键词",
+            Self::Regex => "正则",
+            Self::User => "UID",
+        }
+    }
+
+    pub fn draft(self, text: &str) -> Result<Rule, &'static str> {
+        if text.trim().is_empty() {
+            return Err("请输入规则内容。");
+        }
+        match self {
+            Self::Keyword => Ok(Rule::Keyword(text.trim().into())),
+            Self::Regex => Ok(Rule::Regex(text.into())),
+            Self::User => text
+                .trim()
+                .parse::<NonZeroU64>()
+                .ok()
+                .filter(|_| text.trim().bytes().all(|c| c.is_ascii_digit()))
+                .map(Rule::User)
+                .ok_or("请输入有效的用户 UID。"),
+        }
+    }
+}
+
+impl Rule {
+    pub fn parts(&self) -> (RuleKind, std::borrow::Cow<'_, str>) {
+        match self {
+            Self::Keyword(text) => (RuleKind::Keyword, text.into()),
+            Self::Regex(pattern) => (RuleKind::Regex, pattern.into()),
+            Self::User(uid) => (RuleKind::User, uid.to_string().into()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Prefs {

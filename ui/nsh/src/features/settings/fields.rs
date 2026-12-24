@@ -172,7 +172,7 @@ impl Setting {
             Self::CaptionOpacity => ("settings-caption-opacity", "字幕背景不透明度"),
             Self::CaptionSide => ("settings-caption-side", "字幕左右留白"),
             Self::CaptionInset => ("settings-caption-inset", "字幕上下留白"),
-            Self::Rules => ("settings-comment-rules", "弹幕屏蔽词"),
+            Self::Rules => ("settings-comment-rules", "弹幕屏蔽规则"),
             Self::Feed => ("settings-feed", "首页推荐与过滤"),
             Self::Navigation => ("settings-home-start", "启动时打开"),
             Self::ThemeMode => ("settings-mode", "外观模式"),

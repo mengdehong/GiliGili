@@ -9,7 +9,7 @@ use crate::{
     },
     tokens::{self, ControlScale, TypeScale},
 };
-use mobile_client::comments::{Comments, Rule};
+use mobile_client::comments::{Comments, Rule, RuleKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -28,7 +28,7 @@ pub(super) struct Rules {
     input: ElementRef,
     list: ElementRef,
     draft: Signal<String>,
-    regex: Signal<bool>,
+    kind: Signal<RuleKind>,
     editing: Signal<Option<usize>>,
     focus: Signal<Focus>,
     remove: Signal<Option<usize>>,
@@ -47,7 +47,7 @@ impl Rules {
             input: element_ref(),
             list: element_ref(),
             draft: signal(String::new()),
-            regex: signal(false),
+            kind: signal(RuleKind::Keyword),
             editing: signal(None),
             focus: signal(Focus::Input),
             remove: signal(None),
@@ -70,7 +70,7 @@ impl Rules {
         self.remove.set(None);
         self.message.set("");
         self.draft.set(String::new());
-        self.regex.set(false);
+        self.kind.set(RuleKind::Keyword);
     }
 
     fn select(self, f: Focus) {
@@ -145,12 +145,10 @@ impl Rules {
     }
 
     fn save(self, value: &str) {
-        let rule = if self.regex.get_untracked() {
-            Rule::Regex(value.to_owned())
-        } else {
-            Rule::Keyword(value.trim().to_owned())
-        };
-        self.persist(self.editing.get_untracked(), Some(rule));
+        match self.kind.get_untracked().draft(value) {
+            Ok(rule) => self.persist(self.editing.get_untracked(), Some(rule)),
+            Err(error) => self.message.set(error),
+        }
     }
 
     fn activate(self, target: Focus) {
@@ -161,7 +159,13 @@ impl Rules {
             Focus::Back => self.back(),
             Focus::Mode => {
                 self.select(target);
-                self.regex.update(|on| *on = !*on);
+                self.kind.update(|kind| {
+                    *kind = match kind {
+                        RuleKind::Keyword => RuleKind::Regex,
+                        RuleKind::Regex => RuleKind::User,
+                        RuleKind::User => RuleKind::Keyword,
+                    }
+                });
                 self.message.set("");
             }
             Focus::Input => {
@@ -177,11 +181,9 @@ impl Rules {
                 else {
                     return;
                 };
-                self.regex.set(matches!(rule, Rule::Regex(_)));
-                let (Rule::Keyword(s) | Rule::Regex(s)) = rule else {
-                    return;
-                };
-                self.draft.set(s);
+                let (kind, text) = rule.parts();
+                self.kind.set(kind);
+                self.draft.set(text.into_owned());
                 self.editing.set(Some(i));
                 self.message.set("");
                 self.activate(Focus::Input);
@@ -239,13 +241,7 @@ impl Rules {
 
     pub(super) fn view(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let mode = move || {
-            if self.regex.get() {
-                "正则"
-            } else {
-                "关键词"
-            }
-        };
+        let mode = move || self.kind.get().label();
         let limit = Comments::MAX_LENGTH as u32;
         view()
             .absolute()
@@ -287,9 +283,9 @@ impl Rules {
                                     .child(
                                         text(move || {
                                             if self.editing.get().is_some() {
-                                                "编辑屏蔽词"
+                                                "编辑屏蔽规则"
                                             } else {
-                                                "弹幕屏蔽词"
+                                                "弹幕屏蔽规则"
                                             }
                                         })
                                         .text_size(move || {
@@ -405,10 +401,18 @@ impl Rules {
                                 text(move || {
                                     if !self.message.get().is_empty() {
                                         self.message.get()
-                                    } else if self.regex.get() {
-                                        "Rust 正则，不带斜杠。用 (?i) 忽略大小写。"
                                     } else {
-                                        "关键词区分大小写。"
+                                        match self.kind.get() {
+                                            RuleKind::Keyword => {
+                                                "关键词区分大小写。点「关键词」切换为正则或 UID。"
+                                            }
+                                            RuleKind::Regex => {
+                                                "Rust 正则，不带斜杠。用 (?i) 忽略大小写。"
+                                            }
+                                            RuleKind::User => {
+                                                "输入纯数字 UID，只屏蔽该用户的弹幕。"
+                                            }
+                                        }
                                     }
                                 })
                                 .text_size(move || {
@@ -459,15 +463,13 @@ impl Rules {
                                                 .preferences
                                                 .with(|p| p.danmaku.rules().get(i).cloned())
                                         };
-                                        let value = move || match row() {
-                                            Some(Rule::Keyword(s) | Rule::Regex(s)) => s,
-                                            _ => String::new(),
+                                        let value = move || {
+                                            row().map_or_else(String::new, |r| {
+                                                r.parts().1.into_owned()
+                                            })
                                         };
-                                        let kind = move || match row() {
-                                            Some(Rule::Keyword(_)) => "关键词",
-                                            Some(Rule::Regex(_)) => "正则",
-                                            _ => "用户规则",
-                                        };
+                                        let kind =
+                                            move || row().map_or("", |r| r.parts().0.label());
                                         let row_focused =
                                             move || self.focused(Focus::Row(at.index()));
                                         let row_editing =
