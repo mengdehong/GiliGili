@@ -848,7 +848,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                         if !note.is_empty() {
                             note
                         } else if !password.get() && f.masked.get().is_empty() {
-                            "未注册的手机号验证后将自动注册。".into()
+                            "未注册号码验证后自动注册".into()
                         } else {
                             String::new()
                         }

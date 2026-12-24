@@ -650,16 +650,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                     self.image
                         .set(Some(ImageSrc::rgba(qr.width, qr.height, qr.rgba)));
                     self.phase.set(Phase::Waiting);
-                    self.message.set(
-                        match self.display.get_untracked() {
-                            #[cfg(debug_assertions)]
-                            LoginDisplay::EmulatorPreview => {
-                                "模拟器可投屏，请在私密环境用哔哩哔哩 App 扫码"
-                            }
-                            _ => "请用哔哩哔哩 App 扫码",
-                        }
-                        .into(),
-                    );
+                    self.message.set("请用哔哩哔哩 App 扫码".into());
                     self.expiry.start(async move {
                         timer(qr.expires_at.saturating_duration_since(Instant::now())).await;
                         self.stop_qr();
