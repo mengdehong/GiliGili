@@ -1,4 +1,7 @@
 mod filter;
+mod large_screen;
+use crate::policy::UiFamily;
+use large_screen::Section;
 mod menu;
 mod rows;
 
@@ -21,6 +24,7 @@ use mobile_client::catalog::Target;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Focus {
+    Section,
     Back,
     Search,
     Empty,
@@ -53,6 +57,8 @@ struct Manager {
     shell: Shell,
     service: Stored<Option<Downloads>>,
     rows: Signal<Vec<Row>>,
+    section: Signal<Option<Section>>,
+    counts: Signal<(usize, usize)>,
     hidden_complete: Stored<Vec<Row>>,
     filter: filter::Search,
     focus: Signal<Focus>,
@@ -85,6 +91,8 @@ pub(super) fn page(
         picker: Picker::for_shell(shell),
         service: stored(shell.client.get().downloads()),
         rows: signal_with(Vec::new(), SignalEquals::Never),
+        section: signal((shell.family == UiFamily::LargeScreen).then_some(Section::Cached)),
+        counts: signal((0, 0)),
         hidden_complete: stored(Vec::new()),
         filter: filter::Search::new(),
         focus: signal(Focus::Back),
@@ -219,6 +227,7 @@ pub(super) fn page(
                                 )),
                         ),
                 )
+                .child((shell.family == UiFamily::LargeScreen).then(|| manager.sections()))
                 .child(when(move || !empty.get(), move || manager.summary()))
                 .child(
                     view()
@@ -301,7 +310,12 @@ impl Manager {
                         if self.filtered() {
                             "没有匹配的离线任务".into()
                         } else {
-                            "暂无下载，可在视频详情页添加".into()
+                            match self.section.get() {
+                                Some(Section::Cached) => "暂无已缓存媒体",
+                                Some(Section::Queue) => "暂无下载任务",
+                                None => "暂无下载，可在视频详情页添加",
+                            }
+                            .into()
                         }
                     })
                 })
@@ -376,7 +390,7 @@ impl Manager {
         );
     }
 
-    fn apply(self, snapshot: Snapshot) {
+    fn apply(self, mut snapshot: Snapshot) {
         let previous = self.focus.get_untracked();
         let old_index = match &previous {
             Focus::Row(key, _) => self
@@ -386,6 +400,9 @@ impl Manager {
             _ => 0,
         };
         let running = poll_needed(&snapshot.rows);
+        if let Some(section) = self.section.get_untracked() {
+            self.counts.set(section.select(&mut snapshot.rows));
+        }
         self.hidden_complete.replace(snapshot.hidden_complete);
         if previous == Focus::Empty
             && let Some(first) = snapshot.rows.first()
@@ -581,6 +598,9 @@ impl Manager {
             return;
         }
         let focus = self.focus.get_untracked();
+        if self.section_key(&focus, key) {
+            return;
+        }
         let next = match (focus, key) {
             (Focus::Back, "ok") => {
                 self.back(close);
@@ -805,6 +825,22 @@ mod tests {
             duration_ms: 0,
             position_ms: 0,
         }
+    }
+
+    #[test]
+    fn large_screen_splits_complete_media_and_active_tasks_without_losing_counts() {
+        let mut items = vec![
+            row(State::Complete),
+            row(State::Failed("error".into())),
+            row(State::Downloading),
+        ];
+        let mut queue = items.clone();
+        assert_eq!(Section::Cached.select(&mut items), (1, 2));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].state == State::Complete);
+        assert_eq!(Section::Queue.select(&mut queue), (1, 2));
+        assert!(matches!(queue[0].state, State::Failed(_)));
+        assert!(poll_needed(&queue));
     }
 
     #[test]

@@ -4,7 +4,6 @@ use crate::{
         controls::{cover_scrim, icon_button},
         focus::{focus_chrome, shows_focus},
     },
-    policy::WindowClass,
     tokens::{self, TypeScale},
 };
 use nsh_core::element::ImageSrc;
@@ -101,7 +100,11 @@ impl Manager {
                         let bytes = rows
                             .iter()
                             .fold(0u64, |bytes, row| bytes.saturating_add(row.progress.bytes));
-                        format!("已完成 {complete}/{} · {}", rows.len(), format_size(bytes))
+                        if self.shell.family == UiFamily::LargeScreen {
+                            format_size(bytes)
+                        } else {
+                            format!("已完成 {complete}/{} · {}", rows.len(), format_size(bytes))
+                        }
                     })
                 })
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
@@ -170,7 +173,7 @@ impl Tile {
                 let p = ctx.get();
                 px(if p.is_tv() {
                     180.
-                } else if p.window == WindowClass::Compact {
+                } else if p.safe_width() < 540. {
                     108.
                 } else {
                     152.
@@ -244,7 +247,7 @@ impl Tile {
     fn view(self) -> View {
         let manager = self.manager;
         let ctx = manager.shell.ui_ctx;
-        let narrow = move || ctx.get().window == WindowClass::Compact;
+        let narrow = move || ctx.get().safe_width() < 540.;
         let selected = move || {
             self.key()
                 .is_some_and(|k| manager.focused(&Focus::Row(k, false)))
@@ -355,7 +358,7 @@ impl Tile {
                 let p = ctx.get();
                 px(if p.is_tv() {
                     14.
-                } else if p.window == WindowClass::Compact {
+                } else if p.safe_width() < 540. {
                     4.
                 } else {
                     10.

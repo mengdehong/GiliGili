@@ -7,7 +7,7 @@ pub(super) struct Search {
     pub(super) editing: Signal<bool>,
     previous: Stored<Option<Key>>,
     pending: Stored<bool>,
-    reveal: Task,
+    pub(super) reveal: Task,
 }
 
 impl Search {
@@ -27,7 +27,11 @@ impl Manager {
     pub(super) fn title(self) -> String {
         self.filter.term.with(|term| {
             if term.is_empty() {
-                "离线下载".into()
+                if self.shell.family == UiFamily::LargeScreen {
+                    "离线缓存".into()
+                } else {
+                    "离线下载".into()
+                }
             } else {
                 format!("搜索  ·  {term}")
             }
