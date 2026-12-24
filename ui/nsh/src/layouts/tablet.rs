@@ -18,12 +18,7 @@ pub(super) const fn metrics(window: WindowClass) -> Metrics {
 }
 
 pub(super) fn uses_side_rail(ctx: UiContext, pref: NavigationLayout, primary_count: usize) -> bool {
-    let vertical_room = ctx.content_height() >= 68. + 40. * primary_count as f32;
-    if ctx.window == WindowClass::Expanded {
-        pref != NavigationLayout::Bottom && vertical_room
-    } else {
-        pref == NavigationLayout::Sidebar && ctx.safe_width() >= 680. && vertical_room
-    }
+    pref == NavigationLayout::Sidebar || ctx.safe_width() < 64. * primary_count as f32
 }
 
 pub(super) fn grid(portrait: bool) -> Grid {

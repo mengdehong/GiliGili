@@ -313,6 +313,13 @@ impl UiContext {
         matches!(self.experience, Experience::Tablet)
     }
 
+    pub fn phone_navigation(&self) -> bool {
+        !self.is_tv()
+            && self
+                .smallest_width_dp
+                .map_or(self.is_phone(), |width| width < 600.)
+    }
+
     pub const fn is_phone(&self) -> bool {
         matches!(self.experience, Experience::Phone)
     }
@@ -404,47 +411,8 @@ impl UiContext {
         false
     }
 
-    /// Whether the top bar renders the sleek Bilibili HD / PiliPlus HD Search Pill.
-    /// `true` on Tablet (Landscape, Portrait, Split-Screen) and Phone Portrait;
-    /// `false` on TV and ShortWide Phone (where Search lives in the left rail).
     pub const fn uses_top_search_pill(&self) -> bool {
         !self.is_tv() && !matches!(self.window, WindowClass::ShortWide)
-    }
-
-    /// Whether the left navigation rail includes the Search destination.
-    /// `true` on TV and ShortWide Phone; `false` on Tablet HD so Search lives once
-    /// in the top-right Search Pill with zero duplication.
-    pub const fn rail_includes_search(&self) -> bool {
-        self.is_tv() || matches!(self.window, WindowClass::ShortWide)
-    }
-
-    /// Maximum visible primary slots in the bottom bar before spilling into `"更多"`.
-    /// Capped at 5 (`4 direct + 更多`) across ALL bottom-nav form factors (Phone AND
-    /// Medium / Split-Screen Tablet) to keep the bar airy and uncrowded.
-    pub const fn max_bottom_nav_slots(&self) -> usize {
-        5
-    }
-
-    /// Whether the bottom navigation bar includes the Search destination.
-    /// Excluded whenever bottom navigation is used so Search lives cleanly once
-    /// in the top-right header (`🔍`), freeing a slot for real content tabs.
-    pub const fn bottom_nav_includes_search(&self) -> bool {
-        false
-    }
-
-    /// Whether the bottom bar needs a `"更多"` overflow trigger (`4 primary + 更多`).
-    pub const fn bottom_nav_overflows(&self, primary_count: usize) -> bool {
-        primary_count > self.max_bottom_nav_slots()
-    }
-
-    /// Number of directly visible primary items when the bottom bar overflows.
-    pub const fn bottom_nav_direct_slots(&self, primary_count: usize) -> usize {
-        let max = self.max_bottom_nav_slots();
-        if primary_count > max {
-            max.saturating_sub(1)
-        } else {
-            primary_count
-        }
     }
 
     /// Height of the browse top tab bar (in dp).
@@ -456,12 +424,6 @@ impl UiContext {
     /// pull-to-refresh and remote refresh remain available.
     pub const fn shows_top_bar_refresh(&self) -> bool {
         false
-    }
-
-    /// Search lives in the top-right bar whenever it is not in the left rail
-    /// (Tablet HD Search Pill & Phone Portrait header), ensuring zero duplication.
-    pub const fn shows_top_bar_search(&self, search_in_rail: bool) -> bool {
-        !search_in_rail
     }
 
     // ---- Browse grid & card queries ----
@@ -692,7 +654,6 @@ mod tests {
         assert_eq!(c.rail_width(), 68.);
         assert!(!c.shows_rail_labels());
         assert!(!c.uses_top_search_pill());
-        assert!(c.rail_includes_search());
         assert!(!c.card_shows_overflow_button());
         assert!(c.detail_two_pane());
         assert!(!c.detail_embeds_info_in_overview());
@@ -702,12 +663,8 @@ mod tests {
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 380.);
         assert!(c.settings_two_pane());
-        assert!(!c.shows_top_bar_search(true));
-        assert!(c.shows_top_bar_search(false));
         assert!(!c.shows_top_bar_refresh());
         assert!(!c.card_shows_views_badge(320.));
-        assert!(!c.bottom_nav_includes_search());
-        assert_eq!(c.max_bottom_nav_slots(), 5);
     }
 
     #[test]
@@ -740,13 +697,11 @@ mod tests {
         assert_eq!(c.rail_width(), 68.);
         assert!(!c.shows_rail_labels());
         assert!(!c.uses_top_search_pill());
-        assert!(c.rail_includes_search());
         assert!(c.detail_two_pane());
         assert!(!c.detail_embeds_info_in_overview());
         assert!(!c.detail_shows_top_header());
         assert_eq!(c.detail_left_pane_ratio(), 0.58);
         assert!(!c.shows_top_bar_refresh());
-        assert!(!c.shows_top_bar_search(true));
         assert!(c.settings_two_pane());
     }
 
@@ -771,7 +726,6 @@ mod tests {
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
         assert!(c.uses_top_search_pill());
-        assert!(!c.rail_includes_search());
         assert!(c.detail_two_pane());
         assert!(!c.detail_embeds_info_in_overview());
         assert!(!c.detail_shows_top_header());
@@ -782,10 +736,6 @@ mod tests {
         assert!(c.card_shows_overflow_button());
         assert!(!c.card_shows_views_badge(282.));
         assert!(!c.shows_top_bar_refresh());
-        assert!(!c.shows_top_bar_search(true));
-        assert!(c.shows_top_bar_search(false));
-        assert_eq!(c.max_bottom_nav_slots(), 5);
-        assert!(!c.bottom_nav_includes_search());
         assert!(!c.player_starts_fullscreen());
         assert!(!c.auto_landscape_fullscreen(true, 16. / 9.));
         // Editorial 4-column grid on Landscape Tablet (~282dp cards on 1172dp usable width).
@@ -811,7 +761,6 @@ mod tests {
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
         assert!(c.uses_top_search_pill());
-        assert!(!c.rail_includes_search());
         assert_eq!(c.detail_related_columns(800.), 2);
         assert!(c.prefers_bottom_sheet());
         assert!(!c.settings_two_pane());
@@ -838,12 +787,9 @@ mod tests {
         assert!(split_a.detail_embeds_info_in_overview());
         assert!(!split_a.shows_rail_labels());
         assert!(split_a.uses_top_search_pill());
-        assert!(!split_a.rail_includes_search());
         assert!(split_a.prefers_bottom_sheet());
         assert_eq!(split_a.detail_related_columns(800.), 2);
 
-        // 640x744 landscape split-screen stays Medium Tablet, uses 5-slot bottom nav (< 680dp),
-        // excludes Search from bottom bar (shows it in top bar), and keeps covers universally clean.
         let split_b = ctx(
             DeviceKind::Handheld,
             InputMode::Touch,
@@ -857,14 +803,8 @@ mod tests {
         assert!(!split_b.detail_two_pane());
         assert!(split_b.detail_embeds_info_in_overview());
         assert!(split_b.uses_top_search_pill());
-        assert!(!split_b.rail_includes_search());
         assert!(!split_b.detail_shows_top_header());
-        assert!(split_b.uses_bottom_nav(NavigationLayout::Sidebar, 7));
-        assert_eq!(split_b.max_bottom_nav_slots(), 5);
-        assert!(split_b.bottom_nav_overflows(7));
-        assert_eq!(split_b.bottom_nav_direct_slots(7), 4);
-        assert!(!split_b.bottom_nav_includes_search());
-        assert!(split_b.shows_top_bar_search(false));
+        assert!(split_b.uses_side_rail(NavigationLayout::Sidebar, 7));
         assert!(!split_b.shows_top_bar_refresh());
         assert!(!split_b.card_shows_views_badge(194.));
         assert!(!split_b.card_shows_views_badge(320.));
@@ -918,20 +858,12 @@ mod tests {
         assert!(!c.shows_focus_ring());
         assert!(c.touch_gestures_enabled());
         assert!(c.uses_bottom_nav(NavigationLayout::Sidebar, 8));
-        assert_eq!(c.max_bottom_nav_slots(), 5);
-        assert!(c.bottom_nav_overflows(8));
-        assert_eq!(c.bottom_nav_direct_slots(8), 4);
-        assert!(!c.bottom_nav_overflows(5));
-        assert_eq!(c.bottom_nav_direct_slots(5), 5);
         assert!(!c.detail_two_pane());
         assert!(c.detail_embeds_info_in_overview());
         assert!(!c.detail_shows_top_header());
         assert!(c.prefers_bottom_sheet());
         assert!(!c.shows_top_bar_refresh());
         assert!(c.uses_top_search_pill());
-        assert!(!c.rail_includes_search());
-        assert!(c.shows_top_bar_search(false));
-        assert!(!c.shows_top_bar_search(true));
         assert!(c.auto_landscape_fullscreen(true, 16. / 9.));
         assert!(!c.auto_landscape_fullscreen(true, 9. / 16.));
         assert!(!c.auto_landscape_fullscreen(false, 16. / 9.));
@@ -957,10 +889,7 @@ mod tests {
         assert_eq!(c.rail_width(), 52.);
         assert!(!c.shows_rail_labels());
         assert!(!c.uses_top_search_pill());
-        assert!(c.rail_includes_search());
         assert_eq!(c.top_bar_height(), 44.);
-        assert!(!c.shows_top_bar_search(true));
-        assert!(c.shows_top_bar_search(false));
         // Landscape phone uses right drawer rather than tall bottom sheet.
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 320.);

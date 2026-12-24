@@ -111,7 +111,7 @@ impl Header {
                     .flex_none()
                     .h(move || px(if ctx.get().is_tv() { 76. } else { 64. }))
                     .pl(move || {
-                        px(ctx.get().overscan_padding().left
+                        px(browser.left_inset()
                             + if ctx.get().is_tv() { 24. } else { 16. })
                     })
                     .pr(move || {
@@ -218,7 +218,7 @@ impl Header {
                     .justify_center()
                     .gap(px(tokens::space::XS))
                     .h(move || px(if ctx.get().is_tv() { 58. } else { 48. }))
-                    .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
+                    .pl(move || px(browser.left_inset() + tokens::space::SM))
                     .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
                     .border_b_1()
                     .border_color(tokens::hairline())

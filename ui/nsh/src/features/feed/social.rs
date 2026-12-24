@@ -198,7 +198,7 @@ impl Header {
                         .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
                         .text_color(rgb(tokens::MUTED))
                         .number_of_lines(1)
-                        .pl(move || px(ctx.get().overscan_padding().left + tokens::space::LG))
+                        .pl(move || px(b.left_inset() + tokens::space::LG))
                         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::LG))
                         .mt(px(5.))
                         .mb(px(6.))
@@ -223,9 +223,7 @@ impl Header {
                                 .justify_center()
                                 .items_center()
                                 .h(move || px(if ctx.get().is_tv() { 58. } else { 48. }))
-                                .pl(move || {
-                                    px(ctx.get().overscan_padding().left + tokens::space::SM)
-                                })
+                                .pl(move || px(b.left_inset() + tokens::space::SM))
                                 .pr(move || {
                                     px(ctx.get().overscan_padding().right + tokens::space::SM)
                                 })

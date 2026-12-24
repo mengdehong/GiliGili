@@ -1,0 +1,83 @@
+mod common;
+use common::*;
+use nsh_core::prelude::{Size, point, px};
+use nsh_testing::{DragOptions, Screen};
+use serde_json::json;
+fn selected(screen: &Screen, id: &str) -> bool {
+    screen.accessibility_state(id).is_ok_and(|a| a.selected)
+}
+
+fn position(screen: &Screen, id: &str) -> Option<(f32, f32)> {
+    let item = screen.layout(id).ok()??;
+    let at = item.bounds.origin;
+    (!item.hidden && !item.clipped).then_some((at.x.0, at.y.0))
+}
+
+#[test]
+fn tablet_workspace_keeps_grouped_navigation_in_narrow_windows() -> Result<(), String> {
+    let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
+    let left = point(px(-156.), px(12.));
+    let right = point(px(156.), px(-12.));
+    for width in [800., 640., 390.] {
+        ui.set_viewport(Size {
+            width: px(width),
+            height: px(800.),
+        })?;
+        ui.wait_for("id:side-rail")?;
+        for id in [
+            "id:rail-history",
+            "id:rail-live",
+            "id:rail-settings",
+            "id:search-open",
+        ] {
+            assert!(position(ui.screen(), id).is_some(), "{id}");
+        }
+        for id in [
+            "id:nav-mine",
+            "id:home-tab-live",
+            "id:rail-brand",
+            "id:bottom-nav",
+        ] {
+            assert!(ui.screen().id(id).is_err(), "{id}");
+        }
+        assert!(!ui.shows("GiliGili"));
+    }
+    ui.set_viewport(Size {
+        width: px(1280.),
+        height: px(800.),
+    })?;
+    ui.wait_for("id:side-rail")?;
+    assert!(ui.screen().id("id:rail-brand").is_err());
+    assert!(ui.screen().id("id:rail-search").is_err());
+    assert!(ui.screen().id("id:search-open").is_ok());
+    assert!(ui.shows("搜索视频、番剧、UP主"));
+    assert!(!ui.shows("GiliGili"));
+    assert!(!ui.shows("首页"));
+    assert!(!ui.shows("设置"));
+    assert!(ui.screen().id("id:refresh").is_err());
+
+    ui.drag("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.press("id:rail-history")?;
+    ui.wait_for("id:grid-empty")?;
+    ui.drag("id:grid-empty", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:library-section-1"));
+    ui.drag("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:library-section-1"));
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:library-section-0"));
+
+    ui.send_host_event("lab.key", json!("back"))?;
+    ui.press("id:rail-settings")?;
+    ui.wait_for("id:settings-cat-0")?;
+    assert!(ui.screen().id("id:settings-cat-1").is_ok());
+    ui.press("id:settings-cat-1")?;
+    ui.wait_for("id:settings-navigation")?;
+    assert!(ui.screen().id("id:settings-density").is_ok());
+    key(&mut ui, "ok")?;
+    ui.wait_for("text:宽屏导航位置")?;
+    assert!(ui.shows("导航栏入口"));
+    Ok(())
+}

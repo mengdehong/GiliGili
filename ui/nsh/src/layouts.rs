@@ -42,10 +42,12 @@ impl UiContext {
     }
 
     pub fn uses_side_rail(&self, pref: NavigationLayout, primary_count: usize) -> bool {
-        match self.experience {
-            Experience::Tv => true,
-            Experience::Phone => self.window == WindowClass::ShortWide,
-            Experience::Tablet => tablet::uses_side_rail(*self, pref, primary_count),
+        if self.is_tv() {
+            return true;
         }
+        if self.phone_navigation() {
+            return self.window == WindowClass::ShortWide;
+        }
+        tablet::uses_side_rail(*self, pref, primary_count)
     }
 }

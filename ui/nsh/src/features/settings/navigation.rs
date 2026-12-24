@@ -160,16 +160,12 @@ impl Editor {
     fn show_navigation(self, step: Step, focus: usize) {
         let panel = self.navigation;
         panel.reveal.cancel();
-        let is_tv = self.shell.policy_untracked().is_tv();
+        let phone = self.shell.phone_navigation;
         self.shell.preferences.with_untracked(|prefs| {
             let nav = &prefs.navigation;
             let picker = panel.picker;
             match step {
                 Step::Main => {
-                    let rail = nav
-                        .primary()
-                        .filter(|&item| self.shell.supports(item))
-                        .count();
                     let mut items = vec![
                         Choice::new("启动时打开", nav.home_start.label(), false),
                         Choice::new(
@@ -177,9 +173,19 @@ impl Editor {
                             format!("显示 {} 个", nav.tabs().count()),
                             false,
                         ),
-                        Choice::new(Group::Rail.title(), format!("显示 {rail} 个"), false),
                     ];
-                    if !is_tv {
+                    if !phone {
+                        let rail = nav
+                            .primary()
+                            .filter(|&item| self.shell.supports(item))
+                            .count();
+                        items.push(Choice::new(
+                            Group::Rail.title(),
+                            format!("显示 {rail} 个"),
+                            false,
+                        ));
+                    }
+                    if !phone && !self.shell.tv {
                         let layout = match nav.layout {
                             NavigationLayout::Sidebar => "优先侧栏",
                             NavigationLayout::Bottom => "底栏",
@@ -199,12 +205,12 @@ impl Editor {
                     picker.set(
                         "宽屏导航位置",
                         vec![
+                            Choice::new("侧栏", "", nav.layout == NavigationLayout::Sidebar),
                             Choice::new(
-                                "优先侧栏",
-                                "高度不足时下移",
-                                nav.layout == NavigationLayout::Sidebar,
+                                "优先底栏",
+                                "宽度不足时使用侧栏",
+                                nav.layout == NavigationLayout::Bottom,
                             ),
-                            Choice::new("始终使用底栏", "", nav.layout == NavigationLayout::Bottom),
                         ],
                         None,
                     );
@@ -268,7 +274,7 @@ impl Editor {
         let Some(step) = self.navigation.step.get_untracked() else {
             return;
         };
-        let is_tv = self.shell.policy_untracked().is_tv();
+        let phone = self.shell.phone_navigation;
         let mut prefs = self.shell.preferences.get_untracked();
         let nav = &mut prefs.navigation;
         match step {
@@ -276,8 +282,8 @@ impl Editor {
                 let next = match index {
                     0 => Step::Start,
                     1 => Step::Order(Group::Tabs),
-                    2 => Step::Order(Group::Rail),
-                    3 if !is_tv => Step::Layout,
+                    2 if !phone => Step::Order(Group::Rail),
+                    3 if !phone && !self.shell.tv => Step::Layout,
                     _ => return,
                 };
                 return self.show_navigation(next, 0);

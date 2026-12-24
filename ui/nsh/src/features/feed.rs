@@ -11,6 +11,7 @@ mod keyboard;
 mod library;
 #[cfg(test)]
 mod listen_test;
+mod mine;
 mod navigation;
 use navigation::Chrome;
 mod playlist;
@@ -36,7 +37,9 @@ use crate::{
 };
 
 const MAX_CARDS: usize = 4096;
-const SEARCH_TOOL: usize = Home::ALL.len();
+const LIVE_TOOL: usize = Home::ALL.len();
+const SEARCH_TOOL: usize = LIVE_TOOL + 1;
+const AREAS_TOOL: usize = SEARCH_TOOL + 5;
 const REFRESH_TOOL: usize = SEARCH_TOOL + 1;
 const BACK_TOOL: usize = SEARCH_TOOL + 2;
 const FIND_TOOL: usize = SEARCH_TOOL + 3;
@@ -44,7 +47,6 @@ const FEED_TOOL: usize = SEARCH_TOOL + 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sheet {
-    NavMore,
     Library,
     Space,
     Social,
@@ -64,7 +66,7 @@ enum Sheet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
     Rail(Primary),
-    NavMore,
+    Mine(mine::Entry),
     Tool(usize),
     Filter(usize),
     Card(usize),
@@ -138,9 +140,38 @@ struct SavedTab {
     offset: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Feed(Home),
+    Live,
+}
+
+impl Tab {
+    fn of(route: &Browse) -> Option<Self> {
+        match route {
+            Browse::Live(..) => Some(Self::Live),
+            _ => route.tab().map(Self::Feed),
+        }
+    }
+
+    fn root(self) -> Browse {
+        match self {
+            Self::Feed(tab) => Browse::Home(tab),
+            Self::Live => Browse::Live(mobile_client::live::Browse::Hot, "热门".into()),
+        }
+    }
+}
+
+impl Default for Tab {
+    fn default() -> Self {
+        Self::Feed(Home::default())
+    }
+}
+
 #[derive(Default)]
 struct Tabs {
-    active: Home,
+    active: Tab,
+    last_feed: Home,
     saved: VecDeque<SavedTab>,
 }
 
@@ -164,15 +195,18 @@ impl Tabs {
         self.saved.truncate(keep);
     }
 
-    fn last(&self, tab: Home) -> Browse {
+    fn last(&self, tab: Tab) -> Browse {
         self.saved
             .iter()
-            .find(|entry| entry.route.tab() == Some(tab))
-            .map_or(Browse::Home(tab), |entry| entry.route.clone())
+            .find(|entry| Tab::of(&entry.route) == Some(tab))
+            .map_or_else(|| tab.root(), |entry| entry.route.clone())
     }
 
     fn take(&mut self, route: &Browse) -> Option<SavedTab> {
-        self.active = route.tab()?;
+        self.active = Tab::of(route)?;
+        if let Tab::Feed(home) = self.active {
+            self.last_feed = home;
+        }
         let index = self.saved.iter().position(|entry| entry.route == *route)?;
         self.saved.remove(index)
     }
@@ -209,6 +243,7 @@ struct Browser {
     geometry: Memo<Geometry>,
     chrome: Memo<Rc<Chrome>>,
     focus: Signal<Focus>,
+    mine_focus: Stored<Option<Focus>>,
     error: Signal<Option<String>>,
     locked: Signal<bool>,
     loading: Signal<bool>,
@@ -224,9 +259,13 @@ struct Browser {
 
 pub(crate) fn page(shell: Shell) -> View {
     let chrome = computed(move || {
-        shell
-            .preferences
-            .with(|prefs| Rc::new(Chrome::new(&prefs.navigation, |item| shell.supports(item))))
+        shell.preferences.with(|prefs| {
+            Rc::new(Chrome::new(
+                &prefs.navigation,
+                !shell.phone_navigation,
+                |item| shell.supports(item),
+            ))
+        })
     });
     let start = chrome.with_untracked(|c| c.start);
     let route = signal(Browse::Home(start));
@@ -235,7 +274,8 @@ pub(crate) fn page(shell: Shell) -> View {
         route,
         rows: stored(Rows::default()),
         tabs: stored(Tabs {
-            active: start,
+            active: Tab::Feed(start),
+            last_feed: start,
             ..Default::default()
         }),
         home_tabs: ScrollableTabs::new(),
@@ -281,6 +321,7 @@ pub(crate) fn page(shell: Shell) -> View {
             geometry
         }),
         focus: signal(Focus::Card(0)),
+        mine_focus: stored(None),
         error: signal(None),
         locked: signal(false),
         loading: signal(false),
@@ -297,23 +338,18 @@ pub(crate) fn page(shell: Shell) -> View {
     b.history.listen(b);
     b.listen_for_shortcuts();
     b.fetch(Load::Open);
-    // Keep rail/tool focus coherent when window class transitions (e.g. Portrait
-    // Phone overflow <-> Tablet side rail) change which controls are mounted.
     effect(move || {
         let ctx = shell.policy();
         let nav = b.chrome.get();
         let current = b.focus.get_untracked();
         match current {
-            Focus::Tool(SEARCH_TOOL)
-                if b.route.with(Browse::tab).is_some()
-                    && !ctx.shows_top_bar_search(nav.search_in_rail(ctx)) =>
-            {
-                b.focus.set(nav.focus(ctx, Primary::Search));
-            }
             Focus::Tool(REFRESH_TOOL)
                 if b.route.with(Browse::tab).is_some() && !ctx.shows_top_bar_refresh() =>
             {
-                let tab = b.route.with_untracked(Browse::tab).unwrap_or(nav.start);
+                let tab = b
+                    .route
+                    .with_untracked(Tab::of)
+                    .unwrap_or(Tab::Feed(nav.start));
                 b.focus.set(Focus::Tool(navigation::tool(tab)));
             }
             Focus::Rail(item) => {
@@ -321,11 +357,6 @@ pub(crate) fn page(shell: Shell) -> View {
                 if resolved != current {
                     b.focus.set(resolved);
                 }
-            }
-            Focus::NavMore
-                if !nav.uses_bottom(ctx) || !ctx.bottom_nav_overflows(nav.primary.len()) =>
-            {
-                b.focus.set(Focus::Rail(Primary::Home));
             }
             _ => {}
         }
@@ -453,61 +484,6 @@ pub(crate) fn page(shell: Shell) -> View {
                 .flex_col()
                 .accessibility_elements_hidden(move || b.covered())
                 .style_when(opaque_covered, |s| s.invisible())
-                .child(b.toolbar())
-                .child(when(
-                    move || route.with(|r| library::keyword(r).is_some()),
-                    move || library::bar(b),
-                ))
-                .child(when(
-                    move || route.with(|r| channels::controls(r).is_some()),
-                    move || channels::bar(b),
-                ))
-                .child(when(
-                    move || matches!(route.get(), Browse::Creator(_)),
-                    move || b.creator.view(b),
-                ))
-                .child(when(
-                    move || matches!(route.get(), Browse::Social(_)),
-                    move || b.social.view(b),
-                ))
-                .child(when(
-                    move || {
-                        b.error.get().is_some() && b.count.get() > 0 && b.retry.get() != Load::More
-                    },
-                    move || {
-                        view()
-                            .test_id("refresh-failed")
-                            .w_full()
-                            .min_h(move || px(if ctx.get().is_tv() { 50. } else { 44. }))
-                            .flex_row()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(tokens::space::MD))
-                            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
-                            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
-                            .bg(rgb(tokens::RAISED))
-                            .role(AccessibilityRole::Button)
-                            .label("更新失败，已保留原内容。重试")
-                            .on_press(move || b.fetch(Load::Refresh))
-                            .child(
-                                text("更新失败，已保留原内容")
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).label)
-                                    })
-                                    .text_color(rgb(tokens::INK))
-                                    .number_of_lines(1)
-                                    .flex_shrink(1.),
-                            )
-                            .child(
-                                text("重试")
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).label)
-                                    })
-                                    .text_color(rgb(tokens::ACCENT))
-                                    .number_of_lines(1),
-                            )
-                    },
-                ))
                 .child(
                     view()
                         .flex_1()
@@ -518,31 +494,121 @@ pub(crate) fn page(shell: Shell) -> View {
                             move || dynamic(move || b.rail(false)),
                         ))
                         .child(
-                            swipe_tabs(shell, move |swipe| b.swipe(swipe))
+                            view()
                                 .flex_1()
                                 .min_w_0()
-                                .min_h_0()
-                                .pl(move || {
-                                    if b.geometry.get().bottom {
-                                        px(ctx.get().overscan_padding().left)
+                                .flex_col()
+                                .pt(move || {
+                                    px(if route.get() == Browse::Mine {
+                                        ctx.get().overscan_padding().top
                                     } else {
-                                        px(0.)
-                                    }
+                                        0.
+                                    })
                                 })
-                                .pr(move || px(ctx.get().overscan_padding().right))
-                                .pb(move || {
-                                    if b.geometry.get().bottom {
-                                        px(0.)
-                                    } else {
-                                        px(ctx.get().overscan_padding().bottom)
-                                    }
-                                })
+                                .child(when(
+                                    move || route.get() != Browse::Mine,
+                                    move || b.toolbar(),
+                                ))
+                                .child(when(
+                                    move || route.with(|r| library::keyword(r).is_some()),
+                                    move || library::bar(b),
+                                ))
+                                .child(when(
+                                    move || route.with(|r| channels::controls(r).is_some()),
+                                    move || channels::bar(b),
+                                ))
+                                .child(when(
+                                    move || matches!(route.get(), Browse::Creator(_)),
+                                    move || b.creator.view(b),
+                                ))
+                                .child(when(
+                                    move || matches!(route.get(), Browse::Social(_)),
+                                    move || b.social.view(b),
+                                ))
+                                .child(when(
+                                    move || {
+                                        b.error.get().is_some()
+                                            && b.count.get() > 0
+                                            && b.retry.get() != Load::More
+                                    },
+                                    move || {
+                                        view()
+                                            .test_id("refresh-failed")
+                                            .w_full()
+                                            .min_h(move || {
+                                                px(if ctx.get().is_tv() { 50. } else { 44. })
+                                            })
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(tokens::space::MD))
+                                            .pl(move || px(b.left_inset() + tokens::space::MD))
+                                            .pr(move || {
+                                                px(ctx.get().overscan_padding().right
+                                                    + tokens::space::MD)
+                                            })
+                                            .bg(rgb(tokens::RAISED))
+                                            .role(AccessibilityRole::Button)
+                                            .label("更新失败，已保留原内容。重试")
+                                            .on_press(move || b.fetch(Load::Refresh))
+                                            .child(
+                                                text("更新失败，已保留原内容")
+                                                    .text_size(move || {
+                                                        px(TypeScale::for_distance(
+                                                            ctx.get().distance,
+                                                        )
+                                                        .label)
+                                                    })
+                                                    .text_color(rgb(tokens::INK))
+                                                    .number_of_lines(1)
+                                                    .flex_shrink(1.),
+                                            )
+                                            .child(
+                                                text("重试")
+                                                    .text_size(move || {
+                                                        px(TypeScale::for_distance(
+                                                            ctx.get().distance,
+                                                        )
+                                                        .label)
+                                                    })
+                                                    .text_color(rgb(tokens::ACCENT))
+                                                    .number_of_lines(1),
+                                            )
+                                    },
+                                ))
                                 .child(
-                                    when(
-                                        move || route.with(social::directory),
-                                        move || b.grid(true),
-                                    )
-                                    .otherwise(move || b.grid(false)),
+                                    swipe_tabs(shell, move |swipe| b.swipe(swipe))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .pl(move || {
+                                            if b.geometry.get().bottom {
+                                                px(ctx.get().overscan_padding().left)
+                                            } else {
+                                                px(0.)
+                                            }
+                                        })
+                                        .pr(move || px(ctx.get().overscan_padding().right))
+                                        .pb(move || {
+                                            if b.geometry.get().bottom {
+                                                px(0.)
+                                            } else {
+                                                px(ctx.get().overscan_padding().bottom)
+                                            }
+                                        })
+                                        .child(
+                                            when(
+                                                move || route.get() == Browse::Mine,
+                                                move || b.mine(),
+                                            )
+                                            .otherwise(move || {
+                                                when(
+                                                    move || route.with(social::directory),
+                                                    move || b.grid(true),
+                                                )
+                                                .otherwise(move || b.grid(false))
+                                            }),
+                                        ),
                                 ),
                         ),
                 )
@@ -587,7 +653,6 @@ pub(crate) fn page(shell: Shell) -> View {
             b.sheet.get().map(|sheet| {
                 untracked(|| {
                     let content = match sheet {
-                        Sheet::NavMore => b.nav_more_sheet().into_element(),
                         Sheet::Find => b.find().into_element(),
                         Sheet::Library => library::page(b).into_element(),
                         Sheet::Space => creator::more(b).into_element(),
@@ -731,6 +796,11 @@ impl Browser {
     }
 
     fn fetch(self, mode: Load) {
+        if self.route.get_untracked() == Browse::Mine {
+            self.focus
+                .set(self.mine_focus.get().unwrap_or_else(|| self.mine_start()));
+            return;
+        }
         let append = mode == Load::More;
         let cursor = if append {
             if self.loading.get_untracked() || self.count.get_untracked() >= MAX_CARDS {
@@ -964,7 +1034,7 @@ impl Browser {
             return;
         }
         let route = self.route.get_untracked();
-        if let Some(tab) = route.tab() {
+        if let Some(tab) = Tab::of(&route) {
             let nav = self.chrome.get_untracked();
             if let Some(index) = swipe.index(&nav.tabs, tab) {
                 self.home(nav.tabs[index]);
@@ -995,9 +1065,9 @@ impl Browser {
         }
     }
 
-    fn home(self, tab: Home) {
-        let route = if self.route.with_untracked(Browse::tab) == Some(tab) {
-            Browse::Home(tab)
+    fn home(self, tab: Tab) {
+        let route = if self.route.with_untracked(Tab::of) == Some(tab) {
+            tab.root()
         } else {
             self.tabs.with(|tabs| tabs.last(tab))
         };
@@ -1007,6 +1077,10 @@ impl Browser {
     fn navigate(self, route: Browse, prepared: Option<catalog::Page>) {
         self.search.set(false);
         let old = self.route.get_untracked();
+        if old == Browse::Mine && route == old {
+            self.focus.set(self.mine_start());
+            return;
+        }
         if old == route {
             self.focus.set(Focus::Card(0));
             self.anchor.replace(0);
@@ -1018,13 +1092,20 @@ impl Browser {
             return;
         }
         self.previous.with(VecDeque::clear);
-        if old.tab().is_some() {
+        if old == Browse::Mine
+            && let focus @ Focus::Mine(_) = self.focus.get_untracked()
+        {
+            self.mine_focus.replace(Some(focus));
+        }
+        if old.tab().is_some() || (self.shell.phone_navigation && matches!(old, Browse::Live(..))) {
             let saved = self.capture(old);
             self.tabs.with(|tabs| tabs.stash(saved));
         }
         self.reset();
         self.route.set(route.clone());
-        if let Some(saved) = self.tabs.with(|tabs| tabs.take(&route)) {
+        if (self.shell.phone_navigation || !matches!(route, Browse::Live(..)))
+            && let Some(saved) = self.tabs.with(|tabs| tabs.take(&route))
+        {
             self.recall(saved);
         } else if let Some(page) = prepared {
             self.display(page.into(), Load::Open);
@@ -1192,6 +1273,17 @@ impl Browser {
             }
         } else if let Browse::Channel(channel) = self.route.get_untracked() {
             self.go(Browse::Home(channel.tab()));
+        } else if self.shell.phone_navigation
+            && self
+                .route
+                .with_untracked(|r| navigation::destination(r) == Primary::History)
+        {
+            self.go(Browse::Mine);
+        } else if self.shell.phone_navigation
+            && matches!(self.route.get_untracked(), Browse::Live(..))
+        {
+            let last = self.tabs.with(|tabs| tabs.last_feed);
+            self.home(Tab::Feed(last));
         } else if !matches!(self.route.get_untracked(), Browse::Home(_)) {
             self.home(self.tabs.with(|tabs| tabs.active));
         } else if self.away.get_untracked() {
@@ -1217,7 +1309,12 @@ impl Browser {
                     }
                 }
             }
-            SEARCH_TOOL if matches!(self.route.get_untracked(), Browse::Live(..)) => {
+            LIVE_TOOL => self.home(Tab::Live),
+            AREAS_TOOL => self.sheet.set(Some(Sheet::Areas)),
+            SEARCH_TOOL
+                if !self.shell.phone_navigation
+                    && matches!(self.route.get_untracked(), Browse::Live(..)) =>
+            {
                 self.sheet.set(Some(Sheet::Areas))
             }
             SEARCH_TOOL
@@ -1238,7 +1335,7 @@ impl Browser {
             }
             _ => {
                 if let Some(home) = Home::ALL.get(index) {
-                    self.home(*home);
+                    self.home(Tab::Feed(*home));
                 }
             }
         }
@@ -1250,12 +1347,13 @@ impl Browser {
 
     fn home_tools(self, ctx: UiContext, nav: &Chrome, route: &Browse) -> Vec<usize> {
         let mut list: Vec<usize> = nav.tabs.iter().copied().map(navigation::tool).collect();
+        if matches!(route, Browse::Live(..)) {
+            list.push(AREAS_TOOL);
+        }
         if self.shows_feed_button(ctx, route) {
             list.push(FEED_TOOL);
         }
-        if ctx.shows_top_bar_search(nav.search_in_rail(ctx)) {
-            list.push(SEARCH_TOOL);
-        }
+        list.push(SEARCH_TOOL);
         if ctx.shows_top_bar_refresh() {
             list.push(REFRESH_TOOL);
         }
@@ -1283,6 +1381,14 @@ impl Browser {
         let geo = untracked(|| self.geometry.get());
         let columns = geo.columns;
         let route = self.route.get_untracked();
+        if route == Browse::Mine {
+            if key == "search" {
+                self.search.set(true);
+            } else {
+                self.mine_key(key);
+            }
+            return;
+        }
         let is_search_results = matches!(route, Browse::Search(_));
         let filter = match &route {
             Browse::Search(query) => Some((
@@ -1297,7 +1403,7 @@ impl Browser {
         let nav = self.chrome.get_untracked();
         let rail_focus = match nav.focus(ctx, active_rail) {
             Focus::Tool(_) if !geo.bottom => nav
-                .side_rail_groups(ctx)
+                .side_rail_groups()
                 .0
                 .into_iter()
                 .next()
@@ -1311,7 +1417,9 @@ impl Browser {
                     list.push(REFRESH_TOOL);
                 }
                 list
-            } else if active_rail != Primary::Home {
+            } else if active_rail != Primary::Home
+                && (!self.shell.phone_navigation || active_rail != Primary::Live)
+            {
                 let mut list = vec![BACK_TOOL, SEARCH_TOOL];
                 if ctx.shows_top_bar_refresh() {
                     list.push(REFRESH_TOOL);
@@ -1321,8 +1429,8 @@ impl Browser {
                 self.home_tools(ctx, &nav, &route)
             };
         let top = match active_rail {
-            Primary::Home => route
-                .tab()
+            Primary::Live if self.shell.phone_navigation => LIVE_TOOL,
+            Primary::Home => Tab::of(&route)
                 .map_or_else(|| tools.first().copied().unwrap_or(0), navigation::tool),
             Primary::History => BACK_TOOL,
             _ => SEARCH_TOOL,
@@ -1359,11 +1467,7 @@ impl Browser {
                     }
                     row
                 };
-                let (direct, overflow) = nav.split_primary(ctx, geo.bottom);
-                chrome.extend(direct.into_iter().map(Focus::Rail));
-                if !overflow.is_empty() {
-                    chrome.push(Focus::NavMore);
-                }
+                chrome.extend(nav.primary.iter().copied().map(Focus::Rail));
                 tab_move(current, key == "tab", n, &chrome)
             }
             (_, "search")
@@ -1403,14 +1507,9 @@ impl Browser {
             (Focus::Card(i), "toggle") => return self.show(i),
             (Focus::Tool(i), "ok") => return self.select_tool(i),
             (Focus::Rail(i), "ok") => return self.select_rail(i),
-            (Focus::NavMore, "ok") => return self.sheet.set(Some(Sheet::NavMore)),
-            (Focus::Rail(_) | Focus::NavMore, "left") if geo.bottom => {
-                nav.adjacent(ctx, current, false)
-            }
-            (Focus::Rail(_) | Focus::NavMore, "right") if geo.bottom => {
-                nav.adjacent(ctx, current, true)
-            }
-            (Focus::Rail(_) | Focus::NavMore, "up") if geo.bottom => restore(),
+            (Focus::Rail(_), "left") if geo.bottom => nav.adjacent(ctx, current, false),
+            (Focus::Rail(_), "right") if geo.bottom => nav.adjacent(ctx, current, true),
+            (Focus::Rail(_), "up") if geo.bottom => restore(),
             (Focus::Rail(Primary::Home), "up") => {
                 if is_search_results {
                     if ctx.is_tv() {
@@ -1422,11 +1521,9 @@ impl Browser {
                     Focus::Tool(top)
                 }
             }
-            (Focus::Rail(_) | Focus::NavMore, "up") => nav.adjacent(ctx, current, false),
-            (Focus::Rail(_) | Focus::NavMore, "down") if !geo.bottom => {
-                nav.adjacent(ctx, current, true)
-            }
-            (Focus::Rail(_) | Focus::NavMore, "right") => restore(),
+            (Focus::Rail(_), "up") => nav.adjacent(ctx, current, false),
+            (Focus::Rail(_), "down") if !geo.bottom => nav.adjacent(ctx, current, true),
+            (Focus::Rail(_), "right") => restore(),
             // Single-row Search Results header: Back -> Query Pill -> Categories..Filter -> Refresh
             (Focus::Tool(BACK_TOOL), "left") if is_search_results => rail_focus,
             (Focus::Tool(BACK_TOOL), "right") if is_search_results => Focus::Tool(SEARCH_TOOL),
@@ -1589,22 +1686,23 @@ impl Browser {
         })
     }
 
+    fn left_inset(self) -> f32 {
+        if self.geometry.get().bottom {
+            self.shell.policy().overscan_padding().left
+        } else {
+            0.
+        }
+    }
+
     fn toolbar(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let home = computed(move || self.route.with(Browse::tab).is_some());
+        let home = computed(move || {
+            self.route.with(|r| {
+                r.tab().is_some() || (self.shell.phone_navigation && matches!(r, Browse::Live(..)))
+            })
+        });
         let search_route = computed(move || matches!(self.route.get(), Browse::Search(_)));
-        let show_brand = computed(move || {
-            let p = ctx.get();
-            if !self.shell.preferences.with(|prefs| prefs.remember()) {
-                return true;
-            }
-            p.is_tablet() && self.chrome.with(|nav| nav.uses_bottom(p))
-        });
-        let show_home_search = computed(move || {
-            let p = ctx.get();
-            self.chrome
-                .with(|nav| p.shows_top_bar_search(nav.search_in_rail(p)))
-        });
+        let private = computed(move || self.shell.preferences.with(|prefs| !prefs.remember()));
         let show_feed = computed(move || {
             let p = ctx.get();
             self.route.with(|r| self.shows_feed_button(p, r))
@@ -1628,7 +1726,7 @@ impl Browser {
                 } else {
                     tokens::space::SM
                 };
-                px(p.overscan_padding().left + extra)
+                px(self.left_inset() + extra)
             })
             .pr(move || {
                 let p = ctx.get();
@@ -1673,36 +1771,20 @@ impl Browser {
                                     })
                                 })
                                 .child(when(
-                                    move || !home.get() || show_brand.get(),
+                                    move || !home.get() || private.get(),
                                     move || {
                                         when(home, move || {
                                             view().flex_none().pr(px(tokens::space::XS)).child(
                                                 text(move || {
-                                                    self.shell.preferences.with(|p| {
-                                                        if p.remember() {
-                                                            "GiliGili"
-                                                        } else {
-                                                            p.history_mode.label()
-                                                        }
-                                                    })
+                                                    self.shell
+                                                        .preferences
+                                                        .with(|p| p.history_mode.label())
                                                 })
                                                 .text_size(move || {
                                                     px(TypeScale::for_distance(ctx.get().distance)
                                                         .section)
                                                 })
-                                                .text_color(move || {
-                                                    rgb(
-                                                        if self
-                                                            .shell
-                                                            .preferences
-                                                            .with(|p| p.remember())
-                                                        {
-                                                            tokens::INK
-                                                        } else {
-                                                            tokens::status::WARNING
-                                                        },
-                                                    )
-                                                })
+                                                .text_color(rgb(tokens::status::WARNING))
                                                 .font_weight(FontWeight::BOLD)
                                                 .number_of_lines(1),
                                             )
@@ -1728,7 +1810,8 @@ impl Browser {
                                         move || {
                                             dynamic(move || {
                                                 let (heading, id) = match self.route.get() {
-                                                    Browse::Home(_)
+                                                    Browse::Mine
+                                                    | Browse::Home(_)
                                                     | Browse::Channel(_)
                                                     | Browse::Search(_) => return None,
                                                     Browse::Creator(query) => {
@@ -1777,6 +1860,35 @@ impl Browser {
                                         .flex_none()
                                         .items_center()
                                         .gap(px(tokens::space::XS))
+                                        .child(when(
+                                            move || {
+                                                self.shell.phone_navigation
+                                                    && matches!(self.route.get(), Browse::Live(..))
+                                            },
+                                            move || {
+                                                self.toolbar_pill(
+                                                    Some(FILTER),
+                                                    move || match self.route.get() {
+                                                        Browse::Live(
+                                                            mobile_client::live::Browse::Area {
+                                                                ..
+                                                            },
+                                                            name,
+                                                        ) => {
+                                                            name.chars().take(5).collect::<String>()
+                                                        }
+                                                        _ => "分区".to_owned(),
+                                                    },
+                                                    move || self.focused(Focus::Tool(AREAS_TOOL)),
+                                                    || false,
+                                                    move || {
+                                                        self.shell.note_touch_input();
+                                                        self.select_tool(AREAS_TOOL);
+                                                    },
+                                                )
+                                                .test_id("areas-open")
+                                            },
+                                        ))
                                         .child(when(show_feed, move || {
                                             let active = move || {
                                                 self.shell
@@ -1814,52 +1926,49 @@ impl Browser {
                                                 .test_id("history-find")
                                             },
                                         ))
-                                        .child(when(
-                                            move || !home.get() || show_home_search.get(),
-                                            move || {
-                                                let focused =
-                                                    move || self.focused(Focus::Tool(SEARCH_TOOL));
-                                                let activate = move || {
-                                                    self.shell.note_touch_input();
-                                                    self.select_tool(SEARCH_TOOL);
-                                                };
-                                                when(
-                                                    move || {
-                                                        matches!(
-                                                            self.route.get(),
-                                                            Browse::History(_)
+                                        .child({
+                                            let focused =
+                                                move || self.focused(Focus::Tool(SEARCH_TOOL));
+                                            let activate = move || {
+                                                self.shell.note_touch_input();
+                                                self.select_tool(SEARCH_TOOL);
+                                            };
+                                            when(
+                                                move || {
+                                                    matches!(self.route.get(), Browse::History(_))
+                                                },
+                                                move || {
+                                                    when(self.history.editing, move || {
+                                                        self.toolbar_button(
+                                                            DONE,
+                                                            "完成",
+                                                            focused,
+                                                            || true,
+                                                            activate,
                                                         )
-                                                    },
-                                                    move || {
-                                                        when(self.history.editing, move || {
-                                                            self.toolbar_button(
-                                                                DONE,
-                                                                "完成",
-                                                                focused,
-                                                                || true,
-                                                                activate,
-                                                            )
-                                                            .test_id("history-done")
-                                                        })
-                                                        .otherwise(move || {
-                                                            self.toolbar_button(
-                                                                EDIT,
-                                                                "管理历史",
-                                                                focused,
-                                                                || false,
-                                                                activate,
-                                                            )
-                                                            .test_id("history-edit")
-                                                        })
-                                                    },
-                                                )
-                                                .otherwise(move || {
+                                                        .test_id("history-done")
+                                                    })
+                                                    .otherwise(move || {
+                                                        self.toolbar_button(
+                                                            EDIT,
+                                                            "管理历史",
+                                                            focused,
+                                                            || false,
+                                                            activate,
+                                                        )
+                                                        .test_id("history-edit")
+                                                    })
+                                                },
+                                            )
+                                            .otherwise(
+                                                move || {
                                                     when(
                                                         move || {
-                                                            matches!(
-                                                                self.route.get(),
-                                                                Browse::Live(..)
-                                                            )
+                                                            !self.shell.phone_navigation
+                                                                && matches!(
+                                                                    self.route.get(),
+                                                                    Browse::Live(..)
+                                                                )
                                                         },
                                                         move || {
                                                             self.toolbar_button(
@@ -1910,9 +2019,9 @@ impl Browser {
                                                             .test_id("search-open")
                                                         })
                                                     })
-                                                })
-                                            },
-                                        ))
+                                                },
+                                            )
+                                        })
                                         .child(when(
                                             move || {
                                                 self.history.editing.get()
@@ -2337,12 +2446,12 @@ mod tests {
             });
         }
         assert!(tabs.take(&Browse::Home(Home::Weekly)).is_none());
-        assert_eq!(tabs.active, Home::Weekly);
-        assert!(tabs.last(Home::Ranking) == channel);
+        assert_eq!(tabs.active, Tab::Feed(Home::Weekly));
+        assert!(tabs.last(Tab::Feed(Home::Ranking)) == channel);
         let saved = tabs.take(&channel).expect("channel grid");
         assert_eq!(saved.rows.items[0].target.key(), "av2/1");
-        assert_eq!(tabs.active, Home::Ranking);
-        assert!(tabs.last(Home::Ranking) == parent);
+        assert_eq!(tabs.active, Tab::Feed(Home::Ranking));
+        assert!(tabs.last(Tab::Feed(Home::Ranking)) == parent);
         let original = tabs.take(&parent).expect("parent grid");
         assert_eq!(original.rows.items[0].target.key(), "av1/1");
     }

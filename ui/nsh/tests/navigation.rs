@@ -1,5 +1,3 @@
-//! Navigation across form factors (Portrait Phone 4+更多 Bottom Sheet, Landscape
-//! Phone 56dp compact rail, Tablet labeled rail/bottom bar, and route reordering).
 mod common;
 use common::*;
 use nsh_core::{
@@ -36,8 +34,7 @@ fn edit(ui: &mut Headless) -> Result<(), &'static str> {
 }
 
 #[test]
-fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding()
--> Result<(), String> {
+fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(), String> {
     let private = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = private.path();
     let root = windowed_root::<ui_nsh::App>()
@@ -46,7 +43,6 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
         .capabilities_json(r#"{"clipboard":true,"host":["lab.environment","lab.getEnvironment","lab.key","lab.keyUp","lab.shortcut","lab.codecs","lab.fullscreen","lab.rotate","lab.canRotate","lab.finish","lab.canBack","lab.pip","lab.pipMode"],"network":{"hosts":[]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
-    // Start in Portrait Phone (Compact, sw=412) with offline enabled (7 primary destinations -> 4 + 更多).
     cfg.viewport = Size {
         width: px(412.),
         height: px(915.),
@@ -80,19 +76,40 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render().map_err(|e| e.to_string())?;
 
-    // 1. Portrait Phone: 5-slot labeled bottom bar (4 primary + 更多), zero duplicate Search, no Refresh.
     ui.wait_for("id:bottom-nav")?;
-    assert!(ui.screen().id("id:rail-more").is_ok());
+    assert!(ui.screen().id("id:rail-more").is_err());
     assert!(ui.screen().id("id:rail-search").is_err());
     assert!(ui.screen().id("id:rail-settings").is_err());
     assert!(ui.screen().id("id:search-open").is_ok());
     assert!(ui.screen().id("id:refresh").is_err());
+    let mut widths = Vec::new();
+    for id in ["id:rail-home", "id:rail-social", "id:nav-mine"] {
+        let item = ui.screen().layout(id)?.ok_or(id)?;
+        assert!(!item.hidden && !item.clipped);
+        widths.push(item.bounds.size.width.0);
+    }
+    assert!(widths.iter().all(|w| (*w - widths[0]).abs() <= 1.));
+    ui.press("id:rail-social")?;
+    ui.wait_for("id:social-heading")?;
+    ui.press("id:rail-home")?;
     assert!(ui.shows("每周必看"));
     assert!(ui.shows("入站必刷"));
 
     let left = point(px(-156.), px(12.));
     let right = point(px(156.), px(-12.));
-    for delta in [right, point(px(-18.), px(0.)), point(px(-80.), px(-160.))] {
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-live"));
+    assert!(selected(ui.screen(), "id:rail-home"));
+    ui.wait_for("id:areas-open")?;
+    ui.wait_for("id:search-open")?;
+    ui.drag("id:videos", right, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-live"));
+    ui.drag("id:videos", left, DragOptions::default())?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    ui.press("id:home-tab-live")?;
+    ui.send_host_event("lab.key", json!("back"))?;
+    assert!(selected(ui.screen(), "id:home-tab-0"));
+    for delta in [point(px(-18.), px(0.)), point(px(-80.), px(-160.))] {
         ui.drag("id:videos", delta, DragOptions::default())?;
         assert!(selected(ui.screen(), "id:home-tab-0"));
     }
@@ -114,14 +131,10 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     ui.send_host_event("lab.key", json!("back"))?;
     assert!(selected(ui.screen(), "id:home-tab-1"));
 
-    // Open "更多" Bottom Sheet -> Settings and Downloads are reachable.
-    ui.press("id:rail-more")?;
-    ui.wait_for("id:nav-more-sheet")?;
-    assert!(ui.screen().id("id:rail-downloads").is_ok());
-    assert!(ui.screen().id("id:rail-settings").is_ok());
-
-    // Open Settings from overflow sheet -> grouped list (not 2-pane) + B12 hides Browse container.
-    ui.press("id:rail-settings")?;
+    ui.press("id:nav-mine")?;
+    ui.wait_for("id:mine-downloads")?;
+    assert!(ui.screen().id("id:mine-account").is_err());
+    ui.press("id:mine-settings")?;
     ui.wait_for("id:settings")?;
     assert!(ui.screen().id("id:settings-cat-0").is_err());
     assert!(ui.shows("播放与画质"));
@@ -136,13 +149,12 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
         "Browse chrome should be invisible behind opaque Settings"
     );
 
-    // Back closes Settings cleanly.
     ui.send_host_event("lab.key", json!("back"))?;
     ui.wait_until("settings closed", Duration::from_secs(2), |s| {
         s.id("id:settings").is_err()
     })?;
 
-    // 2. Rotate to Landscape Phone (ShortWide, 915x412, sw=412) -> switches to 56dp compact side rail.
+    ui.wait_for("id:mine-history")?;
     ui.set_viewport(Size {
         width: px(915.),
         height: px(412.),
@@ -150,58 +162,19 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
     ui.wait_for("id:side-rail")?;
     assert!(ui.screen().id("id:bottom-nav").is_err());
     assert!(ui.screen().id("id:rail-brand").is_err());
-    assert!(ui.screen().id("id:rail-search").is_ok());
-    assert!(ui.screen().id("id:rail-settings").is_ok());
-    assert!(ui.screen().id("id:search-open").is_err());
+    assert!(selected(ui.screen(), "id:nav-mine"));
+    ui.press("id:rail-home")?;
+    assert!(selected(ui.screen(), "id:home-tab-1"));
+    assert!(ui.screen().id("id:rail-search").is_err());
+    assert!(ui.screen().id("id:search-open").is_ok());
     assert!(!ui.shows("首页"));
     assert!(!ui.shows("设置"));
 
-    // 3. Resize to 50/50 Split-Screen Tablet (Medium, 640x800) -> 5-slot bottom bar (4 + 更多), zero duplicate Search, no Refresh, brand visible.
-    ui.set_viewport(Size {
-        width: px(640.),
-        height: px(800.),
-    })?;
-    ui.wait_for("id:bottom-nav")?;
-    assert!(ui.screen().id("id:rail-more").is_ok());
-    assert!(ui.screen().id("id:rail-search").is_err());
-    assert!(ui.screen().id("id:rail-settings").is_err());
-    assert!(ui.screen().id("id:search-open").is_ok());
-    assert!(ui.screen().id("id:refresh").is_err());
-    assert!(ui.shows("GiliGili"));
-
-    // 4. Resize to Landscape Tablet (Expanded, 1280x800) -> labeled side rail, no duplicate search, no top-bar Refresh.
-    ui.set_viewport(Size {
-        width: px(1280.),
-        height: px(800.),
-    })?;
-    ui.wait_for("id:side-rail")?;
-    assert!(ui.screen().id("id:rail-brand").is_ok());
-    assert!(ui.screen().id("id:rail-search").is_err());
-    assert!(ui.screen().id("id:search-open").is_ok());
-    assert!(ui.shows("搜索视频、番剧、UP主"));
-    assert!(!ui.shows("GiliGili"));
-    assert!(!ui.shows("首页"));
-    assert!(!ui.shows("设置"));
-    assert!(ui.screen().id("id:refresh").is_err());
-
-    ui.drag("id:videos", right, DragOptions::default())?;
-    assert!(selected(ui.screen(), "id:home-tab-0"));
-    ui.press("id:rail-history")?;
-    ui.wait_for("id:grid-empty")?;
-    ui.drag("id:grid-empty", left, DragOptions::default())?;
-    assert!(selected(ui.screen(), "id:library-section-1"));
-    ui.drag("id:videos", left, DragOptions::default())?;
-    assert!(selected(ui.screen(), "id:library-section-1"));
-    ui.drag("id:videos", right, DragOptions::default())?;
-    assert!(selected(ui.screen(), "id:library-section-0"));
-
-    // Opening Settings on Expanded Tablet uses 2-pane categorized layout.
-    ui.press("id:rail-settings")?;
-    ui.wait_for("id:settings-cat-0")?;
-    assert!(ui.screen().id("id:settings-cat-1").is_ok());
-    ui.press("id:settings-cat-1")?;
-    ui.wait_for("id:settings-navigation")?;
-    assert!(ui.screen().id("id:settings-density").is_ok());
+    ui.press("id:nav-mine")?;
+    ui.press("id:mine-history")?;
+    ui.wait_for("id:library-section-0")?;
+    key(&mut ui, "back")?;
+    ui.wait_for("id:mine-history")?;
     Ok(())
 }
 
@@ -209,18 +182,17 @@ fn responsive_phone_overflow_sheet_shortwide_rail_tablet_two_pane_and_b12_hiding
 #[ignore = "uses the public home and popular lists"]
 fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Result<(), &'static str>
 {
-    let (_private, mut ui) = guest_platform(false, false, true)?;
+    let (_private, mut ui) = guest_with_device(false, false, true, false, Some(800))?;
     expect(&mut ui, "id:video-card-0")?;
     key(&mut ui, "up")?;
-    for _ in 0..7 {
+    for _ in 0..6 {
         key(&mut ui, "right")?;
     }
-    // On Expanded Tablet with side rail, Search is in the rail and top-bar Refresh is removed.
     assert!(ui.screen().id("id:refresh").is_err());
     assert!(selected(ui.screen(), "id:home-tab-6"));
     for (width, height, bottom, end_id) in [
-        (390., 780., true, "id:rail-more"),
-        (640., 800., true, "id:rail-more"),
+        (390., 780., false, "id:rail-settings"),
+        (640., 800., false, "id:rail-settings"),
         (960., 540., false, "id:rail-settings"),
     ] {
         ui.set_viewport(Size {
@@ -244,15 +216,6 @@ fn reordered_routes_keep_identity_and_hidden_tabs_leave_the_back_stack() -> Resu
     })
     .map_err(|_| "reorder tabs")?;
     assert!(selected(ui.screen(), "id:nav-tab-1"));
-    steps(&mut ui, &["back", "down", "ok"])?;
-    expect(&mut ui, "id:nav-link-2-up")?;
-    ui.press("id:nav-link-2-up").map_err(|_| "move history")?;
-    ui.wait_until("history first", Duration::from_secs(3), |s| {
-        position(s, "id:nav-link-2")
-            .zip(position(s, "id:nav-link-1"))
-            .is_some_and(|(history, search)| history.1 < search.1)
-    })
-    .map_err(|_| "reorder rail")?;
     steps(&mut ui, &["back", "back", "back"])?;
     assert!(selected(ui.screen(), "id:video-card-1"));
     ui.send_host_event("lab.shortcut", json!("secondary-2"))

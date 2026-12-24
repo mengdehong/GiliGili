@@ -88,7 +88,7 @@ fn browser_player_and_modal_focus_use_shared_shortcuts() -> Result<(), &'static 
     chord(&mut ui, "secondary-,")?;
     expect(&mut ui, "id:settings")?;
     key(&mut ui, "back")?;
-    chord(&mut ui, "secondary-3")?;
+    chord(&mut ui, "secondary-2")?;
     expect(&mut ui, "id:library-sections")?;
     chord(&mut ui, "secondary-1")?;
     expect(&mut ui, "id:video-card-0")?;

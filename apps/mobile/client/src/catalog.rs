@@ -84,6 +84,7 @@ impl Home {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Browse {
+    Mine,
     Home(Home),
     Channel(Channel),
     Search(search::Query),
@@ -402,6 +403,7 @@ pub fn browse_with_feed(
             };
             return social::load(app, query, position);
         }
+        Browse::Mine => return Err(RequestError::Unavailable("个人页没有视频列表。".into())),
         Browse::Live(section, _) => {
             let page = live::page(app, *section, page_number(cursor)?)?;
             Page {

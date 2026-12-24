@@ -95,6 +95,7 @@ struct Shell {
     fullscreen_input: bool,
     in_pip: Signal<bool>,
     tv: bool,
+    phone_navigation: bool,
     device_kind: policy::DeviceKind,
     ui_ctx: Memo<policy::UiContext>,
     keys: Signal<bool>,
@@ -183,6 +184,7 @@ impl Shell {
 
     fn supports(self, item: Primary) -> bool {
         match item {
+            Primary::Search => false,
             Primary::Downloads => self.offline,
             Primary::Account => self.secure_storage,
             _ => true,
@@ -464,6 +466,7 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                     in_pip,
                     client: stored(client),
                     tv,
+                    phone_navigation: ui_ctx.get_untracked().phone_navigation(),
                     device_kind,
                     ui_ctx,
                     keys,

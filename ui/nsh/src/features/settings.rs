@@ -276,7 +276,7 @@ impl Setting {
             }
             Self::CaptionPosition => "片源已有底部文字时，可选上移或顶部。字幕会避开播放控件。",
             Self::CaptionScale => "相对画面自动调整字号，可在播放器临时更改。",
-            Self::Navigation => "选择启动时打开的栏目，调整首页和导航栏的显示顺序。",
+            Self::Navigation => "选择启动时打开的栏目，调整首页栏目的显示顺序。",
             Self::Density => "紧凑时每行显示更多封面，宽松时放大封面。列数随窗口宽度调整。",
             Self::Feed => match input {
                 InputMode::Touch | InputMode::PointerKeyboard => {

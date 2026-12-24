@@ -70,7 +70,11 @@ pub(super) fn help(b: Browser) -> View {
         item(app::OPEN),
         item(app::REFRESH),
         item(app::SETTINGS),
-        Choice::new("切换前五个侧栏入口", "Ctrl + 1–5", false),
+        if !b.shell.phone_navigation {
+            Choice::new("切换前五个侧栏入口", "Ctrl + 1–5", false)
+        } else {
+            Choice::new("切换首页、动态和我的", "Ctrl + 1–3", false)
+        },
         Choice::new("打开投稿菜单", "长按 Enter", false),
         Choice::new("逐层返回", "Esc / Alt + ←", false),
         Choice::new("播放位置", "0–9", false),

@@ -130,14 +130,12 @@ pub(super) fn bar(b: Browser) -> View {
         .border_b_1()
         .border_color(tokens::hairline())
         .pl(move || {
-            let p = ctx.get();
-            let pad = p.overscan_padding();
-            let rail_offset = if b.geometry.get().bottom {
-                tokens::space::SM
-            } else {
-                p.rail_width() + tokens::space::MD
-            };
-            px(pad.left + rail_offset)
+            px(b.left_inset()
+                + if b.geometry.get().bottom {
+                    tokens::space::SM
+                } else {
+                    tokens::space::MD
+                })
         })
         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
         .gap(move || {

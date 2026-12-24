@@ -15,6 +15,8 @@ pub enum Primary {
     Downloads,
     Account,
     Settings,
+    #[serde(skip)]
+    Mine,
 }
 
 impl Primary {
@@ -39,11 +41,12 @@ impl Primary {
             Self::Downloads => "离线下载",
             Self::Account => "账号管理",
             Self::Settings => "设置",
+            Self::Mine => "我的",
         }
     }
 
     pub fn movable(self) -> bool {
-        !matches!(self, Self::Home | Self::Settings)
+        !matches!(self, Self::Home | Self::Settings | Self::Mine)
     }
 
     pub fn can_hide(self) -> bool {
