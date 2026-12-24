@@ -1,6 +1,48 @@
 //! Compact values on video cards and in library and player controls.
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
+use app_core::pgc_browse::BrowseKind;
 use chrono::{DateTime, Datelike, Local};
+
+pub fn compact_pgc_details(details: &[String], kind: BrowseKind) -> String {
+    if let [detail] = details
+        && !detail.contains(" · ")
+    {
+        return compact_pgc_detail(detail, kind).into_owned();
+    }
+    details
+        .iter()
+        .flat_map(|detail| detail.split(" · "))
+        .map(|detail| compact_pgc_detail(detail, kind))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn compact_pgc_detail(detail: &str, kind: BrowseKind) -> Cow<'_, str> {
+    if kind == BrowseKind::Film
+        && let Some((year, date)) = detail.strip_suffix("上映").and_then(|date| date.split_once('年'))
+        && year.len() == 4
+        && year.bytes().all(|digit| digit.is_ascii_digit())
+        && (date.is_empty()
+            || date
+                .strip_suffix('日')
+                .and_then(|date| date.split_once('月'))
+                .is_some_and(|(month, day)| {
+                    month.parse::<u8>().is_ok_and(|month| (1..=12).contains(&month))
+                        && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
+                }))
+    {
+        return Cow::Borrowed(year);
+    }
+    if let Some(count) = detail.strip_suffix("次播放")
+        && count.chars().next().is_some_and(|first| first.is_ascii_digit())
+        && count
+            .chars()
+            .all(|digit| digit.is_ascii_digit() || matches!(digit, '.' | ',' | '万' | '亿'))
+    {
+        return Cow::Owned(format!("{count}播放"));
+    }
+    Cow::Borrowed(detail)
+}
 
 pub fn published_label(date: DateTime<Local>, now: DateTime<Local>) -> String {
     let age = now.signed_duration_since(date);

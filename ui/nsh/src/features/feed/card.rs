@@ -4,7 +4,10 @@ impl Browser {
     pub(super) fn card(self, at: Position, directory: bool) -> View {
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(Focus::Card(at.index()));
-        let ranked = move || self.route.with(Browse::tab) == Some(Home::Ranking);
+        let ranked = move || {
+            self.shell.family == UiFamily::Phone
+                && self.route.with(Browse::tab) == Some(Home::Ranking)
+        };
         let read = move || {
             self.revision.get();
             let index = at.index();
@@ -30,6 +33,18 @@ impl Browser {
             };
             let cover = catalog::cover_url(card.cover.as_deref(), width(), geo.get().portrait);
             let mut item = video_item(&card, cover);
+            if self.shell.family == UiFamily::LargeScreen
+                && let Some(tab @ (Home::Anime | Home::Film)) = self.route.with(Browse::tab)
+            {
+                use app_core::pgc_browse::BrowseKind;
+                let kind = if tab == Home::Anime {
+                    BrowseKind::Anime
+                } else {
+                    BrowseKind::Film
+                };
+                item.owner =
+                    ui_model::format::compact_pgc_details(std::slice::from_ref(&card.owner), kind);
+            }
             item.fallback = Some(match card.target {
                 Target::Creator(at)
                     if matches!(at.shelf, mobile_client::creator::Shelf::List(_)) =>
