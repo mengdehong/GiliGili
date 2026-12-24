@@ -56,6 +56,13 @@ pub enum Pin {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplyPreview {
+    pub id: NonZeroU64,
+    pub author: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Comment {
     pub id: NonZeroU64,
     pub root: Option<NonZeroU64>,
@@ -67,6 +74,7 @@ pub struct Comment {
     pub likes: u64,
     pub vote: Vote,
     pub reply_count: u64,
+    pub previews: Vec<ReplyPreview>,
     pub pictures: Vec<Picture>,
     pub emotes: BTreeMap<String, Emote>,
     pub mentions: BTreeMap<String, NonZeroU64>,
@@ -323,6 +331,7 @@ mod reply_export_tests {
             likes: 200u64.saturating_sub(id),
             vote: Vote::None,
             reply_count,
+            previews: Vec::new(),
             pictures: Vec::new(),
             emotes: BTreeMap::new(),
             mentions: BTreeMap::new(),

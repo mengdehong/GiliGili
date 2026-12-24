@@ -14,6 +14,7 @@ pub struct Topic {
     subject: Subject,
     purpose: Purpose,
     expected: Option<Identity>,
+    owner: Option<NonZeroU64>,
 }
 
 fn changed() -> RequestError {
@@ -29,7 +30,46 @@ impl Topic {
             },
             purpose: Purpose::Playback,
             expected: None,
+            owner: video.owner_id,
         })
+    }
+
+    pub fn phone_video(video: &VideoDetail) -> Option<Self> {
+        Some(Self {
+            purpose: Purpose::Main,
+            ..Self::video(video)?
+        })
+    }
+
+    pub fn owner(self) -> Option<NonZeroU64> {
+        self.owner
+    }
+
+    pub fn phone_interactions(self) -> bool {
+        self.purpose == Purpose::Main
+            && self.subject.kind == SubjectKind::Video
+            && self.expected.is_none()
+    }
+
+    pub fn bind(self, app: &Application, identity: Option<Identity>) -> Result<Self, RequestError> {
+        if !self.phone_interactions() {
+            return Ok(self);
+        }
+        let reader = match identity {
+            Some(id) => id,
+            None => app
+                .playback_account_for(Purpose::Main)?
+                .uid
+                .map_or(Identity::Guest, Identity::Saved),
+        };
+        Ok(Self {
+            expected: Some(reader),
+            ..self
+        })
+    }
+
+    pub fn expected(self) -> Option<Identity> {
+        self.expected
     }
 
     pub(crate) fn main(subject: Subject, identity: Identity) -> Self {
@@ -37,6 +77,7 @@ impl Topic {
             subject,
             purpose: Purpose::Main,
             expected: Some(identity),
+            owner: None,
         }
     }
 
@@ -126,6 +167,9 @@ impl Topic {
         })
     }
 }
+
+mod interaction;
+pub use interaction::{Change, Edit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location {
@@ -256,10 +300,10 @@ mod tests {
     use app_core::comments::{Author, Vote};
     use std::collections::BTreeMap;
 
-    fn id(value: u64) -> NonZeroU64 {
+    pub(super) fn id(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()
     }
-    fn comment(value: u64) -> Comment {
+    pub(super) fn comment(value: u64) -> Comment {
         Comment {
             id: id(value),
             root: (value != 1).then(|| id(1)),
@@ -274,6 +318,7 @@ mod tests {
             likes: value % 3,
             vote: Vote::None,
             reply_count: 1000,
+            previews: Vec::new(),
             pictures: Vec::new(),
             emotes: BTreeMap::new(),
             mentions: BTreeMap::new(),
