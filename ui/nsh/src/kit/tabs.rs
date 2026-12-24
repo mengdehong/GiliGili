@@ -312,12 +312,19 @@ impl Swipe {
     }
 }
 
-pub(crate) fn swipe_tabs(shell: crate::Shell, on_swipe: impl Fn(Swipe) + 'static) -> View {
-    swipe_from(shell, move |swipe, _| on_swipe(swipe))
+pub(crate) fn swipe_tabs(
+    input: impl Into<super::InputContext>,
+    on_swipe: impl Fn(Swipe) + 'static,
+) -> View {
+    swipe_from(input, move |swipe, _| on_swipe(swipe))
 }
 
-pub(crate) fn swipe_from(shell: crate::Shell, on_swipe: impl Fn(Swipe, f32) + 'static) -> View {
-    if shell.device_kind.is_tv() {
+pub(crate) fn swipe_from(
+    input: impl Into<super::InputContext>,
+    on_swipe: impl Fn(Swipe, f32) + 'static,
+) -> View {
+    let input = input.into();
+    if input.ui_ctx.get_untracked().is_tv() {
         return view();
     }
     let start = stored(None);
@@ -335,7 +342,7 @@ pub(crate) fn swipe_from(shell: crate::Shell, on_swipe: impl Fn(Swipe, f32) + 's
             if let Some(x) = start.get()
                 && let Some(swipe) = Swipe::from_pan(event)
             {
-                shell.note_touch_input();
+                input.note_touch();
                 on_swipe(swipe, x);
             }
         })

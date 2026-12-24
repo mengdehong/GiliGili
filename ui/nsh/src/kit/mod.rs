@@ -3,6 +3,23 @@
 //! All primitives in `kit` are parameterized by [`crate::policy::UiContext`] /
 //! `Memo<UiContext>` and never perform network, storage, or DTO logic.
 
+use crate::policy::UiContext;
+use nsh_core::prelude::{Memo, Signal};
+
+#[derive(Clone, Copy)]
+pub struct InputContext {
+    pub ui_ctx: Memo<UiContext>,
+    pub keys: Signal<bool>,
+}
+
+impl InputContext {
+    pub fn note_touch(self) {
+        if !self.ui_ctx.get_untracked().is_tv() {
+            self.keys.set(false);
+        }
+    }
+}
+
 pub mod controls;
 pub mod focus;
 pub(crate) mod picker;

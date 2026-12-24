@@ -137,6 +137,15 @@ impl Task {
     }
 }
 
+impl From<Shell> for kit::InputContext {
+    fn from(shell: Shell) -> Self {
+        Self {
+            ui_ctx: shell.ui_ctx,
+            keys: shell.keys,
+        }
+    }
+}
+
 impl Shell {
     #[allow(dead_code)]
     fn policy(self) -> policy::UiContext {
@@ -168,9 +177,7 @@ impl Shell {
 
     #[allow(dead_code)]
     fn note_touch_input(self) {
-        if !self.device_kind.is_tv() {
-            self.keys.set(false);
-        }
+        kit::InputContext::from(self).note_touch();
     }
 
     // The host exports this string to system media controls. Never reuse
