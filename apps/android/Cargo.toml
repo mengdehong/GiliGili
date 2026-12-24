@@ -1,0 +1,23 @@
+[package]
+workspace = "../mobile"
+name = "giligili-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "gili_android"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+ui-nsh.workspace = true
+mobile-client.workspace = true
+native-overlay.workspace = true
+nsh-core.workspace = true
+nsh-platform-android.workspace = true
+storage.workspace = true
+serde_json.workspace = true
