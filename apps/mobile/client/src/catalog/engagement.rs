@@ -188,3 +188,17 @@ pub fn change(
     app.verify_reader(Purpose::Main, Identity::Saved(current.actor))?;
     Ok(current)
 }
+
+pub fn interaction_account(app: &Application) -> Result<NonZeroU64, RequestError> {
+    Ok(VideoIdentity::required(app)?.mid())
+}
+
+pub fn add_watch_later(
+    app: &Application,
+    id: &app_core::links::VideoId,
+    expected: NonZeroU64,
+) -> Result<(), RequestError> {
+    let user = actor(app, expected)?;
+    app.set_watch_later(id, None, &user.account(), true)?;
+    app.verify_reader(Purpose::Main, Identity::Saved(expected))
+}

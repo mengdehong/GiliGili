@@ -3,7 +3,8 @@
 use super::*;
 use crate::picker::{Choice, Picker};
 use app_core::VideoCard;
-use mobile_client::saved;
+use mobile_client::{catalog::engagement, saved};
+use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -14,6 +15,8 @@ enum Action {
     WithoutProgress,
     Listen,
     Retry,
+    Later(NonZeroU64),
+    Login,
     Cancel,
     Confirm,
 }
@@ -30,6 +33,8 @@ struct Menu {
     state: Stored<Option<saved::State>>,
     confirm: Stored<Option<(Action, usize)>>,
     busy: Stored<bool>,
+    later: Stored<Option<Action>>,
+    epoch: u64,
 }
 
 impl Browser {
@@ -74,6 +79,8 @@ pub(super) fn page(b: Browser, index: usize) -> View {
         confirm: stored(None),
         request: Task::new(),
         busy: stored(false),
+        later: stored(None),
+        epoch: b.shell.identity_epoch.get_untracked(),
     };
     panel.load(0);
     on_back_press(move || {
@@ -107,12 +114,32 @@ impl Menu {
             vec![Choice::new("正在读取本机片单…", "", false)],
             None,
         );
-        self.browser.shell.load(
+        let shell = self.browser.shell;
+        let offer = shell.family == UiFamily::LargeScreen
+            && shell.secure_storage
+            && !self.browser.route.with_untracked(|r| {
+                matches!(
+                    r,
+                    Browse::Library(mobile_client::library::Query::WatchLater { .. }, _)
+                )
+            });
+        shell.load(
             self.request,
             Priority::Interactive,
-            move |_| saved::state(&id),
+            move |app| {
+                Ok((
+                    saved::state(&id).ok(),
+                    offer.then(|| engagement::interaction_account(app)),
+                ))
+            },
             move |result| {
-                self.state.replace(result.ok());
+                let (saved, later) = result.unwrap_or_default();
+                self.state.replace(saved);
+                self.later.replace(later.map(|user| match user {
+                    Ok(uid) => Action::Later(uid),
+                    Err(RequestError::SignIn(_)) => Action::Login,
+                    Err(_) => Action::Retry,
+                }));
                 self.busy.replace(false);
                 self.show(focus);
             },
@@ -154,6 +181,14 @@ impl Menu {
         }
         if self.browser.shell.online_audio {
             rows.push((Action::Listen, Choice::new("仅听音频", "", false)));
+        }
+        if let Some(action) = self.later.get() {
+            let detail = match action {
+                Action::Login => "请先登录主账号",
+                Action::Retry => "重试读取账号",
+                _ => "",
+            };
+            rows.push((action, Choice::new("加入稍后再看", detail, false)));
         }
         self.set(card.title, rows, focus);
     }
@@ -206,6 +241,8 @@ impl Menu {
                     0,
                 );
             }
+            Action::Login => b.sheet.set(Some(Sheet::Account)),
+            Action::Later(uid) => self.later(uid),
             Action::Listen => {
                 let target = self.source.with(|c| c.target.clone());
                 b.sheet.set(None);
@@ -237,6 +274,29 @@ impl Menu {
         }
     }
 
+    fn later(self, uid: NonZeroU64) {
+        let shell = self.browser.shell;
+        if shell.identity_epoch.get_untracked() != self.epoch {
+            self.finish(Err(RequestError::Unavailable(
+                "账号已切换，请重新选择".into(),
+            )));
+            return;
+        }
+        let Target::Online(link) = self.source.with(|card| card.target.clone()) else {
+            return;
+        };
+        self.busy.replace(true);
+        let client = shell.client.get();
+        self.request.start(async move {
+            let result = client
+                .write(move |app| engagement::add_watch_later(app, &link.id, uid))
+                .await;
+            if shell.identity_epoch.get_untracked() != self.epoch {
+                return;
+            }
+            self.finish(result.map(|()| "已加入稍后再看"));
+        });
+    }
     fn commit(self, action: Action) {
         let b = self.browser;
         let card = self.card.get();
