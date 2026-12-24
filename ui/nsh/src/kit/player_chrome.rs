@@ -578,7 +578,31 @@ pub fn more_tools_sheet_with_quick_actions(
     on_quick_action: impl Fn(usize) + Copy + 'static,
     on_select: impl Fn(usize) + Copy + 'static,
 ) -> View {
-    let config = SheetConfig::new("player-more-tools", title).translucent();
+    tools_menu(
+        ctx,
+        title,
+        None,
+        quick_actions,
+        entries,
+        focused,
+        on_dismiss,
+        on_quick_action,
+        on_select,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tools_menu(
+    ctx: Memo<UiContext>,
+    title: impl Into<SharedString>,
+    anchor: Option<ElementRef>,
+    quick_actions: Signal<Vec<QuickActionTile>>,
+    entries: Signal<Vec<ToolEntry>>,
+    focused: Signal<usize>,
+    on_dismiss: impl Fn() + Copy + 'static,
+    on_quick_action: impl Fn(usize) + Copy + 'static,
+    on_select: impl Fn(usize) + Copy + 'static,
+) -> View {
+    let title = title.into();
     let show_quick = move || {
         ctx.get().is_touch()
             && SheetPresentation::from_context(ctx.get()) == SheetPresentation::BottomSheet
@@ -680,16 +704,22 @@ pub fn more_tools_sheet_with_quick_actions(
 
             view()
                 .flex_col()
-                .gap(px(tokens::space::MD))
+                .gap(px(if anchor.is_some() {
+                    4.
+                } else {
+                    tokens::space::MD
+                }))
                 .children(groups.into_iter().map(move |group| {
                     let len = group.len();
                     view()
                         .w_full()
                         .flex_col()
-                        .rounded(px(tokens::radius::XL))
-                        .bg(rgb(tokens::SURFACE).opacity(0.85))
-                        .border_1()
-                        .border_color(tokens::hairline())
+                        .when(anchor.is_none(), |v| {
+                            v.rounded(px(tokens::radius::XL))
+                                .bg(rgb(tokens::SURFACE).opacity(0.85))
+                                .border_1()
+                                .border_color(tokens::hairline())
+                        })
                         .overflow_hidden()
                         .children(group.into_iter().enumerate().map(
                             move |(pos, (index, entry))| {
@@ -746,11 +776,36 @@ pub fn more_tools_sheet_with_quick_actions(
     let body = scroll().flex_1().scrollbar(false).child(
         view()
             .flex_col()
-            .p(px(tokens::space::MD))
+            .p(px(if anchor.is_some() {
+                4.
+            } else {
+                tokens::space::MD
+            }))
             .child(quick_row)
             .child(grouped_entries),
     );
-    adaptive_sheet(ctx, config, on_dismiss, body)
+    if let Some(anchor) = anchor {
+        super::sheet::Popover {
+            id: "player-more-tools",
+            anchor,
+            title,
+            back: false,
+            width: if ctx.get_untracked().is_tv() {
+                330.
+            } else {
+                272.
+            },
+            rows: entries.with_untracked(Vec::len) + 1,
+        }
+        .view(ctx, body, |_| {}, on_dismiss)
+    } else {
+        adaptive_sheet(
+            ctx,
+            SheetConfig::new("player-more-tools", title).translucent(),
+            on_dismiss,
+            body,
+        )
+    }
 }
 
 #[cfg(test)]

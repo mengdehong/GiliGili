@@ -30,7 +30,7 @@ fn VideoMenu() -> impl IntoElement {
             Popover {
                 id: "options",
                 anchor,
-                title: "播放器音量",
+                title: "播放器音量".into(),
                 width: 240.,
                 rows: 2,
                 back: false,
@@ -78,7 +78,11 @@ fn overlay_tracks_the_trigger_across_resize_and_keeps_drag_in_the_slider() -> Re
                 < 1.
         );
     }
-    ui.drag("label:音量", point(px(-54.), px(0.)), DragOptions::default())?;
+    ui.drag(
+        "label:音量",
+        point(px(-54.), px(0.)),
+        DragOptions::default(),
+    )?;
     assert!(!ui.shows("音量 50"));
     assert!(ui.screen().id("id:options").is_ok());
     ui.press("label:关闭")?;

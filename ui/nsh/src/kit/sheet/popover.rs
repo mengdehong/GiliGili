@@ -5,7 +5,7 @@ use nsh_base::{SliderValue, slider};
 pub struct Popover {
     pub id: &'static str,
     pub anchor: ElementRef,
-    pub title: &'static str,
+    pub title: SharedString,
     pub back: bool,
     pub width: f32,
     pub rows: usize,
