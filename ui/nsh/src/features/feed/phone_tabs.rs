@@ -10,52 +10,14 @@ impl Browser {
         selected: impl Fn() -> bool + Copy + 'static,
         press: impl Fn() + 'static,
     ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let focused = move || self.focused(focus);
-        let base = view()
-            .test_id(id)
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .role(AccessibilityRole::Tab)
-            .label(title)
-            .accessibility_state(move || selection(selected() || shows_focus(ctx.get(), focused())))
-            .on_press(move || {
-                self.shell.note_touch_input();
-                press();
-            })
-            .child(
-                text(title)
-                    .text_size(move || {
-                        px(if ctx.get().safe_width() < 350. {
-                            14.
-                        } else {
-                            16.
-                        })
-                    })
-                    .font_weight(FontWeight::MEDIUM)
-                    .number_of_lines(1)
-                    .text_color(move || {
-                        rgb(if selected() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    }),
-            )
-            .child(when(selected, || {
-                view()
-                    .absolute()
-                    .bottom(px(2.))
-                    .w(px(22.))
-                    .h(px(3.))
-                    .rounded(px(2.))
-                    .bg(rgb(tokens::ACCENT))
-                    .pointer_events(PointerEvents::None)
-            }));
-        focus_chrome(base, ctx, focused, || false, tokens::radius::SM)
+        crate::kit::tabs::fixed_tab(
+            self.shell,
+            title,
+            selected,
+            move || self.focused(focus),
+            press,
+        )
+        .test_id(id)
     }
 
     pub(super) fn phone_tabs(self, social: bool) -> View {
@@ -91,26 +53,6 @@ impl Browser {
                 )
             }))
         }
-    }
-
-    pub(super) fn phone_search(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        let focused = move || self.focused(Focus::Tool(SEARCH_TOOL));
-        let button = view()
-            .test_id("search-open")
-            .size(px(48.))
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .role(AccessibilityRole::Button)
-            .label("搜索")
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .on_press(move || {
-                self.shell.note_touch_input();
-                self.select_tool(SEARCH_TOOL);
-            })
-            .child(icon(SEARCH, 20., || rgb(tokens::INK)));
-        focus_chrome(button, ctx, focused, || false, tokens::radius::SM)
     }
 
     pub(super) fn popular_entries(self) -> View {

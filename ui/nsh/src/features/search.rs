@@ -5,7 +5,8 @@ use super::*;
 use crate::{
     kit::{
         controls::icon_button,
-        focus::{focus_chrome, shows_focus},
+        search::{search_field, search_surface},
+        sheet::{confirmation_dialog, confirmation_key},
         tabs::swipe_tabs,
     },
     tokens::{self, ControlScale, TypeScale},
@@ -328,12 +329,7 @@ impl Search {
             return;
         }
         if self.confirm.get_untracked() {
-            match key {
-                "left" | "right" | "tab" | "shiftTab" => self.delete.update(|yes| *yes = !*yes),
-                "ok" if self.delete.get_untracked() => self.remove(None),
-                "ok" => self.back(),
-                _ => {}
-            }
+            confirmation_key(key, self.delete, move |clear| self.confirm_deletion(clear));
             return;
         }
         let focus = self.focused.get_untracked();
@@ -389,180 +385,113 @@ impl Search {
             let p = ctx.get();
             ControlScale::for_distance(p.distance).button
         };
-        let modal_height = move || {
-            let p = ctx.get();
-            let pad = p.overscan_padding();
-            let size = ControlScale::for_distance(p.distance).button;
-            let top_gap = if p.is_tv() { 12. } else { 10. };
-            let bottom_gap = if p.is_tv() { 12. } else { 10. };
-            let available = p.viewport.height.0
-                - pad.top
-                - pad.bottom
-                - keyboard_height().0
-                - top_gap
-                - bottom_gap;
-            let chrome_h = if !self.is_global() || self.confirm.get() {
-                size + 84.
-            } else {
-                size * 2. + 48.
-            };
-            let wanted = if !self.is_global() || self.confirm.get() {
-                chrome_h + size
-            } else if count() == 0 {
-                chrome_h + 96.
-            } else {
-                // Fit whole rows cleanly inside available safe height to avoid
-                // vertically clipping the last visible Hot Search / History item.
-                let max_rows = (((available - chrome_h) / size).floor() as usize).clamp(1, 7);
-                let visible_rows = count().min(max_rows);
-                chrome_h + size * visible_rows as f32 + 12.
-            };
-            px(wanted.min(available.max(size * 2. + 32.)))
-        };
-
-        let field_focused = move || shows_focus(ctx.get(), self.active(Item::Field));
-        view()
-            .absolute()
-            .inset_0()
-            .bg(rgb(tokens::player::SCRIM).opacity(0.66))
-            .items_center()
-            .test_id("search-box")
-            .pt(move || {
-                let p = ctx.get();
-                px(p.overscan_padding().top + if p.is_tv() { 12. } else { 10. })
-            })
-            .pl(move || px(ctx.get().overscan_padding().left + tokens::space::MD))
-            .pr(move || px(ctx.get().overscan_padding().right + tokens::space::MD))
-            .child(view().absolute().inset_0().on_press(move || {
-                self.shell.note_touch_input();
-                self.back();
-            }))
+        let panel = view()
             .child(
                 view()
-                    .w_full()
-                    .max_w(px(760.))
-                    .h(modal_height)
-                    .rounded(px(tokens::radius::LG))
-                    .bg(rgb(tokens::POPOVER).opacity(tokens::player::SHEET_OPAQUE_ALPHA))
-                    .border_1()
-                    .border_color(tokens::hairline())
-                    .p(px(tokens::space::MD))
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
                     .gap(px(tokens::space::SM))
-                    .overflow_hidden()
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(tokens::space::SM))
-                            .h(move || px(row_height()))
-                            .child(icon_button(
-                                ctx,
-                                BACK,
-                                "关闭搜索",
-                                move || self.active(Item::Back),
-                                || false,
-                                move || {
-                                    self.shell.note_touch_input();
-                                    self.back();
-                                },
-                            ))
-                            .child(
-                                nsh_core::element::input()
-                                    .element_ref(&self.input)
-                                    .test_id("search-input")
-                                    .min_w_0()
-                                    .flex_1()
-                                    .h(move || px(row_height()))
-                                    .px(px(tokens::space::MD))
-                                    .rounded(px(tokens::radius::MD))
-                                    .bg(rgb(tokens::CHROME))
-                                    .border(move || {
-                                        px(crate::kit::focus::focus_border_width(ctx.get()))
-                                    })
-                                    .border_color(move || {
-                                        if field_focused() {
-                                            rgb(tokens::FOCUS_RING)
-                                        } else {
-                                            tokens::hairline()
-                                        }
-                                    })
-                                    .auto_focus(auto_focus)
-                                    .select_text_on_focus(true)
-                                    .disabled(move || self.confirm.get() || self.pending.get())
-                                    .max_length(limit)
-                                    .value(move || self.term.get())
-                                    .text_color(rgb(tokens::INK))
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).body)
-                                    })
-                                    .placeholder(placeholder)
-                                    .placeholder_color(Hsla::from(rgb(tokens::MUTED)))
-                                    .return_key_type(ReturnKeyType::Search)
-                                    .on_focus(move || self.focused.set(Item::Field))
-                                    .on_change(move |s: &str| self.edit(s))
-                                    .on_submit(move |s: &str| self.submit(s)),
-                            )
-                            .child(
-                                icon_button(
-                                    ctx,
-                                    SEARCH,
-                                    "开始搜索",
-                                    move || self.active(Item::Submit),
-                                    || false,
-                                    move || {
-                                        self.shell.note_touch_input();
-                                        self.activate(Item::Submit);
-                                    },
-                                )
-                                .test_id("search-submit"),
-                            )
-                            .children(
-                                (self.shell.family == UiFamily::Phone && self.is_global()).then(
-                                    || {
-                                        crate::kit::controls::pill_button(
-                                            ctx,
-                                            None,
-                                            "话题",
-                                            move || self.active(Item::Topics),
-                                            || false,
-                                            move || {
-                                                self.shell.note_touch_input();
-                                                self.activate(Item::Topics)
-                                            },
-                                        )
-                                        .test_id("search-topics")
-                                    },
-                                ),
-                            ),
-                    )
-                    .child(when(
-                        move || self.pending.get() || !self.error.get().is_empty(),
+                    .h(move || px(row_height()))
+                    .child(icon_button(
+                        ctx,
+                        BACK,
+                        "关闭搜索",
+                        move || self.active(Item::Back),
+                        || false,
                         move || {
-                            text(move || {
-                                if self.pending.get() {
-                                    "正在处理…".into()
-                                } else {
-                                    self.error.get()
-                                }
-                            })
-                            .px(px(tokens::space::MD))
-                            .number_of_lines(2)
-                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                            .text_color(rgb(tokens::MUTED))
+                            self.shell.note_touch_input();
+                            self.back();
                         },
                     ))
                     .child(
-                        when(self.confirm, move || self.confirmation()).otherwise(move || {
-                            view()
-                                .flex_1()
-                                .min_h_0()
-                                .gap(px(tokens::space::XS))
-                                .child(when(move || self.is_global(), move || self.tabs()))
-                                .child(self.words_content(count))
+                        search_field(ctx, placeholder, limit, move || self.active(Item::Field))
+                            .element_ref(&self.input)
+                            .test_id("search-input")
+                            .auto_focus(auto_focus)
+                            .disabled(move || self.confirm.get() || self.pending.get())
+                            .value(move || self.term.get())
+                            .on_focus(move || self.focused.set(Item::Field))
+                            .on_change(move |s: &str| self.edit(s))
+                            .on_submit(move |s: &str| self.submit(s)),
+                    )
+                    .child(
+                        icon_button(
+                            ctx,
+                            SEARCH,
+                            "开始搜索",
+                            move || self.active(Item::Submit),
+                            || false,
+                            move || {
+                                self.shell.note_touch_input();
+                                self.activate(Item::Submit);
+                            },
+                        )
+                        .test_id("search-submit"),
+                    )
+                    .children(
+                        (self.shell.family == UiFamily::Phone && self.is_global()).then(|| {
+                            crate::kit::controls::pill_button(
+                                ctx,
+                                None,
+                                "话题",
+                                move || self.active(Item::Topics),
+                                || false,
+                                move || {
+                                    self.shell.note_touch_input();
+                                    self.activate(Item::Topics)
+                                },
+                            )
+                            .test_id("search-topics")
                         }),
                     ),
             )
+            .child(when(
+                move || self.pending.get() || !self.error.get().is_empty(),
+                move || {
+                    text(move || {
+                        if self.pending.get() {
+                            "正在处理…".into()
+                        } else {
+                            self.error.get()
+                        }
+                    })
+                    .px(px(tokens::space::MD))
+                    .number_of_lines(2)
+                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                    .text_color(rgb(tokens::MUTED))
+                },
+            ))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(tokens::space::XS))
+                    .child(when(move || self.is_global(), move || self.tabs()))
+                    .child(self.words_content(count)),
+            );
+        search_surface(
+            ctx,
+            move || self.is_global().then(count),
+            move || {
+                self.shell.note_touch_input();
+                self.back();
+            },
+            panel,
+        )
+        .test_id("search-box")
+        .child(when(self.confirm, move || {
+            confirmation_dialog(
+                self.shell,
+                "清空本机全部搜索记录？",
+                None,
+                "清空",
+                true,
+                self.delete,
+                move || !self.pending.get(),
+                move |clear| self.confirm_deletion(clear),
+            )
+        }))
     }
 
     fn words_content(self, count: impl Fn() -> usize + 'static) -> View {
@@ -580,54 +509,11 @@ impl Search {
         )
     }
 
-    fn confirmation(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        let choose = move |clear: bool| {
-            let focused = move || self.shell.keys.get() && self.delete.get() == clear;
-            let base = view()
-                .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
-                .px(px(18.))
-                .justify_center()
-                .items_center()
-                .role(AccessibilityRole::Button)
-                .label(if clear { "清空" } else { "取消" })
-                .on_press(move || {
-                    self.shell.note_touch_input();
-                    if clear {
-                        self.remove(None);
-                    } else {
-                        self.back();
-                    }
-                })
-                .child(
-                    text(if clear { "清空" } else { "取消" })
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                        .text_color(rgb(if clear {
-                            tokens::status::DANGER
-                        } else {
-                            tokens::INK
-                        }))
-                        .number_of_lines(1),
-                );
-            focus_chrome(base, ctx, focused, || false, tokens::radius::MD)
-        };
-        view()
-            .flex_1()
-            .gap(px(tokens::space::MD))
-            .items_center()
-            .justify_center()
-            .child(
-                text("清空本机全部搜索记录？")
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
-                    .text_color(rgb(tokens::INK))
-                    .number_of_lines(1),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .gap(px(tokens::space::LG))
-                    .child(choose(false))
-                    .child(choose(true)),
-            )
+    fn confirm_deletion(self, clear: bool) {
+        if clear {
+            self.remove(None);
+        } else {
+            self.back();
+        }
     }
 }

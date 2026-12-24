@@ -1,10 +1,8 @@
 use super::*;
-use crate::{
-    kit::{
-        focus::{focus_chrome, shows_focus},
-        tabs::{ScrollableTabs, TabItem},
-    },
-    tokens::{self, ControlScale, TypeScale},
+use crate::kit::{
+    navigation::{RailItem, RailPlacement, destinations},
+    search::search_trigger,
+    tabs::{ScrollableTabs, TabItem},
 };
 use mobile_client::preferences::navigation::Navigation;
 use ui_model::navigation::NavigationLayout;
@@ -262,172 +260,53 @@ impl Browser {
     }
 
     pub(super) fn rail(self, horizontal: bool) -> View {
-        let ctx = self.shell.ui_ctx;
         let nav = self.chrome.get();
-        if horizontal {
-            let direct = nav.primary.clone();
-            return view()
-                .test_id("bottom-nav")
-                .bg(rgb(tokens::CHROME))
-                .flex_none()
-                .w_full()
-                .border_t_1()
-                .border_color(tokens::hairline())
-                .pb(move || px(ctx.get().overscan_padding().bottom))
-                .pl(move || px(ctx.get().overscan_padding().left + tokens::space::XS))
-                .pr(move || px(ctx.get().overscan_padding().right + tokens::space::XS))
-                .child(
-                    view()
-                        .flex_row()
-                        .w_full()
-                        .h(move || px(ctx.get().bottom_nav_height()))
-                        .items_center()
-                        .justify_center()
-                        .gap(px(tokens::space::XS))
-                        .children(direct.into_iter().map(move |item| {
-                            let (glyph, id) = rail_icon(item);
-                            let focused = move || self.focused(Focus::Rail(item));
-                            let active = move || {
-                                self.route.with(|route| {
-                                    primary(ctx.get(), destination(route, self.shell.family))
-                                        == item
-                                })
-                            };
-                            let tint = move || {
-                                rgb(if active() {
-                                    tokens::ACCENT
-                                } else {
-                                    tokens::MUTED
-                                })
-                            };
-                            let button = view()
-                                .test_id(id)
-                                .flex_1()
-                                .h(move || px(ctx.get().bottom_nav_height() - 4.))
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(2.))
-                                .role(AccessibilityRole::Button)
-                                .label(short_label(item))
-                                .accessibility_state(move || selection(active()))
-                                .on_press(move || {
-                                    self.shell.note_touch_input();
-                                    self.select_rail(item);
-                                })
-                                .child(icon(glyph, 23., tint))
-                                .child(
-                                    text(short_label(item))
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(tint)
-                                        .number_of_lines(1),
-                                );
-                            focus_chrome(button, ctx, focused, || false, tokens::radius::MD)
-                        })),
-                );
-        }
-
-        let policy = ctx.get();
-        let (browse_items, utility_items) = nav.side_rail_groups();
-        let has_groups = !browse_items.is_empty() && !utility_items.is_empty();
-        let count = (browse_items.len() + utility_items.len()) as f32;
-        let gaps = browse_items.len().saturating_sub(1) + utility_items.len().saturating_sub(1);
-        let natural = ui_model::design::RAIL_BUTTON * if policy.is_tv() { 1.2 } else { 1. };
-        let button = ((policy.content_height() - policy.top_bar_height() - 39.) / count)
-            .clamp(if policy.is_tv() { 40. } else { 36. }, natural);
-        let measured = signal(policy.content_height());
-        let spacing = computed(move || {
-            let room = measured.get() - button * count - 1.;
-            let ideal = 32. + 12. * gaps as f32 + if has_groups { 20. } else { 0. };
-            (room / ideal).clamp(0.25, button / 40.)
-        });
-        let render_item = move |item: Primary| {
-            let (glyph, id) = if item == Primary::Mine && self.shell.family == UiFamily::LargeScreen
-            {
-                (PROFILE, "rail-account")
-            } else {
-                rail_icon(item)
-            };
-            let focused = move || self.focused(Focus::Rail(item));
-            let active = move || {
-                self.route
-                    .with(|route| primary(ctx.get(), destination(route, self.shell.family)) == item)
-            };
-            let base = view()
-                .test_id(id)
-                .element_ref(&crate::kit::focus::reveal_focused(ctx, focused))
-                .size(px(button))
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .role(AccessibilityRole::Button)
-                .label(item.label())
-                .accessibility_state(move || {
-                    selection(shows_focus(ctx.get(), focused()) || active())
-                })
-                .on_press(move || {
-                    self.shell.note_touch_input();
-                    self.select_rail(item);
-                })
-                .child(icon(glyph, button * 0.5, move || {
-                    rgb(if shows_focus(ctx.get(), focused()) || active() {
-                        tokens::ACCENT
-                    } else {
-                        tokens::MUTED
-                    })
-                }));
-            focus_chrome(base, ctx, focused, active, tokens::radius::SM)
+        let placement = if horizontal {
+            RailPlacement::Bottom
+        } else {
+            RailPlacement::Sidebar {
+                main: nav.side_rail_groups().0.len(),
+            }
         };
-
-        view()
-            .test_id("side-rail")
-            .bg(rgb(tokens::CHROME))
-            .flex_none()
-            .flex_col()
-            .border_r_1()
-            .border_color(tokens::hairline())
-            .pl(move || px(ctx.get().overscan_padding().left))
-            .pb(move || px(ctx.get().overscan_padding().bottom))
-            .child(
-                scroll()
-                    .flex_1()
-                    .w(move || px(ctx.get().rail_width()))
-                    .on_layout(move |bounds: &Bounds<Points>| {
-                        if bounds.size.height.0 > 0. {
-                            measured.set(bounds.size.height.0);
-                        }
-                    })
-                    .child(
-                        view()
-                            .w_full()
-                            .min_h(move || px(measured.get()))
-                            .flex_col()
-                            .items_center()
-                            .py(move || px(16. * spacing.get()))
-                            .child(
-                                view()
-                                    .flex_none()
-                                    .flex_col()
-                                    .gap(move || px(12. * spacing.get()))
-                                    .children(browse_items.into_iter().map(render_item)),
-                            )
-                            .children(has_groups.then(|| {
-                                view()
-                                    .flex_grow(1.)
-                                    .justify_end()
-                                    .py(move || px(10. * spacing.get()))
-                                    .child(view().w(px(button)).h(px(1.)).bg(tokens::hairline()))
-                            }))
-                            .child(
-                                view()
-                                    .flex_none()
-                                    .flex_col()
-                                    .gap(move || px(12. * spacing.get()))
-                                    .children(utility_items.into_iter().map(render_item)),
-                            ),
-                    ),
-            )
+        let items = nav
+            .primary
+            .iter()
+            .copied()
+            .map(|value| {
+                let (glyph, id) =
+                    if value == Primary::Mine && self.shell.family == UiFamily::LargeScreen {
+                        (PROFILE, "rail-account")
+                    } else {
+                        rail_icon(value)
+                    };
+                let label = if horizontal {
+                    short_label(value)
+                } else {
+                    value.label()
+                };
+                RailItem {
+                    value,
+                    id,
+                    glyph,
+                    label,
+                }
+            })
+            .collect();
+        destinations(
+            self.shell,
+            placement,
+            items,
+            move |item| {
+                self.route.with(|route| {
+                    primary(
+                        self.shell.ui_ctx.get(),
+                        destination(route, self.shell.family),
+                    ) == item
+                })
+            },
+            move |item| self.focused(Focus::Rail(item)),
+            move |item| self.select_rail(item),
+        )
     }
 
     pub(super) fn tab_strip(self, tabs_ctl: ScrollableTabs) -> View {
@@ -471,106 +350,6 @@ impl Browser {
         tabs_ctl.view(ctx, items, selected, focused, on_select)
     }
 
-    pub(super) fn toolbar_button(
-        self,
-        glyph: &'static str,
-        name: &'static str,
-        focused: impl Fn() -> bool + Copy + 'static,
-        active: impl Fn() -> bool + Copy + 'static,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let base = view()
-            .size(move || {
-                let c = ControlScale::for_distance(ctx.get().distance);
-                px(c.button.min(ctx.get().top_bar_height() - 6.))
-            })
-            .flex_none()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(2.))
-            .label(name)
-            .role(AccessibilityRole::Button)
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-            .on_press(press)
-            .child(dynamic(move || {
-                let size = ControlScale::for_distance(ctx.get().distance).icon;
-                icon(glyph, size, move || {
-                    let is_focused = shows_focus(ctx.get(), focused());
-                    rgb(if is_focused || active() {
-                        tokens::ACCENT
-                    } else {
-                        tokens::INK
-                    })
-                })
-            }));
-        focus_chrome(base, ctx, focused, active, tokens::radius::MD)
-    }
-
-    pub(super) fn toolbar_pill(
-        self,
-        glyph: Option<&'static str>,
-        caption: impl IntoReactive<SharedString>,
-        focused: impl Fn() -> bool + Copy + 'static,
-        active: impl Fn() -> bool + Copy + 'static,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ctx = self.shell.ui_ctx;
-        let caption = caption.into_reactive();
-        let a11y_label = caption.clone();
-        let base = view()
-            .h(move || {
-                px(ControlScale::for_distance(ctx.get().distance)
-                    .pill_height
-                    .min(ctx.get().top_bar_height() - 8.))
-            })
-            .px(move || {
-                px(if ctx.get().is_tv() {
-                    tokens::space::MD
-                } else {
-                    tokens::space::SM
-                })
-            })
-            .flex_none()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(tokens::space::XS))
-            .role(AccessibilityRole::Button)
-            .label(move || a11y_label.get())
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-            .on_press(press)
-            .children(glyph.map(|source| {
-                dynamic(move || {
-                    let size = ControlScale::for_distance(ctx.get().distance).icon * 0.85;
-                    icon(source, size, move || {
-                        let is_focused = shows_focus(ctx.get(), focused());
-                        rgb(if is_focused || active() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    })
-                })
-            }))
-            .child(
-                text(caption)
-                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                    .text_color(move || {
-                        let is_focused = shows_focus(ctx.get(), focused());
-                        rgb(if is_focused || active() {
-                            tokens::ACCENT
-                        } else {
-                            tokens::INK
-                        })
-                    })
-                    .font_weight(FontWeight::MEDIUM)
-                    .number_of_lines(1),
-            );
-        focus_chrome(base, ctx, focused, active, tokens::radius::MD)
-    }
-
     pub(super) fn search_pill(
         self,
         focused: impl Fn() -> bool + Copy + 'static,
@@ -585,95 +364,19 @@ impl Browser {
                 _ => false,
             })
         };
-        view()
-            .test_id("search-open")
-            .h(move || {
-                px(if full_pill() {
-                    36.
-                } else {
-                    ControlScale::for_distance(ctx.get().distance).button
+        search_trigger(
+            ctx,
+            full_pill,
+            move || {
+                self.route.with(|r| match r {
+                    Browse::Search(q) => q.term.clone(),
+                    _ if ctx.get().content_width() < 980. => "搜索".to_owned(),
+                    _ => "搜索视频、番剧、UP主".to_owned(),
                 })
-            })
-            .flex_none()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(tokens::space::XS + 2.))
-            .w(move || {
-                let p = ctx.get();
-                px(if full_pill() {
-                    (p.content_width() * 0.20).clamp(112., 236.)
-                } else {
-                    ControlScale::for_distance(p.distance).button
-                })
-            })
-            .px(move || {
-                px(if full_pill() {
-                    tokens::space::MD
-                } else {
-                    tokens::space::SM + 2.
-                })
-            })
-            .rounded(px(tokens::radius::SM))
-            .border(move || {
-                px(if shows_focus(ctx.get(), focused()) {
-                    crate::kit::focus::focus_border_width(ctx.get())
-                } else {
-                    1.
-                })
-            })
-            .border_color(move || {
-                if shows_focus(ctx.get(), focused()) {
-                    rgb(tokens::FOCUS_RING)
-                } else if full_pill() {
-                    rgb(tokens::INPUT).opacity(0.55)
-                } else {
-                    tokens::transparent()
-                }
-            })
-            .bg(move || {
-                if shows_focus(ctx.get(), focused()) {
-                    rgb(tokens::FOCUS_SURFACE)
-                } else if full_pill() {
-                    rgb(tokens::SURFACE)
-                } else {
-                    tokens::transparent()
-                }
-            })
-            .hover(|s| s.bg(rgb(tokens::RAISED)))
-            .active(|s| s.opacity(0.76))
-            .role(AccessibilityRole::Button)
-            .label("搜索")
-            .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
-            .on_press(press)
-            .child(dynamic(move || {
-                let size = if full_pill() {
-                    16.
-                } else {
-                    ControlScale::for_distance(ctx.get().distance).icon
-                };
-                icon(SEARCH, size, move || {
-                    rgb(if shows_focus(ctx.get(), focused()) {
-                        tokens::ACCENT
-                    } else {
-                        tokens::MUTED
-                    })
-                })
-            }))
-            .child(when(full_pill, move || {
-                text(move || {
-                    self.route.with(|r| match r {
-                        Browse::Search(q) => q.term.clone(),
-                        _ if ctx.get().content_width() < 980. => "搜索".to_owned(),
-                        _ => "搜索视频、番剧、UP主".to_owned(),
-                    })
-                })
-                .flex_shrink(1.)
-                .min_w_0()
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                .text_color(rgb(tokens::META))
-                .number_of_lines(1)
-            }))
+            },
+            focused,
+            press,
+        )
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::kit::navigation as chrome;
 
 impl Browser {
     pub(super) fn mine_tools(self, current: Focus, key: &str) -> bool {
@@ -41,191 +42,152 @@ impl Browser {
         let ctx = self.shell.ui_ctx;
         let route = self.route;
         let inline = computed(move || self.inline_sections());
-        view()
-            .test_id("large-workspace")
+        let content = view()
             .flex_1()
-            .child(self.workspace_toolbar(inline))
+            .min_w_0()
+            .child(when(
+                move || !inline.get() && route.with(|r| library::keyword(r).is_some()),
+                move || library::bar(self, false),
+            ))
+            .child(when(
+                move || {
+                    route.with(|r| {
+                        r.tab().and_then(Primary::channel).is_none()
+                            && channels::controls(r).is_some()
+                    })
+                },
+                move || channels::bar(self),
+            ))
+            .child(when(
+                move || matches!(route.get(), Browse::Creator(_)),
+                move || self.creator.view(self),
+            ))
+            .child(when(
+                move || matches!(route.get(), Browse::Social(_)),
+                move || self.large_social_header(),
+            ))
+            .child(self.refresh_failure())
             .child(
                 view()
-                    .flex_row()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
-                    .child(dynamic(move || self.rail(false)))
+                    .pr(move || px(ctx.get().overscan_padding().right))
+                    .pb(move || px(ctx.get().overscan_padding().bottom))
                     .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .child(when(
-                                move || {
-                                    !inline.get() && route.with(|r| library::keyword(r).is_some())
-                                },
-                                move || library::bar(self, false),
-                            ))
-                            .child(when(
-                                move || {
-                                    route.with(|r| {
-                                        r.tab().and_then(Primary::channel).is_none()
-                                            && channels::controls(r).is_some()
-                                    })
-                                },
-                                move || channels::bar(self),
-                            ))
-                            .child(when(
-                                move || matches!(route.get(), Browse::Creator(_)),
-                                move || self.creator.view(self),
-                            ))
-                            .child(when(
-                                move || matches!(route.get(), Browse::Social(_)),
-                                move || self.large_social_header(),
-                            ))
-                            .child(self.refresh_failure())
-                            .child(
-                                view()
+                        when(move || route.get() == Browse::Mine, move || self.mine()).otherwise(
+                            move || {
+                                swipe_from(self.shell, move |swipe, x| self.swipe(swipe, x))
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .pr(move || px(ctx.get().overscan_padding().right))
-                                    .pb(move || px(ctx.get().overscan_padding().bottom))
                                     .child(
                                         when(
-                                            move || route.get() == Browse::Mine,
-                                            move || self.mine(),
+                                            move || matches!(route.get(), Browse::Social(_)),
+                                            move || self.large_social_body(),
                                         )
-                                        .otherwise(
-                                            move || {
-                                                swipe_from(self.shell, move |swipe, x| {
-                                                    self.swipe(swipe, x)
-                                                })
-                                                .flex_1()
-                                                .min_w_0()
-                                                .min_h_0()
-                                                .child(
-                                                    when(
-                                                        move || {
-                                                            matches!(route.get(), Browse::Social(_))
-                                                        },
-                                                        move || self.large_social_body(),
-                                                    )
-                                                    .otherwise(move || self.grid(false, false)),
-                                                )
-                                            },
-                                        ),
-                                    ),
-                            ),
+                                        .otherwise(move || self.grid(false, false)),
+                                    )
+                            },
+                        ),
                     ),
-            )
+            );
+        chrome::workspace(
+            self.workspace_toolbar(inline),
+            dynamic(move || self.rail(false)),
+            content,
+        )
+        .test_id("large-workspace")
     }
 
     fn history_arrow(self, forward: bool) -> View {
-        let enabled = move || self.can_travel(forward);
-        let (tool, glyph, name, id) = if forward {
-            (FORWARD_TOOL, CHEVRON_RIGHT, "前进", "workspace-forward")
+        let (tool, id) = if forward {
+            (FORWARD_TOOL, "workspace-forward")
         } else {
-            (BACK_TOOL, BACK, "后退", "workspace-back")
+            (BACK_TOOL, "workspace-back")
         };
-        self.tool_icon(tool, glyph, name, id)
-            .disabled(move || !enabled())
-            .opacity(move || if enabled() { 1. } else { 0.33_f32 })
+        chrome::history_button(
+            self.shell.ui_ctx,
+            forward,
+            move || self.can_travel(forward),
+            move || self.focused(Focus::Tool(tool)),
+            move || {
+                self.shell.note_touch_input();
+                self.select_tool(tool);
+            },
+        )
+        .test_id(id)
     }
 
     fn workspace_toolbar(self, inline: Memo<bool>) -> View {
         let ctx = self.shell.ui_ctx;
         let route = self.route;
-        let compact = move || ctx.get().content_width() < 560.;
         let contextual = move || route.with(|r| self.local_tool(r).is_some());
-        view()
-            .test_id("workspace-toolbar")
-            .w_full()
-            .flex_none()
-            .bg(rgb(tokens::CHROME))
-            .pt(move || px(ctx.get().overscan_padding().top))
-            .pl(move || px(ctx.get().overscan_padding().left + if compact() { 2. } else { 8. }))
-            .pr(move || px(ctx.get().overscan_padding().right + if compact() { 2. } else { 8. }))
-            .border_b_1()
-            .border_color(rgb(tokens::BORDER))
-            .child(
-                view()
-                    .w_full()
-                    .flex_row()
-                    .h(move || px(ctx.get().top_bar_height()))
-                    .items_center()
-                    .child(self.history_arrow(false))
-                    .child(self.history_arrow(true))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .justify_center()
-                            .child(dynamic(move || {
-                                let page = route.get();
-                                let merged = inline.get();
-                                untracked(|| match page {
-                                    _ if page.tab().and_then(Primary::channel).is_some() => {
-                                        channels::large_toolbar(self).into_element()
-                                    }
-                                    Browse::Home(_) | Browse::Channel(_) => {
-                                        self.tab_strip(self.home_tabs).into_element()
-                                    }
-                                    Browse::Mine => self.large_mine_toolbar().into_element(),
-                                    Browse::Social(_) => self.large_social_toolbar().into_element(),
-                                    Browse::Search(_) => {
-                                        filters::search_toolbar(self, self.search_tabs)
-                                            .into_element()
-                                    }
-                                    _ if merged => view()
-                                        .test_id("history-heading")
-                                        .child(library::bar(self, true))
-                                        .into_element(),
-                                    _ => self.page_title().into_element(),
-                                })
-                            })),
+        let tabs = dynamic(move || {
+            let page = route.get();
+            let merged = inline.get();
+            untracked(|| match page {
+                _ if page.tab().and_then(Primary::channel).is_some() => {
+                    channels::large_toolbar(self).into_element()
+                }
+                Browse::Home(_) | Browse::Channel(_) => {
+                    self.tab_strip(self.home_tabs).into_element()
+                }
+                Browse::Mine => self.large_mine_toolbar().into_element(),
+                Browse::Social(_) => self.large_social_toolbar().into_element(),
+                Browse::Search(_) => filters::search_toolbar(self, self.search_tabs).into_element(),
+                _ if merged => view()
+                    .test_id("history-heading")
+                    .child(library::bar(self, true))
+                    .into_element(),
+                _ => self.page_title().into_element(),
+            })
+        });
+        let actions = chrome::actions()
+            .child(when(
+                move || self.shows_feed_button(ctx.get(), &route.get()),
+                move || {
+                    crate::kit::navigation::toolbar_button(
+                        self.shell.ui_ctx,
+                        FILTER,
+                        "过滤",
+                        move || self.focused(Focus::Tool(FEED_TOOL)),
+                        move || self.shell.preferences.with(|p| p.feed.filters.active()),
+                        move || self.select_tool(FEED_TOOL),
                     )
-                    .child(when(
-                        move || self.shows_feed_button(ctx.get(), &route.get()),
-                        move || {
-                            self.toolbar_button(
-                                FILTER,
-                                "过滤",
-                                move || self.focused(Focus::Tool(FEED_TOOL)),
-                                move || self.shell.preferences.with(|p| p.feed.filters.active()),
-                                move || self.select_tool(FEED_TOOL),
-                            )
-                            .test_id("feed-filter-open")
-                        },
-                    ))
-                    .child(when(contextual, move || {
-                        dynamic(move || match route.get() {
-                            Browse::History(_) => self.history_tools(),
-                            Browse::Live(..) => {
-                                self.tool_icon(SEARCH_TOOL, FILTER, "直播分区", "areas-open")
-                            }
-                            _ => self.tool_icon(
-                                SEARCH_TOOL,
-                                FILTER,
-                                "在当前栏目搜索",
-                                "section-find",
-                            ),
-                        })
+                    .test_id("feed-filter-open")
+                },
+            ))
+            .child(when(contextual, move || {
+                dynamic(move || match route.get() {
+                    Browse::History(_) => self.history_tools(),
+                    Browse::Live(..) => {
+                        self.tool_icon(SEARCH_TOOL, FILTER, "直播分区", "areas-open")
+                    }
+                    _ => self.tool_icon(SEARCH_TOOL, FILTER, "在当前栏目搜索", "section-find"),
+                })
+            }))
+            .child(self.search_pill(
+                move || {
+                    self.focused(Focus::Tool(if contextual() {
+                        GLOBAL_TOOL
+                    } else {
+                        SEARCH_TOOL
                     }))
-                    .child(self.search_pill(
-                        move || {
-                            self.focused(Focus::Tool(if contextual() {
-                                GLOBAL_TOOL
-                            } else {
-                                SEARCH_TOOL
-                            }))
-                        },
-                        move || {
-                            self.shell.note_touch_input();
-                            self.search.set(true);
-                        },
-                    ))
-                    .child(when(
-                        move || !self.history.editing.get(),
-                        move || self.tool_icon(REFRESH_TOOL, REFRESH, "刷新", "refresh"),
-                    )),
-            )
+                },
+                move || {
+                    self.shell.note_touch_input();
+                    self.search.set(true);
+                },
+            ))
+            .child(when(
+                move || !self.history.editing.get(),
+                move || self.tool_icon(REFRESH_TOOL, REFRESH, "刷新", "refresh"),
+            ));
+        let travel = chrome::actions()
+            .child(self.history_arrow(false))
+            .child(self.history_arrow(true));
+        chrome::toolbar(ctx, travel, tabs, actions).test_id("workspace-toolbar")
     }
 
     pub(super) fn local_tool(self, r: &Browse) -> Option<usize> {

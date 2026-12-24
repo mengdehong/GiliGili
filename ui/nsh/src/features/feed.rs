@@ -1871,7 +1871,8 @@ impl Browser {
         name: &'static str,
         test_id: &'static str,
     ) -> View {
-        self.toolbar_button(
+        crate::kit::navigation::toolbar_button(
+            self.shell.ui_ctx,
             glyph,
             name,
             move || self.focused(Focus::Tool(id)),

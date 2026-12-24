@@ -323,7 +323,8 @@ pub(super) fn bar(b: Browser, inline: bool) -> View {
         .child(when(
             move || b.route.with(configurable),
             move || {
-                b.toolbar_button(
+                crate::kit::navigation::toolbar_button(
+                    b.shell.ui_ctx,
                     FILTER,
                     "筛选与排序",
                     move || b.focused(Focus::Filter(count)),

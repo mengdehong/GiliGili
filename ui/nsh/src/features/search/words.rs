@@ -193,77 +193,16 @@ impl Search {
             .children(Tab::ALL.into_iter().map(move |tab| {
                 let focus = move || self.active(Item::Switch(tab));
                 let selected = move || current.get() == tab;
-                view()
-                    .flex_1()
-                    .relative()
-                    .h_full()
-                    .max_w(px(120.))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(tokens::radius::SM))
-                    .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
-                    .border_color(move || {
-                        if shows_focus(ctx.get(), focus()) {
-                            rgb(tokens::FOCUS_RING)
-                        } else {
-                            tokens::transparent()
-                        }
-                    })
-                    .bg(move || {
-                        if shows_focus(ctx.get(), focus()) {
-                            rgb(tokens::FOCUS_SURFACE)
-                        } else {
-                            tokens::transparent()
-                        }
-                    })
-                    .hover(|s| s.bg(rgb(tokens::HOVER).opacity(0.65)))
-                    .active(|s| s.opacity(0.75))
-                    .role(AccessibilityRole::Tab)
-                    .test_id(tab.id())
-                    .label(if tab == Tab::Suggestions {
-                        "在线搜索联想"
-                    } else {
-                        tab.title()
-                    })
-                    .accessibility_state(move || {
-                        selection(selected() || shows_focus(ctx.get(), focus()))
-                    })
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        self.change_tab(tab, true);
-                    })
-                    .child(dynamic(move || {
-                        let weight = if selected() {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        };
-                        text(tab.title())
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).label),
-                            )
-                            .text_color(move || {
-                                let is_focused = shows_focus(ctx.get(), focus());
-                                rgb(if selected() || is_focused {
-                                    tokens::INK
-                                } else {
-                                    tokens::MUTED
-                                })
-                            })
-                            .font_weight(weight)
-                            .number_of_lines(1)
-                    }))
-                    .child(when(selected, move || {
-                        view()
-                            .absolute()
-                            .left(px(tokens::space::MD))
-                            .right(px(tokens::space::MD))
-                            .bottom(px(2.))
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .bg(rgb(tokens::ACCENT))
-                            .pointer_events(PointerEvents::None)
-                    }))
+                crate::kit::tabs::fixed_tab(self.shell, tab.title(), selected, focus, move || {
+                    self.change_tab(tab, true)
+                })
+                .max_w(px(120.))
+                .test_id(tab.id())
+                .label(if tab == Tab::Suggestions {
+                    "在线搜索联想"
+                } else {
+                    tab.title()
+                })
             }))
             .child(when(
                 move || current.get() == Tab::History && self.history.with(|v| !v.is_empty()),

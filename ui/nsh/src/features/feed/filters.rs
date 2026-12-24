@@ -1,11 +1,8 @@
 use super::*;
 use crate::{
-    kit::{
-        focus::shows_focus,
-        tabs::{ScrollableTabs, TabItem},
-    },
+    kit::tabs::{ScrollableTabs, TabItem},
     picker::{Choice, Picker},
-    tokens::{self, ControlScale, TypeScale},
+    tokens,
 };
 use app_core::search::{
     ArticleRegion, Category, ContentSort, UserKind, UserSort, VideoDuration, VideoRegion,
@@ -61,85 +58,17 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         }
     };
 
-    let query_focused = move || b.focused(Focus::Tool(SEARCH_TOOL));
-    let query_pill = view()
-        .test_id("search-open")
-        .h(move || {
-            px(ControlScale::for_distance(ctx.get().distance)
-                .pill_height
-                .min(ctx.get().top_bar_height() - 8.))
-        })
-        .min_w(move || {
-            let p = ctx.get();
-            px(if p.is_tv() {
-                180.
-            } else if p.is_tablet() {
-                160.
-            } else {
-                108.
-            })
-        })
-        .max_w(move || {
-            let p = ctx.get();
-            px(if p.is_tv() {
-                260.
-            } else if p.is_tablet() {
-                240.
-            } else {
-                148.
-            })
-        })
-        .flex_shrink(1.)
-        .flex_row()
-        .items_center()
-        .gap(px(tokens::space::XS))
-        .px(px(tokens::space::MD))
-        .rounded(px(tokens::radius::PILL))
-        .border(move || px(crate::kit::focus::focus_border_width(ctx.get())))
-        .border_color(move || {
-            if shows_focus(ctx.get(), query_focused()) {
-                rgb(tokens::FOCUS_RING)
-            } else {
-                tokens::hairline()
-            }
-        })
-        .bg(move || {
-            if shows_focus(ctx.get(), query_focused()) {
-                rgb(tokens::FOCUS_SURFACE)
-            } else {
-                rgb(tokens::SURFACE)
-            }
-        })
-        .hover(|s| s.bg(rgb(tokens::RAISED)))
-        .active(|s| s.opacity(0.76))
-        .role(AccessibilityRole::Button)
-        .label(move || format!("编辑搜索关键词 {}", term()))
-        .accessibility_state(move || selection(shows_focus(ctx.get(), query_focused())))
-        .on_press(move || {
-            b.shell.note_touch_input();
-            b.select_tool(SEARCH_TOOL);
-        })
-        .child(dynamic(move || {
-            let size = ControlScale::for_distance(ctx.get().distance).icon * 0.8;
-            icon(SEARCH, size, move || {
-                rgb(if shows_focus(ctx.get(), query_focused()) {
-                    tokens::ACCENT
-                } else {
-                    tokens::MUTED
-                })
-            })
-        }))
-        .child(
-            text(term)
-                .test_id("search-heading")
-                .flex_1()
-                .min_w_0()
-                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
-                .text_color(rgb(tokens::INK))
-                .font_weight(FontWeight::MEDIUM)
-                .number_of_lines(1),
-        );
-
+    let query_pill = move || {
+        crate::kit::search::query_button(
+            ctx,
+            term,
+            move || b.focused(Focus::Tool(SEARCH_TOOL)),
+            move || {
+                b.shell.note_touch_input();
+                b.select_tool(SEARCH_TOOL);
+            },
+        )
+    };
     let tab_items = || {
         CATEGORIES
             .into_iter()
@@ -176,7 +105,8 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
         .child(when(
             move || b.shell.family == UiFamily::Phone,
             move || {
-                b.toolbar_button(
+                crate::kit::navigation::toolbar_button(
+                    b.shell.ui_ctx,
                     BACK,
                     "返回",
                     move || b.focused(Focus::Tool(BACK_TOOL)),
@@ -188,12 +118,13 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                 )
             },
         ))
-        .child((b.shell.family == UiFamily::Phone).then_some(query_pill))
+        .child((b.shell.family == UiFamily::Phone).then(query_pill))
         .child(tabs_ctl.view(ctx, tab_items, selected_tab, focused_tab, press_filter))
         .child(when(
             move || configurable(category()),
             move || {
-                b.toolbar_button(
+                crate::kit::navigation::toolbar_button(
+                    b.shell.ui_ctx,
                     FILTER,
                     "筛选搜索结果",
                     move || b.focused(Focus::Filter(CATEGORIES.len())),
@@ -204,22 +135,6 @@ pub(super) fn search_toolbar(b: Browser, tabs_ctl: ScrollableTabs) -> View {
                     move || press_filter(CATEGORIES.len()),
                 )
                 .test_id("search-filters")
-            },
-        ))
-        .child(when(
-            move || b.shell.family == UiFamily::Phone && ctx.get().shows_top_bar_refresh(),
-            move || {
-                b.toolbar_button(
-                    REFRESH,
-                    "刷新",
-                    move || b.focused(Focus::Tool(REFRESH_TOOL)),
-                    || false,
-                    move || {
-                        b.shell.note_touch_input();
-                        b.fetch(Load::Refresh);
-                    },
-                )
-                .test_id("refresh")
             },
         ))
 }

@@ -145,7 +145,13 @@ impl Browser {
                     .items_center()
                     .h(px(48.))
                     .child(self.phone_tabs(social))
-                    .child(self.phone_search()),
+                    .child(self.search_pill(
+                        move || self.focused(Focus::Tool(SEARCH_TOOL)),
+                        move || {
+                            self.shell.note_touch_input();
+                            self.select_tool(SEARCH_TOOL);
+                        },
+                    )),
             )
             .child(when(
                 move || !social && (live() || private()),
@@ -157,7 +163,8 @@ impl Browser {
                         .px(px(tokens::space::SM))
                         .pb(px(tokens::space::XS))
                         .child(when(live, move || {
-                            self.toolbar_pill(
+                            crate::kit::controls::pill_button(
+                                ctx,
                                 Some(FILTER),
                                 move || match self.route.get() {
                                     Browse::Live(
