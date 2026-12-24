@@ -229,18 +229,40 @@ impl Browser {
                 move || route.with(|r| self.shows_recording(ctx.get(), r)),
                 move || {
                     dynamic(move || {
-                        let recording = self.shell.preferences.with(|prefs| prefs.remember());
-                        chrome::toolbar_button(
-                            ctx,
-                            if recording { EYE } else { HIDDEN },
-                            "本机观看和搜索记录",
-                            move || self.focused(Focus::Tool(RECORD_TOOL)),
-                            move || !recording,
-                            move || {
-                                self.shell.note_touch_input();
-                                self.select_tool(RECORD_TOOL);
-                            },
-                        )
+                        let mode = self.shell.preferences.with(|prefs| prefs.history_mode);
+                        let focused = move || self.focused(Focus::Tool(RECORD_TOOL));
+                        let press = move || {
+                            self.shell.note_touch_input();
+                            self.select_tool(RECORD_TOOL);
+                        };
+                        if mode == mobile_client::preferences::HistoryMode::Remember {
+                            chrome::toolbar_button(
+                                ctx,
+                                EYE,
+                                "本机观看和搜索记录",
+                                focused,
+                                || false,
+                                press,
+                            )
+                        } else if ctx.get().content_width() >= 840. {
+                            crate::kit::pill_button(
+                                ctx,
+                                Some(HIDDEN),
+                                mode.label(),
+                                focused,
+                                || true,
+                                press,
+                            )
+                        } else {
+                            chrome::toolbar_button(
+                                ctx,
+                                HIDDEN,
+                                mode.label(),
+                                focused,
+                                || true,
+                                press,
+                            )
+                        }
                         .test_id("recording-mode")
                     })
                 },

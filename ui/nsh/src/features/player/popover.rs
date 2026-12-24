@@ -132,13 +132,8 @@ impl Player {
         let sound = menu == Menu::Sound;
         let tv = self.shell.tv;
         let width = match menu {
-            Menu::Speed => {
-                if tv {
-                    194.
-                } else {
-                    152.
-                }
-            }
+            Menu::Speed if tv => 194.,
+            Menu::Speed => 324.,
             Menu::Sound => {
                 if tv {
                     300.
@@ -154,7 +149,10 @@ impl Player {
                 }
             }
         };
-        let rows = if sound {
+        let speed = menu == Menu::Speed && !tv;
+        let rows = if speed {
+            2
+        } else if sound {
             2 + usize::from(self.can_reset_light())
         } else {
             self.menu_labels.with(|rows| rows.len())
@@ -162,7 +160,9 @@ impl Player {
         let back = self.more_parent.get().is_some()
             || matches!(menu, Menu::Comments(Some(_)) | Menu::Audio)
             || matches!(menu,Menu::Caption(c) if c!=captions::Panel::Tracks);
-        let body = if sound {
+        let body = if speed {
+            self.speed_controls().into_element()
+        } else if sound {
             self.volume_controls().into_element()
         } else {
             body.into_element()
@@ -181,6 +181,62 @@ impl Player {
             move |inside| self.hover_menu(tool, inside),
             move || self.menu_back(menu),
         )
+    }
+
+    pub(super) fn rate_index(self) -> usize {
+        let rate = (self.speed.get() * 100.).round() as u16;
+        RATES
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, r)| r.abs_diff(rate))
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn speed_controls(self) -> View {
+        use crate::kit::{ScrollableTabs, TabItem, sheet::step_slider};
+        let ctx = self.shell.ui_ctx;
+        let current = move || self.rate_index();
+        let choose = move |index| {
+            self.shell.note_touch_input();
+            if current() != index {
+                self.choose(Menu::Speed, index);
+            } else {
+                self.item.set(index);
+            }
+        };
+        view()
+            .flex_1()
+            .min_h_0()
+            .child(
+                step_slider(
+                    ctx,
+                    "播放倍速",
+                    (RATES.len() - 1) as u16,
+                    move || current() as u16,
+                    move || format!("{}×", self.speed.get()),
+                    || false,
+                    move |index| choose(usize::from(index)),
+                )
+                .test_id("player-speed-slider"),
+            )
+            .child(ScrollableTabs::new().view(
+                ctx,
+                move || {
+                    self.menu_labels.with(|labels| {
+                        labels
+                            .iter()
+                            .enumerate()
+                            .map(|(i, label)| {
+                                TabItem::new(label.clone())
+                                    .with_test_id(format!("player-choice-{i}"))
+                            })
+                            .collect()
+                    })
+                },
+                current,
+                move || self.shell.keys.get().then(|| self.item.get()),
+                choose,
+            ))
     }
 
     fn can_reset_light(self) -> bool {

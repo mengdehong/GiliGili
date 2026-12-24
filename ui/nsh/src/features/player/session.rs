@@ -1277,6 +1277,17 @@ impl Player {
         }
         if let Some(menu) = self.menu.get_untracked() {
             self.triggers.pin();
+            if menu == Menu::Speed && !self.shell.tv && self.popover_tool(menu).is_some() {
+                let index = self.item.get_untracked();
+                match key {
+                    "left" | "up" | "shiftTab" => self.item.set(index.saturating_sub(1)),
+                    "right" | "down" | "tab" => self.item.set((index + 1).min(RATES.len() - 1)),
+                    "ok" => self.choose(menu, index),
+                    "back" | "menu" => self.menu_back(menu),
+                    _ => {}
+                }
+                return true;
+            }
             if menu == Menu::Sound && self.popover_tool(menu).is_some() {
                 self.volume_key(key);
                 return true;
@@ -1583,10 +1594,7 @@ impl Player {
 
     pub(super) fn selected(self, menu: Menu) -> usize {
         match menu {
-            Menu::Speed => RATES
-                .iter()
-                .position(|r| f64::from(*r) / 100. == self.speed.get_untracked())
-                .unwrap_or(2),
+            Menu::Speed => untracked(|| self.rate_index()),
             Menu::Time => 0,
             Menu::End => self.end_index(),
             Menu::Order => self.order_index(),

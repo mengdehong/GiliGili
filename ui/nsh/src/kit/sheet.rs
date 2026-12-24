@@ -3,6 +3,7 @@
 
 mod popover;
 use nsh_core::prelude::*;
+pub(crate) use popover::step_slider;
 pub use popover::{Popover, percent_slider};
 
 use crate::{

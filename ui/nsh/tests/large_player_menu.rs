@@ -34,6 +34,18 @@ fn tablet_menus_adjust_multiple_times_without_leaking_controls_or_exiting_fullsc
             .count(),
         2
     );
+    ui.clear_commands();
+    ui.drag(
+        "label:播放倍速",
+        point(px(80.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert!(ui.screen().commands().iter().any(|(_, cmd)| {
+        matches!(cmd, Command::Native {name, args} if name.as_ref()=="rate" && args.as_f64().is_some_and(|rate| rate > 1.5))
+    }));
+    key(&mut ui, "left")?;
+    key(&mut ui, "ok")?;
+    assert!(ui.screen().id("id:player-options").is_ok());
     key(&mut ui, "back")?;
     assert!(ui.screen().id("id:player-options").is_err());
     assert!(!ui.screen().accessibility_state("id:player-rate")?.selected);

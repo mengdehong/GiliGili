@@ -95,6 +95,26 @@ pub fn percent_slider(
     focused: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(u16) + 'static,
 ) -> View {
+    step_slider(
+        ctx,
+        label,
+        100,
+        value,
+        move || format!("{}%", value()),
+        focused,
+        change,
+    )
+}
+
+pub(crate) fn step_slider(
+    ctx: Memo<UiContext>,
+    label: &'static str,
+    maximum: u16,
+    value: impl Fn() -> u16 + Copy + 'static,
+    caption: impl Fn() -> String + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn(u16) + 'static,
+) -> View {
     let row = view()
         .flex_row()
         .items_center()
@@ -106,7 +126,7 @@ pub fn percent_slider(
                 slider()
                     .step(1.)
                     .min(0.)
-                    .max(100.)
+                    .max(f64::from(maximum))
                     .value(move || SliderValue::Single(f64::from(value())))
                     .accessibility_label(label)
                     .track_style(|s| s.w_full().h(px(40.)).justify_center())
@@ -119,13 +139,13 @@ pub fn percent_slider(
                     .thumb_style(|s| s.size(px(15.)).rounded_full().bg(rgb(tokens::INK)))
                     .on_change(move |v: &SliderValue| {
                         if let SliderValue::Single(v) = v {
-                            change(v.round().clamp(0., 100.) as u16);
+                            change(v.round().clamp(0., f64::from(maximum)) as u16);
                         }
                     }),
             ),
         )
         .child(
-            text(move || format!("{}%", value()))
+            text(caption)
                 .w(move || px(if ctx.get().is_tv() { 56. } else { 44. }))
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).label))
                 .text_color(rgb(tokens::INK)),
