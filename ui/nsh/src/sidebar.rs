@@ -163,12 +163,12 @@ pub(crate) fn width_handle(
     width: impl Fn() -> f32 + 'static,
     change: impl Fn(Resize) + Copy + 'static,
 ) -> View {
-    let drag = stored(None::<(u32, f32, f32)>);
+    let drag = signal(None::<(u32, f32, f32)>);
     let active = signal(false);
     let hover = signal(false);
     let tap = stored(None::<f64>);
     let cancel = move || {
-        drag.replace(None);
+        drag.set(None);
         tap.replace(None);
         if active.get_untracked() {
             active.set(false);
@@ -196,11 +196,11 @@ pub(crate) fn width_handle(
             match event.phase {
                 TouchPhase::Start => {
                     shell.note_touch_input();
-                    drag.replace(Some((point.id, x, width())));
+                    drag.set(Some((point.id, x, width())));
                 }
                 TouchPhase::Cancel => cancel(),
                 TouchPhase::Move | TouchPhase::End => {
-                    let Some((id, origin, start)) = drag.get() else {
+                    let Some((id, origin, start)) = drag.get_untracked() else {
                         return;
                     };
                     if id != point.id {
@@ -211,7 +211,7 @@ pub(crate) fn width_handle(
                     let end = event.phase == TouchPhase::End;
                     if delta.abs() < 3. && !active.get_untracked() {
                         if end {
-                            drag.replace(None);
+                            drag.set(None);
                             if tap
                                 .replace(Some(event.timestamp))
                                 .is_some_and(|t| (0.0..=350.).contains(&(event.timestamp - t)))
@@ -231,21 +231,18 @@ pub(crate) fn width_handle(
                 }
             }
         })
-        .child(
-            view()
-                .test_id("resize-grip")
-                .w(px(3.))
-                .h(px(42.))
-                .rounded_full()
-                .pointer_events(PointerEvents::None)
-                .bg(move || {
-                    if active.get() || hover.get() {
-                        rgb(tokens::ACCENT)
-                    } else {
-                        rgb(tokens::MUTED).opacity(0.42)
-                    }
-                }),
-        )
+        .child(when(
+            move || drag.get().is_some() || hover.get(),
+            || {
+                view()
+                    .test_id("resize-grip")
+                    .w(px(3.))
+                    .h(px(42.))
+                    .rounded_full()
+                    .pointer_events(PointerEvents::None)
+                    .bg(rgb(tokens::ACCENT))
+            },
+        ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

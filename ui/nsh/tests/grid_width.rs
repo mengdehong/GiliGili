@@ -22,14 +22,17 @@ fn tablet_resizes_about_center_and_keeps_the_preferred_width() -> Result<(), Str
     };
     ui.set_viewport(size(1280.))?;
     let initial = edges(&ui)?;
+    assert_eq!(ui.screen().count("id:resize-grip")?, 0);
     ui.drag_and_hold(
         "id:grid-left",
         point(px(100.), px(1.)),
         DragOptions::default(),
     )?;
     assert_eq!(edges(&ui)?, (initial.0 + 100., initial.1 - 100.));
+    assert_eq!(ui.screen().count("id:resize-grip")?, 1);
     assert!(ui.screen().id("id:grid-width-preview").is_ok());
     ui.drop_held()?;
+    assert_eq!(ui.screen().count("id:resize-grip")?, 0);
     let fixed = edges(&ui)?;
     ui.wait(Duration::from_millis(180))?;
     assert_eq!(edges(&ui)?, fixed);
