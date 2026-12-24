@@ -467,10 +467,12 @@ class Device:
     def __init__(self, serial=None, ace3=False, port=None, runner=capture):
         if ace3 == bool(serial) or (serial and not re.fullmatch(r"emulator-[0-9]+", serial)):
             raise BenchError("invalid_target")
-        binary = ROOT / ".lab/toolchains/sdk/platform-tools/adb"
-        adb = str(binary) if binary.is_file() else shutil.which("adb")
-        if not adb:
-            raise BenchError("adb_unavailable")
+        adb = "adb"
+        if runner is capture:
+            binary = ROOT / ".lab/toolchains/sdk/platform-tools/adb"
+            adb = str(binary) if binary.is_file() else shutil.which("adb")
+            if not adb:
+                raise BenchError("adb_unavailable")
         port = port if port is not None else int(os.environ.get("LAB_ADB_PORT", "5037" if ace3 else "5097"))
         if not 1 <= port <= 65535:
             raise BenchError("invalid_adb_port")
