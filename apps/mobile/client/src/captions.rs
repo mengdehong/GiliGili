@@ -231,6 +231,7 @@ mod tests {
                 Some(&doc),
                 Display {
                     settings: crate::comments::Comments::default(),
+                    cloud: None,
                     fullscreen: false,
                     offset_ms: 0,
                     caption_scale: 120,

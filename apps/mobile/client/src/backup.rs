@@ -122,12 +122,16 @@ pub fn restore(bytes: &[u8], current: &Preferences) -> Result<Preferences, Reque
     }
     result.search = current.search;
     result.history_mode = current.history_mode;
+    result.danmaku.set_sync_rules(current.danmaku.sync_rules());
     result.comments.record_sent = current.comments.record_sent;
     Ok(result.normalized())
 }
 
 pub fn reset(current: &Preferences) -> Preferences {
+    let mut danmaku = crate::comments::Comments::default();
+    danmaku.set_sync_rules(current.danmaku.sync_rules());
     Preferences {
+        danmaku,
         search: current.search,
         history_mode: current.history_mode,
         watch_sync: current.watch_sync,
@@ -217,6 +221,7 @@ mod tests {
             ..Default::default()
         };
         p.comments.record_sent = false;
+        p.danmaku.set_sync_rules(true);
         p.video
             .default_folders
             .insert(123.try_into().unwrap(), 456.try_into().unwrap());
@@ -271,6 +276,7 @@ mod tests {
             assert_eq!(p.video, current.video);
             assert_eq!(p.history_mode, HistoryMode::Paused);
             assert!(p.watch_sync);
+            assert!(p.danmaku.sync_rules());
             assert!(!p.comments.record_sent);
         }
     }
