@@ -1,0 +1,68 @@
+mod common;
+use common::*;
+use nsh_core::prelude::{Size, point, px};
+use nsh_testing::{DragOptions, Headless, TouchAction, TouchPointer};
+use std::time::Duration;
+
+fn edges(ui: &Headless) -> Result<(f32, f32), String> {
+    let center = |id: &str| -> Result<f32, String> {
+        let b = ui.screen().layout(id)?.ok_or_else(|| id.to_owned())?.bounds;
+        Ok(b.origin.x.0 + b.size.width.0 / 2.)
+    };
+    Ok((center("id:grid-left")?, center("id:grid-right")?))
+}
+
+#[test]
+fn tablet_resizes_about_center_and_keeps_the_preferred_width() -> Result<(), String> {
+    let (_dir, mut ui) = guest_with_device(false, false, true, true, Some(800))?;
+    ui.wait_for("id:side-rail")?;
+    let size = |w| Size {
+        width: px(w),
+        height: px(800.),
+    };
+    ui.set_viewport(size(1280.))?;
+    let initial = edges(&ui)?;
+    ui.drag_and_hold(
+        "id:grid-left",
+        point(px(100.), px(1.)),
+        DragOptions::default(),
+    )?;
+    assert_eq!(edges(&ui)?, (initial.0 + 100., initial.1 - 100.));
+    assert!(ui.screen().id("id:grid-width-preview").is_ok());
+    ui.drop_held()?;
+    let fixed = edges(&ui)?;
+    ui.wait(Duration::from_millis(180))?;
+    assert_eq!(edges(&ui)?, fixed);
+    assert!(ui.screen().accessibility_state("id:home-tab-0")?.selected);
+    ui.set_viewport(size(540.))?;
+    assert!(edges(&ui)?.1 < 540.);
+    ui.set_viewport(size(1280.))?;
+    assert_eq!(edges(&ui)?, fixed);
+    let down = TouchAction::Down {
+        target: "id:grid-right".into(),
+        position: None,
+    };
+    ui.touch(&[TouchPointer::new(
+        1,
+        vec![
+            down.clone(),
+            TouchAction::Move {
+                position: point(px(810.), px(200.)),
+            },
+            TouchAction::Cancel,
+        ],
+    )])?;
+    assert_eq!(edges(&ui)?, fixed);
+    ui.touch(&[TouchPointer::new(
+        1,
+        vec![down.clone(), TouchAction::Up, down, TouchAction::Up],
+    )])?;
+    assert_eq!(edges(&ui)?, initial);
+    ui.drag(
+        "id:grid-right",
+        point(px(140.), px(0.)),
+        DragOptions::default(),
+    )?;
+    assert!(edges(&ui)?.1 > initial.1);
+    Ok(())
+}

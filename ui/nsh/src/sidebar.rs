@@ -1,5 +1,5 @@
 use super::*;
-use mobile_client::preferences::{Preferences, SidebarWidths};
+use mobile_client::preferences::{GridKind, GridWidth, GridWidths, Preferences, SidebarWidths};
 use nsh_core::{TouchEvent, TouchPhase};
 use policy::UiContext;
 use ui_model::design;
@@ -78,26 +78,6 @@ impl Sidebar {
     pub(crate) fn divider(self, shell: Shell) -> View {
         let ctx = shell.ui_ctx;
         let state = shell.sidebars;
-        let drag = stored(None::<(u32, f32, f32)>);
-        let tap = stored(None::<f64>);
-        let cancel = move || {
-            if drag.replace(None).is_some() {
-                state.preview.set(None);
-            }
-        };
-        cleanup(cancel);
-        effect(move || {
-            let _ = window();
-            let _ = lifecycle();
-            cancel();
-            tap.replace(None);
-        });
-        let active = move || {
-            state
-                .preview
-                .with(|v| v.is_some_and(|(kind, _)| kind == self))
-        };
-        let hover = signal(false);
         let id = match self {
             Self::Navigation => "sidebar-divider",
             Self::Detail => "detail-divider",
@@ -119,62 +99,29 @@ impl Sidebar {
                 } else {
                     0.
                 })
-            })
-            .overflow_hidden()
-            .items_center()
-            .justify_center()
-            .on_mouse_enter(move |_: &MouseEvent| hover.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| hover.set(false))
-            .on_touch(move |event: &TouchEvent| {
-                let [point] = event.points.as_slice() else {
-                    cancel();
-                    return;
-                };
-                let x = point.page.x.0;
+            });
+        let handle = width_handle(
+            handle,
+            shell,
+            move || self.width(ctx.get_untracked()),
+            move |event| {
                 let policy = ctx.get_untracked();
-                match event.phase {
-                    TouchPhase::Start => {
-                        shell.note_touch_input();
-                        drag.replace(Some((point.id, x, self.width(policy))));
-                    }
-                    TouchPhase::Cancel => cancel(),
-                    TouchPhase::Move | TouchPhase::End => {
-                        let Some((id, start, width)) = drag.get() else {
-                            return;
-                        };
-                        if id != point.id {
-                            cancel();
-                            return;
-                        }
-                        let delta = if self == Self::Navigation {
-                            x - start
-                        } else {
-                            start - x
-                        };
-                        let end = event.phase == TouchPhase::End;
-                        if delta.abs() < 3. && !untracked(active) {
-                            if end {
-                                cancel();
-                                if tap
-                                    .replace(Some(event.timestamp))
-                                    .is_some_and(|t| (0.0..=350.).contains(&(event.timestamp - t)))
-                                {
-                                    tap.replace(None);
-                                    state.commit(
-                                        shell,
-                                        self,
-                                        (self == Self::Navigation)
-                                            .then_some(SidebarWidths::RAIL_DEFAULT),
-                                    );
-                                }
-                            }
-                            return;
-                        }
-                        tap.replace(None);
-                        let width = width + delta;
+                match event {
+                    Resize::Cancel => state.preview.set(None),
+                    Resize::Reset => state.commit(
+                        shell,
+                        self,
+                        (self == Self::Navigation).then_some(SidebarWidths::RAIL_DEFAULT),
+                    ),
+                    Resize::Drag { start, delta, end } => {
+                        let width = start
+                            + if self == Self::Navigation {
+                                delta
+                            } else {
+                                -delta
+                            };
                         if end {
                             state.commit(shell, self, self.dragged(policy, width));
-                            cancel();
                         } else {
                             let preview = if self == Self::Navigation {
                                 Some(
@@ -190,21 +137,8 @@ impl Sidebar {
                         }
                     }
                 }
-            })
-            .child(
-                view()
-                    .w(px(3.))
-                    .h(px(42.))
-                    .rounded_full()
-                    .pointer_events(PointerEvents::None)
-                    .bg(move || {
-                        if active() || hover.get() {
-                            rgb(tokens::ACCENT)
-                        } else {
-                            rgb(tokens::MUTED).opacity(0.42)
-                        }
-                    }),
-            );
+            },
+        );
         match self {
             Self::Navigation => handle.right_0().top_0().bottom_0(),
             Self::Detail => handle
@@ -219,11 +153,122 @@ impl Sidebar {
     }
 }
 
+pub(crate) enum Resize {
+    Cancel,
+    Reset,
+    Drag { start: f32, delta: f32, end: bool },
+}
+
+pub(crate) fn width_handle(
+    handle: View,
+    shell: Shell,
+    width: impl Fn() -> f32 + 'static,
+    change: impl Fn(Resize) + Copy + 'static,
+) -> View {
+    let drag = stored(None::<(u32, f32, f32)>);
+    let active = signal(false);
+    let hover = signal(false);
+    let tap = stored(None::<f64>);
+    let cancel = move || {
+        drag.replace(None);
+        tap.replace(None);
+        if active.get_untracked() {
+            active.set(false);
+            change(Resize::Cancel);
+        }
+    };
+    cleanup(cancel);
+    effect(move || {
+        let _ = window();
+        let _ = lifecycle();
+        cancel();
+    });
+    handle
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .on_mouse_enter(move |_: &MouseEvent| hover.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hover.set(false))
+        .on_touch(move |event: &TouchEvent| {
+            let [point] = event.points.as_slice() else {
+                cancel();
+                return;
+            };
+            let x = point.page.x.0;
+            match event.phase {
+                TouchPhase::Start => {
+                    shell.note_touch_input();
+                    drag.replace(Some((point.id, x, width())));
+                }
+                TouchPhase::Cancel => cancel(),
+                TouchPhase::Move | TouchPhase::End => {
+                    let Some((id, origin, start)) = drag.get() else {
+                        return;
+                    };
+                    if id != point.id {
+                        cancel();
+                        return;
+                    }
+                    let delta = x - origin;
+                    let end = event.phase == TouchPhase::End;
+                    if delta.abs() < 3. && !active.get_untracked() {
+                        if end {
+                            drag.replace(None);
+                            if tap
+                                .replace(Some(event.timestamp))
+                                .is_some_and(|t| (0.0..=350.).contains(&(event.timestamp - t)))
+                            {
+                                tap.replace(None);
+                                change(Resize::Reset);
+                            }
+                        }
+                        return;
+                    }
+                    tap.replace(None);
+                    active.set(true);
+                    change(Resize::Drag { start, delta, end });
+                    if end {
+                        cancel();
+                    }
+                }
+            }
+        })
+        .child(
+            view()
+                .w(px(3.))
+                .h(px(42.))
+                .rounded_full()
+                .pointer_events(PointerEvents::None)
+                .bg(move || {
+                    if active.get() || hover.get() {
+                        rgb(tokens::ACCENT)
+                    } else {
+                        rgb(tokens::MUTED).opacity(0.42)
+                    }
+                }),
+        )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Widths {
+    sidebars: SidebarWidths,
+    grids: GridWidths,
+}
+
+impl From<&Preferences> for Widths {
+    fn from(p: &Preferences) -> Self {
+        Self {
+            sidebars: p.sidebars,
+            grids: p.grid_widths,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Sidebars {
     owner: Owner,
     preview: Signal<Option<(Sidebar, Option<u16>)>>,
-    pending: Signal<Option<SidebarWidths>>,
+    pending: Signal<Option<Widths>>,
 }
 
 impl Sidebars {
@@ -239,6 +284,7 @@ impl Sidebars {
         let mut widths = self
             .pending
             .get()
+            .map(|w| w.sidebars)
             .unwrap_or_else(|| prefs.with(|p| p.sidebars));
         if let Some((kind, width)) = self.preview.get() {
             kind.set(&mut widths, width);
@@ -247,13 +293,32 @@ impl Sidebars {
     }
 
     fn commit(self, shell: Shell, kind: Sidebar, width: Option<u16>) {
+        self.save(shell, |w| kind.set(&mut w.sidebars, width));
+    }
+
+    pub(crate) fn grid(self, shell: Shell, kind: GridKind) -> GridWidth {
+        self.pending
+            .get()
+            .map(|w| w.grids)
+            .unwrap_or_else(|| shell.preferences.with(|p| p.grid_widths))
+            .get(kind)
+    }
+
+    pub(crate) fn commit_grid(self, shell: Shell, kind: GridKind, value: Option<(f32, bool)>) {
+        self.save(shell, |w| {
+            w.grids.set(kind, w.grids.get(kind).resized(kind, value))
+        });
+    }
+
+    fn save(self, shell: Shell, apply: impl FnOnce(&mut Widths)) {
         let pending = self.pending.get_untracked();
-        let mut widths =
-            pending.unwrap_or_else(|| shell.preferences.with_untracked(|p| p.sidebars));
-        if kind.value(widths) == width {
+        let current =
+            pending.unwrap_or_else(|| shell.preferences.with_untracked(|p| Widths::from(p)));
+        let mut widths = current;
+        apply(&mut widths);
+        if widths == current {
             return;
         }
-        kind.set(&mut widths, width);
         self.pending.set(Some(widths));
         if pending.is_some() {
             return;
@@ -261,16 +326,17 @@ impl Sidebars {
         self.owner.run(|| {
             spawn(async move {
                 let client = shell.client.get();
-                while let Some(sidebars) = self.pending.get_untracked() {
+                while let Some(widths) = self.pending.get_untracked() {
                     let expected = shell.preferences.get_untracked();
                     let mut next = expected.clone();
-                    next.sidebars = sidebars;
+                    next.sidebars = widths.sidebars;
+                    next.grid_widths = widths.grids;
                     let saved = client.update_preferences(expected, next).await;
                     shell.preferences.set(client.preferences());
                     if saved.is_err() {
-                        log::warn!("unable to save sidebar width");
+                        log::warn!("unable to save layout widths");
                     }
-                    if self.pending.get_untracked() == Some(sidebars) {
+                    if self.pending.get_untracked() == Some(widths) {
                         self.pending.set(None);
                     }
                 }

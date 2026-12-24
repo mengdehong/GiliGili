@@ -103,7 +103,8 @@ impl Browser {
                                             }),
                                         )
                                 }),
-                        ),
+                        )
+                        .child(self.grid_width.overlay(self)),
                 );
         chrome::workspace(self.workspace_toolbar(), self.browse_rail(), content)
             .test_id("large-workspace")

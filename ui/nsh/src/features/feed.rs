@@ -6,6 +6,7 @@ mod confirm;
 mod creator;
 mod filters;
 mod following;
+mod grid_width;
 mod history;
 mod incoming;
 mod keyboard;
@@ -355,6 +356,7 @@ pub(in crate::features) struct Browser {
     list: ElementRef,
     visible: Stored<Option<(usize, usize)>>,
     geometry: Memo<Geometry>,
+    grid_width: grid_width::GridResize,
     chrome: Memo<Rc<Chrome>>,
     focus: Signal<Focus>,
     mine_state: mine::State,
@@ -388,6 +390,7 @@ pub(crate) fn page(shell: Shell) -> View {
     let home = chrome.with_untracked(|c| c.home);
     let route = signal(Browse::Home(start));
     let in_chart = computed(move || shell.family == UiFamily::Phone && route.with(chart));
+    let grid_width = grid_width::GridResize::new(shell, route);
     let b = Browser {
         shell,
         route,
@@ -419,6 +422,7 @@ pub(crate) fn page(shell: Shell) -> View {
         revision: signal(0),
         list: element_ref(),
         visible: stored(None),
+        grid_width,
         geometry: computed(move || {
             let ctx = shell.policy();
             let directory = route.with(social::directory);
@@ -435,7 +439,9 @@ pub(crate) fn page(shell: Shell) -> View {
                 if in_chart.get() { 0 } else { primary_count },
                 density,
             );
-            if shell.family == UiFamily::LargeScreen
+            if let Some((width, minimum)) = grid_width.manual(shell) {
+                geometry.fit_width(ctx, width, minimum);
+            } else if shell.family == UiFamily::LargeScreen
                 && route.with(|r| matches!(r, Browse::Search(_)))
             {
                 let space = (ctx.content_width() - ctx.rail_width()).max(1.);

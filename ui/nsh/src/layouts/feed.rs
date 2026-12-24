@@ -18,6 +18,15 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
+    pub(crate) fn fit_width(&mut self, ctx: UiContext, width: f32, minimum: f32) {
+        let gap = ctx.grid_spacing();
+        self.columns = usize::from(ui_model::design::grid_columns(width, minimum, gap));
+        self.margin = (ctx.content_width() - ctx.rail_width() - width) * 0.5 - TileMetrics::INSET;
+        self.width = (width + gap) / self.columns as f32 - self.spacing;
+        self.metrics = TileMetrics::new(ctx, self.width, self.portrait);
+        self.estimated = self.metrics.estimated;
+    }
+
     pub(crate) fn from_policy(
         ctx: UiContext,
         portrait: bool,

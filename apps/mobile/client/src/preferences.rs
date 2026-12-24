@@ -1,6 +1,6 @@
 pub mod feed;
 pub mod navigation;
-pub use ui_model::grid::CardDensity;
+pub use ui_model::grid::{CardDensity, GridKind};
 
 use app_core::{
     RequestError,
@@ -104,6 +104,78 @@ impl SidebarWidths {
     pub const RAIL_MAX: u16 = 144;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridWidth {
+    adaptive: bool,
+    fill: bool,
+    custom: std::num::NonZeroU16,
+}
+
+impl Default for GridWidth {
+    fn default() -> Self {
+        Self {
+            adaptive: true,
+            fill: false,
+            custom: std::num::NonZeroU16::new(1100).unwrap_or(std::num::NonZeroU16::MIN),
+        }
+    }
+}
+
+impl GridWidth {
+    pub fn resolve(self, kind: GridKind, maximum: f32) -> Option<f32> {
+        if kind != GridKind::Shared && self.adaptive {
+            None
+        } else if self.fill {
+            Some(maximum)
+        } else {
+            Some(f32::from(self.custom.get()))
+        }
+    }
+
+    pub fn resized(mut self, kind: GridKind, value: Option<(f32, bool)>) -> Self {
+        match value {
+            Some((width, fill)) => {
+                self.adaptive = false;
+                self.fill = fill;
+                if !fill && let Some(width) = std::num::NonZeroU16::new(width.round() as u16) {
+                    self.custom = width;
+                }
+            }
+            None if kind == GridKind::Shared => {
+                self.fill = !self.fill;
+                self.adaptive = false;
+            }
+            None => self.adaptive = !self.adaptive,
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridWidths {
+    pub shared: GridWidth,
+    pub posters: GridWidth,
+}
+
+impl GridWidths {
+    pub fn get(self, kind: GridKind) -> GridWidth {
+        if kind == GridKind::Posters {
+            self.posters
+        } else {
+            self.shared
+        }
+    }
+
+    pub fn set(&mut self, kind: GridKind, width: GridWidth) {
+        if kind == GridKind::Posters {
+            self.posters = width
+        } else {
+            self.shared = width
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -111,6 +183,7 @@ pub struct Preferences {
     pub navigation: navigation::Navigation,
     pub card_density: CardDensity,
     pub sidebars: SidebarWidths,
+    pub grid_widths: GridWidths,
     pub autoplay: bool,
     pub muted: bool,
     pub danmaku: crate::comments::Comments,
@@ -135,6 +208,7 @@ impl Default for Preferences {
             navigation: navigation::Navigation::default(),
             card_density: CardDensity::default(),
             sidebars: SidebarWidths::default(),
+            grid_widths: GridWidths::default(),
             autoplay: true,
             muted: false,
             danmaku: crate::comments::Comments::default(),
@@ -245,6 +319,7 @@ impl Preferences {
             navigation: field(&map, "navigation", default.navigation),
             card_density: field(&map, "card_density", default.card_density),
             sidebars: field(&map, "sidebars", default.sidebars),
+            grid_widths: field(&map, "grid_widths", default.grid_widths),
             autoplay: field(&map, "autoplay", default.autoplay),
             muted: field(&map, "muted", default.muted),
             danmaku: field(&map, "danmaku", default.danmaku),
