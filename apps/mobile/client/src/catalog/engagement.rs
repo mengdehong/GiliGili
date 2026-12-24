@@ -215,3 +215,21 @@ pub fn add_watch_later(
     app.set_watch_later(id, None, &user.account(), true)?;
     app.verify_reader(Purpose::Main, Identity::Saved(expected))
 }
+
+pub fn save_folder(
+    app: &Application,
+    uid: NonZeroU64,
+    folder: Option<&app_core::favorites::Folder>,
+    draft: app_core::favorites::FolderDraft,
+) -> Result<app_core::favorites::Folder, RequestError> {
+    let user = actor(app, uid)?;
+    if folder.is_some_and(|f| f.owner != Some(uid)) {
+        return Err(RequestError::Unavailable("收藏夹不属于当前账号".into()));
+    }
+    let saved = app
+        .favorites()
+        .save_favorite_folder(&user.account(), folder, draft)?;
+    app.invalidate_folders(uid, &[saved.id]);
+    app.verify_reader(Purpose::Main, Identity::Saved(uid))?;
+    Ok(saved)
+}

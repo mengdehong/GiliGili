@@ -27,7 +27,19 @@ impl Geometry {
         self.estimated = self.metrics.estimated;
     }
 
+    #[cfg(test)]
     pub(crate) fn from_policy(
+        ctx: UiContext,
+        portrait: bool,
+        layout: NavigationLayout,
+        primary_count: usize,
+        density: CardDensity,
+    ) -> Self {
+        Self::for_pane(0., ctx, portrait, layout, primary_count, density)
+    }
+
+    pub(crate) fn for_pane(
+        inset: f32,
         ctx: UiContext,
         portrait: bool,
         layout: NavigationLayout,
@@ -43,7 +55,7 @@ impl Geometry {
         };
         let margin = ctx.grid_margin();
         let spacing = ctx.grid_spacing();
-        let usable = (ctx.content_width() - rail - 2. * margin).max(1.);
+        let usable = (ctx.content_width() - rail - inset - 2. * margin).max(1.);
         let standard = ctx.grid_columns(usable, portrait, CardDensity::Standard);
         let columns = match density {
             CardDensity::Standard => standard,
@@ -84,7 +96,7 @@ impl Geometry {
         } else {
             (margin, spacing)
         };
-        let usable = (ctx.content_width() - rail - 2. * margin).max(1.);
+        let usable = (ctx.content_width() - rail - inset - 2. * margin).max(1.);
         let card_width = (usable + spacing) / columns as f32 - spacing;
         let metrics = TileMetrics::new(ctx, card_width, portrait);
         Self {

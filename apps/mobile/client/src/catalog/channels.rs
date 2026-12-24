@@ -104,6 +104,10 @@ impl Browse {
     pub fn portrait(&self) -> bool {
         match self {
             Self::Search(query) => query.portrait(),
+            Self::Library(
+                library::Query::Category(app_core::favorites::FavoriteCategory::Pgc(..)),
+                _,
+            ) => true,
             Self::Channel(Channel::Rank(category)) => matches!(
                 category,
                 RankCategory::Anime

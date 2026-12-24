@@ -199,53 +199,6 @@ impl Source {
         }
     }
 
-    fn fetch_end(
-        &self,
-        fetch: impl Fn(u64) -> Result<FavoritePage, RequestError>,
-    ) -> Result<(u64, FavoritePage), RequestError> {
-        let first = fetch(1)?;
-        if !first.has_more {
-            return Ok((1, first));
-        }
-        if first.complete() {
-            return Ok(((first.items.len() as u64).div_ceil(PAGE_SIZE), first));
-        }
-        let mut low = 1;
-        let mut high = if self.has_filtered_count() {
-            2
-        } else {
-            first.total.unwrap_or(0).div_ceil(PAGE_SIZE).max(2)
-        };
-        let mut end = fetch(high)?;
-        while end.has_more {
-            low = high;
-            high = high
-                .checked_mul(2)
-                .ok_or_else(|| RequestError::Retryable("收藏页数超出范围。".into()))?;
-            end = fetch(high)?;
-        }
-        while end.items.is_empty() && high - low > 1 {
-            let middle = low + (high - low) / 2;
-            let result = fetch(middle)?;
-            if result.has_more {
-                low = middle;
-            } else {
-                high = middle;
-                end = result;
-            }
-        }
-        if !end.items.is_empty() {
-            return Ok((high, end));
-        }
-        for page in (2..=low).rev() {
-            let result = fetch(page)?;
-            if !result.items.is_empty() {
-                return Ok((page, result));
-            }
-        }
-        Ok((1, first))
-    }
-
     fn all(
         &self,
         api: &Application,

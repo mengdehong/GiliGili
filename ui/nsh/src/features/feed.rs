@@ -62,6 +62,8 @@ const RECORD_TOOL: usize = SEARCH_TOOL + 4;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sheet {
     Library,
+    FavoriteFolder(Option<std::num::NonZeroU64>),
+    FavoriteNote(usize),
     Space,
     Social,
     Find,
@@ -86,6 +88,8 @@ enum Focus {
     Mine(mine::Entry),
     Tool(usize),
     Filter(usize),
+    Directory(usize),
+    NewFolder,
     Section(usize),
     Popular(usize),
     Author(usize),
@@ -140,7 +144,10 @@ impl Rows {
             && self.items.len() < MAX_CARDS
             && (matches!(page.next, Some(Cursor::Social(_) | Cursor::Uploads(_)))
                 || (empty
-                    && matches!(page.next, Some(Cursor::Recommendation(_) | Cursor::Page(_)))))
+                    && matches!(
+                        page.next,
+                        Some(Cursor::Recommendation(_) | Cursor::Page(_) | Cursor::Library(_))
+                    )))
             && page.next != self.next;
         self.next = page
             .next
@@ -364,6 +371,7 @@ pub(in crate::features) struct Browser {
     chrome: Memo<Rc<Chrome>>,
     focus: Signal<Focus>,
     mine_state: mine::State,
+    favorites: library::favorites::Directory,
     mine_focus: Stored<Option<Focus>>,
     error: Signal<Option<String>>,
     locked: Signal<bool>,
@@ -395,6 +403,7 @@ fn browser(shell: Shell) -> Browser {
     let route = signal(Browse::Home(start));
     let in_chart = computed(move || shell.family == UiFamily::Phone && route.with(chart));
     let grid_width = grid_width::GridResize::new(shell, route);
+    let favorites = library::favorites::Directory::new();
     Browser {
         shell,
         route,
@@ -429,8 +438,10 @@ fn browser(shell: Shell) -> Browser {
         list: element_ref(),
         visible: stored(None),
         grid_width,
+        favorites,
         geometry: computed(move || {
             let ctx = shell.policy();
+            let favorite = route.with(|r| library::favorites::active(ctx, r));
             let directory = route.with(social::directory);
             let density = if directory {
                 CardDensity::Standard
@@ -438,14 +449,25 @@ fn browser(shell: Shell) -> Browser {
                 shell.preferences.with(|p| p.card_density)
             };
             let (layout, primary_count) = chrome.with(|nav| (nav.layout, nav.primary.len()));
-            let mut geometry = Geometry::from_policy(
+            let mut geometry = Geometry::for_pane(
+                if favorite {
+                    library::favorites::width(ctx)
+                } else {
+                    0.
+                },
                 ctx,
                 route.with(Browse::portrait),
                 layout,
                 if in_chart.get() { 0 } else { primary_count },
                 density,
             );
-            if let Some((width, minimum)) = grid_width.manual(shell) {
+            if favorite && favorites.list_mode.get() {
+                geometry.columns = 1;
+                geometry.estimated = 104.;
+                let space = ctx.content_width() - ctx.rail_width() - library::favorites::width(ctx);
+                geometry.margin =
+                    ((space - 880.) * 0.5).max(ctx.grid_margin()) - TileMetrics::INSET;
+            } else if let Some((width, minimum)) = grid_width.manual(shell) {
                 geometry.fit_width(ctx, width, minimum);
             } else if shell.family == UiFamily::LargeScreen
                 && route.with(|r| matches!(r, Browse::Search(_)))
@@ -524,6 +546,12 @@ pub(crate) fn page(shell: Shell) -> View {
         let nav = b.chrome.get();
         let current = b.focus.get_untracked();
         match current {
+            Focus::Directory(_) | Focus::NewFolder
+                if library::favorites::width(ctx) == 0.
+                    && !b.favorites.expanded.get_untracked() =>
+            {
+                b.focus.set(Focus::Filter(0));
+            }
             Focus::Tool(REFRESH_TOOL)
                 if b.route.with(Browse::tab).is_some() && !ctx.shows_top_bar_refresh() =>
             {
@@ -638,6 +666,7 @@ pub(crate) fn page(shell: Shell) -> View {
                 b.space.clear();
                 b.following.clear();
                 b.anime.clear();
+                b.favorites.clear();
                 b.previous.with(VecDeque::clear);
                 b.forward.with(VecDeque::clear);
                 if let Some(reset) = b.route.with_untracked(|r| {
@@ -735,6 +764,10 @@ pub(crate) fn page(shell: Shell) -> View {
                     let content = match sheet {
                         Sheet::Find => b.find().into_element(),
                         Sheet::Library => library::page(b).into_element(),
+                        Sheet::FavoriteFolder(id) => b.favorites.editor(b, id).into_element(),
+                        Sheet::FavoriteNote(index) => {
+                            library::favorites::note(b, index).into_element()
+                        }
                         Sheet::Space if b.route.with(mine::space::own) => {
                             b.space.menu(b).into_element()
                         }
@@ -837,6 +870,7 @@ impl Browser {
     }
 
     fn reset(self) {
+        self.favorites.expanded.set(false);
         self.creator.reset();
         self.social.reset();
         self.reset_grid();
@@ -897,6 +931,9 @@ impl Browser {
         if self.shell.family == UiFamily::LargeScreen {
             self.sections.load(self, route, refresh);
         }
+        if library::favorites::active(self.shell.policy_untracked(), route) {
+            self.favorites.load(self, refresh);
+        }
         match route {
             Browse::Home(Home::Anime) => self.anime.load(self, refresh),
             Browse::Creator(query) if query.mine => self.space.load(self, query.at.uid, refresh),
@@ -933,6 +970,9 @@ impl Browser {
         if !append {
             self.history.cancel_update();
             self.load_header(&route, mode == Load::Refresh);
+            if self.shell.policy_untracked().is_tablet() && route == library::section(3) {
+                return;
+            }
             if mine::space::account(&route).is_some() {
                 if mode == Load::Refresh {
                     self.space.refresh_account();
@@ -1396,7 +1436,13 @@ impl Browser {
     }
 
     fn open(self, target: Target) {
-        if let Some(route) = target.grid() {
+        if let Target::Course(id) = target {
+            spawn(async move {
+                if !open_url(format!("https://www.bilibili.com/cheese/play/ss{id}")).await {
+                    self.notify("无法打开课程页面");
+                }
+            });
+        } else if let Some(route) = target.grid() {
             self.open_grid(route, None);
         } else {
             self.detail.start(target);
@@ -1416,7 +1462,9 @@ impl Browser {
             .with(|rows| rows.items.get(index).map(|item| item.target.clone()))
         {
             self.focus.set(Focus::Card(index));
-            if let Target::Reading(source) = &target
+            if matches!(target, Target::Note(_)) {
+                self.sheet.set(Some(Sheet::FavoriteNote(index)));
+            } else if let Target::Reading(source) = &target
                 && let Some(document) = self.rows.with(|rows| rows.documents.get(*source))
             {
                 self.detail.read(document);
@@ -1484,6 +1532,9 @@ impl Browser {
         } else if self.search.get_untracked() {
             self.search.set(false);
             dismiss_keyboard();
+        } else if self.favorites.expanded.get_untracked() {
+            self.favorites.expanded.set(false);
+            self.focus.set(Focus::Filter(0));
         } else if self.history.back()
             || (self.shell.family == UiFamily::LargeScreen && self.travel(false))
         {
@@ -1581,7 +1632,12 @@ impl Browser {
             {
                 self.sheet.set(Some(Sheet::Find))
             }
-            SEARCH_TOOL if self.route.with_untracked(|r| library::keyword(r).is_some()) => {
+            SEARCH_TOOL
+                if self.route.with_untracked(|r| {
+                    library::keyword(r).is_some()
+                        && !library::favorites::active(self.shell.policy_untracked(), r)
+                }) =>
+            {
                 self.sheet.set(Some(Sheet::Find))
             }
             SEARCH_TOOL => self.search.set(true),
@@ -1644,6 +1700,11 @@ impl Browser {
             } else {
                 self.mine_key(key);
             }
+            return;
+        }
+        if library::favorites::active(ctx, &route)
+            && self.favorites.key(self, current, key, columns)
+        {
             return;
         }
         let popular = (self.shell.family == UiFamily::Phone
@@ -1822,6 +1883,12 @@ impl Browser {
                     chrome.extend(self.anime.entries());
                 }
                 tab_move(current, key == "tab", n, &chrome)
+            }
+            (_, "search")
+                if library::favorites::active(ctx, &route)
+                    && library::keyword(&route).is_none() =>
+            {
+                return self.search.set(true);
             }
             (_, "search")
                 if active_rail == Primary::History
@@ -2478,6 +2545,7 @@ impl Browser {
                                 Browse::Saved(_) => {
                                     "在视频卡片的更多菜单或详情页加入本机片单".into()
                                 }
+                                Browse::Library(q, _) if q.favorites() => "暂无收藏内容".into(),
                                 Browse::Library(..) => "这个列表暂无可播放的内容".into(),
                                 Browse::Live(..) => "这个分区暂时没有直播".into(),
                                 Browse::Search(_) => "没有找到相关内容".into(),

@@ -17,7 +17,7 @@ impl Browser {
 
     pub(in crate::features::feed) fn mine_primary(self, route: &Browse) -> Option<usize> {
         match route {
-            Browse::Library(mobile_client::library::Query::Favorites { .. }, _) => Some(1),
+            Browse::Library(q, _) if q.favorites() => Some(1),
             Browse::Library(..) | Browse::Saved(_) | Browse::History(_) => Some(0),
             Browse::Creator(q)
                 if q.mine

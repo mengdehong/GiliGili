@@ -223,9 +223,12 @@ pub(super) fn page(
                     }
                     _ => catalog::season(app, link, None, remember),
                 },
-                Target::Reading(_) | Target::Live(_) | Target::Creator(_) | Target::Social(_) => {
-                    Err(RequestError::Unavailable("请从浏览页打开".into()))
-                }
+                Target::Course(_)
+                | Target::Note(_)
+                | Target::Reading(_)
+                | Target::Live(_)
+                | Target::Creator(_)
+                | Target::Social(_) => Err(RequestError::Unavailable("请从浏览页打开".into())),
                 Target::Offline(key) => {
                     let queue = queue
                         .ok_or_else(|| RequestError::Unavailable("离线存储暂不可用".to_owned()))?;

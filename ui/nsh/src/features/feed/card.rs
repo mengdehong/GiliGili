@@ -80,36 +80,67 @@ impl Browser {
                     .all(|c| layout.metrics.fits_title(&c.display_title()))
             })
         });
-        VideoTile {
+        let tile = VideoTile {
             cover,
             metrics: computed(move || geo.get().metrics),
-        }
-        .grid(
-            move || at.index(),
-            move || TileState {
-                focused: focused(),
-                ranked: ranked(),
-                editing: self.history.editing.get(),
-                has_menu: has_menu(),
-                creator: !self.history.editing.get()
-                    && read().is_some_and(|c| c.owner_id.is_some() && !c.owner.is_empty()),
-                single_line: single.get(),
-            },
-            move || {
-                self.shell.note_touch_input();
-                self.show(at.index())
-            },
-            move || {
-                self.shell.note_touch_input();
-                self.options(at.index())
-            },
-            move || {
-                if let Some(uid) = read().and_then(|c| c.owner_id) {
-                    self.shell.note_touch_input();
-                    self.focus.set(Focus::Card(at.index()));
-                    self.open(Target::Creator(uid.into()));
+        };
+        let list_mode = move || {
+            self.route
+                .with(|r| library::favorites::active(ctx.get(), r))
+                && self.favorites.list_mode.get()
+        };
+        view().w_full().child(
+            when(list_mode, move || {
+                crate::kit::media::VideoRow {
+                    cover,
+                    width: computed(move || {
+                        if ctx.get().content_width() < 510. {
+                            112.
+                        } else {
+                            164.
+                        }
+                    }),
                 }
-            },
+                .render(
+                    false,
+                    focused,
+                    || false,
+                    move || {
+                        self.shell.note_touch_input();
+                        self.show(at.index())
+                    },
+                )
+                .on_long_press(move || self.options(at.index()))
+            })
+            .otherwise(move || {
+                tile.grid(
+                    move || at.index(),
+                    move || TileState {
+                        focused: focused(),
+                        ranked: ranked(),
+                        editing: self.history.editing.get(),
+                        has_menu: has_menu(),
+                        creator: !self.history.editing.get()
+                            && read().is_some_and(|c| c.owner_id.is_some() && !c.owner.is_empty()),
+                        single_line: single.get(),
+                    },
+                    move || {
+                        self.shell.note_touch_input();
+                        self.show(at.index())
+                    },
+                    move || {
+                        self.shell.note_touch_input();
+                        self.options(at.index())
+                    },
+                    move || {
+                        if let Some(uid) = read().and_then(|c| c.owner_id) {
+                            self.shell.note_touch_input();
+                            self.focus.set(Focus::Card(at.index()));
+                            self.open(Target::Creator(uid.into()));
+                        }
+                    },
+                )
+            }),
         )
     }
 }

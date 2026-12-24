@@ -116,6 +116,8 @@ pub enum Cursor {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
+    Course(NonZeroU64),
+    Note(NonZeroU64),
     Online(VideoLink),
     Comment(VideoLink, CommentAnchor),
     Reading(crate::article::Source),
@@ -171,6 +173,8 @@ impl Target {
             Self::Series(link) => link.address(),
             Self::Reading(source) => source.key(),
             Self::Live(room) => format!("live/{room}"),
+            Self::Course(id) => format!("course/{id}"),
+            Self::Note(id) => format!("note/{id}"),
             Self::Social(at) => at.key(),
             Self::Creator(at) => format!("creator/{}/{:?}", at.uid, at.shelf),
         }

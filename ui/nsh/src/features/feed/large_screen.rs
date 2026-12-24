@@ -58,6 +58,8 @@ impl Browser {
                 GridHeader::None
             }
         });
+        let favorites = move || route.with(|r| library::favorites::active(ctx.get(), r));
+        let wide = move || library::favorites::width(ctx.get()) > 0.;
         let content =
             view()
                 .flex_1()
@@ -66,8 +68,9 @@ impl Browser {
                     move || matches!(route.get(), Browse::Search(_)),
                     move || filters::search_toolbar(self, self.search_tabs),
                 ))
+                .child(when(favorites, move || self.favorites.bar(self)))
                 .child(when(
-                    move || route.with(|r| library::keyword(r).is_some()),
+                    move || !favorites() && route.with(|r| library::keyword(r).is_some()),
                     move || library::large_bar(self),
                 ))
                 .child(self.sections.bar(self))
@@ -128,6 +131,20 @@ impl Browser {
                         )
                         .child(self.grid_width.overlay(self)),
                 );
+        let content = view()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(when(
+                move || favorites() && wide(),
+                move || self.favorites.view(self),
+            ))
+            .child(content)
+            .child(when(
+                move || favorites() && !wide() && self.favorites.expanded.get(),
+                move || self.favorites.view(self),
+            ));
         chrome::workspace(self.workspace_toolbar(), self.browse_rail(), content)
             .test_id("large-workspace")
     }
@@ -301,7 +318,8 @@ impl Browser {
         if matches!(r, Browse::History(_) | Browse::Live(..) | Browse::Social(_))
             || channels::rank_queue(r)
             || creator::searchable(r)
-            || library::keyword(r).is_some()
+            || (library::keyword(r).is_some()
+                && !library::favorites::active(self.shell.policy_untracked(), r))
         {
             Some(SEARCH_TOOL)
         } else {

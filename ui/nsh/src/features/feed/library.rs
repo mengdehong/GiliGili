@@ -1,5 +1,6 @@
 //! Device and account libraries share the grid, but keep different query,
 //! permission and mutation paths.
+pub(super) mod favorites;
 mod large_screen;
 use super::*;
 use crate::{
@@ -112,6 +113,7 @@ impl Browser {
 pub(super) fn keyword(route: &Browse) -> Option<&str> {
     match route {
         Browse::Saved(q) | Browse::History(q) => Some(q),
+        Browse::Library(Query::Category(_), _) => None,
         Browse::Library(q, _) => Some(q.keyword()),
         _ => None,
     }
@@ -144,7 +146,7 @@ pub(super) fn reset_account(route: &Browse) -> Option<Browse> {
 fn active(q: &Query) -> usize {
     match q {
         Query::WatchLater { .. } => 2,
-        Query::Favorites { .. } => 3,
+        Query::Favorites { .. } | Query::Collection(_) | Query::Category(_) => 3,
         Query::History { .. } => 4,
     }
 }
@@ -230,6 +232,9 @@ pub(super) fn controls(route: &Browse, secure: bool) -> Option<(usize, usize)> {
 }
 
 pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> {
+    if favorites::active(b.shell.policy_untracked(), route) {
+        return Some(b.favorites.range(b, route));
+    }
     let (current, end) = controls(route, b.shell.secure_storage)?;
     let queue = b.count.get_untracked() > 0 && !b.history.editing.get_untracked();
     if b.shell.family == UiFamily::LargeScreen {
@@ -239,6 +244,11 @@ pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> 
 }
 
 pub(super) fn select(b: Browser, index: usize) {
+    if b.route
+        .with_untracked(|r| favorites::active(b.shell.policy_untracked(), r))
+    {
+        return b.favorites.activate(b, index);
+    }
     if b.shell.family == UiFamily::LargeScreen {
         return large_screen::activate(b, index);
     }
@@ -353,7 +363,9 @@ pub(super) fn page(b: Browser) -> View {
         loading: signal(false),
         error: signal(None),
     };
-    if b.shell.family == UiFamily::LargeScreen {
+    if let Browse::Library(Query::Collection(c), name) = b.route.get_untracked() {
+        p.order(c, name)
+    } else if b.shell.family == UiFamily::LargeScreen {
         p.folders()
     } else {
         p.root()
