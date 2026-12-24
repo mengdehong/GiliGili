@@ -38,11 +38,16 @@ fn source(s: &Screen) -> Option<Value> {
     src.is_object().then(|| src.clone())
 }
 
+#[track_caller]
 fn next(ui: &mut Headless, after: i64, listen: bool) -> Result<i64, &'static str> {
+    let line = std::panic::Location::caller().line();
     ui.wait_until("media", Duration::from_secs(20), |s| {
         source(s).is_some_and(|value| value["id"].as_i64().is_some_and(|id| id > after))
     })
-    .map_err(|_| "waiting for source")?;
+    .map_err(|_| {
+        eprintln!("missing media source at line {line}, audio only={listen}");
+        "waiting for source"
+    })?;
     let data = source(ui.screen()).ok_or("media source")?;
     let video = data["video"].as_array().ok_or("video candidates")?;
     let audio = data["audio"].as_array().ok_or("audio candidates")?;
@@ -129,7 +134,12 @@ fn unsupported_entry_only_switches_to_video_after_explicit_play() -> Result<(), 
     assert_eq!(state["playing"].as_bool(), Some(false));
     report(&mut ui, third, 0, false)?;
     key(&mut ui, "menu")?;
-    key(&mut ui, "up")?;
+    key(&mut ui, "down")?;
+    assert!(
+        ui.screen()
+            .accessibility_state("id:more-audio-only")
+            .is_ok_and(|s| s.selected)
+    );
     key(&mut ui, "ok")?;
     let listening = next(&mut ui, video, true)?;
     assert_eq!(
