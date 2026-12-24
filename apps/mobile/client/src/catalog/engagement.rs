@@ -117,6 +117,19 @@ fn actor(app: &Application, expected: NonZeroU64) -> Result<VideoIdentity, Reque
     Ok(user)
 }
 
+pub fn quick_favorite(
+    app: &Application,
+    target: &VideoTarget,
+    mut status: Status,
+    folder: NonZeroU64,
+) -> Result<(Status, String), RequestError> {
+    let user = actor(app, status.actor)?;
+    let change = app.toggle_favorite(target, &user.account(), folder)?;
+    app.verify_reader(Purpose::Main, Identity::Saved(status.actor))?;
+    status.favorited = change.favorited;
+    Ok((status, change.message))
+}
+
 pub fn folders(
     app: &Application,
     target: &VideoTarget,

@@ -571,6 +571,7 @@ impl Search {
         search_surface(
             ctx,
             move || self.is_global().then(count),
+            self.is_global(),
             move || {
                 self.shell.note_touch_input();
                 self.back();

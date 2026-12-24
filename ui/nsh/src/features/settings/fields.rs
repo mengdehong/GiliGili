@@ -24,6 +24,8 @@ pub(super) enum Setting {
     Navigation,
     Density,
     ManageAccounts,
+    QuickFavorite,
+    FavoriteFolder,
     Shortcuts,
     Source,
     Keep,
@@ -64,6 +66,8 @@ impl Setting {
 
     fn info(self) -> (&'static str, &'static str) {
         match self {
+            Self::QuickFavorite => ("settings-quick-favorite", "快速收藏"),
+            Self::FavoriteFolder => ("settings-favorite-folder", "默认收藏夹"),
             Self::VideoComments => ("settings-video-comments", "视频评论区"),
             Self::SeriesComments => ("settings-series-comments", "番剧与影视评论区"),
             Self::Location => ("settings-ip-location", "IP 属地"),
@@ -150,6 +154,9 @@ impl Setting {
     /// never show remote-only hints and Apple TV never shows Android-only Menu hints.
     pub(super) fn description(self, input: InputMode) -> &'static str {
         match self {
+            Self::QuickFavorite => {
+                "设置默认收藏夹后，点击收藏可直接加入或移出，长按可选择其他收藏夹。"
+            }
             Self::RecordSent => "在视频评论区的「我的」中查看。关闭后保留已记录的评论。",
             Self::CommercialPost => "同时隐藏转发这些动态的内容。",
             Self::PostWords => "检查标题、正文、附加卡片及转发原文。",
@@ -337,7 +344,10 @@ impl Setting {
                 SKIP_SECONDS.map(|v| (v, format!("{v} 秒"))),
                 |p, v| p.skip_seconds = v,
             ),
-            Self::ManageAccounts => Link("登录与分场景设置".into()),
+            Self::QuickFavorite => {
+                toggle(p.video.quick_favorite, |p, b| p.video.quick_favorite = b)
+            }
+            Self::ManageAccounts | Self::FavoriteFolder => Link(String::new()),
             Self::Shortcuts => Link("查看".into()),
             Self::Feed => Link(feed::source_label(&p.feed).into()),
             Self::Navigation => Link(p.navigation.home_start.label().into()),

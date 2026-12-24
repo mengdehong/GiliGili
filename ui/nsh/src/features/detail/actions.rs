@@ -291,8 +291,37 @@ impl Panel {
                     self.present("投币后不可撤回", rows);
                 }
             }
-            Button::Favorite => self.choose_folder(d, status),
+            Button::Favorite => {
+                if let Some(folder) = d
+                    .shell
+                    .preferences
+                    .with_untracked(|p| p.video.target(status.actor))
+                    && let Some(target) = d.data.get().video.target()
+                {
+                    self.commit(
+                        d,
+                        move |app| engagement::quick_favorite(app, &target, status, folder),
+                        move |(updated, message)| {
+                            self.status.set(State::Ready(updated));
+                            d.player.message(message);
+                        },
+                    );
+                } else {
+                    self.choose_folder(d, status);
+                }
+            }
             _ => {}
+        }
+    }
+
+    pub(super) fn manage_folders(self, d: Details) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        if let State::Ready(status) = self.status.get_untracked() {
+            self.choose_folder(d, status)
+        } else {
+            self.tap(d, Button::Favorite)
         }
     }
 

@@ -4,7 +4,7 @@ pub use app_core::feed::preferences::{self as feed, append_keywords, contains_ke
 pub mod media;
 pub mod message_badge;
 
-use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use app_core::NetworkPrefs;
 use app_core::backup::{BackupSettings, WebDavPrefs};
@@ -502,12 +502,7 @@ impl Default for InteractionPrefs {
 
 pub use app_core::comments::Preferences as CommentPrefs;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct VideoPrefs {
-    pub quick_favorite: bool,
-    pub default_folders: BTreeMap<NonZeroU64, NonZeroU64>,
-}
+pub use app_core::favorites::Preferences as VideoPrefs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]

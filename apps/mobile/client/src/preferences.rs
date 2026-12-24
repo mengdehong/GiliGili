@@ -181,6 +181,7 @@ impl GridWidths {
 pub struct Preferences {
     #[serde(skip)]
     pub search: Option<crate::search::hints::Options>,
+    pub video: app_core::favorites::Preferences,
     pub comments: app_core::comments::Preferences,
     pub dynamics: app_core::dynamics::Filters,
     pub feed: FeedPrefs,
@@ -209,6 +210,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             search: None,
+            video: Default::default(),
             comments: Default::default(),
             dynamics: Default::default(),
             feed: FeedPrefs::default(),
@@ -332,6 +334,7 @@ impl Preferences {
         let default = Self::default();
         Ok(Self {
             search: None,
+            video: field(&map, "video", default.video),
             comments: field(&map, "comments", default.comments),
             dynamics: field(&map, "dynamics", default.dynamics),
             feed: field(&map, "feed", default.feed),
@@ -527,6 +530,21 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn quick_favorites_are_opt_in_and_scoped_to_the_main_account() {
+        use std::num::NonZeroU64;
+        let main = NonZeroU64::new(10).unwrap();
+        let other = NonZeroU64::new(20).unwrap();
+        let folder = NonZeroU64::new(30).unwrap();
+        let mut prefs = Preferences::default();
+        prefs.video.default_folders.insert(main, folder);
+        assert_eq!(prefs.video.target(main), None);
+        prefs.video.quick_favorite = true;
+        let saved = Preferences::decode(prefs.encode(Value::Null).unwrap()).unwrap();
+        assert_eq!(saved.video.target(main), Some(folder));
+        assert_eq!(saved.video.target(other), None);
     }
 
     #[test]

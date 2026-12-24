@@ -65,6 +65,7 @@ pub fn search_field(
 pub fn search_surface(
     ctx: Memo<UiContext>,
     rows: impl Fn() -> Option<usize> + Copy + 'static,
+    tabs: bool,
     dismiss: impl Fn() + 'static,
     content: View,
 ) -> View {
@@ -82,6 +83,7 @@ pub fn search_surface(
         let available = p.content_height() - keyboard_height().0 - gap() - 10.;
         let wanted = match rows() {
             None => size * 2. + 84.,
+            Some(count) if !tabs => size + 34. + p.sheet_row_height() * count.clamp(1, 7) as f32,
             Some(count) => {
                 let chrome = size * 2. + 48.;
                 if count == 0 {

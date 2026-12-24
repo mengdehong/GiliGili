@@ -74,7 +74,7 @@ impl Editor {
         }
         self.category.set(cat);
         self.message.set(String::new());
-        if let Some(first) = cat.items(false).next() {
+        if let Some(first) = cat.items(false).find(|&item| self.visible(item)) {
             self.focus_item(first);
         }
         self.list.scroll_to_offset(px(0.), false);
@@ -210,7 +210,12 @@ impl Editor {
                 Section::for_category(self.category.get_untracked()),
             )),
             (FocusArea::Parent, "down") => {
-                if let Some(first) = self.category.get_untracked().items(false).next() {
+                if let Some(first) = self
+                    .category
+                    .get_untracked()
+                    .items(false)
+                    .find(|&item| self.visible(item))
+                {
                     self.focus_item(first)
                 }
             }
@@ -277,7 +282,10 @@ impl Editor {
                 self.move_item(
                     index,
                     key,
-                    &category.items(false).collect::<Vec<_>>(),
+                    &category
+                        .items(false)
+                        .filter(|&item| self.visible(item))
+                        .collect::<Vec<_>>(),
                     above,
                 );
             }

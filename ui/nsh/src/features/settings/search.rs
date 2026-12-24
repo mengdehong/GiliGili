@@ -88,6 +88,9 @@ impl Editor {
             }
             for &(group, settings) in page.groups(false) {
                 for &setting in settings {
+                    if !self.visible(setting) {
+                        continue;
+                    }
                     if let Setting::More(detail) = setting {
                         pages.push(Category::Detail(detail));
                     }
@@ -228,11 +231,13 @@ impl Editor {
         })
         .flex_1()
         .min_h_0()
+        .keyboard_taps(KeyboardTaps::Handled)
         .element_ref(&search.list)
         .estimated_item_size(move || px(ctx.get().sheet_row_height()));
         search_surface(
             ctx,
             move || Some(count()),
+            false,
             back,
             view()
                 .child(

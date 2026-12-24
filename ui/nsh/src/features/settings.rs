@@ -1,3 +1,4 @@
+mod accounts;
 mod details;
 pub(crate) mod feed;
 mod fields;
@@ -145,7 +146,15 @@ impl Category {
                         Search(Some(SearchHint::Default)),
                     ],
                 ),
-                ("评论与互动", &[More(Detail::Discussion), RecordSent]),
+                (
+                    "评论与互动",
+                    &[
+                        QuickFavorite,
+                        FavoriteFolder,
+                        More(Detail::Discussion),
+                        RecordSent,
+                    ],
+                ),
                 (
                     "屏蔽与过滤",
                     &[
@@ -188,6 +197,7 @@ struct Editor {
     category: Signal<Category>,
     viewing: Stored<Category>,
     anchors: Stored<std::collections::BTreeMap<&'static str, ElementRef>>,
+    accounts: accounts::Panel,
     search: search::Search,
     offset: Stored<Points>,
     origin: Stored<Option<(Category, Points)>>,
@@ -218,6 +228,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         category: signal(Category::Playback),
         viewing: stored(Category::Playback),
         anchors: stored(Default::default()),
+        accounts: accounts::Panel::new(shell),
         search: search::Search::new(),
         offset: stored(px(0.)),
         origin: stored(None),
@@ -301,6 +312,7 @@ pub(super) fn page(
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let editor = editor(shell, Some(browser));
+    editor.observe_accounts();
     on_host_event("lab.key", move |event| {
         if lifecycle() != Lifecycle::Background
             && !editor.account_open.get_untracked()
@@ -333,6 +345,7 @@ pub(super) fn page(
                 .flex_col()
                 .accessibility_elements_hidden(move || {
                     editor.account_open.get()
+                        || editor.accounts.open.get()
                         || editor.shortcuts_open.get()
                         || editor.text.setting.get().is_some()
                         || editor.search.open.get()
@@ -406,6 +419,7 @@ pub(super) fn page(
             move || editor.navigation.open(),
             move || editor.navigation_view(),
         ))
+        .child(when(editor.accounts.open, move || editor.folder_view()))
         .child(when(editor.shortcuts_open, move || {
             super::shortcuts::help(shell, move || editor.shortcuts_open.set(false))
         }))
@@ -429,6 +443,16 @@ pub(super) fn page(
 }
 
 impl Editor {
+    fn visible(self, setting: Setting) -> bool {
+        match setting {
+            Setting::QuickFavorite
+            | Setting::FavoriteFolder
+            | Setting::RecordSent
+            | Setting::ManageAccounts => self.shell.secure_storage,
+            _ => true,
+        }
+    }
+
     fn settings_group(self, cat: Category) -> View {
         let ctx = self.shell.ui_ctx;
         let input = ctx.get().input;
@@ -459,7 +483,14 @@ impl Editor {
             return group(cat.title(), &cat.items(true).collect::<Vec<_>>());
         }
         for &(title, items) in cat.groups(false) {
-            content = content.child(group(title, items));
+            let visible = items
+                .iter()
+                .copied()
+                .filter(|item| self.visible(*item))
+                .collect::<Vec<_>>();
+            if !visible.is_empty() {
+                content = content.child(group(title, &visible));
+            }
         }
         content
     }
@@ -505,6 +536,8 @@ impl Editor {
         } else {
             let value = move || {
                 self.shell.preferences.with(|prefs| match setting {
+                    Setting::ManageAccounts => self.accounts.name(),
+                    Setting::FavoriteFolder => self.accounts.folder(prefs),
                     Setting::Order(group) => group.summary(prefs, self.shell),
                     _ => setting.value(prefs),
                 })
@@ -562,6 +595,7 @@ impl Editor {
             && !self.rail.focused()
             && self.focus.get() == area
             && self.picker.get().is_none()
+            && !self.accounts.open.get()
             && !self.shortcuts_open.get()
             && !self.search.open.get()
             && self.text.setting.get().is_none()
@@ -573,6 +607,10 @@ impl Editor {
     }
 
     fn back(self, close: impl Fn()) {
+        if self.accounts.open.get_untracked() {
+            self.close_folders();
+            return;
+        }
         if self.text.setting.get_untracked().is_some() {
             self.close_text();
             return;
@@ -643,6 +681,7 @@ impl Editor {
             return;
         }
         match setting {
+            Setting::FavoriteFolder => return self.open_folders(),
             Setting::More(detail) => return self.select(Category::Detail(detail)),
             Setting::Order(group) => return self.open_order(group),
             Setting::Width(side) => return self.open_width(side),
@@ -735,6 +774,9 @@ impl Editor {
 
     fn key(self, key: &str, close: impl Fn()) {
         self.shell.note_key_event(key);
+        if self.accounts.open.get_untracked() {
+            return self.folder_key(key);
+        }
         if let Some(setting) = self.text.setting.get_untracked() {
             return self.text_key(setting, key);
         }

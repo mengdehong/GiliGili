@@ -392,6 +392,12 @@ impl Details {
                     "left" | "up" => Focus::Player,
                     "right" => actions.get(i + 1).copied().unwrap_or(side),
                     "down" => bottom,
+                    "menu" if focus == Focus::Action(Button::Favorite) => {
+                        if let Some(panel) = self.workspace.actions() {
+                            panel.manage_folders(self);
+                        }
+                        return true;
+                    }
                     "menu" if focus == Focus::Description => {
                         self.about_links();
                         return true;

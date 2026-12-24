@@ -486,6 +486,14 @@ impl Details {
             .role(AccessibilityRole::Button)
             .label(name)
             .on_press(press)
+            .when(item == Focus::Action(Button::Favorite), |v| {
+                v.on_long_press(move || {
+                    if let Some(panel) = panel {
+                        self.shell.note_touch_input();
+                        panel.manage_folders(self);
+                    }
+                })
+            })
             .accessibility_state(move || selection(active() || shows_focus(ctx.get(), focused())))
             .tooltip(kit::controls::icon_hint(name))
             .flex_none()
