@@ -202,7 +202,10 @@ impl Category {
                     ],
                 ),
             ],
-            Self::Accounts => &[("账号与用途", &[ManageAccounts])],
+            Self::Accounts => &[
+                ("账号与用途", &[ManageAccounts]),
+                ("记录与同步", &[WatchSync]),
+            ],
         }
     }
 
@@ -486,6 +489,7 @@ impl Editor {
             Setting::QuickFavorite
             | Setting::FavoriteFolder
             | Setting::RecordSent
+            | Setting::WatchSync
             | Setting::ManageAccounts => self.shell.secure_storage,
             _ => true,
         }

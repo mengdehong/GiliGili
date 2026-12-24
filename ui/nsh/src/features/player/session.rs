@@ -96,6 +96,8 @@ impl Player {
             id: stored(0),
             status: signal(Status::default()),
             progress: stored(None),
+            resume_check: Task::new(),
+            watch: stored(None),
             rates: stored(prefs.rates.clone()),
             speed: signal(options.map_or(f64::from(prefs.rate_percent) / 100., |s| s.speed)),
             picture: signal(options.map_or_else(Picture::default, |s| s.picture)),
@@ -202,8 +204,21 @@ impl Player {
                 }
                 return;
             }
-            match p.detail.get().start() {
-                Ok((part, pos)) => p.open(part, pos, play),
+            let detail = p.detail.get();
+            match detail.start() {
+                Ok(start) => {
+                    let client = p.shell.client.get();
+                    p.resume_check.start(async move {
+                        let (part, pos) = client
+                            .resume_online(
+                                &detail,
+                                start,
+                                timer(mobile_client::watch::RESUME_TIMEOUT),
+                            )
+                            .await;
+                        p.open(part, pos, play);
+                    });
+                }
                 Err(e) => p.error.set(Some(PlaybackError::Retry(describe(&e)))),
             }
         });
@@ -272,7 +287,11 @@ impl Player {
         self.more_open.set(false);
         self.drawer.set(None);
         self.shell.sleep.cancel_waiting();
+        self.resume_check.cancel();
         self.persist();
+        if let Some(mut watch) = self.watch.replace(None) {
+            watch.flush();
+        }
         self.id.replace(0);
         self.source.set(Value::Null);
         self.stall.cancel();
@@ -387,6 +406,16 @@ impl Player {
         self.end_sample();
         self.quality.set(source.quality);
         self.access.set(source.access);
+        if source.access.is_limited() {
+            self.watch.replace(None);
+        } else if self.watch.with(|watch| watch.is_none()) {
+            self.watch.replace(
+                self.shell
+                    .client
+                    .get()
+                    .track_watch(&self.detail.get(), self.part.get_untracked()),
+            );
+        }
         self.error.set(None);
         self.status.set(Status {
             id,
@@ -566,15 +595,8 @@ impl Player {
         }
         if next.phase != old_phase || next.playing != was_playing {
             self.catalog.with(|session| {
-                use media_core::playback::Phase;
                 if let Some(playback) = session {
-                    let phase = match next.phase.as_str() {
-                        _ if next.released => Phase::Paused,
-                        "loading" | "buffering" => Phase::Buffering,
-                        _ if next.playing => Phase::Playing,
-                        _ => Phase::Paused,
-                    };
-                    playback.update(&phase);
+                    playback.update(&next.playback_phase());
                 }
             });
             log::info!(
@@ -611,6 +633,26 @@ impl Player {
             self.source_aspect
                 .set(next.width as f32 * pixel / next.height as f32);
         }
+        self.watch.with(|watch| {
+            let Some(watch) = watch else { return };
+            if self
+                .status
+                .with_untracked(|prev| prev.external_seek_revision != next.external_seek_revision)
+            {
+                watch.sought();
+            }
+            let confirmed = (ready && self.pending_seek.get().is_none() && next.phase != "error")
+                .then(|| Duration::from_millis(position));
+            watch.observe(
+                &next.playback_phase(),
+                confirmed,
+                Duration::from_millis(next.duration_ms),
+                next.speed,
+            );
+            if released {
+                watch.flush();
+            }
+        });
         self.status.set(next);
         if old_phase == "ended" && !ended {
             self.credits.with(|credits| credits.seek_started());
@@ -826,6 +868,11 @@ impl Player {
             && let Some(target) = value.as_u64()
         {
             self.credits.with(|credits| credits.seek_started());
+            self.watch.with(|watch| {
+                if let Some(watch) = watch {
+                    watch.sought();
+                }
+            });
             self.pending_seek.replace(Some(PendingSeek {
                 target,
                 requested: Instant::now(),
@@ -985,7 +1032,11 @@ impl Player {
         self.more_open.set(false);
         self.drawer.set(None);
         self.shell.sleep.cancel_waiting();
+        self.resume_check.cancel();
         self.persist();
+        if let Some(mut watch) = self.watch.replace(None) {
+            watch.flush();
+        }
         self.id.replace(0);
         if self.full.get_untracked() {
             host_post("lab.fullscreen", Value::Bool(false));

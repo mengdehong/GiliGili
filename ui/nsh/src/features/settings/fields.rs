@@ -21,6 +21,7 @@ pub(super) enum Setting {
     Hold,
     Quality,
     Remember,
+    WatchSync,
     EndBehavior,
     Skip,
     Credits(PgcKind),
@@ -154,6 +155,7 @@ impl Setting {
             Self::Hold => ("settings-hold", "长按临时倍速"),
             Self::Quality => ("settings-quality", "默认清晰度"),
             Self::Remember => ("settings-remember", "本机观看和搜索记录"),
+            Self::WatchSync => ("settings-watch-sync", "同步观看进度到哔哩哔哩"),
             Self::EndBehavior => ("settings-end-behavior", "播完后"),
             Self::Skip => ("settings-skip", "快进与快退步长"),
             Self::Credits(kind) => (
@@ -212,6 +214,9 @@ impl Setting {
             Self::LiveQualityChoice => "自动模式下遇到持续卡顿会尝试降低清晰度。",
             Self::AudioQualityChoice => "不提供该音轨时选择接近的音质。",
             Self::Quality => "可用清晰度取决于片源和账号权限。",
+            Self::WatchSync => {
+                "使用观看记录账号续播并上报进度。游客、不记记录或云端暂停记录时不同步。"
+            }
             Self::Remember => {
                 "「本次不记」持续到进程结束，保留已有记录，不影响账号请求、图片缓存和手动保存。"
             }
@@ -357,6 +362,7 @@ impl Setting {
                 CardDensity::ALL.map(|v| (v, v.label())),
                 |p, v| p.card_density = v,
             ),
+            Self::WatchSync => toggle(p.watch_sync, |p, b| p.watch_sync = b),
             Self::Remember => choices(
                 p.history_mode,
                 HistoryMode::ALL.map(|v| (v, v.label())),

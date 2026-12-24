@@ -24,6 +24,7 @@ pub mod snapshots;
 pub mod social;
 pub mod subjects;
 pub mod timeline;
+pub mod watch;
 
 use preferences::Preferences;
 use std::{
@@ -51,6 +52,7 @@ pub struct Client {
     playback: Sender<Job>,
     background: Sender<Job>,
     writes: Sender<Job>,
+    watch: watch::Sync,
     user_agent: &'static str,
     downloads: Option<downloads::Downloads>,
     visibility: Option<Sender<bool>>,
@@ -159,6 +161,7 @@ impl Client {
             None
         };
         let client = Self {
+            watch: watch::Sync::new(&app, &preferences)?,
             preferences: Arc::new(Mutex::new(preferences)),
             downloads,
             visibility,
@@ -185,6 +188,7 @@ impl Client {
         value: Preferences,
     ) -> Result<(), RequestError> {
         let value = value.normalized();
+        let watch = self.watch.clone();
         let preferences = self.preferences.clone();
         self.write(move |app| {
             // A stale window must not re-enable recording through an
@@ -202,6 +206,7 @@ impl Client {
             {
                 snapshots::invalidate();
             }
+            watch.configure(&value);
             if expected.remember() != value.remember() {
                 value.apply_history(app);
             }

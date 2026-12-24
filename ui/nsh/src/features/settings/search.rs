@@ -24,6 +24,7 @@ impl Hit {
             Setting::More(Detail::Navigation) => "启动页 首页 导航栏 侧栏宽度",
             Setting::Rules => "正则 关键词 UID 用户 黑名单",
             Setting::Remember => "无痕 隐私",
+            Setting::WatchSync => "历史 跨端 云端 续播 记录",
             Setting::ManageAccounts => "登录 用途 游客",
             Setting::More(Detail::Video) => "视频过滤规则 屏蔽",
             Setting::Quality => "分辨率 HDR 4K 8K 杜比",

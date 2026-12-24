@@ -84,6 +84,18 @@ impl Status {
         self.first_frame || self.audio_ready
     }
 
+    fn playback_phase(&self) -> media_core::playback::Phase {
+        use media_core::playback::Phase;
+        match self.phase.as_str() {
+            "ended" => Phase::Ended,
+            "error" => Phase::Loading,
+            _ if self.released => Phase::Paused,
+            "loading" | "buffering" => Phase::Buffering,
+            _ if self.playing => Phase::Playing,
+            _ => Phase::Paused,
+        }
+    }
+
     fn is_audio_output_error(&self) -> bool {
         self.phase == "error" && self.error_category == "audio_output"
     }
@@ -404,6 +416,8 @@ pub(super) struct Player {
     id: Stored<i64>,
     status: Signal<Status>,
     progress: Stored<Option<(u64, bool)>>,
+    resume_check: Task,
+    watch: Stored<Option<mobile_client::watch::Tracker>>,
     rates: Stored<Vec<u16>>,
     speed: Signal<f64>,
     picture: Signal<Picture>,

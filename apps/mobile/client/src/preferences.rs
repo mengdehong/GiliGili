@@ -200,6 +200,7 @@ pub struct Preferences {
     pub preferred_codec: Option<Codec>,
     #[serde(rename = "remember")]
     pub history_mode: HistoryMode,
+    pub watch_sync: bool,
     pub skip_seconds: u16,
     pub opening: Policy,
     pub ending: Policy,
@@ -235,6 +236,7 @@ impl Default for Preferences {
             live_quality: LiveQualityPreference::Automatic,
             preferred_codec: None,
             history_mode: HistoryMode::default(),
+            watch_sync: false,
             skip_seconds: 10,
             opening: Policy::Manual,
             ending: Policy::Manual,
@@ -433,6 +435,7 @@ impl Preferences {
             audio_quality: field(&map, "audio_quality", default.audio_quality),
             live_quality: field(&map, "live_quality", default.live_quality),
             preferred_codec: field(&map, "preferred_codec", default.preferred_codec),
+            watch_sync: field(&map, "watch_sync", false),
             history_mode: if map.contains_key("remember") {
                 field(&map, "remember", HistoryMode::Disabled)
             } else {
