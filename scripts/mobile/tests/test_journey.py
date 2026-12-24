@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock, call, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -29,6 +30,17 @@ class Replay(unittest.TestCase):
             journey.controls("<hierarchy>" + node * 2 + "</hierarchy>")
         with self.assertRaises(journey.Interrupted):
             journey.controls("private string with no tree")
+
+    @patch("journey.time.sleep")
+    def test_history_uses_the_visible_navigation_for_each_device(self, _sleep):
+        handheld = [call("nav-mine", "rail-home"), call("mine-history", "nav-mine")]
+        for target, path in [("LabTV", [call("rail-history", "rail-home")]),
+                             ("LabPhone", handheld), ("LabTablet", handheld), ("PJE110", handheld)]:
+            with self.subTest(target=target):
+                replay = Mock(target=target)
+                replay.ready.return_value = ((0, {}, 0, 1000), {"width": 640, "height": 360}, [])
+                journey.Journey.history(replay, 1000, 640, 360)
+                self.assertEqual(replay.activate.call_args_list, path + [call("video-card-0", "history-heading")])
 
     def test_local_clock_not_wall_clock_or_core_count(self):
         self.assertAlmostEqual(journey.cpu((11.5, 110, 90), (13, 310, 90), 100), 133.33333333)
