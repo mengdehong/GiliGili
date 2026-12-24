@@ -11,6 +11,7 @@ use app_core::accounts::auth::{
         Ticket,
     },
 };
+use nsh_core::canvas::{LineCap, LineJoin, svg_path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Method {
@@ -893,7 +894,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             )
     }
 
-    fn login_header(self) -> View {
+    fn login_header(self, first: Stored<bool>) -> View {
         let ctx = self.shell.ui_ctx;
         let tall = move || ctx.get().content_height() >= 630. && !ctx.get().is_tv();
         view()
@@ -901,24 +902,10 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
             .justify_center()
             .gap(px(10.))
             .style_when(move || !tall(), |s| s.flex_row())
-            .child(when(tall, || {
-                view()
-                    .w(px(272.))
-                    .h(px(106.))
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        svg(ImageSrc::svg_markup(ORBIT))
-                            .w_full()
-                            .h_full()
-                            .absolute()
-                            .inset_0(),
-                    )
-                    .child(icon(BRAND_MARK, 78., || rgb(tokens::INK)))
-            }))
+            .child(when(tall, move || login_mark(84., first.replace(false))))
             .child(when(
                 move || !tall(),
-                || icon(BRAND_MARK, 40., || rgb(tokens::INK)),
+                move || login_mark(40., first.replace(false)),
             ))
             .child(
                 text("登录哔哩哔哩")
@@ -1004,6 +991,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     pub(super) fn login_view(self) -> impl IntoElement {
         let f = self.form;
         let ctx = self.shell.ui_ctx;
+        let first = stored(true);
         let expanded = move || self.wide_login() && f.method.get() == Method::Qr;
         let top = move || {
             let c = ctx.get();
@@ -1050,7 +1038,7 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
                                 .pb(px(20.))
                                 .child(when(
                                     move || keyboard_height().0 == 0.,
-                                    move || self.login_header(),
+                                    move || self.login_header(first),
                                 ))
                                 .child(self.tabs())
                                 .child(
@@ -1082,16 +1070,75 @@ impl<C: Fn() + Copy + 'static> AccountPage<C> {
     }
 }
 
-const ORBIT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="272" height="106" viewBox="0 0 272 106">
-<defs><radialGradient id="glow"><stop stop-color="#5ab8ff" stop-opacity=".17"/><stop offset="1" stop-color="#5ab8ff" stop-opacity="0"/></radialGradient></defs>
-<ellipse cx="136" cy="53" rx="106" ry="53" fill="url(#glow)"/>
-<g transform="rotate(-12 136 53)" fill="none" stroke="#5ab8ff">
-<path d="M98 30C62 34 36 42 36 53c0 13 41 25 100 25s100-12 100-25c0-10-24-19-62-23" stroke-opacity=".28"/>
-<ellipse cx="136" cy="53" rx="121" ry="32" stroke-opacity=".19" stroke-dasharray="2 5"/>
-</g>
-<g fill="#72c2ff"><circle cx="60" cy="86" r="3"/><circle cx="216" cy="21" r="2.5"/>
-<path d="M63 15l2.2 6L71 23l-5.8 2L63 31l-2-6L55 23l6-2zM214 71l1.7 4.3L220 77l-4.3 1.7L214 83l-1.7-4.3L208 77l4.3-1.7z"/></g>
-<g fill="#aedaff" opacity=".7"><circle cx="39" cy="42" r="1.5"/><circle cx="246" cy="61" r="1.8"/><circle cx="182" cy="8" r="1.4"/><circle cx="106" cy="98" r="1.5"/></g></svg>"##;
+fn login_mark(size: f32, animate: bool) -> View {
+    let mark = view()
+        .size(px(size))
+        .pointer_events(PointerEvents::None)
+        .child(icon(BRAND_MARK, size, || rgb(tokens::INK)));
+    if !animate || reduce_motion() {
+        return mark;
+    }
+
+    let outline = svg_path(
+        "M44 23H107Q112 23 109 26L97 40Q96 41 95 41H54Q53 41 52 42L32 69Q31 70 32 71\
+         L43 86Q44 87 45 87H70Q71 87 72 86L81 75Q83 72 80 72H60Q57 72 58.5 69\
+         L68 56Q69 55 70 55H115Q117 55 117 57V69Q117 70 116.5 70.5L88 104Q87 105 86 105\
+         H36Q35 105 34 104L11 73Q10 72 11 71L42 24Q43 23 44 23Z",
+    );
+    let progress = animated_value(0.);
+    let running = signal(true);
+    let finished = progress.timing(1., 1450., Easing::Linear);
+    spawn(async move {
+        finished.await;
+        running.set(false);
+    });
+    view()
+        .size(px(size))
+        .pointer_events(PointerEvents::None)
+        .child(
+            mark.bind_opacity(
+                &progress.interpolate(&[0., 0.72, 0.88, 1.], &[0.14, 0.24, 0.65, 1.]),
+            ),
+        )
+        .child(when(
+            move || running.get(),
+            move || {
+                let progress = progress.clone();
+                let outline = outline.clone();
+                canvas(move || {
+                    let scale = size / 128.;
+                    let accent = rgb(tokens::ACCENT);
+                    let mut painter = Painter::new()
+                        .scale(scale, scale)
+                        .line_cap(LineCap::Round)
+                        .line_join(LineJoin::Round)
+                        .global_alpha(&progress.interpolate(&[0., 0.76, 1.], &[1., 1., 0.]))
+                        .line_width(1.25)
+                        .stroke_color(accent.opacity(0.55))
+                        .stroke_path(&outline);
+                    for (length, width, color) in [
+                        (88., 3., accent.opacity(0.28)),
+                        (62., 8., accent.opacity(0.14)),
+                        (52., 4., accent.opacity(0.6)),
+                        (38., 2.8, accent),
+                        (13., 1.8, rgb(tokens::INK)),
+                    ] {
+                        painter = painter
+                            .line_width(width)
+                            .stroke_color(color)
+                            .line_dash(&[px(length), px(640.)])
+                            .line_dash_offset(
+                                &progress.interpolate(&[0., 1.], &[length, length - 600.]),
+                            )
+                            .stroke_path(&outline);
+                    }
+                    painter
+                })
+                .absolute()
+                .inset_0()
+            },
+        ))
+}
 
 #[derive(Deserialize)]
 struct Answer {
