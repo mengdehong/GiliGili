@@ -30,12 +30,14 @@ fn release(ui: &mut Headless, cancel: bool) -> Result<(), &'static str> {
 fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
     let (_dir, mut ui) = guest()?;
     expect(&mut ui, "id:video-card-0")?;
-    // TV cards hide the unreachable touch overflow `...` icon.
-    assert!(ui.screen().id("id:card-more-0").is_err());
+    assert!(ui.screen().id("id:card-more-0").is_ok());
+    assert!(ui.screen().id("id:card-more-1").is_err());
     let previous = selected(&ui).ok_or("accessible title")?;
     begin(&mut ui)?;
     key(&mut ui, "right")?;
     release(&mut ui, false)?;
+    assert!(ui.screen().id("id:card-more-0").is_err());
+    assert!(ui.screen().id("id:card-more-1").is_ok());
     assert!(
         ui.screen()
             .accessibility_state("id:video-card-1")
@@ -85,6 +87,10 @@ fn remote_and_touch_card_menu_without_playback() -> Result<(), &'static str> {
         key(&mut ui, step)?;
     }
     expect(&mut ui, "id:grid-empty")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:library-section-0")?;
+    key(&mut ui, "back")?;
+    expect(&mut ui, "id:media-library")?;
     key(&mut ui, "back")?;
     expect(&mut ui, "id:video-card-0")?;
     for step in ["up", "menu", "pageDown", "pageDown", "ok"] {
