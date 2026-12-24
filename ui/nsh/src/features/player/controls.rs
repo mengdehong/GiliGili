@@ -112,6 +112,17 @@ impl Player {
             .role(AccessibilityRole::Button)
             .label("时间与分享")
             .flex_1()
+            .basis(move || {
+                px(
+                    if self.shell.family == UiFamily::LargeScreen
+                        && self.width.get() >= COMPACT_WIDTH
+                    {
+                        size().0 * if total.get() >= 3600 { 11. } else { 7.6 }
+                    } else {
+                        0.
+                    },
+                )
+            })
             .max_w(move || {
                 px(if self.width.get() < COMPACT_WIDTH {
                     self.width.get()

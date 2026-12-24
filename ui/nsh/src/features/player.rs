@@ -264,7 +264,7 @@ impl Toolbar {
         match tool {
             Tool::Play | Tool::More => true,
             Tool::Next => self.has_next && !self.phone && !self.compact,
-            Tool::DanmakuList => self.full && !self.phone && self.has_comments,
+            Tool::DanmakuList => self.full && !self.phone && (!self.offline || !self.audio_only),
             Tool::DanmakuSettings => self.wide && !self.phone && !self.audio_only,
             Tool::Expand => !self.tv || !self.full,
             Tool::Sound => !self.compact || self.audio_only,
@@ -468,7 +468,7 @@ impl Player {
         let ctx = self.shell.ui_ctx;
         let queued = self.playlist.queued();
         when(
-            move || self.full.get() && (self.offline.is_none() || queued),
+            move || self.full.get() && (self.offline != Some(Kind::Audio) || queued),
             move || {
                 let bar = self.toolbar();
                 view()
@@ -815,6 +815,19 @@ mod tests {
             background_audio: true,
             ..Toolbar::default()
         };
+        let cached = Toolbar {
+            offline: true,
+            full: true,
+            ..Toolbar::default()
+        };
+        assert!(cached.visible(DanmakuList));
+        assert!(
+            !Toolbar {
+                audio_only: true,
+                ..cached
+            }
+            .visible(DanmakuList)
+        );
         assert!(!audio.visible(Video));
         assert!(!audio.visible(Danmaku));
         assert!(!audio.visible(Picture));
