@@ -93,6 +93,7 @@ fn fixture_for_device(device: DeviceKind) -> impl IntoElement {
             search_surface(
                 ctx,
                 || Some(8),
+                false,
                 move || open.set(false),
                 view()
                     .test_id("panel")

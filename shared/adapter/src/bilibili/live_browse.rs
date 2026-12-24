@@ -198,7 +198,7 @@ struct HotRoomList {
 #[serde(tag = "card_type")]
 enum HotItem {
     #[serde(rename = "small_card_v1")]
-    Room { card_data: HotCard },
+    Room { card_data: Box<HotCard> },
     #[serde(other)]
     Other,
 }
@@ -296,7 +296,8 @@ mod tests {
         ] {
             let room: Room = serde_json::from_value(serde_json::json!({
                 "uid": uid, "roomid": 8, "uname": "示例"
-            })).unwrap();
+            }))
+            .unwrap();
             assert_eq!(room.into_card().unwrap().streamer_id.map(NonZeroU64::get), id);
         }
     }

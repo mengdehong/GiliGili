@@ -59,11 +59,11 @@ stage() {
     verify
     local staging stamp
     local -a patches=("$ROOT/patches/nsh/core-test-id.patch" "$ROOT"/patches/nsh/tvos*.patch)
-    stamp=$({ echo "$NSH"; cat "${patches[@]}"; } | shasum -a 256 | cut -d' ' -f1)
+    stamp=$({ echo "isolated-$NSH"; cat "${patches[@]}"; } | shasum -a 256 | cut -d' ' -f1)
     if [[ ! -f "$WORK/.lab/build/sources/nsh-runtime/.lab-rev" || $(cat "$WORK/.lab/build/sources/nsh-runtime/.lab-rev") != "$stamp" ]]; then
         staging=$(mktemp -d "$LAB/tmp/nsh.XXXXXX")
         git -C "$NSH_DIR" archive "$NSH" | tar -xf - -C "$staging"
-        (cd "$staging" && git apply --no-index "${patches[@]}")
+        (cd "$staging" && GIT_CEILING_DIRECTORIES="$TMPDIR" git apply --no-index "${patches[@]}")
         # A removed patch may restore a file with the archive's old mtime.
         find "$staging/crates" -type f -exec touch {} +
         echo "$stamp" >"$staging/.lab-rev"

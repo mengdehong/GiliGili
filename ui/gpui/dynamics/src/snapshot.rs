@@ -9,7 +9,9 @@ use std::{
 
 use app_core::{
     comments::Picture,
-    dynamics::{FeedItem, Post, ReservationControl, ReservationUpdate, Segment, Stats, Topic, segment_text},
+    dynamics::{
+        FeedItem, Post, ReservationControl, ReservationUpdate, Segment, Stats, Topic, segment_text,
+    },
 };
 use gpui_kit::SharedString;
 use regex::Regex;
