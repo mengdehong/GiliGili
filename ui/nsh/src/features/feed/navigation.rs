@@ -44,6 +44,13 @@ impl PageRail {
         }
     }
 
+    pub(in crate::features) fn open_history(self) {
+        let Some(browser) = self.browser else { return };
+        let browser = browser.get();
+        browser.sheet.set(None);
+        browser.go(Browse::History(String::new()));
+    }
+
     pub(in crate::features) fn open_space(
         self,
         uid: std::num::NonZeroU64,
@@ -96,7 +103,7 @@ impl PageRail {
         b.rail_key(key, self.focus, self.active, |item| self.select(item))
     }
 
-    fn select(self, item: Primary) {
+    pub(in crate::features) fn select(self, item: Primary) {
         let Some(b) = self.browser.map(|browser| browser.get()) else {
             return;
         };

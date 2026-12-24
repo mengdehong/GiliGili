@@ -6,6 +6,7 @@ use nsh_core::picker::{FilePickRequest, PickedStatus};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confirm {
     Cache,
+    SearchHistory,
     Block(mobile_client::blocks::Scope, std::num::NonZeroU64),
     Reset,
     Bindings,
@@ -114,6 +115,12 @@ impl Editor {
                 )
                 .test_id("settings-confirm-block");
             }
+            Confirm::SearchHistory => (
+                "settings-confirm-search",
+                "清空本机搜索记录？",
+                "将删除这台设备上的所有搜索词。保留观看历史和搜索偏好。",
+                "清空",
+            ),
             Confirm::Cache => (
                 "settings-confirm-cache",
                 "清理请求与页面缓存？",
@@ -180,6 +187,7 @@ impl Editor {
         match action {
             Some(Confirm::Block(scope, uid)) => self.confirm_block(scope, uid),
             Some(Confirm::Cache) => self.clear_cache(),
+            Some(Confirm::SearchHistory) => self.clear_search_history(),
             Some(Confirm::Wallpaper | Confirm::Font) => {
                 let mut next = self.shell.preferences.get_untracked();
                 if action == Some(Confirm::Wallpaper) {

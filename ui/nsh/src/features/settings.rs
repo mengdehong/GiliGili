@@ -597,6 +597,7 @@ impl Editor {
             | Setting::ManageAccounts => self.shell.secure_storage,
             Setting::Feedback | Setting::Repository => !self.shell.tv,
             Setting::CopyInfo => self.shell.clipboard,
+            Setting::OfflineMedia => self.shell.offline,
             Setting::Binding(action, _) => {
                 !self.shell.tv && super::shortcuts::available(self.shell, action)
             }
@@ -742,6 +743,7 @@ impl Editor {
                     Setting::CdnVideo => self.cdn.title(self.shell),
                     Setting::CdnStart => self.cdn.label().into(),
                     Setting::CacheUsage => self.network.summary(),
+                    Setting::OfflineMedia => self.network.media_summary(),
                     Setting::CloudRefresh | Setting::More(Detail::Cloud) => {
                         self.shell.cloud.summary()
                     }
@@ -959,6 +961,9 @@ impl Editor {
             Setting::SponsorCheck => return self.check_sponsor(),
             Setting::SponsorMinimum | Setting::SponsorServer => return self.edit_text(setting),
             Setting::ClearCache => return self.ask(Confirm::Cache),
+            Setting::ClearSearch => return self.ask(Confirm::SearchHistory),
+            Setting::LocalHistory => return self.rail.open_history(),
+            Setting::OfflineMedia => return self.rail.select(Primary::Downloads),
             Setting::Reset => return self.ask(Confirm::Reset),
             Setting::ResetKeys => return self.ask(Confirm::Bindings),
             Setting::Binding(action, _) => return self.bind(action, None),

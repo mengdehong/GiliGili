@@ -6,6 +6,7 @@ use ui_model::format::format_bytes;
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
     usage: Signal<Option<Result<maintenance::CacheUsage, ()>>>,
+    media: Signal<Option<u64>>,
     query: Task,
 }
 
@@ -13,6 +14,7 @@ impl Panel {
     pub(super) fn new() -> Self {
         Self {
             usage: signal(None),
+            media: signal(None),
             query: Task::new(),
         }
     }
@@ -29,16 +31,32 @@ impl Panel {
         }
     }
 
+    pub(super) fn media_summary(self) -> String {
+        self.media.get().map_or_else(
+            || "管理".into(),
+            |bytes| format!("{} · 管理", format_bytes(bytes)),
+        )
+    }
+
     pub(super) fn enter(self, shell: Shell, page: Category) {
         self.query.cancel();
         if page == Category::Detail(Detail::Cache) {
             self.usage.set(None);
+            self.media.set(None);
+            let downloads = shell.client.get().downloads();
             shell.load(
                 self.query,
                 Priority::Interactive,
-                maintenance::usage,
+                move |app| {
+                    let bytes = downloads.and_then(|queue| queue.media_bytes().ok());
+                    Ok((maintenance::usage(app)?, bytes))
+                },
                 move |result| {
-                    self.usage.set(Some(result.map_err(|_| ())));
+                    let stats = result.map(|(usage, bytes)| {
+                        self.media.set(bytes);
+                        usage
+                    });
+                    self.usage.set(Some(stats.map_err(|_| ())));
                 },
             );
         }
@@ -67,6 +85,22 @@ impl Editor {
             return self.choose_colors(next);
         }
         self.persist(next)
+    }
+
+    pub(super) fn clear_search_history(self) {
+        self.busy.set(true);
+        self.message.set("清空中…".into());
+        let client = self.shell.client.get();
+        self.save.start(async move {
+            let result = client
+                .write(mobile_client::catalog::clear_search_history)
+                .await;
+            self.busy.set(false);
+            self.message.set(match result {
+                Ok(()) => "已清空搜索记录".into(),
+                Err(_) => "清空失败，请重试".into(),
+            });
+        });
     }
 
     pub(super) fn clear_cache(self) {

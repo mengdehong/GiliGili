@@ -8,7 +8,7 @@ use std::time::Duration;
 #[test]
 fn tablet_connection_settings_validate_manual_input_and_clear_only_after_confirmation()
 -> Result<(), String> {
-    let (_root, mut ui) = guest_with_device(false, false, false, true, Some(800))?;
+    let (_root, mut ui) = guest_with_device(false, false, true, true, Some(800))?;
     ui.wait_for("id:rail-settings")?;
     ui.press("id:rail-settings")?;
     ui.wait_for("id:settings-cat-4")?;
@@ -46,6 +46,7 @@ fn tablet_connection_settings_validate_manual_input_and_clear_only_after_confirm
     })?;
     key(&mut ui, "back")?;
     ui.press("id:settings-cache")?;
+    ui.wait_for("id:settings-offline-media >> text:0 B · 管理")?;
     ui.press("id:settings-cache-limit")?;
     ui.press("id:setting-choice-0")?;
     ui.wait_for("id:settings-cache-limit >> text:已停用")?;
@@ -61,5 +62,24 @@ fn tablet_connection_settings_validate_manual_input_and_clear_only_after_confirm
     assert_eq!(saved.network.proxy, ProxyMode::Direct);
     assert_eq!(saved.network.cache_max_bytes, 0);
     assert!(!saved.network.http2);
+    ui.press("id:settings-clear-search")?;
+    ui.wait_for("id:settings-confirm-search")?;
+    key(&mut ui, "ok")?;
+    assert!(ui.screen().id("id:settings-confirm-search").is_err());
+    ui.press("id:settings-clear-search")?;
+    key(&mut ui, "right")?;
+    key(&mut ui, "ok")?;
+    ui.wait_for("text:已清空搜索记录")?;
+    ui.press("id:settings-local-history")?;
+    ui.wait_for("id:library-section-0")?;
+    assert!(ui.screen().id("id:settings").is_err());
+    ui.press("id:rail-settings")?;
+    ui.wait_for("id:settings-cat-4")?;
+    ui.press("id:settings-cat-4")?;
+    ui.press("id:settings-data")?;
+    ui.press("id:settings-cache")?;
+    ui.press("id:settings-offline-media")?;
+    ui.wait_for("id:downloads-actions")?;
+    assert!(ui.screen().id("id:settings").is_err());
     Ok(())
 }

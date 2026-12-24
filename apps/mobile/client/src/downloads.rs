@@ -216,6 +216,13 @@ impl Downloads {
         Ok(Self(Arc::new(Owner { shared, app, root })))
     }
 
+    pub fn media_bytes(&self) -> Result<u64, RequestError> {
+        let queue = self.0.shared.lock()?;
+        Ok(queue.store.entries().iter().fold(0u64, |bytes, entry| {
+            bytes.saturating_add(entry.progress.bytes)
+        }))
+    }
+
     pub fn snapshot(&self, search: &str) -> Result<Snapshot, RequestError> {
         let search = Query::new(search);
         let host = storage::offline::media_root().map_err(queue_error)?;

@@ -41,7 +41,7 @@ impl Detail {
             Self::Keywords => ("settings-message-words", ui_model::messages::KEYWORDS),
             Self::Cdn => ("settings-cdn", "CDN 测速"),
             Self::Network => ("settings-network", "网络连接"),
-            Self::Cache => ("settings-cache", "缓存管理"),
+            Self::Cache => ("settings-cache", "缓存与本机记录"),
             Self::Backup => ("settings-backup", "备份与恢复"),
             Self::Personal => ("settings-personal", "配色、壁纸与字体"),
             Self::Diagnostics => ("settings-diagnostics", "版本与诊断信息"),
@@ -97,7 +97,10 @@ impl Detail {
                 ("网络重试", &[RetryCount, RetryDelay]),
             ],
             Self::Cdn => &[("测速目标", &[CdnVideo, CdnStart])],
-            Self::Cache => &[("请求与页面缓存", &[CacheUsage, CacheLimit, ClearCache])],
+            Self::Cache => &[
+                ("请求与页面缓存", &[CacheUsage, CacheLimit, ClearCache]),
+                ("本机数据", &[OfflineMedia, LocalHistory, ClearSearch]),
+            ],
             Self::Typeface => &[
                 (
                     "弹幕字号",

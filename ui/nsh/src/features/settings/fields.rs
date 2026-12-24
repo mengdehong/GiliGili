@@ -30,6 +30,9 @@ pub(super) enum Setting {
     CacheUsage,
     CacheLimit,
     ClearCache,
+    OfflineMedia,
+    LocalHistory,
+    ClearSearch,
     CopyInfo,
     Repository,
     Feedback,
@@ -213,6 +216,9 @@ impl Setting {
             Self::CacheUsage => ("settings-cache-usage", "HTTP 缓存 / 页面缓存"),
             Self::CacheLimit => ("settings-cache-limit", "HTTP 缓存上限"),
             Self::ClearCache => ("settings-clear-cache", "清理缓存"),
+            Self::OfflineMedia => ("settings-offline-media", "离线下载"),
+            Self::LocalHistory => ("settings-local-history", "本机观看历史"),
+            Self::ClearSearch => ("settings-clear-search", "本机搜索记录"),
             Self::CopyInfo => ("settings-copy-info", "复制诊断信息"),
             Self::Repository => ("settings-repository", "项目主页"),
             Self::Feedback => ("settings-feedback", "问题反馈"),
@@ -306,6 +312,8 @@ impl Setting {
             Self::CdnStart => "最多测试 4 条线路，每条读取不超过 256 KiB 的视频数据。",
             Self::CacheUsage => "点击刷新用量，不含离线下载和系统图片缓存。",
             Self::ClearCache => "清理请求与页面缓存，保留下载和个人数据。",
+            Self::OfflineMedia => "统计已下载的音视频数据，包含未完成的任务。可在下载管理中清空离线进度。",
+            Self::LocalHistory => "查看或清空当前观看记录账号在本机的历史和续播位置。",
             Self::CopyInfo => "仅复制上方环境信息，不含账号、播放记录或网络地址。",
             Self::Export => {
                 "包含外观、导航、播放和屏蔽规则。文件为明文，不含账号、历史和网络配置。"
@@ -579,7 +587,10 @@ impl Setting {
             | Self::Reset
             | Self::CdnVideo
             | Self::CdnStart
+            | Self::OfflineMedia
             | Self::CacheUsage => Link(String::new()),
+            Self::LocalHistory => Link("管理".into()),
+            Self::ClearSearch => Link("清空".into()),
             Self::ClearCache => Link("清理".into()),
             Self::CopyInfo => Link("复制".into()),
             Self::Feedback | Self::Repository => Link("GitHub".into()),
