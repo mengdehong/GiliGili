@@ -473,16 +473,20 @@ impl UiContext {
             && matches!(self.window, WindowClass::Expanded)
     }
 
-    /// Width share of the left player/info column in two-pane Detail.
-    /// TV gives 42% to the right pane (`0.58` left) so right-pane tabs never clip.
-    pub const fn detail_left_pane_ratio(&self) -> f32 {
-        if self.is_tv() { 0.58 } else { 0.62 }
+    pub fn detail_right_pane_width(&self, content: f32) -> f32 {
+        if self.is_tv() {
+            ((content + self.rail_width()) * 0.35).clamp(312., 464.)
+        } else {
+            ui_model::design::player_sidebar_width(content)
+        }
     }
 
-    /// Right tab pane width in two-pane Detail, clamped to a comfortable reading width.
-    pub fn detail_right_pane_width(&self, total_width: f32) -> f32 {
-        let ideal = total_width * (1. - self.detail_left_pane_ratio());
-        ideal.clamp(340., 440.).min(total_width * 0.48)
+    pub const fn detail_gap(&self) -> f32 {
+        if self.is_tv() {
+            ui_model::design::ITEM_GAP
+        } else {
+            ui_model::design::PAGE_INSET
+        }
     }
 
     /// TV opens videos fullscreen-first.
@@ -636,7 +640,7 @@ mod tests {
         assert!(!c.shows_rail_labels());
         assert!(!c.card_shows_overflow_button());
         assert!(c.detail_two_pane());
-        assert_eq!(c.detail_left_pane_ratio(), 0.58);
+        assert!((c.detail_right_pane_width(844.) - 319.2).abs() < 0.01);
         assert!(c.player_starts_fullscreen());
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 380.);
@@ -675,7 +679,7 @@ mod tests {
         assert_eq!(c.rail_width(), 68.);
         assert!(!c.shows_rail_labels());
         assert!(c.detail_two_pane());
-        assert_eq!(c.detail_left_pane_ratio(), 0.58);
+        assert!((c.detail_right_pane_width(844.) - 319.2).abs() < 0.01);
         assert!(c.shows_top_bar_refresh());
         assert!(c.settings_two_pane());
     }
@@ -701,7 +705,7 @@ mod tests {
         assert_eq!(c.rail_width(), 56.);
         assert!(!c.shows_rail_labels());
         assert!(c.detail_two_pane());
-        assert_eq!(c.detail_left_pane_ratio(), 0.62);
+        assert_eq!(c.detail_right_pane_width(1176.), 320.);
         assert!(!c.prefers_bottom_sheet());
         assert_eq!(c.sheet_drawer_width(), 340.);
         assert!(c.settings_two_pane());

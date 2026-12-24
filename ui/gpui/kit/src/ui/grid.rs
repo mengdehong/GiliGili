@@ -321,25 +321,15 @@ impl BrowseColumns {
         let previous = self.0.filter(|(last, _)| *last == fit).map(|(_, columns)| columns);
         let minimum = CardGrid::minimum_width(kind, settings);
         let density = f32::from(CardDensity::Standard.widths().0) / f32::from(settings.home_card_width);
-        let (columns, rows, tolerance) = if posters { (7., 3.2, 0.92) } else { (4., 3.5, 0.88) };
+        let (columns, tolerance) = if posters { (7., 0.92) } else { (4., 0.88) };
         let columns = (columns * density).round();
-        let stride = height / (rows * density.sqrt());
-        let mut low = minimum;
-        let mut high = (stride * 16. / 9.).max(low);
-        for _ in 0..12 {
-            let mid = (low + high) * 0.5;
-            let measured = if posters {
-                BrowseCardLayout::poster_stride(mid, fit.scale)
+        let tile = ui_core::design::browse_tile_width(height, minimum, density, posters, |width| {
+            if posters {
+                BrowseCardLayout::poster_stride(width, fit.scale)
             } else {
-                VideoTile::feed_stride(mid, fit.scale)
-            };
-            if measured < stride {
-                low = mid;
-            } else {
-                high = mid;
+                VideoTile::feed_stride(width, fit.scale)
             }
-        }
-        let tile = low.round().max(minimum);
+        });
         let gap = CARD_GAP
             * if posters {
                 BrowseCardLayout::poster_scale(tile, fit.scale)

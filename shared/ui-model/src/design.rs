@@ -45,3 +45,31 @@ pub fn feed_scales(width: f32, scale: f32) -> (f32, f32) {
 pub fn grid_columns(width: f32, minimum: f32, gap: f32) -> u16 {
     ((width + gap) / (minimum + gap)).floor().clamp(1., f32::from(u16::MAX)) as u16
 }
+
+pub const PLAYER_SIDEBAR_MIN: f32 = 240.;
+
+pub fn player_sidebar_width(content: f32) -> f32 {
+    (content * 0.28).clamp(PLAYER_SIDEBAR_MIN, 320.)
+}
+
+pub fn browse_tile_width(
+    height: f32,
+    minimum: f32,
+    density: f32,
+    posters: bool,
+    stride: impl Fn(f32) -> f32,
+) -> f32 {
+    let rows = if posters { 3.2 } else { 3.5 };
+    let target = height / (rows * density.sqrt());
+    let mut low = minimum;
+    let mut high = (target * 16. / 9.).max(low);
+    for _ in 0..12 {
+        let mid = (low + high) * 0.5;
+        if stride(mid) < target {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low.round().max(minimum)
+}

@@ -52,31 +52,22 @@ impl Geometry {
         let (margin, spacing) = if ctx.family() == UiFamily::LargeScreen {
             let scale = if ctx.is_tv() { 1.2 } else { 1. };
             let tile = f32::from(density.widths().0) * scale;
-            let inner = if portrait {
-                usable
+            let minimum = if portrait {
+                (tile * 0.75).max(170. * scale)
             } else {
-                let density = f32::from(density.width_percent()) / 100.;
-                let room = ctx.viewport.height.0
-                    - ctx.top_bar_height()
-                    - ctx.overscan_padding().vertical();
-                let target = room * density.sqrt() / 3.5;
-                let mut low = tile;
-                let mut high = (target * 16. / 9.).max(low);
-                for _ in 0..12 {
-                    let mid = (low + high) * 0.5;
-                    let metrics = TileMetrics::new(ctx, mid + 2. * TileMetrics::INSET, false);
-                    let stride = metrics.estimated + metrics.row_gap()
-                        - metrics.title * ui_model::design::TITLE_LINE
-                            / ui_model::design::CARD_TITLE
-                            * 0.5;
-                    if stride < target {
-                        low = mid;
-                    } else {
-                        high = mid;
-                    }
-                }
-                usable.min(columns as f32 * (low.round() + spacing) - spacing)
+                tile
             };
+            let room = ctx.content_height() - ctx.top_bar_height();
+            let density =
+                f32::from(CardDensity::Standard.widths().0) / f32::from(density.widths().0);
+            let tile =
+                ui_model::design::browse_tile_width(room, minimum, density, portrait, |width| {
+                    let m = TileMetrics::new(ctx, width + 2. * TileMetrics::INSET, portrait);
+                    let line =
+                        m.title * ui_model::design::TITLE_LINE / ui_model::design::CARD_TITLE;
+                    m.estimated + m.row_gap() - if portrait { 0. } else { 0.5 * line }
+                });
+            let inner = usable.min(columns as f32 * (tile + spacing) - spacing);
             (
                 margin + (usable - inner) * 0.5 - TileMetrics::INSET,
                 spacing - 2. * TileMetrics::INSET,

@@ -98,12 +98,7 @@ impl Layout {
             self.y += header + inset;
             self.w -= inset * 2. + ctx.rail_width();
             self.h -= header + inset;
-            let sidebar = if ctx.is_tv() {
-                (w * 0.35).clamp(312., 464.)
-            } else {
-                (w * 0.25).clamp(300., 400.)
-            };
-            self.player_w = self.w - sidebar - if ctx.is_tv() { 12. } else { 24. };
+            self.player_w = self.w - ctx.detail_right_pane_width(self.w) - ctx.detail_gap();
             let min_summary = if ctx.is_tv() { 138. } else { 164. };
             let ceiling = (self.h - min_summary).max(self.h * 0.45);
             self.player_h = (self.player_w * 9. / 16.).min(ceiling);

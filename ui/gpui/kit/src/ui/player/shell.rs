@@ -16,10 +16,8 @@ use crate::ui::{
     theme::player as color,
 };
 
-const SIDEBAR_MIN: f32 = 240.;
+use ui_core::design::{PLAYER_SIDEBAR_MIN as SIDEBAR_MIN, player_sidebar_width};
 const SIDEBAR_MAX: f32 = 480.;
-const SIDEBAR_DEFAULT_MAX: f32 = 320.;
-const SIDEBAR_DEFAULT_SHARE: f32 = 0.28;
 const THEATER_MIN_STAGE_WIDTH: f32 = 720.;
 
 #[derive(Clone, Copy)]
@@ -71,9 +69,7 @@ impl PlaybackShell {
         let maximum = sidebar.map(|sidebar| self.sidebar_limit(available, sidebar));
         if let Some(maximum) = maximum.filter(|&max| max >= SIDEBAR_MIN) {
             let sidebar = requested
-                .unwrap_or_else(|| {
-                    (width / self.scale * SIDEBAR_DEFAULT_SHARE).clamp(SIDEBAR_MIN, SIDEBAR_DEFAULT_MAX)
-                })
+                .unwrap_or_else(|| player_sidebar_width(width / self.scale))
                 .clamp(SIDEBAR_MIN, maximum)
                 * self.scale;
             ColumnWidths {

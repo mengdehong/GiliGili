@@ -1580,7 +1580,7 @@ impl Details {
             .overflow_hidden()
             .pl(move || {
                 px(if g.get().two_pane {
-                    if self.shell.tv { 12. } else { 24. }
+                    self.shell.ui_ctx.get().detail_gap()
                 } else {
                     0.
                 })
