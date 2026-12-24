@@ -39,9 +39,9 @@ pub(super) struct UserFollowing {
 }
 
 impl UserFollowing {
-    fn pending(&self, items: &[SearchItem]) -> Vec<NonZeroU64> {
-        items[self.checked..]
-            .iter()
+    fn pending<'a>(&self, items: impl Iterator<Item = &'a SearchItem>) -> Vec<NonZeroU64> {
+        items
+            .skip(self.checked)
             .filter(|item| matches!(item.kind, SearchKind::User(_)))
             .filter_map(|item| item.uid)
             .collect()
@@ -86,7 +86,7 @@ impl SearchView {
             return;
         }
         let end = results.ready.items.len();
-        let targets = users.pending(&results.ready.items);
+        let targets = users.pending(results.ready.items.iter().map(|item| &item.card));
         if targets.is_empty() {
             users.checked = end;
             return;
@@ -293,16 +293,16 @@ mod tests {
         let second = NonZeroU64::MAX;
         let mut users = UserFollowing::default();
         let mut items = vec![user(first)];
-        let pending = users.pending(&items);
+        let pending = users.pending(items.iter());
         assert_eq!(pending, [first]);
         items.push(user(second));
         users.accept(1, pending, BTreeSet::from([first]));
-        assert_eq!(users.pending(&items), [second]);
+        assert_eq!(users.pending(items.iter()), [second]);
         assert_eq!(users.states.get(&second), None);
-        users.accept(2, users.pending(&items), BTreeSet::new());
+        users.accept(2, users.pending(items.iter()), BTreeSet::new());
         assert_eq!(users.states.get(&first), Some(&true));
         assert_eq!(users.states.get(&second), Some(&false));
-        assert!(users.pending(&items).is_empty());
+        assert!(users.pending(items.iter()).is_empty());
     }
 
     #[test]

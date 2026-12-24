@@ -19,6 +19,47 @@ use crate::ui::{self, Palette};
 
 use ui_core::{design, format::published_label};
 
+#[derive(Clone)]
+pub struct GridItem<T> {
+    pub card: T,
+    #[cfg(feature = "nsh")]
+    pub tile: Option<std::sync::Arc<ui::nsh::GridCard>>,
+}
+
+impl<T> std::ops::Deref for GridItem<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.card
+    }
+}
+
+impl<T> GridItem<T> {
+    pub fn prepare(cards: Vec<T>, _labels: impl Fn(&T) -> Option<(&str, &str)>) -> Vec<Self> {
+        #[cfg(feature = "nsh")]
+        let mut tiles = ui::nsh::video_grid(cards.iter().filter_map(&_labels))
+            .into_iter()
+            .flatten();
+        cards
+            .into_iter()
+            .map(|card| Self {
+                #[cfg(feature = "nsh")]
+                tile: _labels(&card).and_then(|_| tiles.next()).map(std::sync::Arc::new),
+                card,
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "nsh")]
+    pub fn grid_card(&self, _cx: &gpui_kit::App) -> Option<&ui::nsh::GridCard> {
+        #[cfg(feature = "playback-test")]
+        if super::probe::reference(_cx) {
+            return None;
+        }
+        self.tile.as_deref()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct VideoTile {
     pub width: f32,
@@ -174,7 +215,7 @@ impl VideoTile {
             .child(background)
             .child(cover)
             .text_color(rgb(palette.panel_ink()))
-            .child(self.title_block(self.title_line * 2.).child(title))
+            .child(self.title_block(self.title_line * self.title_lines as f32).child(title))
             .child(metadata)
     }
 

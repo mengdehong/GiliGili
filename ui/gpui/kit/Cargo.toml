@@ -11,6 +11,7 @@ workspace = true
 [features]
 nsh = ["dep:ui-nsh-widgets"]
 memory-soak = []
+playback-test = ["memory-soak"]
 
 [dependencies]
 app-core.workspace = true

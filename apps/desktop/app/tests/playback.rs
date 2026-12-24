@@ -40,6 +40,7 @@ fn main() -> Result<()> {
             Input::Controls(input.into())
         } else if let Ok(mode) = env::var("GILIGILI_TEST_CARDS") {
             match mode.as_str() {
+                "search" => Input::Search,
                 "home" if input == "home" => Input::Home(None),
                 "home" => {
                     Input::Home(Some(input.to_str().and_then(Bvid::parse).ok_or("预览测试需要 BV 号")?))
@@ -58,8 +59,11 @@ fn main() -> Result<()> {
         return worker(input);
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if let Some(flag @ ("--home" | "--related" | "--finished")) = args.first().map(String::as_str) {
+    if let Some(flag @ ("--search" | "--home" | "--related" | "--finished")) =
+        args.first().map(String::as_str)
+    {
         let (mode, input) = match (flag, &args[1..]) {
+            ("--search", []) => (CardTest::Search, "search"),
             ("--home", []) => (CardTest::Home, "home"),
             ("--home", [id]) => {
                 Bvid::parse(id).ok_or("预览测试需要 BV 号")?;
@@ -75,7 +79,8 @@ fn main() -> Result<()> {
             }
             _ => {
                 return Err(
-                    "用法：--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号".into()
+                    "用法：--search、--home [预览 BV 号]、--related BV号|ep号|ss号 或 --finished BV号"
+                        .into(),
                 );
             }
         };
@@ -120,6 +125,7 @@ enum Mode {
 
 #[derive(Clone, Copy)]
 enum CardTest {
+    Search,
     Home,
     Related,
     Finished,
@@ -201,6 +207,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
                 CardTest::Related => "related",
                 CardTest::Finished => "finished",
                 CardTest::Home => "home",
+                CardTest::Search => "search",
             },
         );
     }
@@ -242,10 +249,11 @@ fn worker(input: Input) -> Result<()> {
         }
         Input::Online(id) | Input::Related(id) | Input::Finished(id) => id.to_string(),
         Input::RelatedSeason(link) => link.address(),
+        Input::Search => "search".into(),
         Input::Home(id) => id.as_ref().map_or_else(|| "home".into(), ToString::to_string),
     };
     let purposes: &[Purpose] = match input {
-        Input::Related(_) => &[Purpose::Recommendations],
+        Input::Related(_) | Input::Search => &[Purpose::Recommendations],
         Input::RelatedSeason(_) => &[Purpose::Playback],
         Input::Home(_) | Input::Finished(_) => &[Purpose::Recommendations, Purpose::Playback],
         _ => &[],

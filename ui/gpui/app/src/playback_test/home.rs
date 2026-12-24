@@ -4,84 +4,22 @@ use std::{
 };
 
 use app_core::feed::CardTarget;
-use gpui::{Bounds, Div, Pixels, ScrollHandle, px, point, size};
+use gpui::{Bounds, Pixels, ScrollHandle, px, point, size};
 use gpui_kit::{AsyncWindowContext, Result, WeakEntity};
 
 use super::{MainView, Route, click, key, playlist_frame as frame, snapshot};
 use crate::navigation::{HomeTab, Page};
 use ui_core::preferences::AppearanceMode;
 
-#[derive(PartialEq)]
-struct Item {
-    target: CardTarget,
-    owner: Option<std::num::NonZeroU64>,
-    wallpaper: bool,
-    bounds: Vec<Bounds<Pixels>>,
-    selected: bool,
-}
-
-#[derive(Default)]
-struct Grid {
-    reference: bool,
-    wrong_renderer: bool,
-    frame: Option<Instant>,
-    items: Vec<Item>,
-}
-
-impl gpui::Global for Grid {}
-
-#[cfg(feature = "nsh")]
-pub(crate) fn home_reference(cx: &gpui::App) -> bool {
-    cx.try_global::<Grid>().is_some_and(|grid| grid.reference)
-}
-
-pub(crate) fn track_card(
-    element: Div,
-    card: &app_core::feed::Card,
-    wallpaper: bool,
-    selected: bool,
-    mounted: bool,
-    cx: &gpui::App,
-) -> Div {
-    if !cx.has_global::<Grid>() {
-        return element;
-    }
-    let target = card.target.clone();
-    let owner = card.owner_id;
-    element.on_children_prepainted(move |bounds, window, cx| {
-        let grid = cx.global_mut::<Grid>();
-        if grid.frame.replace(window.frame_time()) != Some(window.frame_time()) {
-            grid.items.clear();
-            grid.wrong_renderer = false;
-        }
-        grid.wrong_renderer |= grid.reference == mounted;
-        grid.items.push(Item {
-            target: target.clone(),
-            owner,
-            wallpaper,
-            bounds: bounds.to_vec(),
-            selected,
-        });
-    })
-}
+type Grid = ui_kit::gallery::probe::Grid<CardTarget>;
+type Item = ui_kit::gallery::probe::Item<CardTarget>;
 
 pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> Result<()> {
-    let signed_in = cx.update(|_, cx| {
-        let api = ui_core::services::application(cx);
-        ui_core::feed::BrowseIdentity::recommendations(cx)
-            .reader(&api)
-            .is_ok_and(|reader| reader.uid().is_some())
-    })?;
-    if !signed_in {
-        return Err(io::Error::other("首页推荐未使用真实账号").into());
-    }
-    cx.update(|_, cx| {
-        cx.global::<ui_core::services::LocalHistory>()
-            .update_player_options(|options| options.autoplay = false)
-    })?
-    .map_err(io::Error::other)?;
+    snapshot::signed_in_browsing(cx)?;
     snapshot::hover(point(px(4.), px(4.)), cx)?;
-    let original = compare(&main, "home", cx).await?;
+    compare(&main, "home", cx).await?;
+    snapshot::covers(cx).await?;
+    let original = compare(&main, "home-covers", cx).await?;
     let scroll = scroll(&main, cx)?;
     let first = visible(&original, &scroll)?;
     let position = play(first)?.center();
@@ -89,13 +27,13 @@ pub(super) async fn run(main: WeakEntity<MainView>, cx: &mut AsyncWindowContext)
     frame(cx).await?;
     key("right", cx)?;
     let right = compare(&main, "home-right", cx).await?;
-    let selected = active(&right)?;
+    let selected = snapshot::active(&right)?;
     if play(selected)?.left() <= play(&original[0])?.left() {
         return Err(io::Error::other("方向键未移到右侧卡片").into());
     }
     key("down", cx)?;
     let down = compare(&main, "home-down", cx).await?;
-    let below = active(&down)?;
+    let below = snapshot::active(&down)?;
     if play(below)?.left() != play(selected)?.left() || play(below)?.top() <= play(selected)?.top() {
         return Err(io::Error::other("方向键未移到同列下一张卡片").into());
     }
@@ -285,15 +223,6 @@ async fn creator(
     Ok(())
 }
 
-fn active(items: &[Item]) -> Result<&Item> {
-    let mut selected = items.iter().filter(|item| item.selected);
-    let item = selected.next().ok_or_else(|| io::Error::other("首页缺少键盘选中项"))?;
-    if selected.next().is_some() {
-        return Err(io::Error::other("首页同时选中多项").into());
-    }
-    Ok(item)
-}
-
 fn visible<'a>(items: &'a [Item], scroll: &ScrollHandle) -> Result<&'a Item> {
     items
         .iter()
@@ -318,7 +247,7 @@ async fn capture(
     cx: &mut AsyncWindowContext,
 ) -> Result<snapshot::Layout<Item>> {
     main.update_in(cx, |_, _, cx| {
-        cx.set_global(Grid { reference, ..Default::default() });
+        Grid::begin(reference, cx);
         cx.notify();
     })?;
     let start = Instant::now();
@@ -329,16 +258,12 @@ async fn capture(
                 return None;
             };
             if main.sampled_home_pending(*tab) {
-                let grid = cx.global_mut::<Grid>();
-                grid.items.clear();
-                grid.wrong_renderer = false;
+                Grid::take(cx);
                 cx.notify();
                 return None;
             }
             let area = page.scroll.bounds();
-            let grid = cx.global_mut::<Grid>();
-            (!grid.items.is_empty())
-                .then(|| (area, std::mem::take(&mut grid.items), grid.wrong_renderer))
+            Grid::take(cx).map(|(items, wrong)| (area, items, wrong))
         })? {
             if wrong {
                 return Err(io::Error::other(if reference {

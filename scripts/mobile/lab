@@ -92,7 +92,9 @@ test_cards() (
     local platform=${1:-}
     [[ $platform == x11 || $platform == wayland ]] || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland [ID]"
     shift
-    if [[ $mode == home ]]; then
+    if [[ $mode == search ]]; then
+        (( $# == 0 )) || fail 'Usage: scripts/mobile/lab nsh-search x11|wayland'
+    elif [[ $mode == home ]]; then
         (( $# <= 1 )) || fail 'Usage: scripts/mobile/lab nsh-home x11|wayland [BV...]'
     else
         (( $# == 1 )) || fail "Usage: scripts/mobile/lab nsh-$mode x11|wayland ID"
@@ -416,7 +418,7 @@ case "${1:-help}" in
     cargo) shift; mobile_cargo "$@";;
     desktop) shift; desktop_cargo "$@";;
     nsh-gpui) test_gpui_backend;;
-    nsh-home|nsh-related|nsh-finished) mode=${1#nsh-}; shift; test_cards "$mode" "$@";;
+    nsh-home|nsh-search|nsh-related|nsh-finished) mode=${1#nsh-}; shift; test_cards "$mode" "$@";;
     run)
         shift
         exec "$@"
@@ -424,6 +426,6 @@ case "${1:-help}" in
     *)
         printf '%s\n' 'scripts/mobile/lab host-setup | host-test | setup | perfetto | test | build [debug|release] [x86_64|arm64-v8a|universal]' \
             'scripts/mobile/lab avd [tablet|tv|phone] | install SERIAL [APK] | instrument SERIAL... | run COMMAND [ARGS...]' \
-            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-home x11|wayland [BV...] | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
+            'scripts/mobile/lab cargo CARGO_ARGS... | desktop CARGO_ARGS... | nsh-gpui | nsh-home x11|wayland [BV...] | nsh-search x11|wayland | nsh-related x11|wayland BV...|ep...|ss... | nsh-finished x11|wayland BV...'
         ;;
 esac

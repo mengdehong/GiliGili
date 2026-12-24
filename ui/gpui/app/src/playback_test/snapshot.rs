@@ -2,6 +2,34 @@ use std::{io, time::Instant};
 use gpui::{Bounds, Pixels, MouseButton, ScrollHandle, point, px};
 use super::{click_button, key, playlist_frame as frame};
 use gpui_kit::{AsyncWindowContext, Result};
+use ui_kit::gallery::probe::Item;
+
+pub(super) fn signed_in_browsing(cx: &mut AsyncWindowContext) -> Result<()> {
+    let signed_in = cx.update(|_, cx| {
+        let api = ui_core::services::application(cx);
+        ui_core::feed::BrowseIdentity::recommendations(cx)
+            .reader(&api)
+            .is_ok_and(|reader| reader.uid().is_some())
+    })?;
+    if !signed_in {
+        return Err(io::Error::other("浏览未使用真实推荐账号").into());
+    }
+    cx.update(|_, cx| {
+        cx.global::<ui_core::services::LocalHistory>()
+            .update_player_options(|options| options.autoplay = false)
+    })?
+    .map_err(io::Error::other)?;
+    Ok(())
+}
+
+pub(super) fn active<T>(items: &[Item<T>]) -> Result<&Item<T>> {
+    let mut selected = items.iter().filter(|item| item.selected);
+    let item = selected.next().ok_or_else(|| io::Error::other("网格缺少键盘选中项"))?;
+    if selected.next().is_some() {
+        return Err(io::Error::other("网格同时选中多项").into());
+    }
+    Ok(item)
+}
 
 #[derive(PartialEq)]
 pub(super) struct Layout<T> {
@@ -57,6 +85,25 @@ pub(super) async fn settle(cx: &mut AsyncWindowContext) -> Result<()> {
         frame(cx).await?;
     }
     frame(cx).await
+}
+
+pub(super) async fn covers(cx: &mut AsyncWindowContext) -> Result<()> {
+    cx.update(|window, cx| {
+        ui_kit::ui::take_painted_covers(cx);
+        window.refresh();
+    })?;
+    let start = Instant::now();
+    loop {
+        frame(cx).await?;
+        let count = cx.update(|_, cx| ui_kit::ui::take_painted_covers(cx).len())?;
+        if count > 0 {
+            println!("已确认 {count} 个封面完成绘制");
+            return settle(cx).await;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(15) {
+            return Err(io::Error::other("可见封面未完成绘制").into());
+        }
+    }
 }
 
 pub(super) async fn wallpaper(

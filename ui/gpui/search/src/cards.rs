@@ -282,8 +282,13 @@ impl SearchView {
         let scale = ui::scale(window);
         let positions = videos.into_iter().map(|(index, _)| index).collect::<Vec<_>>();
         let tile = VideoTile::feed(grid.width, scale, window);
+        #[cfg(feature = "nsh")]
+        let tile = positions
+            .first()
+            .and_then(|index| results.ready.items[*index].grid_card(cx))
+            .map_or(tile, |card| tile.with_grid_style(card, scale, window));
         let gap = window.pixel_snap(px(tile.row_gap()));
-        let height = tile.height_without_title() + tile.title_line * 2.;
+        let height = tile.height_without_title() + tile.title_line * tile.title_lines as f32;
         let owner = cx.weak_entity();
         let keys = results.ready.keyboard.clone();
         let active = keys.borrow().active().copied();
@@ -323,7 +328,15 @@ impl SearchView {
                             focus: interactive.then(|| keys.borrow_mut().card_focus(&index, cx)),
                             selected: active == Some(index),
                         };
-                        view.video_result(result, video, tile, background(), cx)
+                        view.video_result(
+                            result,
+                            video,
+                            tile,
+                            background(),
+                            #[cfg(feature = "nsh")]
+                            item.grid_card(cx),
+                            cx,
+                        )
                     })
                 })
                 .unwrap_or_default()

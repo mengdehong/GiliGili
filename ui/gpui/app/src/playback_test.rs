@@ -1,10 +1,8 @@
 mod home;
 mod journey;
 mod related;
+mod search;
 mod snapshot;
-#[cfg(feature = "nsh")]
-pub(crate) use home::home_reference;
-pub(crate) use home::track_card;
 pub(crate) use journey::track_cover;
 use std::{
     io,
@@ -25,6 +23,7 @@ pub enum Input {
     Journey(PathBuf, PathBuf),
     Online(Bvid),
     Home(Option<Bvid>),
+    Search,
     Related(Bvid),
     Finished(Bvid),
     RelatedSeason(app_core::pgc::SeasonLink),
@@ -37,6 +36,7 @@ async fn measure(
     report: impl Fn(Sample) -> bool,
 ) -> gpui_kit::Result<()> {
     match input {
+        Input::Search => return search::run(main, cx).await,
         Input::Home(None) => return home::run(main, cx).await,
         Input::Home(Some(id)) => return home::preview(main, id, cx).await,
         Input::Related(id) => return related::run(main, id, cx).await,
@@ -106,9 +106,11 @@ pub fn run(
         Input::Home(Some(_)) => false,
         Input::Journey(..) => !cfg!(target_os = "macos"),
         #[cfg(target_os = "linux")]
-        Input::Home(None) | Input::Related(_) | Input::Finished(_) | Input::RelatedSeason(_) => {
-            std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none()
-        }
+        Input::Search
+        | Input::Home(None)
+        | Input::Related(_)
+        | Input::Finished(_)
+        | Input::RelatedSeason(_) => std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none(),
         Input::Controls(_) => std::env::var_os("GILIGILI_PLAYBACK_TOUCH").is_none(),
         _ => true,
     };

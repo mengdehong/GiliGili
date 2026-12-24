@@ -35,17 +35,6 @@ use crate::{
 
 use super::{AppendTrigger, CardFocus, Feed, FeedItem, LoadKind, Status, actions::Feedback};
 
-#[cfg(feature = "nsh")]
-impl FeedItem {
-    fn grid_card(&self, _cx: &gpui_kit::App) -> Option<&ui::nsh::GridCard> {
-        #[cfg(feature = "playback-test")]
-        if crate::playback_test::home_reference(_cx) {
-            return None;
-        }
-        self.tile.as_ref()
-    }
-}
-
 struct FeedCard<'a> {
     item: &'a FeedItem,
     now: DateTime<Local>,
@@ -690,9 +679,10 @@ impl MainView {
             .child(cover);
         let element = div();
         #[cfg(feature = "playback-test")]
-        let element = crate::playback_test::track_card(
+        let element = ui_kit::gallery::probe::Grid::track(
             element,
-            card,
+            &card.target,
+            card.owner_id,
             palette.has_wallpaper(),
             selected,
             #[cfg(feature = "nsh")]

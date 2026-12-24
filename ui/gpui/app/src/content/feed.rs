@@ -163,19 +163,7 @@ struct FeedResponse {
     revalidate: bool,
 }
 
-struct FeedItem {
-    card: Card,
-    #[cfg(feature = "nsh")]
-    tile: Option<ui_kit::ui::nsh::GridCard>,
-}
-
-impl std::ops::Deref for FeedItem {
-    type Target = Card;
-
-    fn deref(&self) -> &Card {
-        &self.card
-    }
-}
+type FeedItem = ui_kit::gallery::GridItem<Card>;
 
 pub(crate) struct FeedPage {
     cards: Vec<FeedItem>,
@@ -184,17 +172,7 @@ pub(crate) struct FeedPage {
 
 impl From<CardPage> for FeedPage {
     fn from(page: CardPage) -> Self {
-        #[cfg(feature = "nsh")]
-        let mut tiles = ui_kit::ui::nsh::home_grid(&page.cards).into_iter().flatten();
-        let cards = page
-            .cards
-            .into_iter()
-            .map(|card| FeedItem {
-                #[cfg(feature = "nsh")]
-                tile: tiles.next(),
-                card,
-            })
-            .collect();
+        let cards = FeedItem::prepare(page.cards, |card| Some((&card.title, &card.owner)));
         Self { cards, next: page.next }
     }
 }

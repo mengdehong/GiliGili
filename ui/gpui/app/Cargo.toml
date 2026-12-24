@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-nsh = ["ui-detail/nsh"]
+nsh = ["ui-detail/nsh", "ui-search/nsh"]
 memory-soak = ["ui-detail/memory-soak", "ui-dynamics/memory-soak", "ui-kit/memory-soak"]
 playback-test = ["dep:image", "dep:raw-window-handle", "dep:x11rb", "gpui_platform_macos/test-support", "ui-detail/playback-test", "ui-search/playback-test"]
 

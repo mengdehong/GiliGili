@@ -3,6 +3,7 @@ use media_core::playlist::{Order, Playlist};
 mod cards;
 mod filters;
 mod follow;
+mod grid;
 mod hints;
 mod render;
 
@@ -22,12 +23,14 @@ use gpui_kit::{
 };
 
 use app_core::history::History as HistoryRepository;
+#[cfg(any(feature = "playback-test", test))]
+use app_core::search::SearchPage;
 use app_core::{
     Episode, RequestError, VideoCard,
     accounts::Purpose,
     history::SearchHint,
     links::{LinkTarget, VideoLink},
-    search::{Category, Filters, SearchDefaultAction, SearchItem, SearchKind, SearchPage},
+    search::{Category, Filters, SearchDefaultAction, SearchItem, SearchKind},
 };
 
 use ui_core::accounts::AccountChanges;
@@ -67,7 +70,8 @@ pub enum OpenContent {
 pub struct SavedSearch {
     keyword: String,
     category: Category,
-    items: Vec<SearchItem>,
+    #[serde(with = "grid")]
+    items: Vec<grid::Item>,
     next: Option<NonZeroU32>,
     offset: f32,
 }
@@ -145,7 +149,7 @@ struct ReadyResults {
     live_selection: Cell<Option<(usize, f32)>>,
     following: Option<LiveFollowing>,
     users: follow::UserFollowing,
-    items: Rc<Vec<SearchItem>>,
+    items: Rc<Vec<grid::Item>>,
     keyboard: Rc<RefCell<GridSelection<usize>>>,
 }
 
@@ -160,7 +164,7 @@ struct ResultsVisit {
     key: SearchKey,
     fetched: Option<Instant>,
     mixed_identity: bool,
-    items: Rc<Vec<SearchItem>>,
+    items: Rc<Vec<grid::Item>>,
     state: ResultsVisitState,
     live_supplement_loaded: bool,
     offset: Point<Pixels>,
@@ -240,16 +244,21 @@ impl Results {
         page: NonZeroU32,
         priority: Priority,
         cx: &Context<SearchView>,
-    ) -> ui_core::network::ReadTask<Result<SearchPage, RequestError>> {
+    ) -> ui_core::network::ReadTask<Result<grid::Page, RequestError>> {
         #[cfg(feature = "playback-test")]
         if let Some(fixture) = cx.try_global::<SearchFixture>() {
-            return (fixture.0)(&self.key.keyword);
+            let request = (fixture.0)(&self.key.keyword);
+            return cx
+                .background_executor()
+                .spawn_read(priority, async move { request.await.map(grid::Page::from) });
         }
         let api = ui_core::services::application(cx);
         let SearchKey { keyword, account, .. } = self.key.clone();
         cx.background_executor().spawn_read(priority, async move {
             let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
-            api.search().search(&keyword, category, filters, page, cookie.as_ref())
+            api.search()
+                .search(&keyword, category, filters, page, cookie.as_ref())
+                .map(grid::Page::from)
         })
     }
 
@@ -262,7 +271,7 @@ impl Results {
                 .any(|item| matches!(item.kind, SearchKind::Live(_)))
     }
 
-    fn append(&mut self, incoming: impl IntoIterator<Item = SearchItem>) {
+    fn append(&mut self, incoming: impl IntoIterator<Item = grid::Item>) {
         let items = Rc::make_mut(&mut self.ready.items);
         for item in incoming {
             if self.key.category == Category::All
@@ -277,7 +286,7 @@ impl Results {
         }
     }
 
-    fn accept_live_supplement(&mut self, result: Result<SearchPage, RequestError>) {
+    fn accept_live_supplement(&mut self, result: Result<grid::Page, RequestError>) {
         self.ready.live_supplement = result
             .map(|page| {
                 self.append(
@@ -289,7 +298,7 @@ impl Results {
             .into();
     }
 
-    fn accept(&mut self, page: NonZeroU32, result: Result<SearchPage, RequestError>) {
+    fn accept(&mut self, page: NonZeroU32, result: Result<grid::Page, RequestError>) {
         match result {
             Ok(next) => {
                 if page == NonZeroU32::MIN {
@@ -331,6 +340,7 @@ impl ReadyResults {
     ) -> impl Iterator<Item = (usize, &'a SearchItem)> + Clone {
         self.items
             .iter()
+            .map(|item| &item.card)
             .enumerate()
             .filter(move |(_, item)| visibility.shows(item))
     }
@@ -689,10 +699,23 @@ impl SearchView {
     }
 
     #[cfg(feature = "playback-test")]
-    pub fn completed_search(&self) -> Option<(&str, &[SearchItem])> {
+    pub fn completed_search(&self) -> Option<(&str, &[ui_kit::gallery::GridItem<SearchItem>])> {
         let results = self.results.as_ref()?;
         matches!(results.state, ResultsState::End)
             .then_some((&results.key.keyword, results.ready.items.as_slice()))
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn sampled_results(&self) -> Option<(&str, usize)> {
+        let results = self.results.as_ref()?;
+        if !matches!(results.key.account, SearchAccount::Recommendations(_))
+            || results.ready.mixed_identity
+            || !matches!(results.state, ResultsState::Waiting(_) | ResultsState::End)
+            || matches!(results.ready.live_supplement, Read::Loading { .. })
+        {
+            return None;
+        }
+        Some((results.key.keyword.as_str(), results.ready.items.len()))
     }
 
     pub fn search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1201,12 +1224,58 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "nsh")]
+    #[test]
+    fn video_cards_keep_their_titles_and_authors_after_mixed_results_and_duplicates() {
+        let video = |id: u64, author: Option<&str>| SearchItem {
+            target: LinkTarget::parse(&format!("https://www.bilibili.com/video/av{id}")).unwrap(),
+            title: "Rust 混排标题".into(),
+            kind: SearchKind::Video(app_core::search::SearchVideo {
+                author: author.map(str::to_owned),
+                duration: None,
+                views: None,
+                published: None,
+            }),
+            cover: None,
+            uid: NonZeroU64::new(id),
+        };
+        let mut results = combined_results();
+        let first = NonZeroU32::MIN;
+        results.accept(
+            first,
+            Ok(SearchPage {
+                items: vec![room(10, Some(false)), video(1, Some("甲")), room(11, Some(true))],
+                has_next: true,
+            }
+            .into()),
+        );
+        let retained = results.ready.items.clone();
+        results.accept(
+            first.checked_add(1).unwrap(),
+            Ok(SearchPage {
+                items: vec![video(1, Some("重复")), video(2, None), video(3, Some("乙"))],
+                has_next: false,
+            }
+            .into()),
+        );
+        assert_eq!(retained.len(), 2);
+        let cards = &results.ready.items;
+        assert_eq!(cards.len(), 4);
+        for (index, author) in [(0, "甲"), (2, ""), (3, "乙")] {
+            let tile = cards[index].tile.as_ref().unwrap();
+            assert_eq!(tile.title.text, cards[index].title);
+            assert_eq!(tile.owner.text, author);
+        }
+        assert!(cards[1].tile.is_none());
+        assert_eq!(retained[0].tile.as_ref().unwrap().owner.text, "甲");
+    }
+
     #[test]
     fn privacy_change_keeps_search_results_and_never_automatically_resends_a_private_query() {
         let mut results = combined_results();
         results.accept(
             NonZeroU32::MIN,
-            Ok(SearchPage { items: vec![room(1, Some(true))], has_next: true }),
+            Ok(SearchPage { items: vec![room(1, Some(true))], has_next: true }.into()),
         );
         let second = NonZeroU32::new(2).unwrap();
         results.state = ResultsState::Loading {
@@ -1231,7 +1300,7 @@ mod tests {
     fn repeated_search_keeps_recent_results_only_for_the_same_reader_and_filters() {
         let mut results = combined_results();
         let key = results.key.clone();
-        results.accept(NonZeroU32::MIN, Ok(SearchPage { items: vec![], has_next: false }));
+        results.accept(NonZeroU32::MIN, Ok(SearchPage { items: vec![], has_next: false }.into()));
         assert!(results.reusable(&key));
         let account = SearchAccount::Recommendations(2);
         assert!(!results.reusable(&SearchKey { account, ..key.clone() }));
@@ -1252,7 +1321,8 @@ mod tests {
             Ok(SearchPage {
                 items: (1..=3).map(|id| room(id, Some(true))).collect(),
                 has_next: true,
-            }),
+            }
+            .into()),
         );
         assert!(results.has_live_preview());
         let original = results.ready.items.clone();
@@ -1261,7 +1331,7 @@ mod tests {
         let mut article = room(23, None);
         article.kind = SearchKind::Article { subtitle: String::new() };
         extra.push(article);
-        results.accept_live_supplement(Ok(SearchPage { items: extra, has_next: false }));
+        results.accept_live_supplement(Ok(SearchPage { items: extra, has_next: false }.into()));
         assert_eq!(original.len(), 3);
         assert!(matches!(results.ready.live_supplement, Read::Ready(())));
         assert!(matches!(results.state, ResultsState::Waiting(page) if page.get() == 2));
@@ -1274,7 +1344,7 @@ mod tests {
         let mut results = combined_results();
         results.accept(
             NonZeroU32::MIN,
-            Ok(SearchPage { items: vec![room(1, Some(true))], has_next: false }),
+            Ok(SearchPage { items: vec![room(1, Some(true))], has_next: false }.into()),
         );
         let original = results.ready.items.clone();
         results.accept_live_supplement(Err(RequestError::Retryable("连接中断".into())));
@@ -1291,16 +1361,23 @@ mod tests {
             items: vec![room(1, Some(false)), room(2, None)],
             has_next: true,
         };
-        results.accept(first, Ok(offline()));
+        results.accept(first, Ok(offline().into()));
         assert!(results.ready.items.is_empty());
         results.accept(
             first.checked_add(1).unwrap(),
             Ok(SearchPage {
                 items: (1..=20).map(|id| room(id, Some(true))).collect(),
                 has_next: false,
-            }),
+            }
+            .into()),
         );
-        let mut items: Vec<_> = results.ready.items.iter().enumerate().collect();
+        let mut items: Vec<_> = results
+            .ready
+            .items
+            .iter()
+            .map(|entry| &entry.card)
+            .enumerate()
+            .collect();
         cards::live_preview(&mut items, |item| matches!(item.uid.map(NonZeroU64::get), Some(3 | 19)));
         assert_eq!(items.len(), cards::LIVE_PREVIEW_LIMIT);
         assert_eq!(
@@ -1310,7 +1387,7 @@ mod tests {
 
         results.key.category = Category::Live;
         results.ready = ReadyResults::default();
-        results.accept(first, Ok(offline()));
+        results.accept(first, Ok(offline().into()));
         assert_eq!(results.ready.items.len(), 2);
     }
 
@@ -1318,13 +1395,13 @@ mod tests {
     fn updating_the_search_blacklist_refilters_loaded_results_without_losing_them() {
         let uid = NonZeroU64::MIN;
         let ready = ReadyResults {
-            items: Rc::new(vec![SearchItem {
+            items: Rc::new(grid::prepare(vec![SearchItem {
                 target: LinkTarget::Page(LinkTarget::user_home(uid)),
                 title: uid.to_string(),
                 kind: SearchKind::Article { subtitle: String::new() },
                 cover: None,
                 uid: Some(uid),
-            }]),
+            }])),
             ..ReadyResults::default()
         };
         let count = |history: Option<&History>, platform: &ui_core::feed::PlatformBlocks| {
@@ -1379,7 +1456,7 @@ mod tests {
             ready: ReadyResults::default(),
             state: ResultsState::Waiting(first),
         };
-        results.accept(first, Ok(page(&[1, 2], true)));
+        results.accept(first, Ok(page(&[1, 2], true).into()));
         assert!(matches!(results.state, ResultsState::Waiting(page) if page == second));
         let snapshot = results.ready.items.clone();
         results.accept(second, Err(RequestError::Retryable("连接中断".into())));
@@ -1387,7 +1464,7 @@ mod tests {
         assert!(matches!(restored, ResultsState::Failed { page, .. } if page == second));
         assert_eq!(results.ready.items.len(), 2);
 
-        results.accept(second, Ok(page(&[2, 3], false)));
+        results.accept(second, Ok(page(&[2, 3], false).into()));
         let ids: Vec<_> = results
             .ready
             .items

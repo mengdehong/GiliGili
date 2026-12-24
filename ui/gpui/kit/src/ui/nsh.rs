@@ -1,4 +1,4 @@
-use app_core::{VideoCard, feed, pgc::RelatedSeason};
+use app_core::{VideoCard, pgc::RelatedSeason};
 use gpui_kit::{Div, FontWeight, Pixels, Stateful, Window, div, prelude::*, rgb, white};
 use ui_core::design;
 use ui_nsh_widgets::GridStyle;
@@ -7,7 +7,7 @@ use ui_nsh_widgets::inline::{Card, Row, finished_cards, grid_cards, related_rows
 
 use super::{Palette, caption, rem, tabular_numbers};
 
-pub fn home_grid(cards: &[feed::Card]) -> Option<Vec<GridCard>> {
+pub(crate) fn video_grid<'a>(labels: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Vec<GridCard>> {
     let style = GridStyle {
         title_size: design::CARD_TITLE,
         title_line: design::TITLE_LINE,
@@ -15,9 +15,9 @@ pub fn home_grid(cards: &[feed::Card]) -> Option<Vec<GridCard>> {
         title_gap: design::TITLE_GAP,
         metadata_height: design::METADATA_HEIGHT,
     };
-    let grid = grid_cards(style, cards.iter().map(|card| (card.title.clone(), card.owner.clone())));
+    let grid = grid_cards(style, labels.map(|(title, owner)| (title.to_owned(), owner.to_owned())));
     if grid.is_none() {
-        eprintln!("NSH 首页网格的布局或内容不匹配，已使用原生 GPUI 卡片。");
+        eprintln!("NSH 视频网格的布局或内容不匹配，已使用原生 GPUI 卡片。");
     }
     grid
 }
