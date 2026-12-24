@@ -12,7 +12,7 @@ impl Player {
     }
 
     pub(super) fn menu_back(self, menu: Menu) {
-        if menu == Menu::Time && self.time.close() {
+        if menu == Menu::Time && self.close_time_action() {
             self.reveal();
         } else if menu == Menu::Order {
             self.show_menu_at(Menu::End, Some(self.end_labels().len().saturating_sub(1)));

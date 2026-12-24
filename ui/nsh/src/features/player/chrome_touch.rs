@@ -24,10 +24,12 @@ impl Player {
     pub(super) fn chrome_touch(self, height: Signal<f32>) -> View {
         let ctx = self.shell.ui_ctx;
         let width = self.width;
+        let inline = move || ctx.get().is_phone() && !self.full.get() && !self.audio_only();
         let visible = move || {
             (self.tools.get() || self.error.get().is_some())
                 && self.drawer.get().is_none()
                 && !self.more_open.get()
+                && !(inline() && keyboard_height().0 > ctx.get().safe_area.bottom)
         };
         let loading = computed(move || {
             self.status
@@ -97,6 +99,15 @@ impl Player {
             .child(when(
                 move || (loading.get() || buffering.get()) && self.scrub.with(Option::is_none),
                 move || {
+                    let message = move || {
+                        if buffering.get() {
+                            "正在缓冲…"
+                        } else if self.audio_only() {
+                            "正在加载音频…"
+                        } else {
+                            "正在加载视频…"
+                        }
+                    };
                     view()
                         .absolute()
                         .inset_0()
@@ -104,26 +115,18 @@ impl Player {
                         .justify_center()
                         .pointer_events(PointerEvents::None)
                         .child(
-                            view()
-                                .px(px(tokens::space::LG))
-                                .py(px(tokens::space::SM))
-                                .rounded_full()
-                                .bg(tokens::player::floating_btn_bg())
-                                .border_1()
-                                .border_color(tokens::hairline_strong())
-                                .child(label(
-                                    move || {
-                                        if buffering.get() {
-                                            "正在缓冲…"
-                                        } else if self.audio_only() {
-                                            "正在加载音频…"
-                                        } else {
-                                            "正在加载视频…"
-                                        }
-                                    },
-                                    15.,
-                                    tokens::player::INK,
-                                )),
+                            when(inline, move || label(message, 14., 0xffffff)).otherwise(
+                                move || {
+                                    view()
+                                        .px(px(tokens::space::LG))
+                                        .py(px(tokens::space::SM))
+                                        .rounded_full()
+                                        .bg(tokens::player::floating_btn_bg())
+                                        .border_1()
+                                        .border_color(tokens::hairline_strong())
+                                        .child(label(message, 15., tokens::player::INK))
+                                },
+                            ),
                         )
                 },
             ))
@@ -136,12 +139,10 @@ impl Player {
                     Some(Rc::new(move || self.command("play", Value::Null))),
                 ))
             }))
-            // Top HUD bar: Fullscreen shows Back + Title + PiP + More;
-            // Inline Portrait Phone shows floating Back top-left + PiP + More top-right;
-            // Inline Tablet shows clean PiP + More top-right.
-            .child(when(visible, move || self.touch_top_bar()))
-            // Bottom HUD bar
-            .child(when(visible, move || self.touch_bottom_bar()))
+            .child(when(visible, move || {
+                when(inline, move || self.phone_controls())
+                    .otherwise(move || [self.touch_top_bar(), self.touch_bottom_bar()])
+            }))
             .child(self.skip_button())
             // Fullscreen edge Lock (left) and Rotate (right) inside cutout-safe insets.
             .child(when(
@@ -227,6 +228,201 @@ impl Player {
                 move || self.preview_mounted(),
                 move || self.preview_card(),
             ))
+    }
+
+    fn phone_button(self, tool: Tool, name: &'static str) -> View {
+        let ctx = self.shell.ui_ctx;
+        crate::kit::focus::focus_ring_only(
+            view()
+                .size(px(44.))
+                .flex_none()
+                .items_center()
+                .justify_center(),
+            ctx,
+            move || self.tool.get() == Some(tool),
+            tokens::radius::SM,
+        )
+        .active(|s| s.opacity(0.66))
+        .role(AccessibilityRole::Button)
+        .label(name)
+        .on_press(move || {
+            self.shell.note_touch_input();
+            self.tool.set(None);
+            self.activate(tool);
+        })
+    }
+
+    fn phone_controls(self) -> View {
+        let playing = computed(move || self.status.with(|s| s.playing));
+        let elapsed = computed(move || {
+            self.scrub
+                .get()
+                .unwrap_or_else(|| self.status.with(|s| s.position_ms))
+                / 1000
+        });
+        let total = computed(move || self.status.with(|s| s.duration_ms) / 1000);
+        let glyph = |source| icon(source, 21., || rgb(0xffffff));
+        let play = move |active| {
+            let (name, id, source) = if active {
+                ("暂停", "player-pause", PAUSE)
+            } else {
+                ("播放", "player-play", PLAY)
+            };
+            self.phone_button(Tool::Play, name)
+                .test_id(id)
+                .on_long_press(move || {
+                    self.shell.note_touch_input();
+                    self.end_options();
+                })
+                .child(glyph(source))
+        };
+        let row = || {
+            view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .flex_row()
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+        };
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(top_scrim(64.))
+            .child(bottom_scrim(64.))
+            .child(
+                row()
+                    .top_0()
+                    .child(
+                        view()
+                            .size(px(44.))
+                            .items_center()
+                            .justify_center()
+                            .role(AccessibilityRole::Button)
+                            .label("返回")
+                            .test_id("player-floating-back")
+                            .active(|s| s.opacity(0.66))
+                            .on_press(move || {
+                                self.shell.note_touch_input();
+                                self.trigger_exit_detail();
+                            })
+                            .child(glyph(BACK)),
+                    )
+                    .child(view().flex_1().pointer_events(PointerEvents::None))
+                    .child(when(
+                        move || matches!(self.access.get(), PlaybackAccess::Preview { .. }),
+                        || label("试看", 12., tokens::status::WARNING),
+                    ))
+                    .child(self.shell.sleep.badge(self.shell.ui_ctx))
+                    .child(self.shell.pip.then(|| {
+                        self.phone_button(Tool::Picture, "画中画")
+                            .test_id("player-pip")
+                            .child(glyph(PICTURE))
+                    }))
+                    .child(
+                        self.phone_button(Tool::More, "更多工具")
+                            .test_id("player-more")
+                            .child(glyph(tokens::icons::MORE_HORIZ)),
+                    ),
+            )
+            .child(
+                row()
+                    .bottom_0()
+                    .child(when(playing, move || play(true)).otherwise(move || play(false)))
+                    .child(
+                        view()
+                            .test_id("player-time")
+                            .role(AccessibilityRole::Button)
+                            .label("时间与分享")
+                            .flex_none()
+                            .h(px(44.))
+                            .justify_center()
+                            .on_press(move || {
+                                self.shell.note_touch_input();
+                                self.tool.set(None);
+                                self.show_menu(Menu::Time);
+                            })
+                            .child(
+                                text(move || {
+                                    let separator =
+                                        if self.width.get() < 360. && total.get() >= 3600 {
+                                            "\n"
+                                        } else {
+                                            "/"
+                                        };
+                                    format!(
+                                        "{}{separator}{}",
+                                        clock(elapsed.get()),
+                                        clock(total.get())
+                                    )
+                                })
+                                .number_of_lines(2)
+                                .text_color(rgb(0xffffff))
+                                .text_size(px(12.)),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w_0()
+                            .ml(px(10.))
+                            .mr(px(5.))
+                            .child(self.timeline_bar(44.)),
+                    )
+                    .child(
+                        self.phone_button(Tool::Danmaku, "弹幕")
+                            .test_id("player-danmaku")
+                            .role(AccessibilityRole::Switch)
+                            .accessibility_state(move || {
+                                crate::kit::controls::switch_state(
+                                    self.danmaku.get().enabled(),
+                                    self.tool.get() == Some(Tool::Danmaku),
+                                    true,
+                                )
+                            })
+                            .on_long_press(move || {
+                                self.shell.note_touch_input();
+                                self.tool.set(None);
+                                self.show_menu(Menu::Comments(None));
+                            })
+                            .child(
+                                when(move || self.danmaku.get().enabled(), move || glyph(CHAT))
+                                    .otherwise(move || glyph(CHAT_OFF)),
+                            ),
+                    )
+                    .child(if self.detail.get().local().is_none() {
+                        self.phone_button(Tool::Video, "画质")
+                            .w(px(50.))
+                            .test_id("player-tracks")
+                            .child(label(
+                                move || {
+                                    self.quality
+                                        .get()
+                                        .split_whitespace()
+                                        .next()
+                                        .unwrap_or("画质")
+                                        .to_owned()
+                                },
+                                13.,
+                                0xffffff,
+                            ))
+                    } else {
+                        self.phone_button(Tool::Rate, "倍速")
+                            .w(px(50.))
+                            .test_id("player-rate")
+                            .child(label(
+                                move || format!("{}×", self.speed.get()),
+                                13.,
+                                0xffffff,
+                            ))
+                    })
+                    .child(
+                        self.phone_button(Tool::Expand, "全屏")
+                            .test_id("player-fullscreen")
+                            .child(glyph(BIG)),
+                    ),
+            )
     }
 
     fn touch_top_bar(self) -> View {
@@ -713,6 +909,10 @@ impl Player {
     }
 
     pub(super) fn progress_bar(self) -> View {
+        self.timeline_bar(26.)
+    }
+
+    fn timeline_bar(self, height: f32) -> View {
         let bar = stored(1.0_f32);
         let play = move || {
             self.status.with(|s| {
@@ -726,7 +926,7 @@ impl Player {
         };
         view()
             .w_full()
-            .h(px(26.))
+            .h(px(height))
             .justify_center()
             .pointer_events(PointerEvents::BoxOnly)
             .on_layout(move |bounds: &Bounds<Points>| {
@@ -734,7 +934,7 @@ impl Player {
             })
             .test_id("player-progress")
             .on_touch(move |event: &TouchEvent| self.scrub_input(event, Some(bar.get()), 0.))
-            .child(self.heat_strip())
+            .child(self.heat_strip(height / 2.))
             .child(
                 view()
                     .h(px(4.))

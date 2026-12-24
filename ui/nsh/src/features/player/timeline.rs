@@ -493,13 +493,13 @@ impl Player {
             )
     }
 
-    pub(super) fn heat_strip(self) -> impl IntoElement {
+    pub(super) fn heat_strip(self, offset: f32) -> impl IntoElement {
         dynamic(move || {
             self.guide.heat.get().map(|picture| {
                 image(picture)
                     .absolute()
                     .left_0()
-                    .bottom(px(13.))
+                    .bottom(px(offset))
                     .h(px(if self.shell.tv { 19. } else { 15. }))
                     .w_full()
                     .object_fit(ResizeMode::Stretch)

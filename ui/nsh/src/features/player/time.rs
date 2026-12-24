@@ -17,6 +17,7 @@ enum Action {
 #[derive(Clone, Copy)]
 pub(super) struct Tools {
     choices: Stored<Vec<Action>>,
+    direct: Stored<bool>,
     active: Signal<Option<Action>>,
     input: Signal<String>,
     field: ElementRef,
@@ -29,6 +30,7 @@ impl Tools {
     pub(super) fn new() -> Self {
         Self {
             choices: stored(vec![]),
+            direct: stored(false),
             active: signal(None),
             input: signal(String::new()),
             field: element_ref(),
@@ -100,6 +102,31 @@ impl Player {
             return;
         };
         self.item.set(index);
+        self.open_time_action(action, false);
+    }
+
+    pub(in crate::features) fn share_video(self) {
+        let Some(address) = self.public_address(None) else {
+            self.message("当前视频没有可分享的链接");
+            return;
+        };
+        self.show_menu(Menu::Time);
+        self.open_time_action(Action::Share(address, None), true);
+    }
+
+    pub(super) fn close_time_action(self) -> bool {
+        if !self.time.close() {
+            return false;
+        }
+        if self.time.direct.get() {
+            self.menu.set(None);
+        }
+        true
+    }
+
+    fn open_time_action(self, action: Action, direct: bool) {
+        let tools = self.time;
+        tools.direct.replace(direct);
         tools.hint.set("");
         tools.code.set(None);
         match &action {
@@ -140,7 +167,7 @@ impl Player {
                 self.copy_address(address, true);
             }
             ("left" | "ok" | "menu", _) => {
-                self.time.close();
+                self.close_time_action();
             }
             _ => {}
         }
@@ -201,7 +228,7 @@ impl Player {
         let tools = self.time;
         let tv = self.shell.tv;
         let close = move || {
-            tools.close();
+            self.close_time_action();
         };
         match tools.active.get()? {
             Action::Seek => Some(filter_dialog(

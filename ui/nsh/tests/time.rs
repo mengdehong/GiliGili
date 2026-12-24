@@ -3,9 +3,8 @@
 mod common;
 use common::*;
 use nsh_core::Command;
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::Headless;
 use serde_json::json;
-use std::time::Duration;
 
 fn ready(ui: &mut Headless, id: i64, position: u64) -> Result<(), &'static str> {
     ui.native_event(
@@ -40,21 +39,18 @@ fn seeks(ui: &Headless) -> Vec<u64> {
 fn validated_seek_and_canonical_confirmed_time_on_remote_and_keyboard() -> Result<(), &'static str>
 {
     let (_dir, mut ui) = guest_with_pip(true)?;
-    expect(&mut ui, "id:video-card-0")?;
-    ui.answer_dialogs_myself();
-    ui.send_url_scheme("https://www.bilibili.com/video/BV1vYsL6AEu2?p=2&t=46.375&from=test");
-    ui.wait_until("confirmation", Duration::from_secs(5), |s| {
-        !s.dialogs().is_empty()
-    })
-    .map_err(|_| "preview")?;
-    ui.answer_dialog(DialogAnswer::Press("打开".into()))
-        .map_err(|_| "confirm")?;
-    let id = wait_media(&mut ui, 0)?;
+    expect(&mut ui, "id:rail-home")?;
+    let id = open_upload(
+        &mut ui,
+        "https://www.bilibili.com/video/BV1vYsL6AEu2?p=2&t=46.375&from=test",
+    )?;
     ui.set_clipboard(Some("unmodified".into()));
     copy(&mut ui)?;
     assert_eq!(ui.screen().clipboard(), Some("unmodified"));
     ready(&mut ui, id, 52451)?;
-    for k in ["down", "right", "up", "down", "ok"] {
+    for k in [
+        "down", "right", "right", "right", "right", "right", "up", "down", "ok",
+    ] {
         key(&mut ui, k)?;
     }
     expect(&mut ui, "id:share-qr")?;
